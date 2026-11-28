@@ -2,7 +2,29 @@
 
 Every release of tagave, newest first. Assembled from [`release-notes/`](release-notes/) by `node scripts/release-notes.mjs --changelog`; edit the notes there, not here.
 
-## [v0.40.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.40.0)
+## [v0.40.1](https://github.com/xooxoxxo/tagave/releases/tag/v0.40.1)
+
+**Patch release (0.40.0 → 0.40.1).** An app you linked to tagave keeps syncing when nothing has changed for months, instead of being told to start over again and again.
+
+### Before you update
+
+- Nothing to do before this update. Right after it, every linked app receives the older part of what it reads from tagave once more, and an app whose last read is more than 90 days old starts again from a full copy, once.
+
+### Fixed
+
+- **Quiet feeds keep working.** tagave told a linked app to start over whenever its last read was more than 90 days old. A collection or ratings list that had not changed in 90 days therefore restarted on every pull, and a large one never finished. Now an app starts over only when it really missed a removal that tagave has since cleaned up. ([a2b686df](https://github.com/xooxoxxo/tagave/commit/a2b686df), [be13a4d2](https://github.com/xooxoxxo/tagave/commit/be13a4d2), [a35888ec](https://github.com/xooxoxxo/tagave/commit/a35888ec))
+- **The upgrade keeps every removal.** The cleanup in earlier versions kept no record of what it removed, so this update marks every feed at 90 days and moves its older entries past that mark. No app misses a removal across the update. ([cc5721f1](https://github.com/xooxoxxo/tagave/commit/cc5721f1), [f21f7923](https://github.com/xooxoxxo/tagave/commit/f21f7923))
+
+### For self-hosters
+
+- Migration `0099_facet_purge_marks.sql` adds one table, sets the marks and moves entries older than 90 days in one go. On a large install it can take some seconds while linked apps wait.
+- The bundled Music Connections package moves to 0.3.0, which drops the 90-day rule. ([a7b96bd6](https://github.com/xooxoxxo/tagave/commit/a7b96bd6))
+- docs/operations.md and docs/architecture.md describe the new rule. ([698c7abe](https://github.com/xooxoxxo/tagave/commit/698c7abe))
+- No new dependencies.
+
+**All changes:** [v0.40.0...v0.40.1](https://github.com/xooxoxxo/tagave/compare/v0.40.0...v0.40.1)
+
+## [v0.40.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.40.0) (2026-11-28)
 
 **Minor release (0.39 → 0.40).** tagave reads the collection of an app you link in Settings › Connections, so the Discogs records your Music ID pass holds show up in tagave as "Discogs via Music ID".
 
