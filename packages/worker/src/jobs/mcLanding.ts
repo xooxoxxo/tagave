@@ -37,7 +37,7 @@
  */
 import type { FeedItem } from 'music-connections';
 import {
-  dropMcCollectionRecord, fillAlbumMbid, identifySuggest, identifyWithdraw, landMcCollectionRecord, markCollectionChanged, mcCandidateSource,
+  attachMcCollection, dropMcCollectionRecord, fillAlbumMbid, identifySuggest, identifyWithdraw, landMcCollectionRecord, markCollectionChanged, mcCandidateSource,
   mcCollectionSource, revertFills, sweepMcCollection, type McCollectionRecord,
 } from '@tagave/db';
 import type { WorkerContext } from '../lib/context.js';
@@ -207,9 +207,9 @@ async function releaseOf(sql: Sql, a: AlbumRef): Promise<string | null> {
   if (discogs === null && mbid === null) return null;
   const [r] = await sql<Array<{ id: string }>>`
     select id::text as id from releases
-     where (${discogs}::int is not null and discogs_release_id = ${discogs}::int)
+     where (${discogs}::bigint is not null and discogs_release_id = ${discogs}::bigint)
         or (${mbid}::text is not null and lower(mbid) = ${mbid}::text)
-     order by (discogs_release_id = ${discogs}::int) desc nulls last, id limit 1`;
+     order by (discogs_release_id = ${discogs}::bigint) desc nulls last, id limit 1`;
   return r?.id ?? null;
 }
 
@@ -233,6 +233,7 @@ export const collectionHandler: CapabilityHandler = {
         discogsMasterId: album.discogs_master_id ?? null,
         artist: album.artist,
         title: album.title,
+        // required by the package's collection schema (min 1); pull() dropped any item without it
         formats: data['formats'] as McCollectionRecord['formats'],
         acquiredAt: typeof data['acquired_at'] === 'string' ? data['acquired_at'] : null,
       };
@@ -431,7 +432,10 @@ export async function attachParked(sql: Sql, opts: { linkId?: string; h?: Handle
         select distinct link_id::text as link_id from (
           select link_id from mc_critic_scores where release_group_id is null
           union select link_id from mc_wantlist_suggestions where release_group_id is null
-          union select link_id from mc_identity where state = 'parked') p`).map((r) => r.link_id);
+          union select link_id from mc_identity where state = 'parked'
+          union select s.mc_link_id from collection_items ci join collection_sources s on s.id = ci.collection_source_id
+                 where s.provider = 'music-connections' and s.mc_link_id is not null
+                   and ci.release_group_id is null and ci.mapping_state = 'unmapped') p`).map((r) => r.link_id);
   let attached = 0;
   for (const linkId of links) {
     const run = (tx: Sql) => attachForLink(tx, linkId, opts.batch ?? ATTACH_BATCH);
@@ -453,7 +457,8 @@ export async function attachParked(sql: Sql, opts: { linkId?: string; h?: Handle
 }
 
 async function attachForLink(sql: Sql, linkId: string, batch: number): Promise<number> {
-  let attached = 0;
+  // the link's relayed records with no album yet: by what tagave knows now, no calls out
+  let attached = await attachMcCollection(sql, linkId);
   for (const table of ['mc_critic_scores', 'mc_wantlist_suggestions'] as const) {
     const parked = await sql<Array<{ id: string; album: unknown }>>`
       select id::text as id, album from ${sql(table)}

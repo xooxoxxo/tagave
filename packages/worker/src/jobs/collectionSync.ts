@@ -215,7 +215,9 @@ async function doMapping(ctx: WorkerContext, jobRunId: string | null, libraryId:
     .where(and(
       eq(collectionItems.libraryId, libraryId),
       eq(collectionItems.mappingState, 'unmapped'),
-      dsql`removed_at is null`
+      dsql`removed_at is null`,
+      // a linked app's records are placed by connections.pull (attachParked), without calls out
+      dsql`not collection_source_relayed(${collectionItems.collectionSourceId})`,
     ));
 
   let mapped = 0;
