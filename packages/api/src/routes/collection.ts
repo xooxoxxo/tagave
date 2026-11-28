@@ -36,8 +36,7 @@ type ItemRow = typeof collectionItems.$inferSelect;
  *
  * A record relayed by a linked app (Music Connections, provider
  * 'music-connections') is listed beside tagave's own, once: one that copies
- * an own record (the same Discogs release, or the same release group) is
- * left out, and none shows while Music Connections is off
+ * an own record (the same Discogs release) is left out, and none shows while Music Connections is off
  * (collection_item_listed, 0098). A relayed record is never a duplicate and
  * never leaves through tagave: it is changed in the app it comes from.
  */
@@ -252,9 +251,10 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const db = getDb();
     await ownLibrary(db, lib, user.id);
 
-    const conds: SQL[] = [eq(collectionItems.libraryId, lib), LISTED];
+    const conds: SQL[] = [eq(collectionItems.libraryId, lib)];
     const viewWhere = VIEW_WHERE[view];
-    if (viewWhere) conds.push(viewWhere);
+    // every view but duplicates already lists only LISTED records; duplicates never holds a relayed one
+    conds.push(viewWhere ?? LISTED);
     if (folder) conds.push(eq(collectionItems.folderId, parseInt(folder, 10)));
     if (q) {
       const like = containsPattern(q);

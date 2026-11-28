@@ -10,14 +10,20 @@
 --      never go back out. The collection_items trigger logs no change for a
 --      relayed record, facet_present and the release-group touch ignore
 --      them, so neither an upsert nor a delete for one is ever logged.
---   2. Counted once. A relayed record of a Discogs release (or a release
---      group) tagave's own source already holds is a copy of that one:
---      collection_item_listed says whether a record is listed and counted.
+--   2. Listed once. A relayed record of a Discogs release tagave's own
+--      source already holds is a copy of that one: collection_item_listed
+--      says whether a record is listed and counted. Only the same release
+--      counts: a vinyl and a CD of one album are two records. Whether an
+--      album is owned is an exists on its release group, so it counts once
+--      whatever the records.
 --   3. The module switch. While Music Connections is off its records show
 --      nowhere: collection_item_shown and collection_item_listed are false.
 --
--- The link column is set null if the link row goes; revoke and "remove the
--- data" delete the source and its records first (db › mcCollection.ts).
+-- Revoke and "remove the data" delete the source and its records first (db ›
+-- mcCollection.ts). Any other way a link row goes (a person deleted, a revoked
+-- link removed) is caught by a trigger on mc_links that does the same before
+-- the row goes, records first, so nothing is logged for tagave's own feed.
+-- The column is set null only as a last resort.
 -- Additive: a new column, an index and functions. Re-runnable. An older
 -- version ignores the column; the functions it would call keep working.
 set local lock_timeout = '20s';
@@ -26,6 +32,9 @@ alter table collection_sources
   add column if not exists mc_link_id uuid references mc_links(id) on delete set null;
 
 create unique index if not exists idx_collection_sources_mc_link on collection_sources (mc_link_id) where mc_link_id is not null;
+
+-- collection_item_listed looks up a record's Discogs release among the library's own.
+create index if not exists idx_collection_items_discogs_release on collection_items (library_id, discogs_release_id);
 
 -- Whether a collection source relays a linked app's collection.
 create or replace function collection_source_relayed(src uuid) returns boolean
@@ -42,22 +51,41 @@ language sql stable as $$
 $$;
 
 -- Whether a record is listed and counted: shown, and for a relayed one, not
--- a copy of a record tagave's own source holds (the same Discogs release, or
--- the same release group once one is linked).
+-- a copy of a record tagave's own source holds (the same Discogs release).
 create or replace function collection_item_listed(ci collection_items) returns boolean
 language sql stable as $$
   select case
     when not collection_source_relayed(ci.collection_source_id) then true
     when not exists (select 1 from installed_modules m where m.id = 'mc' and m.enabled) then false
+    when ci.discogs_release_id is null then true
     else not exists (
       select 1 from collection_items own
-       where own.library_id = ci.library_id
-         and own.removed_at is null and own.push_state is distinct from 'removing'
-         and not collection_source_relayed(own.collection_source_id)
-         and ((ci.discogs_release_id is not null and own.discogs_release_id = ci.discogs_release_id)
-              or (ci.release_group_id is not null and own.release_group_id = ci.release_group_id)))
+        join collection_sources os on os.id = own.collection_source_id and os.provider <> 'music-connections'
+       where own.library_id = ci.library_id and own.discogs_release_id = ci.discogs_release_id
+         and own.removed_at is null and own.push_state is distinct from 'removing')
   end
 $$;
+
+-- A link row going by any path (a person deleted, a revoked link removed):
+-- its relayed collection goes first, records before their source, while the
+-- source still says they are relayed.
+create or replace function mc_links_purge_collection() returns trigger language plpgsql as $$
+declare s record;
+begin
+  for s in select id, library_id from collection_sources where mc_link_id = old.id and provider = 'music-connections' loop
+    delete from collection_items where collection_source_id = s.id;
+    delete from collection_sources where id = s.id;
+    if exists (select 1 from libraries l where l.id = s.library_id) then
+      insert into filter_rail_state (library_id, dirty_at) values (s.library_id, now())
+      on conflict (library_id) do update set dirty_at = now();
+    end if;
+  end loop;
+  return old;
+end $$;
+
+drop trigger if exists mc_links_purge_collection on mc_links;
+create trigger mc_links_purge_collection before delete on mc_links
+  for each row execute function mc_links_purge_collection();
 
 -- album.collection@1's presence check (0058), without relayed records.
 create or replace function facet_present(fct text, lib uuid, usr uuid, k text) returns boolean

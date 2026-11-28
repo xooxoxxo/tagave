@@ -1315,7 +1315,7 @@ export const collectionSources = pgTable(
     lastError: text('last_error'),
     itemCount: integer('item_count'),
     /** the Music Connections link a relayed collection comes from (provider 'music-connections', 0098) */
-    mcLinkId: uuid('mc_link_id'),
+    mcLinkId: uuid('mc_link_id').references(() => mcLinks.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
