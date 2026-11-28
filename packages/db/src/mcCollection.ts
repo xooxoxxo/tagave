@@ -121,6 +121,46 @@ export async function landMcCollectionRecord(sql: Sql, sourceId: string, r: McCo
       last_seen_at = now()`;
 }
 
+/**
+ * Place a link's records that landed with no album, now that tagave may know
+ * it: by the Discogs release (a release carrying it, or a release group made
+ * from it), then by the Discogs master. Only what tagave already has; never a
+ * call to Discogs or MusicBrainz. One statement for the link. Returns how many
+ * were placed.
+ */
+export async function attachMcCollection(sql: Sql, linkId: string): Promise<number> {
+  const rows = await sql<Array<{ library_id: string }>>`
+    with parked as (
+      select ci.id, ci.discogs_release_id, ci.discogs_master_id
+        from collection_items ci join collection_sources s on s.id = ci.collection_source_id
+       where s.mc_link_id = ${linkId} and s.provider = ${MC_COLLECTION_PROVIDER}
+         and ci.release_group_id is null and ci.mapping_state = 'unmapped'
+         and (ci.discogs_release_id is not null or ci.discogs_master_id is not null)
+    ), found as (
+      select p.id,
+             r.id as release_id,
+             coalesce(r.release_group_id, byrel.id, bymaster.id) as release_group_id
+        from parked p
+        left join lateral (select id, release_group_id from releases
+                            where p.discogs_release_id is not null and discogs_release_id = p.discogs_release_id
+                            order by id limit 1) r on true
+        left join lateral (select id from release_groups
+                            where p.discogs_release_id is not null and discogs_release_id = p.discogs_release_id
+                            order by id limit 1) byrel on true
+        left join lateral (select id from release_groups
+                            where p.discogs_master_id is not null and discogs_master_id = p.discogs_master_id
+                            order by id limit 1) bymaster on true
+    )
+    update collection_items ci
+       set release_group_id = f.release_group_id, release_id = coalesce(ci.release_id, f.release_id),
+           mapping_state = 'auto', mapping_source = ${MC_MAPPING_SOURCE}, mapped_at = now()
+      from found f
+     where ci.id = f.id and f.release_group_id is not null
+    returning ci.library_id::text as library_id`;
+  for (const lib of new Set(rows.map((r) => r.library_id))) await markCollectionChanged(sql, lib);
+  return rows.length;
+}
+
 /** A tombstone: the record is gone from the remote. */
 export async function dropMcCollectionRecord(sql: Sql, sourceId: string, key: string): Promise<number> {
   return (await sql`delete from collection_items where collection_source_id = ${sourceId} and provider_item_id = ${key} returning id`).length;

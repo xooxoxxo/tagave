@@ -599,6 +599,53 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('music connections landing (db)'
       expect((await records(a)).map((r: { key: string }) => r.key)).toEqual(['discogs:s1']);
     });
 
+    it('a record that landed with no album is placed by the next attachParked once tagave knows the master or the release', async () => {
+      const master = nextMaster();
+      const discogs = nextDiscogs();
+      const a = await passLink(owner);
+      await collectionHandler.apply([
+        copy('discogs:m1', album({ rg_mbid: null, discogs_master_id: master })),
+        copy('discogs:r1', album({ rg_mbid: null, discogs_release_id: discogs })),
+      ], await handlerFor(a));
+      expect((await records(a)).map((r: { release_group_id: string | null }) => r.release_group_id)).toEqual([null, null]);
+      expect(await attachParked(ctx.sql, { linkId: a })).toBe(0);
+      // an identify run brings both albums in
+      const byMaster = await releaseGroup({ mbid: null, master });
+      const other = await releaseGroup();
+      const rel = await release(other.id);
+      await client`update releases set discogs_release_id = ${discogs} where id = ${rel.id}`;
+      // the tick finds the link by its unplaced records
+      expect(await attachParked(ctx.sql, {})).toBeGreaterThanOrEqual(2);
+      const rows = await records(a);
+      expect(rows.find((r: { key: string }) => r.key === 'discogs:m1')).toMatchObject({ release_group_id: byMaster.id, mapping_state: 'auto' });
+      expect(rows.find((r: { key: string }) => r.key === 'discogs:r1')).toMatchObject({ release_group_id: other.id, release_id: rel.id, mapping_state: 'auto' });
+      // and the album now counts as owned (the owned checks: an exists on the release group, shown records only)
+      const lib = rows[0].library_id as string;
+      const [owned] = await client`select exists (select 1 from collection_items ci where ci.library_id = ${lib} and ci.release_group_id = ${byMaster.id}
+                                                   and ci.removed_at is null and collection_item_shown(ci)) as owned`;
+      expect(owned.owned).toBe(true);
+    });
+
+    it('deleting a person deletes their relayed collection, and logs nothing for tagave’s own feed', async () => {
+      const robin = uuid();
+      await client`insert into users (id, email, role) values (${robin}, ${`robin-${tag}@example.com`}, 'listener')`;
+      const rg = await releaseGroup();
+      const discogs = nextDiscogs();
+      const a = await passLink(robin);
+      await collectionHandler.apply([copy('discogs:u1', album({ rg_mbid: rg.mbid, discogs_release_id: discogs }))], await handlerFor(a));
+      const [src] = await client`select id from collection_sources where mc_link_id = ${a}`;
+      expect(src).toBeTruthy();
+      const logged = async () => (await client`select count(*)::int as n from facet_changes
+                                                 where facet = 'album.collection@1' and key in (${rg.id}, ${`discogs-release:${discogs}`})`)[0].n;
+      expect(await logged()).toBe(0);
+      // removeUser's "delete": the person's row goes, their links with it (cascade)
+      await client`delete from users where id = ${robin}`;
+      expect((await client`select 1 from mc_links where id = ${a}`).length).toBe(0);
+      expect((await client`select 1 from collection_sources where id = ${src.id}`).length).toBe(0);
+      expect((await client`select 1 from collection_items where collection_source_id = ${src.id}`).length).toBe(0);
+      expect(await logged()).toBe(0);
+    });
+
     it('a release tagave’s own Discogs source also holds is listed once, and owned once', async () => {
       const rg = await releaseGroup();
       const discogs = nextDiscogs();
