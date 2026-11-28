@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+### Fixed
+
+- `parseSince` no longer answers `410` for a cursor only because it is older than 90 days. A feed that had not changed for 90 days answered `410` on every pull, and a re-read of more than one page made `pull()` throw "410 on snapshot", so the consumer's copy stopped updating.
+
+### Changed
+
+- `parseSince` takes `purgedThrough` (epoch milliseconds or an ISO 8601 UTC time): the newest `changed_at` of any tombstone the provider has purged for that person and feed. A cursor at or before it gets `410`. Without it, no cursor gets `410`.
+- `tombstoneDays` and `now` on `parseSince` are deprecated and ignored. They are still accepted, so existing callers type-check.
+- The feed contract now says how to purge tombstones: keep them at least 90 days, purge one only when no live row of the same person and feed is at or before it, and record the newest purged time.
+
 ## 0.2.2
 
 ### Security
