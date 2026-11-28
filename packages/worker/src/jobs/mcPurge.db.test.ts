@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { makeDb, mcEnabled, setMcEnabled } from '@tagave/db';
+import { facetPositionPurged, makeDb, mcEnabled, readFacetChanges, setMcEnabled } from '@tagave/db';
 import pino from 'pino';
 import { mcPurgeJob, pruneOAuth } from './mcPurge.js';
 import type { WorkerContext } from '../lib/context.js';
@@ -46,7 +46,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('mc.purge (db)', () => {
     await client`delete from facet_changes where library_id = ${libraryId}`;
 
     await row(`${tag}:old-delete`, 'delete', '91 days');
-    await row(`${tag}:older-delete`, 'delete', '400 days');
+    await row(`${tag}:older-delete`, 'delete', '401 days');
     await row(`${tag}:recent-delete`, 'delete', '89 days');
     await row(`${tag}:old-upsert`, 'upsert', '400 days');
     // three rows of one key: only the newest stays
@@ -70,7 +70,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('mc.purge (db)', () => {
     const result = await mcPurgeJob(ctx, { batchSize: 1 });
     expect(result).toMatchObject({ relogged: 1 });
     expect(result.superseded).toBeGreaterThanOrEqual(3);
-    // older-delete (400 days) is the feed's oldest row and goes; old-delete
+    // older-delete (401 days) is the feed's oldest row and goes; old-delete
     // (91 days) stays behind old-upsert, an older row the feed still holds
     expect(result.tombstones).toBe(1);
     expect(await left()).toEqual([
@@ -80,8 +80,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('mc.purge (db)', () => {
       'recent-delete delete',
       `${rgLive} upsert`,
     ].sort());
-    const [mark] = await client`select purged_through < now() - interval '399 days' as old_enough,
-                                       purged_through > now() - interval '401 days' as young_enough
+    const [mark] = await client`select purged_through < now() - interval '400 days' as old_enough,
+                                       purged_through > now() - interval '402 days' as young_enough
                                   from facet_purge_marks where library_id = ${libraryId} and user_id = ${userId} and facet = 'album.rating@1'`;
     expect(mark).toEqual({ old_enough: true, young_enough: true });
   });
@@ -125,6 +125,36 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('mc.purge (db)', () => {
     const before = await left();
     expect(await mcPurgeJob(ctx)).toMatchObject({ relogged: 0 });
     expect(await left()).toEqual(before);
+  });
+
+  it('end to end: after a purge, a cursor before the removed tombstone is 410 and the up-to-date one is served', async () => {
+    // a second person's ratings feed in the same library, read the way the feed reads it
+    const reader = randomUUID();
+    await client`insert into users (id, email) values (${reader}, ${`purge-reader-${tag}@example.test`})`;
+    try {
+      const scope = { libraryId, userId: reader };
+      const put = (key: string, op: 'upsert' | 'delete', age: string) =>
+        client`insert into facet_changes (facet, key, op, user_id, library_id, changed_at)
+               values ('album.rating@1', ${key}, ${op}, ${reader}, ${libraryId}, now() - ${age}::interval)`;
+      await put(`${tag}:e2e-gone`, 'delete', '200 days');
+      await put(`${tag}:e2e-kept`, 'upsert', '100 days');
+      const before = (await readFacetChanges(client, 'album.rating@1', scope, null, 10)).map((r) => r.changed_at);
+      expect(before).toHaveLength(2);
+
+      await mcPurgeJob(ctx);
+
+      const rows = await readFacetChanges(client, 'album.rating@1', scope, null, 10);
+      expect(rows.map((r) => r.key)).toEqual([`${tag}:e2e-kept`]);
+      const upToDate = { t: rows[0]!.changed_at, id: rows[0]!.id };
+      // a cursor from before the removed tombstone, and one at it: 410
+      expect(await facetPositionPurged(client, 'album.rating@1', scope, new Date(Date.now() - 300 * 86_400_000).toISOString())).toBe(true);
+      expect(await facetPositionPurged(client, 'album.rating@1', scope, before[0]!)).toBe(true);
+      // the up-to-date cursor on the same feed: served, nothing new
+      expect(await facetPositionPurged(client, 'album.rating@1', scope, upToDate.t)).toBe(false);
+      expect(await readFacetChanges(client, 'album.rating@1', scope, upToDate, 10)).toEqual([]);
+    } finally {
+      await client`delete from users where id = ${reader}`;
+    }
   });
 
   describe('the provider’s OAuth records', () => {
