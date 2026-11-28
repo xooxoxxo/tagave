@@ -421,13 +421,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('physical collection (db)', () =
       expect((await list()).map((i) => i.id)).toEqual([mine]);
     });
 
-    it('the same release group under another Discogs release still counts once', async () => {
-      await relayed({ discogsReleaseId: discogsId + 50 });
+    it('another Discogs release of the same album is a second record: listed twice, owned once', async () => {
+      const cd = await relayed({ discogsReleaseId: discogsId + 50 });
       const own = await ownSource();
-      await db.insert(collectionItems).values({
+      const [vinyl] = await db.insert(collectionItems).values({
         libraryId, collectionSourceId: own, providerItemId: `${discogsId}78`, discogsReleaseId: discogsId, releaseGroupId: rgId, mappingState: 'auto', pushState: 'synced',
-      });
-      expect((await list()).every((i) => !i.source.relayed)).toBe(true);
+      }).returning({ id: collectionItems.id });
+      expect((await list()).map((i) => i.id).sort()).toEqual([vinyl!.id, cd].sort());
+      // the album's owned check (albums.ts ownedSql, the filter rail): one album, owned
+      const [owned] = await db.execute(sql`
+        select count(*)::int as n from local_albums la
+         where la.id = ${albumId} and exists (select 1 from collection_items ci where ci.library_id = la.library_id and ci.removed_at is null
+           and ci.push_state is distinct from 'removing' and (ci.release_group_id = la.release_group_id or ci.local_album_id = la.id)
+           and collection_item_shown(ci))`) as unknown as Array<{ n: number }>;
+      expect(owned!.n).toBe(1);
     });
 
     it('an add from the album goes to tagave’s own Discogs collection: a relayed copy is not "already owned"', async () => {
