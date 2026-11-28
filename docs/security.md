@@ -259,7 +259,7 @@ Music Connections lets another music app read one person's data from tagave, and
 
 - The host name is resolved once, and every address it resolves to is checked. The connection then goes to the address that was checked (LAN-name pinning), so a DNS answer that changes later cannot redirect it.
 - A host name that is not trusted may reach private addresses only. It never reaches loopback or a public address, and a name that answers with both a private and a public address is refused.
-- Link-local (169.254.0.0/16, fe80::/10), 0.0.0.0/8, multicast and broadcast are always refused. Loopback is allowed only when the address is literally `localhost` or `127.x.x.x`; IPv6 literals are refused.
+- Link-local (169.254.0.0/16, fe80::/10), 0.0.0.0/8, multicast and broadcast are always refused. So are the cloud metadata addresses 100.100.100.200, fd00:ec2::254, 168.63.129.16 and 192.0.0.192, also in their IPv4-mapped and NAT64 forms. Loopback is allowed only when the address is literally `localhost` or `127.x.x.x`; IPv6 literals are refused.
 - Redirects are never followed. Requests time out after 10 seconds (30 for a feed page), and bodies are capped at 64 KB (5 MB for a feed page).
 
 **What comes in.** Every item is checked against the protocol's schema and its text is length-capped. Only `http(s)` links are kept, and everything is shown as text, never as HTML. No review prose crosses in either direction: critic reviews arrive as scores and links.
