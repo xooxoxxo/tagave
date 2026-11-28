@@ -150,7 +150,7 @@ describe.skipIf(!adminUrl)('music connections OAuth provider (integration)', () 
       register: `${TEST_PUBLIC_URL}/api/v1/connect/register`,
     });
     expect(Object.keys(m.provides).sort()).toEqual(['collection', 'identity', 'listens', 'ratings']);
-    expect([...m.consumes].sort()).toEqual(['critic-scores', 'identity', 'wantlist-suggestions']);
+    expect([...m.consumes].sort()).toEqual(['collection', 'critic-scores', 'identity', 'wantlist-suggestions']);
   });
 
   it('every access token it issues is known-good at once, so its first feed request skips a flooded queue', async () => {

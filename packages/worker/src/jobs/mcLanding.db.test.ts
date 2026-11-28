@@ -11,12 +11,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import pino from 'pino';
-import { confirmFill, makeDb, mcEnabled, removeMcData, setMcEnabled, unplugLink } from '@tagave/db';
-import { sealTokens, setRemoteFetch } from '@tagave/core/mc';
+import { confirmFill, makeDb, mcEnabled, purgeMcCollection, removeMcData, setMcEnabled, unplugLink } from '@tagave/db';
+import { sealTokens, setRemoteFetch, setResolver } from '@tagave/core/mc';
 import type { FeedItem } from 'music-connections';
 import type { WorkerContext } from '../lib/context.js';
 import { connectionsPullJob, runLinkPull, type HandlerContext } from './connectionsPull.js';
-import { LANDING_VERSION, attachParked, capParked, criticScoresHandler, identityHandler, wantlistHandler, type LandingDeps } from './mcLanding.js';
+import { LANDING_VERSION, attachParked, capParked, collectionHandler, criticScoresHandler, identityHandler, wantlistHandler, type LandingDeps } from './mcLanding.js';
 import { unplugLinkTx } from '@tagave/db';
 
 const SECRET = 'd'.repeat(64);
@@ -453,6 +453,184 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('music connections landing (db)'
     } finally {
       await setMcEnabled(ctx.sql, was);
     }
+  });
+
+  // ── collection (a linked app's Discogs collection, e.g. Music ID) ──────────
+
+  describe('collection', () => {
+    const PASS = 'https://music-id.example.com';
+    const made: string[] = [];
+    let trustedWas: string | undefined;
+    let mcWas = false;
+
+    beforeAll(async () => {
+      // relayed records show only while Music Connections is on
+      mcWas = await mcEnabled(ctx.sql);
+      await setMcEnabled(ctx.sql, true);
+      trustedWas = process.env.MC_TRUSTED_PUBLIC_HOSTS;
+      process.env.MC_TRUSTED_PUBLIC_HOSTS = 'music-id.example.com';
+      setResolver(async () => ['192.0.2.10']);
+    });
+    afterAll(async () => {
+      for (const id of made) await purgeMcCollection(ctx.sql, id);
+      await setMcEnabled(ctx.sql, mcWas);
+      setResolver(undefined);
+      if (trustedWas === undefined) delete process.env.MC_TRUSTED_PUBLIC_HOSTS;
+      else process.env.MC_TRUSTED_PUBLIC_HOSTS = trustedWas;
+    });
+
+    /** A link to the pass (service music-id) that reads its collection; one per person and address. */
+    async function passLink(userId: string) {
+      const id = uuid();
+      const manifest = {
+        protocol: 'music-connections/1', service: 'music-id', version: '0.3.0',
+        auth: { authorize: '/connect/authorize', token: '/connect/token', register: '/connect/register' },
+        provides: { collection: '/mc/v1/collection' }, consumes: ['collection'],
+      };
+      const tokens = sealTokens({ access_token: 'acc', refresh_token: 'ref', client_secret: 'sec', access_expires_at: new Date(Date.now() + 3600_000).toISOString() }, SECRET);
+      await client`insert into mc_links (id, user_id, remote_url, manifest, client_id, sealed_tokens, scopes, requested_scopes, state)
+                   values (${id}, ${userId}, ${`${PASS}:${8400 + ++linkSeq}`}, ${JSON.stringify(manifest)}::text::jsonb, 'cid', ${tokens},
+                           ${['collection:read']}, ${['collection:read']}, 'active')`;
+      made.push(id);
+      return id;
+    }
+    const handlerFor = async (linkId: string): Promise<HandlerContext> =>
+      ({ ...(await hctx(linkId, 'critic-scores')), capability: 'collection', link: { id: linkId, userId: owner, remoteUrl: PASS, service: 'music-id' } });
+    const copy = (key: string, a: Record<string, unknown>, extra: Record<string, unknown> = {}): FeedItem => ({
+      key, op: 'upsert', updated_at: now, data: { album: a, formats: [{ kind: 'vinyl', detail: 'LP, Album' }], acquired_at: now, ...extra },
+    });
+    const records = (linkId: string) => client`
+      select ci.provider_item_id as key, ci.library_id, ci.release_group_id, ci.release_id, ci.discogs_release_id, ci.mapping_state,
+             ci.formats, ci.basic_info, s.provider, s.username
+        from collection_items ci join collection_sources s on s.id = ci.collection_source_id
+       where s.mc_link_id = ${linkId} order by ci.provider_item_id`;
+    let discogsSeq = 800_000_000 + Math.floor(Math.random() * 90_000_000);
+    const nextDiscogs = () => ++discogsSeq;
+
+    it('a pulled record lands under the link’s own source; rg_mbid null still finds the album through the master', async () => {
+      const rg = await releaseGroup({ mbid: null });
+      const discogs = nextDiscogs();
+      const rel = await release(rg.id);
+      await client`update releases set discogs_release_id = ${discogs} where id = ${rel.id}`;
+      const a = await passLink(owner);
+      pages['collection'] = [{ items: [copy(`discogs:${discogs}1`, album({ rg_mbid: null, discogs_master_id: rg.master, discogs_release_id: discogs }))], next: 'k1', more: false }];
+      const res = await runLinkPull(ctx, a, opts());
+      expect(res).toMatchObject({ status: 'ok', counts: { collection: { applied: 1, skipped: 0 } } });
+      const [r] = await records(a);
+      expect(r).toMatchObject({
+        key: `discogs:${discogs}1`, provider: 'music-connections', username: 'music-id',
+        release_group_id: rg.id, release_id: rel.id, discogs_release_id: discogs, mapping_state: 'auto',
+      });
+      const formats = typeof r.formats === 'string' ? JSON.parse(r.formats) : r.formats;
+      expect(formats).toEqual([{ name: 'Vinyl', qty: '1', descriptions: ['LP', 'Album'] }]);
+      const info = typeof r.basic_info === 'string' ? JSON.parse(r.basic_info) : r.basic_info;
+      expect(info).toEqual({ title: 'Tago Mago', artists: ['Can'] });
+      // never logged for tagave's own collection feed (the loop rule)
+      expect((await client`select 1 from facet_changes where facet = 'album.collection@1' and key in (${rg.id}, ${`discogs-release:${discogs}`})`).length).toBe(0);
+      expect((await client`select facet_present('album.collection@1', ${r.library_id}::uuid, null, ${rg.id}) as p`)[0].p).toBe(false);
+    });
+
+    it('two copies of one release are two records; a tombstone removes only its own', async () => {
+      const discogs = nextDiscogs();
+      const a = await passLink(owner);
+      const h = await handlerFor(a);
+      const ref = album({ rg_mbid: null, discogs_release_id: discogs });
+      await collectionHandler.apply([copy('discogs:1', ref), copy('discogs:2', ref)], h);
+      expect((await records(a)).map((r: { key: string }) => r.key)).toEqual(['discogs:1', 'discogs:2']);
+      await collectionHandler.apply([tomb('discogs:1')], h);
+      expect((await records(a)).map((r: { key: string }) => r.key)).toEqual(['discogs:2']);
+      // the tombstone leaves nothing in tagave's own log either
+      expect((await client`select 1 from facet_changes where facet = 'album.collection@1' and key = ${`discogs-release:${discogs}`}`).length).toBe(0);
+    });
+
+    it('a live token with no profile yet: 200 with no items lands nothing and the link stays well', async () => {
+      const a = await passLink(owner);
+      pages['collection'] = [{ items: [], next: '', more: false }];
+      expect((await runLinkPull(ctx, a, opts())).status).toBe('ok');
+      expect(await records(a)).toEqual([]);
+      expect((await client`select state from mc_links where id = ${a}`)[0].state).toBe('active');
+    });
+
+    it('a 503 while the pass holds back its keys is "try later": the link is never flagged for re-approval', async () => {
+      const a = await passLink(owner);
+      setRemoteFetch(async () => new Response('', { status: 503, headers: { 'retry-after': '1' } }));
+      const res = await runLinkPull(ctx, a, opts());
+      expect(res).toMatchObject({ status: 'error', error: 'remote busy (503)' });
+      const [l] = await client`select state, last_error, failures from mc_links where id = ${a}`;
+      expect(l).toMatchObject({ state: 'active', last_error: 'remote busy (503)', failures: 1 });
+    });
+
+    it('a 401 the refresh cannot fix means the grant is gone: the relayed collection goes, the link asks for approval', async () => {
+      const discogs = nextDiscogs();
+      const a = await passLink(owner);
+      pages['collection'] = [{ items: [copy('discogs:9', album({ rg_mbid: null, discogs_release_id: discogs }))], next: 'k9', more: false }];
+      expect((await runLinkPull(ctx, a, opts())).status).toBe('ok');
+      expect(await records(a)).toHaveLength(1);
+      // the pass forgot the grant: every feed call is 401, and so is the refresh
+      setRemoteFetch(async () => new Response('', { status: 401 }));
+      expect((await runLinkPull(ctx, a, opts())).status).toBe('needs_reapproval');
+      const [l] = await client`select state, cursors from mc_links where id = ${a}`;
+      expect(l.state).toBe('needs_reapproval');
+      expect(l.cursors).not.toHaveProperty('collection');
+      expect(await records(a)).toEqual([]);
+      expect((await client`select 1 from collection_sources where mc_link_id = ${a}`).length).toBe(0);
+    });
+
+    it('unlinking removes every record of that source, and the source', async () => {
+      const a = await passLink(owner);
+      const b = await passLink(owner);
+      await collectionHandler.apply([copy('discogs:a1', album({ rg_mbid: null, discogs_release_id: nextDiscogs() })), copy('discogs:a2', album({ rg_mbid: null }))], await handlerFor(a));
+      await collectionHandler.apply([copy('discogs:b1', album({ rg_mbid: null, discogs_release_id: nextDiscogs() }))], await handlerFor(b));
+      const counts = await unplugLink(ctx.sql, a, owner);
+      expect(counts.rows).toBe(2);
+      expect(await records(a)).toEqual([]);
+      expect((await client`select 1 from collection_sources where mc_link_id = ${a}`).length).toBe(0);
+      expect(await records(b)).toHaveLength(1);
+    });
+
+    it('a snapshot read to its end sweeps the records it did not resend', async () => {
+      const a = await passLink(owner);
+      pages['collection'] = [{ items: [copy('discogs:s1', album({ rg_mbid: null })), copy('discogs:s2', album({ rg_mbid: null }))], next: 's1', more: false }];
+      expect((await runLinkPull(ctx, a, opts())).status).toBe('ok');
+      // a fresh snapshot (410, or a new landing version) without s2
+      await client`update mc_links set cursors = '{}'::jsonb where id = ${a}`;
+      pages['collection'] = [{ items: [copy('discogs:s1', album({ rg_mbid: null }))], next: 's2', more: false }];
+      expect((await runLinkPull(ctx, a, opts())).status).toBe('ok');
+      expect((await records(a)).map((r: { key: string }) => r.key)).toEqual(['discogs:s1']);
+    });
+
+    it('a release tagave’s own Discogs source also holds is listed once, and owned once', async () => {
+      const rg = await releaseGroup();
+      const discogs = nextDiscogs();
+      const a = await passLink(owner);
+      await collectionHandler.apply([copy('discogs:d1', album({ rg_mbid: rg.mbid, discogs_release_id: discogs }))], await handlerFor(a));
+      const [r] = await records(a);
+      const lib = r.library_id as string;
+      const listed = async () => (await client`
+        select count(*)::int as n from collection_items ci
+         where ci.library_id = ${lib} and ci.discogs_release_id = ${discogs} and collection_item_listed(ci)`)[0].n;
+      expect(await listed()).toBe(1);
+      // tagave's own Discogs copy of the same release
+      const [own] = await client`insert into collection_sources (library_id, provider) values (${lib}, 'discogs') returning id`;
+      try {
+        await client`insert into collection_items (library_id, collection_source_id, provider_item_id, discogs_release_id, release_group_id)
+                     values (${lib}, ${own.id}, ${`own-${discogs}`}, ${discogs}, ${rg.id})`;
+        expect(await listed()).toBe(1);
+        const [mine] = await client`select collection_item_listed(ci) as listed from collection_items ci where ci.collection_source_id = ${own.id}`;
+        expect(mine.listed).toBe(true);
+        // tagave's own feed has the album, from its own copy
+        expect((await client`select facet_present('album.collection@1', ${lib}::uuid, null, ${rg.id}) as p`)[0].p).toBe(true);
+        // Music Connections off: the relayed copy shows nowhere, tagave's own still does
+        await setMcEnabled(ctx.sql, false);
+        expect((await client`select collection_item_shown(ci) as shown from collection_items ci
+                             join collection_sources s on s.id = ci.collection_source_id where s.mc_link_id = ${a}`)[0].shown).toBe(false);
+        expect((await client`select collection_item_listed(ci) as listed from collection_items ci where ci.collection_source_id = ${own.id}`)[0].listed).toBe(true);
+        await setMcEnabled(ctx.sql, true);
+      } finally {
+        await client`delete from collection_items where collection_source_id = ${own.id}`;
+        await client`delete from collection_sources where id = ${own.id}`;
+      }
+    });
   });
 
   // ── the round trip (Module Composition Principle rule 5) ────────────────

@@ -20,6 +20,7 @@ import styles from './SettingsConnectionsPage.module.css';
 
 const CAPABILITY_LABELS: Record<string, string> = {
   'critic-scores': 'Critic scores',
+  collection: 'Collection',
   identity: 'Which release each album is',
   'wantlist-suggestions': 'Wantlist suggestions',
 };

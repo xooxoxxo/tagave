@@ -4,7 +4,8 @@
  * module, do to the data.
  *
  *   revoke a link    in one transaction: delete that link's rows in every
- *                    module table, revert its unconfirmed gap fills and
+ *                    module table and its relayed collection (its
+ *                    collection source and records), revert its unconfirmed gap fills and
  *                    delete its undecided identify-queue candidates
  *                    (match_candidates.source = 'mc:<link>'). What a person
  *                    decided stays: accepted wantlist entries (wantlist_items)
@@ -19,6 +20,7 @@
 import type postgres from 'postgres';
 import { confirmFills, revertFills } from './identityFills.js';
 import { identifyWithdraw } from './identifyQueue.js';
+import { purgeMcCollection } from './mcCollection.js';
 import { moduleEnabled, setModuleEnabled } from './modules.js';
 
 type Sql = postgres.Sql<any>;
@@ -44,6 +46,7 @@ export async function unplugLinkTx(tx: Tx, linkId: string, actorUserId: string |
   const candidates = await identifyWithdraw(tx, { exact: mcCandidateSource(linkId) });
   let rows = 0;
   for (const t of MC_LINK_TABLES) rows += (await tx`delete from ${tx(t)} where link_id = ${linkId} returning id`).length;
+  rows += await purgeMcCollection(tx, linkId);
   await tx`update mc_links set snapshot_since = '{}'::jsonb where id = ${linkId}`;
   return { rows, candidates, fillsReverted: fills.reverted, fillsKept: fills.kept };
 }
@@ -72,6 +75,8 @@ export async function removeMcData(sql: Sql, opts: { keepFills: boolean; actorUs
       total.fillsReverted += c.fillsReverted;
       total.fillsKept += c.fillsKept;
     }
+    // relayed collections whose link is gone already
+    total.rows += await purgeMcCollection(tx, null);
     // fills whose link is gone already
     const rest = await revertFills(tx, { module: 'mc' }, opts.actorUserId);
     total.fillsReverted += rest.reverted;

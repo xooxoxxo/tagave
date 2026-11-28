@@ -12,7 +12,7 @@ import fastifyCookie from '@fastify/cookie';
 import postgres from 'postgres';
 import { CAPABILITY_DATA, FeedPageSchema, encodeCursor, runConformance, type Capability } from 'music-connections';
 import type { AuthHandle } from '@tagave/auth';
-import { nextFacetChanges, setMcEnabled } from '@tagave/db';
+import { dropMcCollectionRecord, landMcCollectionRecord, mcCollectionSource, nextFacetChanges, setMcEnabled, unplugLink, type McCollectionRecord } from '@tagave/db';
 import { registerApiRoutes } from '../app.js';
 import { initAuth } from '../middleware/auth.js';
 import { TEST_PUBLIC_URL, createScratchDb, migrateAll, testAuth } from '../testkit/authApp.js';
@@ -255,6 +255,43 @@ describe.skipIf(!adminUrl)('music connections feeds (integration)', () => {
     expect(p.items).toHaveLength(2);
     expect(p.items.map((i) => [i.key, i.op])).toEqual(expect.arrayContaining([['discogs-release:777', 'delete'], [rgC, 'upsert']]));
     await sql`update collection_items set release_group_id = null where id = ${itemC}`;
+  });
+
+  it('collection: what tagave pulled from a linked app never goes back out (the loop rule), not even as a delete', async () => {
+    const since = await tail('collection');
+    // a link to the pass and its collection, landed the way connections.pull lands it
+    const linkId = randomUUID();
+    await sql`insert into mc_links (id, user_id, remote_url, manifest, client_id, sealed_tokens, scopes, requested_scopes, state)
+              values (${linkId}, ${person.userId}, 'https://music-id.example.com', ${sql.json({ service: 'music-id' })}, 'cid', '',
+                      ${['collection:read']}, ${['collection:read']}, 'active')`;
+    const source = await mcCollectionSource(sql, { id: linkId, service: 'music-id' });
+    expect(source?.libraryId).toBe(libraryId);
+    const rgOnlyThere = randomUUID();
+    await sql`insert into release_groups (id, mbid, title) values (${rgOnlyThere}, ${randomUUID()}, 'Only at the pass')`;
+    const record = (key: string, over: Partial<McCollectionRecord>): McCollectionRecord => ({
+      key, releaseGroupId: null, releaseId: null, discogsReleaseId: null, discogsMasterId: null,
+      artist: 'Robin', title: 'Field Recordings', formats: [{ kind: 'vinyl' }], acquiredAt: '2026-11-01T00:00:00Z', ...over,
+    });
+    // an album tagave has nowhere else, one tagave's own Discogs copy also holds (rgA), and one with no album
+    await landMcCollectionRecord(sql, source!.id, record('discogs:5001', { releaseGroupId: rgOnlyThere, discogsReleaseId: 5001 }));
+    await landMcCollectionRecord(sql, source!.id, record('discogs:5002', { releaseGroupId: rgA, discogsReleaseId: 111, formats: [{ kind: 'cassette' }] }));
+    await landMcCollectionRecord(sql, source!.id, record('discogs:5003', { discogsReleaseId: 5003 }));
+    let p = await all('collection', since);
+    expect(p.items).toEqual([]);
+    const snapshot = (await all('collection')).items;
+    expect(snapshot.map((i) => i.key)).not.toContain(rgOnlyThere);
+    expect(snapshot.map((i) => i.key)).not.toContain('discogs-release:5003');
+    // rgA is tagave's own: its formats are its own copy's and files', never the pass's cassette
+    expect(latest(snapshot, rgA)?.data.formats).toEqual([{ kind: 'vinyl', detail: 'LP, Album, Reissue' }, { kind: 'digital', detail: 'FLAC' }]);
+    expect(JSON.stringify(snapshot)).not.toContain('Field Recordings');
+    // the pass deletes them, then the link goes: still nothing, not even a tombstone
+    await dropMcCollectionRecord(sql, source!.id, 'discogs:5001');
+    await unplugLink(sql, linkId, person.userId);
+    p = await all('collection', p.next);
+    expect(p.items).toEqual([]);
+    expect(await logRows('collection', rgOnlyThere)).toBe(0);
+    expect(await logRows('collection', 'discogs-release:5003')).toBe(0);
+    await sql`delete from mc_links where id = ${linkId}`;
   });
 
   it('listens: a daily aggregate per album, the person’s own', async () => {

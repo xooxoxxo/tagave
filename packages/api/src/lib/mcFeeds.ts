@@ -10,6 +10,10 @@
  *
  * No prose crosses: a rating carries rating, rating_raw, scale, favorite and
  * rated_at, never the review's text (user_reviews.body_md).
+ *
+ * The loop rule: a record tagave read from a linked app (a collection source
+ * with provider 'music-connections', 0098) never goes back out. The triggers
+ * log nothing for one, and the builders here never read one.
  */
 import type postgres from 'postgres';
 import { facetLogHorizon, readFacetChanges, unconfirmedFilledGroups, type LoggedFacet } from '@tagave/db';
@@ -190,6 +194,7 @@ export async function albumRefs(sql: Sql, libraryId: string, rgIds: string[]): P
                     then (select string_agg(x, ', ') from jsonb_array_elements_text(c.basic_info->'artists') x) end as artists
           from collection_items c left join releases r on r.id = c.release_id
          where c.library_id = ${libraryId} and c.release_group_id = rg.id and c.removed_at is null
+           and not collection_source_relayed(c.collection_source_id)
          order by c.date_added nulls last, c.id
          limit 1) ci on true
      where rg.id = any(${rgIds}::uuid[])`;
@@ -241,7 +246,8 @@ async function collectionData(sql: Sql, scope: FeedScope, keys: string[]): Promi
   const [copies, locals, loose, refs] = await Promise.all([
     ids.length === 0 ? [] : sql<Array<{ key: string; formats: unknown; date_added: Date | null }>>`
       select release_group_id::text as key, formats, date_added from collection_items
-       where library_id = ${scope.libraryId} and removed_at is null and release_group_id = any(${ids}::uuid[])`,
+       where library_id = ${scope.libraryId} and removed_at is null and release_group_id = any(${ids}::uuid[])
+         and not collection_source_relayed(collection_source_id)`,
     ids.length === 0 ? [] : sql<Array<{ key: string; codecs: Array<string | null> }>>`
       select a.release_group_id::text as key, array_agg(distinct af.codec) as codecs
         from local_albums a
@@ -258,6 +264,7 @@ async function collectionData(sql: Sql, scope: FeedScope, keys: string[]): Promi
                   then (select string_agg(x, ', ') from jsonb_array_elements_text(basic_info->'artists') x) end as artists
         from collection_items
        where library_id = ${scope.libraryId} and removed_at is null and release_group_id is null
+         and not collection_source_relayed(collection_source_id)
          and facet_collection_key(release_group_id, discogs_release_id, id) = any(${others}::text[])
        order by date_added nulls last, id`,
     albumRefs(sql, scope.libraryId, ids),

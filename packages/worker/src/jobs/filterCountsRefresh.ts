@@ -73,7 +73,7 @@ export async function refreshFilterCounts(
              coalesce(g.genres, '{}'),
              coalesce(gp.kinds, '{}'),
              exists (select 1 from collection_items ci where ci.library_id = la.library_id and ci.removed_at is null and ci.push_state is distinct from 'removing'
-                       and (ci.release_group_id = la.release_group_id or ci.local_album_id = la.id)),
+                       and (ci.release_group_id = la.release_group_id or ci.local_album_id = la.id) and collection_item_shown(ci)),
              array_remove(array[
                case when exists (select 1 from album_matches am where am.local_album_id = la.id and am.status in ('auto', 'confirmed')
                                    and am.decided_by = 'system' and am.decided_kind <> 'model' and am.reason like 'auto-accept:%') then 'auto_strong' end,

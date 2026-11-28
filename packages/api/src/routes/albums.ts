@@ -16,7 +16,8 @@ import { summaryEligible, summaryFresh, summaryFilterCounts, markFilterCountsDir
 import { splitAlbumByFormat, mergeSplitAlbum, splitOriginOf, SplitError } from '../lib/splitByFormat.js';
 import { mergeAlbums, unmergeAlbum, findMergeCandidates, isMergedKey, MergeError, MERGE_MAX_ALBUMS } from '../lib/mergeAlbums.js';
 import { displayArtistName, IDENTIFY_REQUESTED_BY_OWNER, type AlbumRescanResponse, type DecidedKind, type MatchProvenance } from '@tagave/shared';
-import { scanRoots as scanRootRows, files as audioFileRows, localTracks as localTrackRows } from '@tagave/db';
+import { MC_COLLECTION_PROVIDER, scanRoots as scanRootRows, files as audioFileRows, localTracks as localTrackRows } from '@tagave/db';
+import { sourceLabel } from '../lib/physicalCollection.js';
 import { albumFolders } from '../lib/folderLinks.js';
 import { artFetchState } from '../lib/artFetchState.js';
 import { dispatchMaintenance, liveMaintenanceView } from '../lib/maintenance.js';
@@ -141,8 +142,9 @@ export function albumQueryParts(
       labelNames.map((l) => sql`r.labels @> ${JSON.stringify([{ name: l }])}::jsonb`),
     )})`);
   }
+  // a record relayed by a linked app counts while Music Connections is on (collection_item_shown, 0098)
   const ownedSql = sql`exists (select 1 from collection_items ci where ci.library_id = ${localAlbums.libraryId} and ci.removed_at is null and ci.push_state is distinct from 'removing'
-    and (ci.release_group_id = ${localAlbums.releaseGroupId} or ci.local_album_id = ${localAlbums.id}))`;
+    and (ci.release_group_id = ${localAlbums.releaseGroupId} or ci.local_album_id = ${localAlbums.id}) and collection_item_shown(ci))`;
   const owned = str(q['owned']);
   if (owned === 'both') conds.push(ownedSql);
   else if (owned === 'digital') conds.push(sql`not ${ownedSql}`);
@@ -881,10 +883,14 @@ export async function createAlbumRoutes(fastify: FastifyInstance) {
       // before the album has a release group.
       const physicalP = db.execute(sql`
             select id, folder_name, media_condition, sleeve_condition, rating, push_state, push_error,
-                   formats, basic_info, discogs_release_id, created_at
+                   formats, basic_info, discogs_release_id, created_at,
+                   collection_source_relayed(collection_source_id) as relayed,
+                   (select s.username from collection_sources s where s.id = collection_source_id) as service
             from collection_items
             where library_id = ${libraryId} and removed_at is null and push_state is distinct from 'removing'
               and (local_album_id = ${albumId}${album.releaseGroupId ? sql` or release_group_id = ${album.releaseGroupId}` : sql``})
+              -- a relayed copy of a record tagave's own source holds is listed once (0098)
+              and collection_item_listed(collection_items)
             order by date_added desc nulls last, created_at desc`) as unknown as Promise<Array<Record<string, unknown>>>;
 
       const artistsGenresP = (async () => {
@@ -974,7 +980,8 @@ export async function createAlbumRoutes(fastify: FastifyInstance) {
 
       const discogsCollectionItems = physicalRows.map((r) => ({
         id: String(r['id']),
-        folder: String(r['folder_name'] ?? 'All'),
+        // a relayed copy names the app it comes from in place of a Discogs folder
+        folder: r['relayed'] ? sourceLabel(MC_COLLECTION_PROVIDER, (r['service'] as string | null) ?? null) : String(r['folder_name'] ?? 'All'),
         format: physicalFormatLabel(r['formats']) ?? physicalFormatLabel((r['basic_info'] as Record<string, unknown> | null)?.['formats']),
         ...(r['discogs_release_id'] != null ? { discogsReleaseId: Number(r['discogs_release_id']) } : {}),
         ...(r['media_condition'] ? { mediaCondition: String(r['media_condition']) } : {}),

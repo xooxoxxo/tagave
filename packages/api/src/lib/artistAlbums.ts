@@ -56,7 +56,8 @@ const yearOf = (date: string | Date | null | undefined): number | null => {
 };
 
 export async function fetchArtistAlbums(db: Db, libraryId: string, artist: { id: string; name: string }): Promise<ArtistAlbums> {
-  const live = sql`ci.removed_at is null and ci.push_state is distinct from 'removing'`;
+  // a record relayed by a linked app counts while Music Connections is on (0098)
+  const live = sql`ci.removed_at is null and ci.push_state is distinct from 'removing' and collection_item_shown(ci)`;
   const [localRows, rgRows] = await Promise.all([
     db.execute(sql`
       with credited as (

@@ -1314,6 +1314,8 @@ export const collectionSources = pgTable(
     fields: jsonb().default('[]'),
     lastError: text('last_error'),
     itemCount: integer('item_count'),
+    /** the Music Connections link a relayed collection comes from (provider 'music-connections', 0098) */
+    mcLinkId: uuid('mc_link_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
