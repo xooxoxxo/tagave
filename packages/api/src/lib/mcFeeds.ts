@@ -392,16 +392,15 @@ export type CursorCheck = SinceCheck;
  * The `since` parameter: absent (a full snapshot), bad (400), or a cursor.
  * The package's shape and id checks, with facet_changes' bigint ids.
  *
- * Unlike the package helper, a cursor's age alone is never 410 here
- * (tombstoneDays is infinite). A cursor's time is that of the last change the
- * feed served, and a feed with nothing new hands back the same cursor, so a
- * feed that has not changed for 90 days would answer 410 to every pull, and a
- * re-read larger than one page would get 410 again on its second page. What
- * a cursor can miss is a tombstone mc.purge removed after it; cursorPurged
- * answers that from the feed's purge mark, after the library is known.
+ * A cursor's age alone is never 410 (music-connections 0.3.0 no longer judges
+ * it): a feed with nothing new hands back the same old cursor, and that
+ * cursor has missed nothing. What a cursor can miss is a tombstone mc.purge
+ * removed after it. tagave answers that with cursorPurged after the page is
+ * read, rather than with the package's purgedThrough before it, so a purge
+ * that commits between the two can only cause a 410, never a skipped delete.
  */
 export function parseSince(since: unknown): CursorCheck {
-  return mcParseSince(since, { id: CURSOR_ID_BIGINT, tombstoneDays: Number.POSITIVE_INFINITY });
+  return mcParseSince(since, { id: CURSOR_ID_BIGINT });
 }
 
 /**
