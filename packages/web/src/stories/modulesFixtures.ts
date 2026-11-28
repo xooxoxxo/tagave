@@ -38,10 +38,14 @@ export const DUMMY: ModuleStatus = {
 export const BASE_VIEW: ModulesView = { mode: 'updater', error: null, version: '0.9.2', verified: true, problem: null, modules: [PLAYER, DUMMY], run: null, role: 'all' };
 
 const t0 = Date.parse('2026-10-16T10:00:00Z');
-const at = (s: number) => new Date(t0 + s * 1000).toISOString();
 
 export function playerRun(status: ModuleRun['status'], reason: string | null = null): ModuleRun {
   const done = status !== 'running';
+  // A running run shows a live elapsed time counted from its start, so it
+  // starts 20 s before the story renders. From a fixed date the digits change
+  // on every screenshot.
+  const base = done ? t0 : Date.now() - 20_000;
+  const at = (s: number) => new Date(base + s * 1000).toISOString();
   const steps: ModuleRun['steps'] = [
     { id: 'preflight', label: 'Check the release signature, the disk and download the images', status: 'done', startedAt: at(0), finishedAt: at(14) },
     { id: 'config', label: 'Add its settings to the configuration', status: 'done', startedAt: at(14), finishedAt: at(15) },
