@@ -2,7 +2,34 @@
 
 Every release of tagave, newest first. Assembled from [`release-notes/`](release-notes/) by `node scripts/release-notes.mjs --changelog`; edit the notes there, not here.
 
-## [v0.39.1](https://github.com/xooxoxxo/tagave/releases/tag/v0.39.1)
+## [v0.40.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.40.0)
+
+**Minor release (0.39 → 0.40).** tagave reads the collection of an app you link in Settings › Connections, so the Discogs records your Music ID pass holds show up in tagave as "Discogs via Music ID".
+
+### Before you update
+
+- Nothing to do before this update. An existing link to another app shows "Collection" as available; turning it on asks you to approve once.
+
+### New
+
+- **A linked app's collection.** When you link a Music ID pass and approve "Collection", its Discogs records show on the Collection page and on the album page as "Discogs via Music ID" (from another tagave: "Via tagave"). A record removed there goes here on the next pull. These records are read-only in tagave. ([f739826a](https://github.com/xooxoxxo/tagave/commit/f739826a), [29951c4a](https://github.com/xooxoxxo/tagave/commit/29951c4a))
+- **Counted once.** A record that your own Discogs link also holds is listed once, and an album counts as owned once across sources. A vinyl and a CD of the same album stay two records. ([756573a4](https://github.com/xooxoxxo/tagave/commit/756573a4))
+- **Placed later.** A record that arrives before tagave knows its album is placed once tagave knows it, without asking Discogs again. ([ad6c885a](https://github.com/xooxoxxo/tagave/commit/ad6c885a))
+
+### Privacy
+
+- **Taken back when access goes.** Revoking or removing the link, the other app taking access back, or deleting the person removes every record that came from that link. ([f739826a](https://github.com/xooxoxxo/tagave/commit/f739826a), [756573a4](https://github.com/xooxoxxo/tagave/commit/756573a4))
+- **Never passed on.** tagave never serves records it read from a linked app to other apps, so a record cannot go back and forth between two apps. ([f739826a](https://github.com/xooxoxxo/tagave/commit/f739826a))
+
+### For self-hosters
+
+- Migration `0098_mc_collection.sql` adds a link column to collection sources, one index and the functions that decide what is listed. It only adds.
+- While Connections is off, these records show nowhere and their jobs do not run.
+- No new dependencies.
+
+**All changes:** [v0.39.1...v0.40.0](https://github.com/xooxoxxo/tagave/compare/v0.39.1...v0.40.0)
+
+## [v0.39.1](https://github.com/xooxoxxo/tagave/releases/tag/v0.39.1) (2026-11-28)
 
 **Patch release (0.39.0 → 0.39.1).** tagave now refuses four more cloud metadata addresses when it calls an app you linked in Settings › Connections.
 
