@@ -45,7 +45,7 @@ import { getAuthHandle } from '../middleware/auth.js';
 import { RateLimitError, RateLimiter, TtlCache } from '../lib/rateLimit.js';
 import { TAGAVE_PROVIDES, bearerToken, hashToken, knownGoodTokens as knownGood, lookupAccessToken, type AccessGrant } from '../lib/mcOAuth.js';
 import { isLookupLength } from 'music-connections';
-import { feedLibrary, parseSince, readFeed } from '../lib/mcFeeds.js';
+import { cursorPurged, feedLibrary, parseSince, readFeed } from '../lib/mcFeeds.js';
 import { feedPath } from './connect.js';
 
 /** Per access token (feeds) or per address (the public schemas). */
@@ -227,18 +227,20 @@ export async function createMcFeedRoutes(fastify: FastifyInstance, opts: McFeedR
       const grant = request.mcGrant;
       if (!grant) return unauthorized(reply, true); // the gate always sets it; never serve without
       const since = parseSince(request.query['since']);
-      if (!since.ok) {
-        return since.status === 410
-          ? reply.status(410).send(problem(410, 'Gone', 'The cursor is older than the change log keeps; take a fresh snapshot.'))
-          : reply.status(400).send(problem(400, 'Bad Request', 'Invalid cursor.'));
-      }
+      if (!since.ok) return reply.status(400).send(problem(400, 'Bad Request', 'Invalid cursor.'));
       const limit = feedLimit(request.query['limit']);
       const prev = typeof request.query['since'] === 'string' ? request.query['since'] : '';
 
       const sql = getAuthHandle().sql;
       const libraryId = await feedLibrary(sql);
       if (!libraryId) return { items: [], next: prev, more: false };
-      const rows = await readFeed(sql, cap, { userId: grant.userId, libraryId }, since.after, limit, (msg) => request.log.warn(msg));
+      const scope = { userId: grant.userId, libraryId };
+      // 410 only when a tombstone this cursor may not have seen was purged
+      // (lib/mcFeeds.ts › parseSince says why not by age)
+      if (since.after && (await cursorPurged(sql, cap, scope, since.after))) {
+        return reply.status(410).send(problem(410, 'Gone', 'Changes after this cursor were removed from the change log; take a fresh snapshot.'));
+      }
+      const rows = await readFeed(sql, cap, scope, since.after, limit, (msg) => request.log.warn(msg));
       const page = buildFeedPage(rows, limit, prev);
       // buildFeedPage maps the first `limit` rows one to one: drop the skipped
       // ones (a key's earlier rows, invalid data) afterwards, so the cursor

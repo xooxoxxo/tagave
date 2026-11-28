@@ -56,7 +56,7 @@ Core owns who an entity is: artists, albums (`release_groups`), releases and tra
 
 A **module** declares in its manifest (`packages/core/src/facets/manifests.ts`) which facets it provides and reads, its tables (`mc_*`, `player_*`), its jobs and when it is on. Library, collection and reviews are built-in and always on. The player and Music Connections can be turned on and off in Settings › Modules. When a module is off, its jobs skip, its pages hide, its facets are unavailable and its rows stay. Modules read each other only through the facet API (`GET /api/v1/facets` tells the web app what is on). They write through the owning module's commands, so turning a module off never corrupts core data.
 
-Facet changes go into one change log, `facet_changes`, written by statement-level triggers. Its cursor is `(changed_at, id)`, and removals are kept for 90 days as tombstones.
+Facet changes go into one change log, `facet_changes`, written by statement-level triggers. Its cursor is `(changed_at, id)`, and removals are kept for at least 90 days as tombstones. The nightly purge removes an old tombstone only once nothing older is left in its feed, and records per feed the newest one it removed (`facet_purge_marks`). A feed answers 410 Gone only to a cursor at or before that mark, never for its age alone, because a feed that has not changed hands back the same old cursor.
 
 ## Music Connections
 

@@ -564,13 +564,76 @@ describe.skipIf(!adminUrl)('music connections feeds (integration)', () => {
     expect((await all('listens', whole.next)).items).toEqual([]);
   });
 
-  it('an invalid cursor is 400; one older than the tombstones is 410', async () => {
+  it('an invalid cursor is 400', async () => {
     expect((await get('/mc/v1/ratings?since=%%%garbage')).statusCode).toBe(400);
     expect((await get(`/mc/v1/ratings?since=${encodeCursor({ t: '2026-02-31T00:00:00Z', id: '1' })}`)).statusCode).toBe(400);
-    const old = new Date(Date.now() - 91 * 86_400_000).toISOString();
-    const res = await get(`/mc/v1/ratings?since=${encodeCursor({ t: old, id: '1' })}`);
-    expect(res.statusCode).toBe(410);
-    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  describe('old cursors (a quiet feed keeps old rows)', () => {
+    let quiet: TestUser;
+    let quietToken: string;
+    const DAY = 86_400_000;
+
+    /** Every page of the quiet person's ratings, with the default limit. */
+    async function walk(since = ''): Promise<{ items: Item[]; next: string; pages: number }> {
+      const items: Item[] = [];
+      let next = since;
+      let pages = 0;
+      for (;;) {
+        const res = await get(`/mc/v1/ratings${next ? `?since=${encodeURIComponent(next)}` : ''}`, quietToken);
+        expect(res.statusCode).toBe(200);
+        const p = res.json() as Page;
+        pages++;
+        items.push(...p.items);
+        if (!p.more) return { items, next: p.next || next, pages };
+        next = p.next;
+      }
+    }
+
+    beforeAll(async () => {
+      quiet = await createTestUser(handle, { role: 'listener' });
+      quietToken = await newToken(quiet.userId, ALL);
+      // 600 changes, all 100 days old: more than one page of the default 500
+      await sql`insert into facet_changes (facet, key, op, user_id, library_id, changed_at)
+                select 'album.rating@1', gen_random_uuid()::text, 'delete', ${quiet.userId}, ${libraryId},
+                       now() - interval '100 days' + make_interval(secs => g / 1000.0)
+                  from generate_series(1, 600) g`;
+    });
+
+    afterAll(async () => {
+      await sql`delete from facet_purge_marks where user_id = ${quiet.userId}`;
+      await sql`delete from facet_changes where user_id = ${quiet.userId}`;
+    });
+
+    it('a feed larger than a page, all 100 days old, pages to the end without a 410', async () => {
+      const whole = await walk();
+      expect(whole.pages).toBe(2);
+      expect(whole.items).toHaveLength(600);
+    });
+
+    it('a 100-day-old cursor on a feed with nothing new is 200 with no items', async () => {
+      const { next } = await walk();
+      expect(Date.now() - Date.parse(JSON.parse(Buffer.from(next, 'base64url').toString()).t)).toBeGreaterThan(99 * DAY);
+      const res = await get(`/mc/v1/ratings?since=${encodeURIComponent(next)}`, quietToken);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ items: [], next, more: false });
+    });
+
+    it('a cursor at or before the feed’s purge mark is 410; one after it, or another feed’s, is 200', async () => {
+      const mark = '2026-05-01T10:00:00.123456Z';
+      await sql`insert into facet_purge_marks (facet, library_id, user_id, purged_through)
+                values ('album.rating@1', ${libraryId}, ${quiet.userId}, ${mark}::text::timestamptz)`;
+      const at = (t: string, cap = 'ratings') => get(`/mc/v1/${cap}?since=${encodeCursor({ t, id: '1' })}`, quietToken);
+      for (const t of ['2026-05-01T10:00:00.123456Z', '2026-05-01T10:00:00.123455Z', '2026-04-01T00:00:00Z']) {
+        const res = await at(t);
+        expect(res.statusCode).toBe(410);
+        expect(res.headers['cache-control']).toBe('no-store');
+      }
+      expect((await at('2026-05-01T10:00:00.123457Z')).statusCode).toBe(200);
+      // the mark is the quiet person's ratings only: not the listens, not another person's ratings
+      expect((await at('2026-04-01T00:00:00Z', 'listens')).statusCode).toBe(200);
+      expect((await get(`/mc/v1/ratings?since=${encodeCursor({ t: '2026-04-01T00:00:00Z', id: '1' })}`)).statusCode).toBe(200);
+    });
   });
 
   // ── the bearer gate ──────────────────────────────────────────────────────

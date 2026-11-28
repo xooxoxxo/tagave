@@ -86,6 +86,22 @@ export async function readFacetChanges(
      limit ${limit}`;
 }
 
+/**
+ * Whether mc.purge has removed a tombstone from this feed at or after `t`
+ * (facet_purge_marks, 0099): a reader at that position may have missed it and
+ * must start again from a snapshot. Compared in SQL, so a cursor's
+ * microseconds count.
+ */
+export async function facetPositionPurged(sql: Sql, facet: LoggedFacet, scope: FacetLogScope, t: string): Promise<boolean> {
+  const [row] = await sql<Array<{ purged: boolean }>>`
+    select exists (
+      select 1 from facet_purge_marks
+       where facet = ${facet} and library_id = ${scope.libraryId}
+         and ${scope.userId === null ? sql`user_id is null` : sql`user_id = ${scope.userId}`}
+         and ${t}::text::timestamptz <= purged_through) as purged`;
+  return row?.purged === true;
+}
+
 const scopeKey = (s: FacetLogScope): string => `${s.libraryId}:${s.userId ?? ''}`;
 
 /** Where `consumer` stopped reading `facet` for this scope, or null (from the start). */
