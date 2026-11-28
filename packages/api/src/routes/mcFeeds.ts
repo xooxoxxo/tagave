@@ -235,12 +235,15 @@ export async function createMcFeedRoutes(fastify: FastifyInstance, opts: McFeedR
       const libraryId = await feedLibrary(sql);
       if (!libraryId) return { items: [], next: prev, more: false };
       const scope = { userId: grant.userId, libraryId };
+      const rows = await readFeed(sql, cap, scope, since.after, limit, (msg) => request.log.warn(msg));
       // 410 only when a tombstone this cursor may not have seen was purged
-      // (lib/mcFeeds.ts › parseSince says why not by age)
+      // (lib/mcFeeds.ts › parseSince says why not by age). Checked after the
+      // read: a purge that commits between a check and the read would leave
+      // the page missing deletes, while one that commits after the read
+      // removed nothing the page could have held.
       if (since.after && (await cursorPurged(sql, cap, scope, since.after))) {
         return reply.status(410).send(problem(410, 'Gone', 'Changes after this cursor were removed from the change log; take a fresh snapshot.'));
       }
-      const rows = await readFeed(sql, cap, scope, since.after, limit, (msg) => request.log.warn(msg));
       const page = buildFeedPage(rows, limit, prev);
       // buildFeedPage maps the first `limit` rows one to one: drop the skipped
       // ones (a key's earlier rows, invalid data) afterwards, so the cursor
