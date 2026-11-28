@@ -16,12 +16,12 @@
  * log nothing for one, and the builders here never read one.
  */
 import type postgres from 'postgres';
-import { facetLogHorizon, readFacetChanges, unconfirmedFilledGroups, type LoggedFacet } from '@tagave/db';
+import { facetLogHorizon, facetPositionPurged, readFacetChanges, unconfirmedFilledGroups, type LoggedFacet } from '@tagave/db';
 import { AlbumRefSchema, CAPABILITY_DATA, CURSOR_ID_BIGINT, MAX_FEED_LIMIT, TOMBSTONE_DAYS, parseSince as mcParseSince, type Capability, type Cursor, type SinceCheck } from 'music-connections';
 
 type Sql = postgres.Sql;
 
-/** Tombstones are kept this long (mc.purge); a cursor older than this is 410. */
+/** Tombstones are kept at least this long (mc.purge); see cursorPurged for when a cursor is 410. */
 export { TOMBSTONE_DAYS };
 export const MAX_LIMIT = MAX_FEED_LIMIT;
 
@@ -389,11 +389,32 @@ export type { Cursor };
 export type CursorCheck = SinceCheck;
 
 /**
- * The `since` parameter: absent (a full snapshot), bad (400), or older than
- * the tombstones (410). The package's rule, with facet_changes' bigint ids.
+ * The `since` parameter: absent (a full snapshot), bad (400), or a cursor.
+ * The package's shape and id checks, with facet_changes' bigint ids.
+ *
+ * Unlike the package helper, a cursor's age alone is never 410 here
+ * (tombstoneDays is infinite). A cursor's time is that of the last change the
+ * feed served, and a feed with nothing new hands back the same cursor, so a
+ * feed that has not changed for 90 days would answer 410 to every pull, and a
+ * re-read larger than one page would get 410 again on its second page. What
+ * a cursor can miss is a tombstone mc.purge removed after it; cursorPurged
+ * answers that from the feed's purge mark, after the library is known.
  */
-export function parseSince(since: unknown, now = Date.now()): CursorCheck {
-  return mcParseSince(since, { id: CURSOR_ID_BIGINT, now, tombstoneDays: TOMBSTONE_DAYS });
+export function parseSince(since: unknown): CursorCheck {
+  return mcParseSince(since, { id: CURSOR_ID_BIGINT, tombstoneDays: Number.POSITIVE_INFINITY });
+}
+
+/**
+ * Whether a cursor is too old for its feed (410 Gone): at or before the
+ * newest tombstone mc.purge removed from that feed (facet_purge_marks, 0099).
+ * mc.purge removes a tombstone only once nothing older is left in the feed,
+ * so a cursor the feed handed out from a row it still holds is never behind
+ * the mark.
+ */
+export async function cursorPurged(sql: Sql, cap: Capability, scope: FeedScope, after: Cursor): Promise<boolean> {
+  const facet = FACET_OF[cap as ServedCapability];
+  if (!facet) return false;
+  return facetPositionPurged(sql, facet, { libraryId: scope.libraryId, userId: PERSONAL.has(cap) ? scope.userId : null }, after.t);
 }
 
 export interface FeedRow { id: string; key: string; op: 'upsert' | 'delete'; changed_at: string; data: unknown; skip: boolean }

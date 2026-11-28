@@ -1,7 +1,9 @@
 /**
  * mc.purge against the test database: rows a newer row of the same key
  * supersedes go; tombstones older than 90 days go unless their key has data
- * now (then the key is logged again as an upsert); everything else stays.
+ * now (then the key is logged again as an upsert) or an older row of their
+ * feed is left, and the feed's purge mark records the newest that went;
+ * everything else stays.
  * The provider's ended token families and unused clients go after 30 days;
  * the client side's links stay.
  */
@@ -68,13 +70,45 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('mc.purge (db)', () => {
     const result = await mcPurgeJob(ctx, { batchSize: 1 });
     expect(result).toMatchObject({ relogged: 1 });
     expect(result.superseded).toBeGreaterThanOrEqual(3);
-    expect(result.tombstones).toBeGreaterThanOrEqual(2);
+    // older-delete (400 days) is the feed's oldest row and goes; old-delete
+    // (91 days) stays behind old-upsert, an older row the feed still holds
+    expect(result.tombstones).toBe(1);
     expect(await left()).toEqual([
       'busy upsert',
+      'old-delete delete',
       'old-upsert upsert',
       'recent-delete delete',
       `${rgLive} upsert`,
     ].sort());
+    const [mark] = await client`select purged_through < now() - interval '399 days' as old_enough,
+                                       purged_through > now() - interval '401 days' as young_enough
+                                  from facet_purge_marks where library_id = ${libraryId} and user_id = ${userId} and facet = 'album.rating@1'`;
+    expect(mark).toEqual({ old_enough: true, young_enough: true });
+  });
+
+  it('a tombstone with an older live row in its feed stays; once that row goes, it goes and the mark moves on', async () => {
+    const [before] = await client`select extract(epoch from purged_through)::float8 as e from facet_purge_marks where library_id = ${libraryId} and user_id = ${userId}`;
+    // old-upsert gives way to a newer row of its key (superseded), so
+    // old-delete becomes the feed's oldest row
+    await row(`${tag}:old-upsert`, 'upsert', '1 hour');
+    const result = await mcPurgeJob(ctx);
+    expect(result.tombstones).toBe(1);
+    expect((await left()).filter((r: string) => r.startsWith('old-'))).toEqual(['old-upsert upsert']);
+    const [after] = await client`select extract(epoch from purged_through)::float8 as e, (purged_through < now() - interval '90 days') as behind
+                                   from facet_purge_marks where library_id = ${libraryId} and user_id = ${userId}`;
+    expect(after.e).toBeGreaterThan(before.e);
+    expect(after.behind).toBe(true);
+  });
+
+  it('the mark never moves back', async () => {
+    const [before] = await client`select extract(epoch from purged_through)::float8 as e from facet_purge_marks where library_id = ${libraryId} and user_id = ${userId}`;
+    // a lone tombstone older than the mark, in a feed of nothing else
+    await client`delete from facet_changes where library_id = ${libraryId} and user_id = ${userId} and op = 'delete'`;
+    await row(`${tag}:ancient`, 'delete', '500 days');
+    await client`delete from facet_changes where library_id = ${libraryId} and user_id = ${userId} and key <> ${`${tag}:ancient`}`;
+    expect((await mcPurgeJob(ctx)).tombstones).toBe(1);
+    const [after] = await client`select extract(epoch from purged_through)::float8 as e from facet_purge_marks where library_id = ${libraryId} and user_id = ${userId}`;
+    expect(after.e).toBe(before.e);
   });
 
   it('compacts superseded rows with Music Connections off', async () => {

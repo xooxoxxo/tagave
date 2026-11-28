@@ -118,22 +118,22 @@ describe('album identity', () => {
 });
 
 describe('parseSince', () => {
-  const now = Date.parse('2026-10-16T12:00:00Z');
   it('no cursor is a full snapshot', () => {
-    expect(parseSince(undefined, now)).toEqual({ ok: true, after: null });
-    expect(parseSince('', now)).toEqual({ ok: true, after: null });
+    expect(parseSince(undefined)).toEqual({ ok: true, after: null });
+    expect(parseSince('')).toEqual({ ok: true, after: null });
   });
   it('a valid cursor round-trips', () => {
     const c = { t: '2026-10-15T08:00:00.123456Z', id: '42' };
-    expect(parseSince(encodeCursor(c), now)).toEqual({ ok: true, after: c });
+    expect(parseSince(encodeCursor(c))).toEqual({ ok: true, after: c });
   });
   it('garbage, an impossible date or a foreign id is 400', () => {
-    expect(parseSince('%%%garbage', now)).toEqual({ ok: false, status: 400 });
-    expect(parseSince(encodeCursor({ t: '2026-02-31T00:00:00Z', id: '1' }), now)).toEqual({ ok: false, status: 400 });
-    expect(parseSince(encodeCursor({ t: '2026-10-15T00:00:00Z', id: 'abc' }), now)).toEqual({ ok: false, status: 400 });
-    expect(parseSince(['a'], now)).toEqual({ ok: false, status: 400 });
+    expect(parseSince('%%%garbage')).toEqual({ ok: false, status: 400 });
+    expect(parseSince(encodeCursor({ t: '2026-02-31T00:00:00Z', id: '1' }))).toEqual({ ok: false, status: 400 });
+    expect(parseSince(encodeCursor({ t: '2026-10-15T00:00:00Z', id: 'abc' }))).toEqual({ ok: false, status: 400 });
+    expect(parseSince(['a'])).toEqual({ ok: false, status: 400 });
   });
-  it('a cursor older than the 90 days of tombstones is 410', () => {
-    expect(parseSince(encodeCursor({ t: '2026-07-01T00:00:00Z', id: '1' }), now)).toEqual({ ok: false, status: 410 });
+  it('a cursor is never 410 for its age alone (the feed’s purge mark decides)', () => {
+    const c = { t: '2020-01-01T00:00:00Z', id: '1' };
+    expect(parseSince(encodeCursor(c))).toEqual({ ok: true, after: c });
   });
 });

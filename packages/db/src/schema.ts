@@ -1905,7 +1905,8 @@ export const mcOauthTokens = pgTable(
 // The facet change log (0048): which facet of which entity changed, in order.
 // Written only by triggers (see the migration); read through @tagave/db ›
 // facetLog.ts (the /mc/v1 feeds, in-process consumers), tombstones purged
-// after 90 days by mc.purge.
+// after 90 days by mc.purge once no older row of their feed is left
+// (facetPurgeMarks).
 export const facetChanges = pgTable(
   'facet_changes',
   {
@@ -1925,6 +1926,25 @@ export const facetChanges = pgTable(
     tombstonesIdx: index('idx_facet_changes_tombstones').on(table.changedAt).where(sql`op = 'delete'`),
     facetCheck: check('facet_changes_facet_check', sql`facet in ('album.rating@1', 'album.collection@1', 'album.listens@1', 'album.identity@1')`),
     opCheck: check('facet_changes_op_check', sql`op in ('upsert', 'delete')`),
+  })
+);
+
+// How far mc.purge has removed tombstones from each feed (0099): one row per
+// facet, library and person (null for the library's feeds), the newest
+// changed_at of a tombstone it removed. A feed answers 410 Gone only to a
+// cursor at or before it.
+export const facetPurgeMarks = pgTable(
+  'facet_purge_marks',
+  {
+    facet: text().notNull(),
+    libraryId: uuid('library_id').notNull().references(() => libraries.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    purgedThrough: tstz('purged_through').notNull(),
+    updatedAt: tstz('updated_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    scopeKey: unique('facet_purge_marks_scope_key').on(table.facet, table.libraryId, table.userId).nullsNotDistinct(),
+    facetCheck: check('facet_purge_marks_facet_check', sql`facet in ('album.rating@1', 'album.collection@1', 'album.listens@1', 'album.identity@1')`),
   })
 );
 

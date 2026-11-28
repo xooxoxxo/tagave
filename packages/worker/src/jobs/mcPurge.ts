@@ -10,8 +10,11 @@
  *      key, library, person, source): the feed serves a key's current data from its
  *      newest row, so the older ones say nothing more,
  *   3. drops delete rows older than 90 days whose key has no data, the time
- *      the feeds promise to keep tombstones (spec §3). A cursor from before
- *      then gets 410 Gone and the linked app takes a fresh snapshot.
+ *      the feeds promise to keep tombstones (spec §3), once no other row of
+ *      the same feed is as old, and records per feed the newest one it
+ *      dropped (facet_purge_marks, 0099). A cursor at or before that mark
+ *      gets 410 Gone and the linked app takes a fresh snapshot; any other
+ *      cursor is served, however old (a quiet feed keeps old rows).
  *
  * It also prunes the provider side's OAuth records (pruneOAuth): token
  * families that ended (every token revoked or expired) more than 30 days
@@ -83,18 +86,53 @@ export async function mcPurgeJob(
     if (rows.length < batchSize) break;
   }
 
+  // A tombstone goes only once nothing older is left in its feed (facet,
+  // library, person: what readFacetChanges reads), other than tombstones that
+  // go too. Every row left in a feed is then newer than the feed's mark, so no
+  // cursor a feed hands out is ever at or before it, and a feed answers 410
+  // only to a cursor that may have missed a removed tombstone (api ›
+  // lib/mcFeeds.ts › cursorPurged). Oldest first, so a batch never leaves an
+  // older tombstone behind a newer mark; the mark is set in the same statement
+  // and never moves back.
   let tombstones = 0;
   for (;;) {
-    const rows = await ctx.sql`
-      delete from facet_changes
-       where id in (
-         select m.id from facet_changes m
-          where m.op = 'delete' and m.changed_at < now() - make_interval(days => ${keepDays})
-            and not facet_present(m.facet, m.library_id, m.user_id, m.key)
-          limit ${batchSize})
-      returning 1`;
-    tombstones += rows.length;
-    if (rows.length < batchSize) break;
+    const [res] = await ctx.sql<Array<{ n: number }>>`
+      with scopes as (
+        select distinct facet, library_id, user_id from facet_changes
+         where op = 'delete' and changed_at < now() - make_interval(days => ${keepDays})),
+      edge as (
+        -- each feed's oldest row this pass keeps: anything but an old
+        -- tombstone whose key has no data (walked oldest first, so it stops
+        -- at the first one)
+        select s.facet, s.library_id, s.user_id,
+               (select n.changed_at from facet_changes n
+                 where n.facet = s.facet and n.library_id = s.library_id and n.user_id is not distinct from s.user_id
+                   and (n.op <> 'delete' or n.changed_at >= now() - make_interval(days => ${keepDays})
+                        or facet_present(n.facet, n.library_id, n.user_id, n.key))
+                 order by n.changed_at, n.id
+                 limit 1) as first_kept
+          from scopes s),
+      doomed as (
+        -- every row before it is such a tombstone; one as old as it stays
+        select m.id from edge e
+          join facet_changes m on m.facet = e.facet and m.library_id = e.library_id and m.user_id is not distinct from e.user_id
+         where m.op = 'delete' and m.changed_at < now() - make_interval(days => ${keepDays})
+           and m.changed_at < coalesce(e.first_kept, 'infinity'::timestamptz)
+         order by m.changed_at, m.id
+         limit ${batchSize}),
+      gone as (
+        delete from facet_changes where id in (select id from doomed)
+        returning facet, library_id, user_id, changed_at),
+      marked as (
+        insert into facet_purge_marks (facet, library_id, user_id, purged_through)
+        select facet, library_id, user_id, max(changed_at) from gone group by facet, library_id, user_id
+        on conflict on constraint facet_purge_marks_scope_key do update
+          set purged_through = greatest(facet_purge_marks.purged_through, excluded.purged_through), updated_at = now()
+        returning 1)
+      select (select count(*) from gone)::int as n`;
+    const n = res?.n ?? 0;
+    tombstones += n;
+    if (n < batchSize) break;
   }
 
   ctx.logger.info({ relogged, superseded, tombstones, keepDays }, 'mc.purge: facet change log compacted');
