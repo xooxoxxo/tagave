@@ -5,10 +5,10 @@ directory by hand: change the music-connections repository, tag a release
 there, and run the script again with the new tag.
 
 - Source: https://github.com/xooxoxxo/music-connections.git
-- Tag: v0.2.1
-- Commit: b17d74d4d8ab6a9629ea49692b27a31119526970
+- Tag: v0.2.2
+- Commit: 42bb0dd1e43c525798352b3daed6f0802dfb35fb
 - Copied: `src`, `test`, `package.json`, `tsconfig.json`, `tsconfig.test.json`, `vitest.config.ts`, `README.md`, `CHANGELOG.md`, `LICENSE`
-- Content: sha256:d927feaa2480c6e64cc4f01967403e763548a12d87e67cf81800f4cc228b6f5b
+- Content: sha256:ee945ba36b83ad2ed26a7708bb2ebd70e270697d5375c1d269749fc3203a91ec
 - License: MIT (`LICENSE`)
 
 The music-connections repository at this tag is the single source of these
