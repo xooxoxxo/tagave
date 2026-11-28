@@ -2,7 +2,26 @@
 
 Every release of tagave, newest first. Assembled from [`release-notes/`](release-notes/) by `node scripts/release-notes.mjs --changelog`; edit the notes there, not here.
 
-## [v0.39.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.39.0)
+## [v0.39.1](https://github.com/xooxoxxo/tagave/releases/tag/v0.39.1)
+
+**Patch release (0.39.0 → 0.39.1).** tagave now refuses four more cloud metadata addresses when it calls an app you linked in Settings › Connections.
+
+### Before you update
+
+- Nothing to do before this update.
+
+### Fixed
+
+- **Cloud metadata addresses are always refused.** The bundled Music Connections package moves to 0.2.2. A linked app whose address is, or resolves to, `100.100.100.200`, `fd00:ec2::254`, `168.63.129.16` or `192.0.0.192`, in any form including IPv4-mapped and NAT64, now fails with "address not allowed". Before, the first two passed as private addresses and the last two as public ones. ([29aba3bf](https://github.com/xooxoxxo/tagave/commit/29aba3bf), [121deba0](https://github.com/xooxoxxo/tagave/commit/121deba0))
+
+### For self-hosters
+
+- docs/security.md and docs/operations.md list the four addresses next to the others that are always refused.
+- No migration and no new dependencies.
+
+**All changes:** [v0.39.0...v0.39.1](https://github.com/xooxoxxo/tagave/compare/v0.39.0...v0.39.1)
+
+## [v0.39.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.39.0) (2026-11-28)
 
 **Minor release (0.38 → 0.39).** Existing writable installs on Linux move to the music share layout from 0.38 on their own, so every part starts while the NAS is off. Settings › Status warns when the music share may stop the computer starting, and Repair calls an offline folder with every part running healthy.
 
