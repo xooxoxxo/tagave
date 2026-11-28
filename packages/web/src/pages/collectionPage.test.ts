@@ -13,6 +13,11 @@ const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf
 const copy = (id: string, discogsReleaseId: number, duplicateOf: string | null = null, pushState: string | null = 'synced') => ({ id, discogsReleaseId, duplicateOf, pushState });
 
 describe('collection rows: one per release', () => {
+  it('records a linked app sent without a Discogs release are a row each, never one row of copies', () => {
+    const groups = groupCopies([{ id: 'r1', discogsReleaseId: null, duplicateOf: null }, { id: 'r2', discogsReleaseId: null, duplicateOf: null }, copy('a', 1)]);
+    expect(groups.map((g) => g.copies.map((c) => c.id))).toEqual([['r1'], ['r2'], ['a']]);
+  });
+
   it('two copies of a release are one row, the kept copy leading, the accidental extra noted', () => {
     const groups = groupCopies([copy('a', 1), copy('b', 2), copy('c', 1, 'a')]);
     expect(groups.map((g) => g.lead.id)).toEqual(['a', 'b']);

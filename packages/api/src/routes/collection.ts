@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and, ne, sql, inArray, desc, type SQL } from 'drizzle-orm';
 import {
-  libraries, collectionSources, collectionItems, releases, releaseGroups, localAlbums,
+  libraries, collectionSources, collectionItems, releases, releaseGroups, localAlbums, MC_COLLECTION_PROVIDER,
 } from '@tagave/db';
 import {
   DiscogsProvider, openSecret, isSealed, parseDiscogsRef, rankPhysicalSuggestions, discogsArtistName, matchTitle,
@@ -13,7 +13,7 @@ import { containsPattern, textMatches } from '../lib/textMatch.js';
 import { markFilterCountsDirty } from '../lib/filterCounts.js';
 import { parseMatchInput } from '../lib/matchInput.js';
 import {
-  addPhysicalItem, copyFormat, linkFields, linkForDiscogsRelease, type AddPhysicalResult, type PhysicalLink,
+  addPhysicalItem, copyFormat, linkFields, linkForDiscogsRelease, sourceLabel, type AddPhysicalResult, type PhysicalLink,
 } from '../lib/physicalCollection.js';
 
 type Db = ReturnType<typeof getDb>;
@@ -33,6 +33,13 @@ type ItemRow = typeof collectionItems.$inferSelect;
  *   duplicates    extra copies of a Discogs release already in the collection
  * "On disk" is the album the owner linked (local_album_id) or any album of
  * the same release group.
+ *
+ * A record relayed by a linked app (Music Connections, provider
+ * 'music-connections') is listed beside tagave's own, once: one that copies
+ * an own record (the same Discogs release, or the same release group) is
+ * left out, and none shows while Music Connections is off
+ * (collection_item_listed, 0098). A relayed record is never a duplicate and
+ * never leaves through tagave: it is changed in the app it comes from.
  */
 const HAS_LOCAL = sql`exists (
   select 1 from local_albums la
@@ -40,6 +47,9 @@ const HAS_LOCAL = sql`exists (
      and (la.id = ${collectionItems.localAlbumId}
           or (${collectionItems.releaseGroupId} is not null and la.release_group_id = ${collectionItems.releaseGroupId})))`;
 const ACTIVE = sql`${collectionItems.removedAt} is null`;
+/** Listed and counted: the page's lists and counts read only these (0098). */
+export const LISTED = sql`collection_item_listed(collection_items)`;
+const RELAYED = sql`collection_source_relayed(${collectionItems.collectionSourceId})`;
 /*
  * A duplicate is an accidental twin: a newer active copy of a Discogs release
  * the collection already holds, unless the owner said they own both
@@ -47,30 +57,33 @@ const ACTIVE = sql`${collectionItems.removedAt} is null`;
  * out of Discogs (push_state 'removing') no longer counts.
  */
 const LEAVING = sql`${collectionItems.pushState} = 'removing'`;
-const IS_EXTRA_COPY = sql`(not ${collectionItems.extraCopy} and not ${LEAVING} and exists (
+const IS_EXTRA_COPY = sql`(not ${collectionItems.extraCopy} and not ${LEAVING} and not ${RELAYED} and exists (
   select 1 from collection_items older
    where older.library_id = ${collectionItems.libraryId}
      and older.discogs_release_id = ${collectionItems.discogsReleaseId}
      and older.removed_at is null and older.push_state is distinct from 'removing'
+     and not collection_source_relayed(older.collection_source_id)
      and (older.created_at, older.id) < (${collectionItems.createdAt}, ${collectionItems.id})))`;
-const HAS_TWIN = sql`(not ${LEAVING} and exists (
+const HAS_TWIN = sql`(not ${LEAVING} and not ${RELAYED} and exists (
   select 1 from collection_items twin
    where twin.library_id = ${collectionItems.libraryId}
      and twin.discogs_release_id = ${collectionItems.discogsReleaseId}
      and twin.removed_at is null and twin.push_state is distinct from 'removing'
+     and not collection_source_relayed(twin.collection_source_id)
      and twin.id != ${collectionItems.id}
      -- the newer of the two decides: an extra copy the owner meant is no twin
      and case when (twin.created_at, twin.id) > (${collectionItems.createdAt}, ${collectionItems.id})
               then not twin.extra_copy else not ${collectionItems.extraCopy} end))`;
 
 export const VIEW_WHERE: Record<string, SQL> = {
-  active: sql`${ACTIVE} and ${collectionItems.pushState} is distinct from 'removing'`,
-  both: sql`${ACTIVE} and ${HAS_LOCAL}`,
-  physical_only: sql`${ACTIVE} and ${collectionItems.mappingState} != 'unmapped' and not ${HAS_LOCAL}`,
-  unmapped: sql`${ACTIVE} and ${collectionItems.mappingState} = 'unmapped' and not ${HAS_LOCAL}`,
-  removed: sql`${collectionItems.removedAt} is not null`,
+  active: sql`${ACTIVE} and ${collectionItems.pushState} is distinct from 'removing' and ${LISTED}`,
+  both: sql`${ACTIVE} and ${HAS_LOCAL} and ${LISTED}`,
+  physical_only: sql`${ACTIVE} and ${collectionItems.mappingState} != 'unmapped' and not ${HAS_LOCAL} and ${LISTED}`,
+  unmapped: sql`${ACTIVE} and ${collectionItems.mappingState} = 'unmapped' and not ${HAS_LOCAL} and ${LISTED}`,
+  removed: sql`${collectionItems.removedAt} is not null and ${LISTED}`,
   duplicates: sql`${ACTIVE} and ${HAS_TWIN}`,
 };
+
 
 async function ownLibrary(db: Db, libraryId: string, userId: string) {
   const rows = await db.select().from(libraries).where(eq(libraries.id, libraryId));
@@ -78,11 +91,21 @@ async function ownLibrary(db: Db, libraryId: string, userId: string) {
   return rows[0]!;
 }
 
-async function ownItem(db: Db, itemId: string, userId: string): Promise<ItemRow> {
+/**
+ * A record the request may act on. A relayed one that does not show (Music
+ * Connections off) is not found; `changes` (remove, push, "I own both")
+ * refuses a relayed one, which is changed in the app it comes from.
+ */
+async function ownItem(db: Db, itemId: string, userId: string, opts: { changes?: boolean } = {}): Promise<ItemRow> {
   const items = await db.select().from(collectionItems).where(eq(collectionItems.id, itemId));
   const item = items[0];
   if (!item) throw new ApiError(404, 'Not Found', 'This record is no longer in your collection');
   await ownLibrary(db, item.libraryId, userId);
+  const [where] = await db.execute(sql`
+    select collection_source_relayed(ci.collection_source_id) as relayed, collection_item_shown(ci) as shown
+      from collection_items ci where ci.id = ${itemId}`) as unknown as Array<{ relayed: boolean; shown: boolean }>;
+  if (where && !where.shown) throw new ApiError(404, 'Not Found', 'This record is no longer in your collection');
+  if (where?.relayed && opts.changes) throw new ApiError(409, 'Conflict', 'This record comes from a linked app. Change it there.');
   return item;
 }
 
@@ -147,8 +170,14 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const db = getDb();
     await ownLibrary(db, lib, user.id);
 
-    // tagave's own source (provider 'tagave') holds wantlist entries only: not a collection to show
-    const sources = await db.select().from(collectionSources).where(and(eq(collectionSources.libraryId, lib), ne(collectionSources.provider, 'tagave')));
+    // tagave's own source (provider 'tagave') holds wantlist entries only: not a collection to show;
+    // a relayed one shows while Music Connections is on
+    const [mc] = await db.execute(sql`select exists (select 1 from installed_modules where id = 'mc' and enabled) as on`) as unknown as Array<{ on: boolean }>;
+    const mcOn = mc?.on === true;
+    const sources = await db.select().from(collectionSources).where(and(
+      eq(collectionSources.libraryId, lib), ne(collectionSources.provider, 'tagave'),
+      ...(mcOn ? [] : [ne(collectionSources.provider, MC_COLLECTION_PROVIDER)]),
+    )).orderBy(sql`${collectionSources.provider} = ${MC_COLLECTION_PROVIDER}`, collectionSources.createdAt);
     const counts = sources.length
       ? await db
           .select({
@@ -162,7 +191,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
             duplicates: sql<number>`(count(*) filter (where ${ACTIVE} and ${IS_EXTRA_COPY}))::int`,
           })
           .from(collectionItems)
-          .where(inArray(collectionItems.collectionSourceId, sources.map((s) => s.id)))
+          .where(and(inArray(collectionItems.collectionSourceId, sources.map((s) => s.id)), LISTED))
           .groupBy(collectionItems.collectionSourceId)
       : [];
     const countMap = new Map(counts.map((c) => [c.sourceId, c]));
@@ -173,6 +202,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         return {
           id: s.id,
           provider: s.provider,
+          label: sourceLabel(s.provider, s.username),
           username: s.username,
           status: s.status,
           lastSyncAt: s.lastSyncAt?.toISOString() ?? null,
@@ -222,7 +252,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const db = getDb();
     await ownLibrary(db, lib, user.id);
 
-    const conds: SQL[] = [eq(collectionItems.libraryId, lib)];
+    const conds: SQL[] = [eq(collectionItems.libraryId, lib), LISTED];
     const viewWhere = VIEW_WHERE[view];
     if (viewWhere) conds.push(viewWhere);
     if (folder) conds.push(eq(collectionItems.folderId, parseInt(folder, 10)));
@@ -275,9 +305,17 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
           select id, discogs_release_id, created_at
             from collection_items
            where library_id = ${lib} and removed_at is null and push_state is distinct from 'removing'
+             and not collection_source_relayed(collection_source_id)
              and discogs_release_id in (${sql.join(discogsIds.map((x) => sql`${x}`), sql`, `)})
            order by created_at, id`) as unknown as Array<{ id: string; discogs_release_id: number }>
       : [];
+    // where each record comes from: Discogs, or a linked app (relayed)
+    const sourceIds = [...new Set(items.map((i) => i.collectionSourceId))];
+    const sourceRows = sourceIds.length
+      ? await db.select({ id: collectionSources.id, provider: collectionSources.provider, username: collectionSources.username })
+          .from(collectionSources).where(inArray(collectionSources.id, sourceIds))
+      : [];
+    const sourceOf = new Map(sourceRows.map((s) => [s.id, s]));
     const copies = new Map<number, string[]>();
     for (const r of copyRows) copies.set(r.discogs_release_id, [...(copies.get(r.discogs_release_id) ?? []), r.id]);
 
@@ -287,10 +325,13 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         const linked = localAlbs.filter((a) => a.id === item.localAlbumId);
         const sameGroup = localAlbs.filter((a) => a.id !== item.localAlbumId && item.releaseGroupId && a.release_group_id === item.releaseGroupId);
         const albumsOnDisk = [...linked, ...sameGroup].map(albumView);
-        const twins = item.discogsReleaseId != null && !item.removedAt ? (copies.get(item.discogsReleaseId) ?? []) : [];
+        const src = sourceOf.get(item.collectionSourceId);
+        const relayed = src?.provider === MC_COLLECTION_PROVIDER;
+        const twins = item.discogsReleaseId != null && !item.removedAt && !relayed ? (copies.get(item.discogsReleaseId) ?? []) : [];
         const keep = twins[0];
         return {
           id: item.id,
+          source: { label: sourceLabel(src?.provider ?? 'discogs', src?.username ?? null), relayed },
           discogsReleaseId: item.discogsReleaseId,
           discogsMasterId: item.discogsMasterId,
           folderId: item.folderId,
@@ -310,7 +351,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
           releaseGroupId: item.releaseGroupId,
           basicInfo: item.basicInfo,
           localAlbums: albumsOnDisk,
-          discogsUrl: `https://www.discogs.com/release/${item.discogsReleaseId}`,
+          discogsUrl: item.discogsReleaseId != null ? `https://www.discogs.com/release/${item.discogsReleaseId}` : null,
           pushState: item.pushState,
           pushError: item.pushError,
           localAlbumId: item.localAlbumId,
@@ -511,7 +552,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const user = needUser(request);
     const { id } = request.params as { id: string };
     const db = getDb();
-    const item = await ownItem(db, id, user.id);
+    const item = await ownItem(db, id, user.id, { changes: true });
     if (item.discogsReleaseId == null) throw new ApiError(400, 'Bad Request', 'This record has no Discogs release to compare');
     const updated = await db.update(collectionItems)
       .set({ extraCopy: true })
@@ -519,6 +560,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         eq(collectionItems.libraryId, item.libraryId),
         eq(collectionItems.discogsReleaseId, item.discogsReleaseId),
         sql`${collectionItems.removedAt} is null`,
+        sql`not ${RELAYED}`,
       ))
       .returning({ id: collectionItems.id });
     reply.send({ ok: true, copies: updated.length });
@@ -660,7 +702,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const user = needUser(request);
     const { id } = request.params as { id: string };
     const db = getDb();
-    const item = await ownItem(db, id, user.id);
+    const item = await ownItem(db, id, user.id, { changes: true });
     if (item.providerItemId) {
       await queueRemove(db, item);
     } else {
@@ -675,7 +717,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const user = needUser(request);
     const { id } = request.params as { id: string };
     const db = getDb();
-    const item = await ownItem(db, id, user.id);
+    const item = await ownItem(db, id, user.id, { changes: true });
     if (item.providerItemId && item.pushError?.startsWith(REMOVE_FAILED_PREFIX)) {
       await queueRemove(db, item);
     } else {
@@ -699,7 +741,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         unmapped: sql<number>`(count(*) filter (where ${VIEW_WHERE['unmapped']}))::int`,
       })
       .from(collectionItems)
-      .where(eq(collectionItems.libraryId, lib));
+      .where(and(eq(collectionItems.libraryId, lib), LISTED));
 
     const digitalOnlyCount = await db.execute(sql`
       select count(distinct la.id)::int as cnt
@@ -712,6 +754,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
           where ci.library_id = ${lib}
             and (ci.release_group_id = la.release_group_id or ci.local_album_id = la.id)
             and ci.removed_at is null and ci.push_state is distinct from 'removing'
+            and collection_item_shown(ci)
         )
     `);
 
@@ -736,6 +779,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         where ci.library_id = ${lib}
           and ci.release_group_id is not null
           and ci.removed_at is null and ci.push_state is distinct from 'removing'
+          and collection_item_listed(ci)
         group by artist
       )
       select artist, physical_only, both

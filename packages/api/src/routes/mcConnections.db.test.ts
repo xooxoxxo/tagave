@@ -166,8 +166,8 @@ describe.skipIf(!adminUrl)('Settings › Modules › Music Connections (integrat
     expect(res.statusCode).toBe(200);
     const authorize = new URL(res.json().authorizeUrl);
     expect(authorize.origin + authorize.pathname).toBe(`${TEST_PUBLIC_URL}/api/v1/connect/authorize`);
-    // tagave consumes critic-scores, identity, wantlist-suggestions; a tagave provides only identity of those
-    expect(authorize.searchParams.get('scope')).toBe('identity:read offline_access');
+    // tagave consumes collection, critic-scores, identity, wantlist-suggestions; a tagave provides collection and identity of those
+    expect(authorize.searchParams.get('scope')).toBe('collection:read identity:read offline_access');
     expect(authorize.searchParams.get('redirect_uri')).toBe(CALLBACK);
     expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
     // the browser: authorize → consent page → approve
@@ -185,7 +185,7 @@ describe.skipIf(!adminUrl)('Settings › Modules › Music Connections (integrat
     expect(queued).toEqual([linkId]);
 
     const [row] = await handle.sql`select * from mc_links where id = ${linkId}`;
-    expect(row).toMatchObject({ remote_url: TEST_PUBLIC_URL, state: 'active', scopes: ['identity:read'], requested_scopes: ['identity:read'] });
+    expect(row).toMatchObject({ remote_url: TEST_PUBLIC_URL, state: 'active', scopes: ['collection:read', 'identity:read'], requested_scopes: ['collection:read', 'identity:read'] });
     // sealed: the token is real (the provider knows its hash) and nowhere in plain text
     const tokens = openTokens(row!['sealed_tokens'] as string, TEST_APP_SECRET)!;
     expect(tokens.access_token).toMatch(/^mca_/);
@@ -197,7 +197,7 @@ describe.skipIf(!adminUrl)('Settings › Modules › Music Connections (integrat
     const view = await list();
     expect(view.ownUrl).toBe(TEST_PUBLIC_URL);
     expect(view.links).toHaveLength(1);
-    expect(view.links[0]).toMatchObject({ service: 'tagave', state: 'active', capabilities: [{ capability: 'identity', status: 'granted' }] });
+    expect(view.links[0]).toMatchObject({ service: 'tagave', state: 'active', capabilities: [{ capability: 'collection', status: 'granted' }, { capability: 'identity', status: 'granted' }] });
     expect((await audits()).map((r) => r.action)).toEqual(['mc.consumer.link_approve', 'mc.consumer.link_create']);
   });
 

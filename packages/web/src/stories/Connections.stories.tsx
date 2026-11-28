@@ -72,6 +72,18 @@ export const Refused: Story = {
   args: { view: view([]), returned: { error: 'access_denied' }, addError: 'Could not reach a Music Connections service at that address.' },
 };
 
+const musicId: McLinkView = {
+  ...linked,
+  id: '6f1c2a3e-0000-4000-8000-000000000003',
+  remoteUrl: 'https://music-id.example.com',
+  service: 'music-id',
+  capabilities: [{ capability: 'collection', status: 'granted', applied: 214, skipped: 0 }],
+};
+export const MusicIdCollection: Story = {
+  name: 'Music ID: the Discogs collection',
+  args: { view: view([musicId]) },
+};
+
 const second: McLinkView = { ...linked, id: '6f1c2a3e-0000-4000-8000-000000000002', remoteUrl: 'http://wantlist.example.com', service: 'wantlist', failures: 2, lastError: 'remote answered 502' };
 export const DesktopTwoLinks: Story = {
   name: 'Desktop, two links and an error',

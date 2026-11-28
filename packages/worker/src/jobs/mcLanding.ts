@@ -8,6 +8,10 @@
  *   identity              → mc_identity, and from there a gap fill, a
  *                           conflict, or a suggestion in the identify queue
  *   wantlist-suggestions  → mc_wantlist_suggestions (the Accept/Dismiss panel)
+ *   collection            → collection_items, under the link's own collection
+ *                           source (provider 'music-connections'; db ›
+ *                           mcCollection.ts). Never served back out, counted
+ *                           once beside tagave's own Discogs copies (0098).
  *
  * pull() has already checked every item against the package's schema
  * (CAPABILITY_DATA: lengths capped, no prose; unknown fields dropped). Here a
@@ -32,7 +36,10 @@
  *   - album_matches is never written, and no MBID is ever overwritten.
  */
 import type { FeedItem } from 'music-connections';
-import { fillAlbumMbid, identifySuggest, identifyWithdraw, mcCandidateSource, revertFills } from '@tagave/db';
+import {
+  dropMcCollectionRecord, fillAlbumMbid, identifySuggest, identifyWithdraw, landMcCollectionRecord, markCollectionChanged, mcCandidateSource,
+  mcCollectionSource, revertFills, sweepMcCollection, type McCollectionRecord,
+} from '@tagave/db';
 import type { WorkerContext } from '../lib/context.js';
 import { getProviders, libraryProviderSettings } from '../lib/providers.js';
 import type { CapabilityHandler, HandlerContext, PullHandlers } from './connectionsPull.js';
@@ -188,6 +195,54 @@ export const wantlistHandler: CapabilityHandler = {
   async sweep(h, since) {
     return (await h.sql`delete from mc_wantlist_suggestions where link_id = ${h.link.id} and decision is null
                          and updated_at < ${since}::text::timestamptz returning id`).length;
+  },
+};
+
+// ── collection ─────────────────────────────────────────────────────────────
+
+/** The release a record is a copy of, when tagave has it: by its Discogs id, else its MBID. */
+async function releaseOf(sql: Sql, a: AlbumRef): Promise<string | null> {
+  const discogs = a.discogs_release_id ?? null;
+  const mbid = lower(a.release_mbid);
+  if (discogs === null && mbid === null) return null;
+  const [r] = await sql<Array<{ id: string }>>`
+    select id::text as id from releases
+     where (${discogs}::int is not null and discogs_release_id = ${discogs}::int)
+        or (${mbid}::text is not null and lower(mbid) = ${mbid}::text)
+     order by (discogs_release_id = ${discogs}::int) desc nulls last, id limit 1`;
+  return r?.id ?? null;
+}
+
+export const collectionHandler: CapabilityHandler = {
+  version: LANDING_VERSION,
+  async apply(items, h) {
+    const source = await mcCollectionSource(h.sql, h.link);
+    // no library yet: nothing to hold the records (the cursor still moves; a re-link re-reads)
+    if (!source) return { applied: 0, skipped: items.length };
+    for (const item of items) {
+      if (item.op === 'delete') {
+        await dropMcCollectionRecord(h.sql, source.id, item.key);
+        continue;
+      }
+      const { album, data } = splitAlbum(item);
+      const record: McCollectionRecord = {
+        key: item.key,
+        releaseGroupId: await resolveAlbum(h.sql, album),
+        releaseId: await releaseOf(h.sql, album),
+        discogsReleaseId: album.discogs_release_id ?? null,
+        discogsMasterId: album.discogs_master_id ?? null,
+        artist: album.artist,
+        title: album.title,
+        formats: data['formats'] as McCollectionRecord['formats'],
+        acquiredAt: typeof data['acquired_at'] === 'string' ? data['acquired_at'] : null,
+      };
+      await landMcCollectionRecord(h.sql, source.id, record);
+    }
+    await markCollectionChanged(h.sql, source.libraryId);
+    return { applied: items.length, skipped: 0 };
+  },
+  async sweep(h, since) {
+    return sweepMcCollection(h.sql, h.link.id, since);
   },
 };
 
@@ -471,6 +526,7 @@ export function defaultLandingDeps(ctx: WorkerContext): LandingDeps {
 export function landingHandlers(deps: LandingDeps = {}): PullHandlers {
   return {
     'critic-scores': criticScoresHandler,
+    collection: collectionHandler,
     identity: identityHandler(deps),
     'wantlist-suggestions': wantlistHandler,
   };

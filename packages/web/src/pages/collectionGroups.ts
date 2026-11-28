@@ -6,7 +6,8 @@
 
 export interface CopyLike {
   id: string;
-  discogsReleaseId: number;
+  /** null for a record a linked app sent without a Discogs release: its own row */
+  discogsReleaseId: number | null;
   /** set on an accidental extra copy: the copy it repeats */
   duplicateOf: string | null;
   pushState?: string | null;
@@ -26,12 +27,13 @@ export interface CopyGroup<T extends CopyLike> {
  * waiting out its Undo (`hidden`) or on its way off Discogs is left out.
  */
 export function groupCopies<T extends CopyLike>(items: readonly T[], hidden: ReadonlySet<string> = new Set()): CopyGroup<T>[] {
-  const byRelease = new Map<number, T[]>();
+  const byRelease = new Map<number | string, T[]>();
   for (const item of items) {
     if (hidden.has(item.id) || item.pushState === 'removing') continue;
-    const list = byRelease.get(item.discogsReleaseId);
+    const key = item.discogsReleaseId ?? `item:${item.id}`;
+    const list = byRelease.get(key);
     if (list) list.push(item);
-    else byRelease.set(item.discogsReleaseId, [item]);
+    else byRelease.set(key, [item]);
   }
   const groups = [...byRelease.values()].map((list) => {
     const lead = list.find((c) => !c.duplicateOf) ?? list[0]!;

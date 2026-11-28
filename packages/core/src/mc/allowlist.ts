@@ -10,4 +10,4 @@ export { isAllowedRedirect, isAllowedRegistration, isAllowedRemote, isPrivateHos
 
 /** What tagave serves to a linked app, and what it reads from one. */
 export const TAGAVE_PROVIDES = ['ratings', 'collection', 'listens', 'identity'] as const;
-export const TAGAVE_CONSUMES = ['critic-scores', 'identity', 'wantlist-suggestions'] as const;
+export const TAGAVE_CONSUMES = ['critic-scores', 'collection', 'identity', 'wantlist-suggestions'] as const;

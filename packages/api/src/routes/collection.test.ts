@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { collectionItems, collectionSources, libraries, localAlbums, releaseGroups, releases, users } from '@tagave/db';
 
 const boss = vi.hoisted(() => ({
@@ -339,6 +339,112 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('physical collection (db)', () =
       const res = await app.inject({ method: 'POST', url: `/api/v1/collection-items/${itemId}/map`, payload: { input: 'https://www.discogs.com/release/1' } });
       expect(res.statusCode).toBe(404);
       expect((res.json() as { detail: string }).detail).toMatch(/does not know that release/);
+    });
+  });
+
+  // ── a collection relayed by a linked app (Music ID: Discogs via Music ID) ─
+
+  describe('a relayed collection', () => {
+    let relayedSource: string;
+    let mcWas = false;
+    const setMc = async (on: boolean) => {
+      await db.execute(sql`update installed_modules set enabled = ${on}, enabled_at = case when ${on} then now() end where id = 'mc'`);
+    };
+    const ownSource = async () => {
+      const [src] = await db.select().from(collectionSources).where(and(eq(collectionSources.libraryId, libraryId), eq(collectionSources.provider, 'discogs')));
+      return src?.id ?? (await db.insert(collectionSources).values({ libraryId, provider: 'discogs' }).returning())[0]!.id;
+    };
+    const list = async (view = 'active') =>
+      ((await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/collection?view=${view}` })).json() as {
+        items: Array<{ id: string; source: { label: string; relayed: boolean }; duplicateOf: string | null }>;
+      }).items;
+    const sources = async () =>
+      ((await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/collection-sources` })).json() as {
+        sources: Array<{ provider: string; label: string; counts: Record<string, number> }>;
+      }).sources;
+    const relayed = async (over: Partial<typeof collectionItems.$inferInsert> = {}) => {
+      const [row] = await db.insert(collectionItems).values({
+        libraryId, collectionSourceId: relayedSource, providerItemId: `discogs:${randomUUID()}`, discogsReleaseId: discogsId,
+        releaseGroupId: rgId, mappingState: 'auto', mappingSource: 'mc', pushState: 'synced',
+        formats: [{ name: 'Vinyl', qty: '1' }], basicInfo: { title: 'Yellow & Green', artists: ['Baroness'] }, ...over,
+      }).returning({ id: collectionItems.id });
+      return row!.id;
+    };
+
+    beforeAll(async () => {
+      const [m] = await db.execute(sql`select enabled from installed_modules where id = 'mc'`) as unknown as Array<{ enabled: boolean }>;
+      mcWas = m?.enabled === true;
+      relayedSource = (await db.insert(collectionSources).values({ libraryId, provider: 'music-connections', username: 'music-id' }).returning())[0]!.id;
+    });
+    beforeEach(async () => setMc(true));
+    afterAll(async () => setMc(mcWas));
+
+    it('names its source "Discogs via Music ID", is never a duplicate, and cannot be removed or pushed from here', async () => {
+      const a = await relayed();
+      const b = await relayed();
+      const items = await list();
+      expect(items.map((i) => i.id).sort()).toEqual([a, b].sort());
+      expect(items.every((i) => i.source.label === 'Discogs via Music ID' && i.source.relayed && i.duplicateOf === null)).toBe(true);
+      expect(await list('duplicates')).toEqual([]);
+      for (const req of [
+        { method: 'DELETE' as const, url: `/api/v1/collection-items/${a}` },
+        { method: 'POST' as const, url: `/api/v1/collection-items/${a}/retry-push` },
+        { method: 'POST' as const, url: `/api/v1/collection-items/${a}/keep-both` },
+      ]) {
+        expect((await app.inject(req)).statusCode).toBe(409);
+      }
+      expect(boss.send).not.toHaveBeenCalled();
+      expect((await sources()).find((s) => s.provider === 'music-connections')).toMatchObject({ label: 'Discogs via Music ID', counts: { total: 2 } });
+    });
+
+    it('release 123 held by tagave’s own Discogs source and by Music ID is one record, owned once', async () => {
+      const mine = await relayed();
+      const own = await ownSource();
+      const [ownCopy] = await db.insert(collectionItems).values({
+        libraryId, collectionSourceId: own, providerItemId: `${discogsId}77`, discogsReleaseId: discogsId, releaseGroupId: rgId,
+        localAlbumId: albumId, mappingState: 'manual', pushState: 'synced',
+      }).returning({ id: collectionItems.id });
+      const items = await list();
+      expect(items.map((i) => i.id)).toEqual([ownCopy!.id]);
+      expect(items[0]!.source).toEqual({ label: 'Discogs', relayed: false });
+      expect((await list('both')).map((i) => i.id)).toEqual([ownCopy!.id]);
+      // the counts agree: the Discogs source has it, the relayed one adds nothing
+      const counts = Object.fromEntries((await sources()).map((s) => [s.label, s.counts['total']]));
+      expect(counts).toEqual({ Discogs: 1, 'Discogs via Music ID': 0 });
+      // the album's own owned check counts it once
+      const [owned] = await db.execute(sql`
+        select count(*)::int as n from collection_items ci
+         where ci.library_id = ${libraryId} and ci.release_group_id = ${rgId} and ci.removed_at is null and collection_item_listed(ci)`) as unknown as Array<{ n: number }>;
+      expect(owned!.n).toBe(1);
+      // once tagave's own copy goes, the relayed one is listed again
+      await db.delete(collectionItems).where(eq(collectionItems.id, ownCopy!.id));
+      expect((await list()).map((i) => i.id)).toEqual([mine]);
+    });
+
+    it('the same release group under another Discogs release still counts once', async () => {
+      await relayed({ discogsReleaseId: discogsId + 50 });
+      const own = await ownSource();
+      await db.insert(collectionItems).values({
+        libraryId, collectionSourceId: own, providerItemId: `${discogsId}78`, discogsReleaseId: discogsId, releaseGroupId: rgId, mappingState: 'auto', pushState: 'synced',
+      });
+      expect((await list()).every((i) => !i.source.relayed)).toBe(true);
+    });
+
+    it('an add from the album goes to tagave’s own Discogs collection: a relayed copy is not "already owned"', async () => {
+      await relayed();
+      const res = await addFromAlbum();
+      expect(res.statusCode).toBe(202);
+      expect(pushes()).toHaveLength(1);
+    });
+
+    it('while Music Connections is off it shows nowhere: not listed, not counted, not found', async () => {
+      const a = await relayed({ discogsReleaseId: discogsId + 60, releaseGroupId: null });
+      await setMc(false);
+      expect(await list()).toEqual([]);
+      expect((await sources()).map((s) => s.provider)).not.toContain('music-connections');
+      expect((await app.inject({ method: 'GET', url: `/api/v1/collection-items/${a}/suggestions` })).statusCode).toBe(404);
+      const [shown] = await db.execute(sql`select collection_item_shown(ci) as shown from collection_items ci where ci.id = ${a}`) as unknown as Array<{ shown: boolean }>;
+      expect(shown!.shown).toBe(false);
     });
   });
 });

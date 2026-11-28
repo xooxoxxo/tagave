@@ -12,7 +12,8 @@
  * the person granted, through the package's pull() (paging, 401 → refresh,
  * 410 → snapshot, 429/503 → Retry-After). The cursor is saved after every
  * page. A refused refresh sets the link to needs_reapproval with its cursors
- * kept; other links keep pulling. Every request goes through @tagave/core/mc
+ * kept (but for the collection's: the grant is gone, so the relayed
+ * collection is deleted with its cursor); other links keep pulling. Every request goes through @tagave/core/mc
  * (origin pinning, resolved-address checks, no redirects, caps, timeouts).
  *
  * Tokens are opened only in memory and never logged; last_error is always
@@ -64,7 +65,7 @@ import {
   sealTokens,
   type LinkTokens,
 } from '@tagave/core/mc';
-import { mcLinkAudit, moduleSwitches, refreshLinkTokensLocked } from '@tagave/db';
+import { mcLinkAudit, moduleSwitches, purgeMcCollection, refreshLinkTokensLocked } from '@tagave/db';
 import { moduleContext, registry } from '@tagave/core/facets';
 import type { WorkerContext } from '../lib/context.js';
 import { attachParked, capParked, defaultLandingDeps, landingHandlers, type LandingDeps } from './mcLanding.js';
@@ -500,10 +501,21 @@ async function pullLeased(ctx: WorkerContext, linkId: string, owner: string, opt
 }
 
 async function needsReapproval(ctx: WorkerContext, link: LinkRow, counts: Record<string, CapCounts>, reason: string): Promise<LinkPullResult> {
-  // Cursors are kept so a re-approved link resumes where it stopped.
-  const changed = await ctx.sql`update mc_links set state = 'needs_reapproval', last_error = 'needs re-approval', last_attempt_at = now(),
-                                                    last_counts = ${JSON.stringify(counts)}::text::jsonb, updated_at = now()
-                                 where id = ${link.id} and state = 'active' returning id`;
+  // Cursors are kept so a re-approved link resumes where it stopped. A
+  // rejected token means the grant is gone: the person's relayed collection
+  // goes with it (as on revoke), and its cursor too, so a re-approval reads
+  // it afresh. An unreadable token (APP_SECRET changed) keeps it.
+  const grantGone = reason === 'token refresh rejected';
+  const changed = await ctx.sql.begin(async (tx) => {
+    const rows = await tx`update mc_links set state = 'needs_reapproval', last_error = 'needs re-approval', last_attempt_at = now(),
+                                             last_counts = ${JSON.stringify(counts)}::text::jsonb, updated_at = now(),
+                                             cursors = ${grantGone ? tx`cursors - 'collection'` : tx`cursors`},
+                                             handler_versions = ${grantGone ? tx`handler_versions - 'collection'` : tx`handler_versions`},
+                                             snapshot_since = ${grantGone ? tx`snapshot_since - 'collection'` : tx`snapshot_since`}
+                           where id = ${link.id} and state = 'active' returning id`;
+    if (rows.length > 0 && grantGone) await purgeMcCollection(tx, link.id);
+    return rows;
+  });
   // Only the run that flipped the state records it.
   if (changed.length > 0) {
     let host = '';

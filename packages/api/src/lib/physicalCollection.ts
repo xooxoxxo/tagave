@@ -15,10 +15,13 @@
  *     yes itself cannot land twice; the new item is marked extra_copy so
  *     duplicate detection leaves it alone.
  * Nothing reaches Discogs from here: a created item is queued for
- * collection.push, once, after the insert commits.
+ * collection.push, once, after the insert commits. A record relayed by a
+ * linked app (Music Connections) is not tagave's to link or count here: the
+ * add goes to tagave's own Discogs collection, and the relayed copy is then
+ * listed once beside it.
  */
 import { sql } from 'drizzle-orm';
-import { collectionItems, collectionSources } from '@tagave/db';
+import { MC_COLLECTION_PROVIDER, collectionItems, collectionSources } from '@tagave/db';
 import { physicalFormatLabel } from '@tagave/core';
 import type { getDb } from '../db.js';
 
@@ -89,6 +92,13 @@ function isUnplaced(r: ActiveRow): boolean {
   return r.mapping_state === 'unmapped' || r.local_album_id == null;
 }
 
+/** A collection source as the page names it: Discogs, or the app a relayed one comes from. */
+export function sourceLabel(provider: string, service: string | null): string {
+  if (provider !== MC_COLLECTION_PROVIDER) return 'Discogs';
+  if (service === 'music-id') return 'Discogs via Music ID';
+  return service ? `Via ${service}` : 'Via a linked app';
+}
+
 export async function ensureCollectionSource(db: Db, libraryId: string): Promise<string> {
   // the Discogs source: tagave's own (provider 'tagave') holds only wantlist entries
   const rows = await db.execute(sql`select id from collection_sources where library_id = ${libraryId} and provider = 'discogs' order by created_at limit 1`) as unknown as Array<{ id: string }>;
@@ -114,6 +124,7 @@ export async function addPhysicalItem(db: Db, input: AddPhysicalInput): Promise<
          and discogs_release_id = ${input.discogsReleaseId}
          and removed_at is null
          and push_state is distinct from 'removing'
+         and not collection_source_relayed(collection_source_id)
        order by created_at desc`) as unknown as ActiveRow[];
 
     const newest = active[0];

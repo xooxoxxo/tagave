@@ -12,6 +12,12 @@
  * An unmapped record offers the albums it likely is ("This is Yellow & Green
  * by Baroness (2012, 18 tracks) — Link"), "Not in my library", and linking by
  * a pasted URL as the fallback.
+ *
+ * A collection a linked app relays (Discogs via Music ID) is listed with the
+ * rest, once: the server leaves out a record tagave's own Discogs source
+ * already holds. Its rows name where they come from and are changed in that
+ * app, so they offer no removal. While Music Connections is off the server
+ * sends none.
  */
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
@@ -43,7 +49,7 @@ import { groupCopies, mediaOf, type CopyGroup } from './collectionGroups';
 import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './collectionRemoval';
 import styles from './CollectionPage.module.css';
 
-type View = 'active' | 'unmapped' | 'duplicates';
+export type View = 'active' | 'unmapped' | 'duplicates';
 
 const VIEWS: Array<{ key: View; label: string; count?: 'unmapped' | 'duplicates' }> = [
   { key: 'active', label: 'All' },
@@ -60,9 +66,9 @@ interface LocalAlbumRef {
   coverUrl: string | null;
 }
 
-interface CollectionItem {
+export interface CollectionItem {
   id: string;
-  discogsReleaseId: number;
+  discogsReleaseId: number | null;
   folderName: string | null;
   rating?: number | null;
   mediaCondition?: string | null;
@@ -76,21 +82,39 @@ interface CollectionItem {
   basicInfo: { title?: string; artists?: string[]; year?: number } | null;
   localAlbums: LocalAlbumRef[];
   localAlbumId?: string | null;
-  discogsUrl: string;
+  discogsUrl: string | null;
   pushState?: string | null;
   pushError?: string | null;
   copies: number;
   extraCopy?: boolean;
   duplicateOf: string | null;
+  /** where the record comes from: Discogs, or a linked app (relayed) */
+  source?: { label: string; relayed: boolean };
+}
+
+/** collection_sources.provider of a collection a linked app relays */
+const RELAYED = 'music-connections';
+
+type SourceCounts = { total: number; mapped: number; unmapped: number; removed: number; physicalOnly?: number; both?: number; duplicates?: number };
+
+/** Every source's counts together (the server counts a record held twice once). */
+function sumCounts(all: Array<{ counts: SourceCounts }>): SourceCounts {
+  const out: SourceCounts = { total: 0, mapped: 0, unmapped: 0, removed: 0, physicalOnly: 0, both: 0, duplicates: 0 };
+  for (const { counts } of all) {
+    for (const k of Object.keys(out) as Array<keyof SourceCounts>) out[k] = (out[k] ?? 0) + (counts[k] ?? 0);
+  }
+  return out;
 }
 
 interface SourcesResponse {
   sources: Array<{
     id: string;
+    provider?: string;
+    label?: string;
     username: string | null;
     status: string;
     lastSyncAt: string | null;
-    counts: { total: number; mapped: number; unmapped: number; removed: number; physicalOnly?: number; both?: number; duplicates?: number };
+    counts: SourceCounts;
   }>;
 }
 
@@ -106,7 +130,7 @@ const EMPTY_FORM = { input: '', folderId: 1, mediaCondition: '', sleeveCondition
 
 const detailOf = (err: unknown, fallback: string) => (err as { detail?: string } | null)?.detail ?? fallback;
 const artistOf = (item: CollectionItem) => (item.basicInfo?.artists ?? []).map((a) => a.replace(/\s*\(\d+\)$/, '')).join(', ') || 'Unknown artist';
-const titleOf = (item: CollectionItem) => item.basicInfo?.title ?? `Discogs release ${item.discogsReleaseId}`;
+const titleOf = (item: CollectionItem) => item.basicInfo?.title ?? (item.discogsReleaseId != null ? `Discogs release ${item.discogsReleaseId}` : 'Untitled record');
 
 export function CollectionPage() {
   const { libraryId } = useCurrentLibrary();
@@ -126,7 +150,10 @@ export function CollectionPage() {
   const sync = useSyncCollection(libraryId);
   const remap = useRemapCollection(libraryId);
   const sourcesData = (sources.data as SourcesResponse) ?? { sources: [] };
-  const source = sourcesData.sources[0];
+  // tagave's own Discogs source; a linked app's (relayed) ones are listed beside it
+  const source = sourcesData.sources.find((s) => s.provider !== RELAYED);
+  const relayedSources = sourcesData.sources.filter((s) => s.provider === RELAYED);
+  const hasCollection = !!source || relayedSources.length > 0;
   // The options endpoint answers 400 until a Discogs source exists: ask only once one does.
   const options = useCollectionOptions(libraryId, !!source && showAddForm);
   const addItem = useAddCollectionItem(libraryId);
@@ -134,7 +161,7 @@ export function CollectionPage() {
 
   const items = ((collection.data as { items?: CollectionItem[] } | undefined)?.items) ?? [];
   const optionsData = (options.data as CollectionOptions) ?? { folders: [], conditionGrades: [] };
-  const counts: SourcesResponse['sources'][number]['counts'] = source?.counts ?? { total: 0, mapped: 0, unmapped: 0, removed: 0 };
+  const counts = sumCounts(sourcesData.sources);
   const groups = groupCopies(items, hidden);
   const duplicates = counts.duplicates ?? 0;
 
@@ -181,10 +208,11 @@ export function CollectionPage() {
   };
 
   const copyCount = Math.max(0, counts.total - counts.removed);
-  const subtitle = source ? (
+  const subtitle = hasCollection ? (
     <span className={styles.meta}>
       {copyCount} {copyCount === 1 ? 'copy' : 'copies'}
-      {source.lastSyncAt && <> · Synced {shortDate(source.lastSyncAt)}</>}
+      {source?.lastSyncAt && <> · Synced {shortDate(source.lastSyncAt)}</>}
+      {relayedSources.map((s) => <span key={s.id}> · {s.label ?? 'Via a linked app'}</span>)}
     </span>
   ) : undefined;
 
@@ -211,7 +239,7 @@ export function CollectionPage() {
         </>
       )}
     >
-      {!source ? (
+      {!hasCollection ? (
         <EmptyState
           title="No collection connected"
           action={canConnect ? <LinkButton to="/settings/$section" params={{ section: 'modules' }} hash="integrations">Connect Discogs</LinkButton> : undefined}
@@ -289,7 +317,8 @@ export function CollectionPage() {
   );
 }
 
-function CollectionRow({ group, view, libraryId }: { group: CopyGroup<CollectionItem>; view: View; libraryId: string | undefined }) {
+/** One row of the list: the copies of one release (stories render it alone). */
+export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<CollectionItem>; view: View; libraryId: string | undefined }) {
   const canCare = useCan('library.edit');
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkInput, setLinkInput] = useState('');
@@ -347,13 +376,15 @@ function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Collection
     }
   };
 
-  const discogsLink = <a className={styles.textLink} href={item.discogsUrl} target="_blank" rel="noopener noreferrer">Discogs ↗</a>;
+  const relayed = item.source?.relayed === true;
+  const discogsLink = item.discogsUrl ? <a className={styles.textLink} href={item.discogsUrl} target="_blank" rel="noopener noreferrer">Discogs ↗</a> : null;
+  const openOnDiscogs: MenuItem[] = item.discogsUrl ? [{ key: 'discogs', label: 'Open on Discogs', href: item.discogsUrl }] : [];
   const failed = copies.find((c) => c.pushState === 'failed');
 
   // one primary action per row
   let primary: React.ReactNode = null;
   if (!canCare) primary = album ? <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton> : discogsLink;
-  else if (failed) primary = <Button size="sm" variant="secondary" loading={retryPush.isPending} onClick={() => retryPush.mutate(failed.id)}>Retry</Button>;
+  else if (failed && !relayed) primary = <Button size="sm" variant="secondary" loading={retryPush.isPending} onClick={() => retryPush.mutate(failed.id)}>Retry</Button>;
   else if (album) primary = <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton>;
   else if (isUnmapped) primary = <Button size="sm" variant="secondary" loading={linkItem.isPending && !!linkItem.variables?.notInLibrary} onClick={() => void link({ notInLibrary: true }, `${title} stays unlinked`)}>Not in my library</Button>;
   else primary = discogsLink;
@@ -366,13 +397,14 @@ function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Collection
     : copies.length > 1
       ? { key: 'remove', label: 'Remove one copy', tone: 'danger', separated: true, onSelect: () => remove(newest, 'Removed a copy') }
       : { key: 'remove', label: 'Remove from collection', tone: 'danger', separated: true, onSelect: () => remove(item, `Removed ${title}`) };
-  const menu: MenuItem[] = !canCare ? [{ key: 'discogs', label: 'Open on Discogs', href: item.discogsUrl }] : [
-    ...(extra ? [{ key: 'keep-both', label: 'I own both', hint: 'Not a duplicate: keep every copy', disabled: keepBoth.isPending, onSelect: () => void ownBoth() }] : []),
+  // a relayed record is changed in the app it comes from: no removal here
+  const menu: MenuItem[] = !canCare ? openOnDiscogs : [
+    ...(extra && !relayed ? [{ key: 'keep-both', label: 'I own both', hint: 'Not a duplicate: keep every copy', disabled: keepBoth.isPending, onSelect: () => void ownBoth() }] : []),
     ...(isUnmapped ? [{ key: 'by-url', label: 'Link by URL or ID…', hint: 'Paste a MusicBrainz or Discogs address', onSelect: () => setLinkOpen(true) }] : []),
-    { key: 'discogs', label: 'Open on Discogs', href: item.discogsUrl },
+    ...openOnDiscogs,
     ...(item.mappingState !== 'unmapped'
       ? [{ key: 'unlink', label: 'Unlink from album', hint: 'Back to Unmapped', disabled: unmapItem.isPending, onSelect: () => unmapItem.mutate(item.id) }] : []),
-    removal,
+    ...(relayed ? [] : [removal]),
   ];
 
   const facts = [
@@ -396,6 +428,7 @@ function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Collection
           </div>
           <div className={styles.details}>
             {mediaOf(item.format).map((m) => <Badge key={m} size="sm">{m}</Badge>)}
+            {relayed && <span>{item.source!.label}</span>}
             {onDisk && <span className={styles.onDisk} title={onDisk}><OnDiskIcon /> On disk</span>}
             {!onDisk && item.mappingState !== 'unmapped' && <span>Physical only</span>}
             {copies.length > 1 && <Badge size="sm" tone={extra ? 'warning' : 'neutral'}>{copies.length} copies</Badge>}
@@ -436,7 +469,7 @@ function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Collection
       </div>
       <div className={styles.rowActions}>
         {primary}
-        <Menu label={`More for ${title}`} items={menu} />
+        {menu.length > 0 && <Menu label={`More for ${title}`} items={menu} />}
       </div>
     </li>
   );
