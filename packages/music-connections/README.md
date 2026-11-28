@@ -63,7 +63,11 @@ Authorization: Bearer <token>
 - Feeds contain only the authenticated user's data.
 - The cursor is opaque to consumers. Omit `since` for a full snapshot. Page through by sending back `next` until `more` is `false`. If a page is empty, `next` echoes the cursor you sent.
 - `key` identifies the item within the capability. `op: "delete"` is a tombstone and has `data: null`.
-- Tombstones are kept for 90 days. A cursor older than that gets `410 Gone`; the consumer discards its cursor, re-reads a full snapshot and reconciles by key.
+- A cursor is never too old by its age alone. A feed that has not changed for months still hands back an old cursor, and that cursor has missed nothing.
+- Providers keep tombstones for at least 90 days. After that a provider may purge them, under these rules:
+  - Purge a tombstone only when no live (`upsert`) row of the same person and feed has a `changed_at` at or before it. Otherwise the cursor of a fresh full re-read would sit behind the purge point.
+  - When you purge, record the newest purged `changed_at` per person and feed, and pass it to `parseSince` as `purgedThrough`.
+- A cursor at or before that point gets `410 Gone`. Only a reader who really missed a delete sees it. The consumer discards its cursor, re-reads a full snapshot and reconciles by key.
 - A malformed cursor gets `400`. A missing or invalid token gets `401`.
 - Consumers skip items that fail validation instead of failing the whole feed. Unknown fields are ignored and dropped, as are unknown capabilities.
 - Every `data` object nests the album reference under `album`: `{ "rg_mbid": "<uuid>" | null, "release_mbid"?: "<uuid>", "discogs_master_id"?: <int>, "discogs_release_id"?: <int>, "artist": "...", "title": "..." }`. Capability fields sit beside `album`, not inside it. A complete `ratings` item:
@@ -150,8 +154,8 @@ The rules both sides of a link enforce, as small pure functions, so every servic
 - Hosts: `isAllowedRedirect(uri, trustedHosts)` (http(s) on a private, CGNAT or loopback host, or https on a trusted host; canonical form only), `isAllowedRegistration(redirectUris, trustedHosts)` (exactly one allowed redirect URI), `isAllowedRemote(uri, trustedHosts)` (also a DNS name, checked on what it resolves to) and `parseTrustedHosts(setting)`.
 - Resolved addresses: `classifyAddress(ip)` (`blocked`, `loopback`, `private` or `public`), `addressAllowed(host, ip, trustedName)` and `checkResolvedAddresses(url, addresses, trustedHosts)`, over addresses the caller already resolved.
 - Same origin: `remoteOrigin(input, trustedHosts)`, `pinToOrigin(url, origin, trustedHosts)`, `endpointsOf(manifest, origin, trustedHosts)` (every endpoint a manifest names must sit on its origin) and `revokeUrlFor(tokenUrl, origin, trustedHosts)`.
-- Feeds: `parseSince(since, { id })` (400 for a malformed cursor, 410 past the tombstones) and `feedLimit(limit)`.
-- Input shapes: `bearerToken(header)`, `isPkceChallenge`, `isPkceVerifier`, `isLookupLength`, and the limits as named constants (`MAX_TOKEN_LENGTH`, `MAX_CURSOR_LENGTH`, `MAX_FEED_LIMIT`, `MAX_MANIFEST_BYTES`, `TOMBSTONE_DAYS` and the rest).
+- Feeds: `parseSince(since, { id, purgedThrough })` (400 for a malformed cursor, 410 for a cursor at or before `purgedThrough`, the newest purged tombstone) and `feedLimit(limit)`. `tombstoneDays` and `now` are still accepted but ignored.
+- Input shapes: `bearerToken(header)`, `isPkceChallenge`, `isPkceVerifier`, `isLookupLength`, and the limits as named constants (`MAX_TOKEN_LENGTH`, `MAX_CURSOR_LENGTH`, `MAX_FEED_LIMIT`, `MAX_MANIFEST_BYTES`, `TOMBSTONE_DAYS` (the least days a tombstone is kept) and the rest).
 - `readCapped(response, maxBytes)` reads a body with a byte cap. Every rule throws `LinkError`, whose message is a fixed string safe to log.
 
 ### Node: the pinned transport

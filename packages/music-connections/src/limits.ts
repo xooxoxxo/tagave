@@ -23,7 +23,11 @@ export const MAX_CURSOR_LENGTH = 512;
 export const MAX_CURSOR_ID_LENGTH = 200;
 /** Most items on one feed page, and the default `limit`. */
 export const MAX_FEED_LIMIT = 500;
-/** How long tombstones are kept; a cursor older than this is `410 Gone`. */
+/**
+ * The least number of days a provider keeps a tombstone. A cursor is not
+ * judged by its age: it is `410 Gone` only at or before the newest purged
+ * tombstone (parseSince's `purgedThrough`).
+ */
 export const TOMBSTONE_DAYS = 90;
 
 /** Cap on a manifest body, and on the small JSON answers of the token and register endpoints. */

@@ -24,9 +24,38 @@ describe("parseSince", () => {
     expect(parseSince("a".repeat(MAX_CURSOR_LENGTH + 1), big)).toEqual({ ok: false, status: 400 });
   });
 
-  it("older than the tombstones is 410", () => {
-    expect(parseSince(encodeCursor({ t: "2026-07-01T00:00:00Z", id: "1" }), big)).toEqual({ ok: false, status: 410 });
-    expect(parseSince(encodeCursor({ t: "2026-07-01T00:00:00Z", id: "1" }), { ...big, tombstoneDays: 200 }).ok).toBe(true);
+  it("an old cursor is not 410 by its age alone", () => {
+    const c = { t: "2026-07-08T00:00:00Z", id: "1" }; // 100 days before now
+    expect(parseSince(encodeCursor(c), big)).toEqual({ ok: true, after: c });
+    // tombstoneDays and now are accepted but ignored
+    expect(parseSince(encodeCursor(c), { ...big, tombstoneDays: 90 })).toEqual({ ok: true, after: c });
+    expect(parseSince(encodeCursor(c), { ...big, tombstoneDays: Number.POSITIVE_INFINITY }).ok).toBe(true);
+  });
+
+  it("a cursor at or before purgedThrough is 410, a newer one is ok", () => {
+    const purgedThrough = Date.parse("2026-08-01T00:00:00Z");
+    const at = encodeCursor({ t: "2026-08-01T00:00:00Z", id: "1" });
+    const before = encodeCursor({ t: "2026-07-31T23:59:59.999Z", id: "1" });
+    const after = encodeCursor({ t: "2026-08-01T00:00:00.001Z", id: "1" });
+    expect(parseSince(at, { ...big, purgedThrough })).toEqual({ ok: false, status: 410 });
+    expect(parseSince(before, { ...big, purgedThrough })).toEqual({ ok: false, status: 410 });
+    expect(parseSince(after, { ...big, purgedThrough }).ok).toBe(true);
+    // A full snapshot has no cursor, so it is never 410
+    expect(parseSince("", { ...big, purgedThrough })).toEqual({ ok: true, after: null });
+  });
+
+  it("purgedThrough as an ISO string compares to the microsecond", () => {
+    const purgedThrough = "2026-08-01T00:00:00.000400Z";
+    expect(parseSince(encodeCursor({ t: "2026-08-01T00:00:00.0004Z", id: "1" }), { ...big, purgedThrough })).toEqual({ ok: false, status: 410 });
+    expect(parseSince(encodeCursor({ t: "2026-08-01T00:00:00.000401Z", id: "1" }), { ...big, purgedThrough }).ok).toBe(true);
+    expect(() => parseSince(encodeCursor({ t: "2026-08-01T00:00:00Z", id: "1" }), { ...big, purgedThrough: "yesterday" })).toThrow(TypeError);
+  });
+
+  it("bad shapes are still 400 when purgedThrough is set", () => {
+    const o = { ...big, purgedThrough: Date.parse("2026-08-01T00:00:00Z") };
+    expect(parseSince("%%%garbage", o)).toEqual({ ok: false, status: 400 });
+    expect(parseSince(encodeCursor({ t: "2026-02-31T00:00:00Z", id: "1" }), o)).toEqual({ ok: false, status: 400 });
+    expect(parseSince(encodeCursor({ t: "2026-07-01T00:00:00Z", id: "abc" }), o)).toEqual({ ok: false, status: 400 });
   });
 
   it("a uuid log takes uuid ids only", () => {
