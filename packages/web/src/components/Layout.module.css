@@ -692,6 +692,12 @@
     margin-bottom: 14px;
   }
 
+  /* On <=900px the drawer scrolls as one unified column so Care items never clip above AccountFooter */
+  .navOpen .navScroll {
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+
   .main {
     min-height: 0;
   }
