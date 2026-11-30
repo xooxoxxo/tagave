@@ -29,6 +29,10 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+body[data-surface="operational"] {
+  background-image: none;
+}
+
 #root {
   height: 100dvh;
   display: flex;
@@ -97,17 +101,17 @@ body {
   font-family: inherit;
   font-size: inherit;
   color: var(--ink);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--mist) 70%, var(--surface)), var(--surface));
+  background-color: var(--surface);
   border: 1px solid var(--control-border);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-control);
   min-height: 2.5rem;
-  padding: 0.5rem 1rem;
-  box-shadow: inset 0 2px 4px rgba(var(--shadow-tint), 0.07);
+  padding: 0.5rem 0.875rem;
+  box-shadow: none;
   transition: border-color var(--transition-normal), box-shadow var(--transition-normal);
 }
 
 :where(textarea) {
-  border-radius: var(--r-inner);
+  border-radius: var(--r-control);
 }
 
 :where(input, textarea, select):hover {
@@ -116,7 +120,7 @@ body {
 
 :where(input, textarea, select):focus {
   border-color: var(--dew);
-  box-shadow: inset 0 2px 4px rgba(var(--shadow-tint), 0.05), 0 0 0 4px color-mix(in srgb, var(--dew) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dew) 18%, transparent);
 }
 
 :where(input, textarea, select):disabled {

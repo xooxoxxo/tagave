@@ -116,12 +116,13 @@ export function generate(spec: ThemeSpec, dark: boolean): Generated {
   const { p, n, s, live, err } = palettesOf(spec, dark);
   const T = (light: number, d: number) => (dark ? d : light);
   const canvas = n.tone(T(98, 6));
+  const rail = n.tone(T(96, 8));
   const surface = n.tone(T(100, 10));
   const mist = n.tone(T(95, 14));
   const mist2 = n.tone(T(91, 18));
   const line = n.tone(T(90, 22));
   const lineStrong = n.tone(T(80, 32));
-  const surfaces = [canvas, surface, mist];
+  const surfaces = [canvas, rail, surface, mist];
   const ink = n.tone(toneFor(n, T(10, 94), surfaces, 12, dark));
   const ink2 = n.tone(toneFor(n, T(32, 76), surfaces, 6.5, dark));
   const ink3 = n.tone(toneFor(n, T(42, 64), surfaces, 4.6, dark));
@@ -144,7 +145,7 @@ export function generate(spec: ThemeSpec, dark: boolean): Generated {
   const barDanger = err.tone(toneFor(err, T(40, 80), [bar], 4.6, dark));
   const hex = hexFromArgb;
   const tokens: Record<string, string> = {
-    '--canvas': hex(canvas), '--surface': hex(surface), '--mist': hex(mist), '--mist-2': hex(mist2),
+    '--canvas': hex(canvas), '--rail': hex(rail), '--surface': hex(surface), '--mist': hex(mist), '--mist-2': hex(mist2),
     '--line': hex(line), '--line-strong': hex(lineStrong),
     '--ink': hex(ink), '--ink-2': hex(ink2), '--ink-3': hex(ink3),
     '--dew': hex(dew), '--dew-hi': hex(p.tone(T(55, 90))), '--dew-lo': hex(p.tone(T(30, 65))), '--dew-press': hex(p.tone(T(25, 85))),
@@ -152,7 +153,7 @@ export function generate(spec: ThemeSpec, dark: boolean): Generated {
     '--danger': hex(danger),
     '--glass': `rgba(${rgbOf(n.tone(T(99, 16)))}, ${T(0.62, 0.55)})`,
     '--shadow-tint': rgbOf(n.tone(T(20, 0))),
-    '--wash': `radial-gradient(1200px 600px at 80% -10%, rgba(${rgbOf(p.tone(T(90, 25)))}, ${T(0.5, 0.4)}), transparent 70%)`,
+    '--wash': `radial-gradient(1200px 600px at 80% -10%, rgba(${rgbOf(p.tone(T(90, 25)))}, ${T(0.28, 0.24)}), transparent 68%)`,
     '--accent-rgb': rgbOf(dew), '--info-rgb': rgbOf(dew),
     '--accent-hover': hex(p.tone(T(30, 90))), '--accent-active': hex(p.tone(T(25, 85))),
     '--chevron': `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23${hex(ink3).slice(1)}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E")`,
@@ -164,8 +165,8 @@ export function generate(spec: ThemeSpec, dark: boolean): Generated {
   };
   const pair = (name: string, fg: number, bg: number, min: number): ContrastPair => ({ name, fg: hex(fg), bg: hex(bg), ratio: Math.round(contrastOf(fg, bg) * 100) / 100, min });
   const pairs = [
-    pair('ink / canvas', ink, canvas, 7), pair('ink / mist', ink, mist, 7),
-    pair('ink-2 / mist', ink2, mist, 6.5), pair('ink-3 / mist', ink3, mist, 4.5), pair('ink-3 / surface', ink3, surface, 4.5),
+    pair('ink / canvas', ink, canvas, 7), pair('ink / rail', ink, rail, 7), pair('ink / mist', ink, mist, 7),
+    pair('ink-2 / mist', ink2, mist, 6.5), pair('ink-3 / rail', ink3, rail, 4.5), pair('ink-3 / mist', ink3, mist, 4.5), pair('ink-3 / surface', ink3, surface, 4.5),
     pair('link / canvas', dew, canvas, 4.5), pair('link / surface', dew, surface, 4.5),
     pair('button label / accent', dewInk, dew, 4.5), pair('chip label / tint', chipInk, tint, 4.5),
     pair('danger / canvas', danger, canvas, 4.5),
@@ -197,8 +198,8 @@ export function minRatios(spec: ThemeSpec, dark: boolean): { text: number; nonTe
 export function brandMiniTokens(dark: boolean): Record<string, string> {
   const b = BRAND_TOKENS[dark ? 'dark' : 'light'];
   return dark
-    ? { '--canvas': '#0d1115', '--surface': '#141a20', '--mist-2': '#222c35', '--line': '#29333d', '--line-strong': '#3a4651', '--ink': '#e7edf2', '--ink-3': '#8795a2', '--dew': '#5fb0cc', '--dew-tint': '#16303a', '--th-bar': b['--ad-bar']!, '--th-bar-ink': b['--ad-bar-ink']!, '--th-bar-line': b['--ad-bar-line']!, '--th-bar-accent': b['--ad-bar-accent']! }
-    : { '--canvas': '#f6f8fa', '--surface': '#ffffff', '--mist-2': '#dfe5ea', '--line': '#dce2e8', '--line-strong': '#c3ccd5', '--ink': '#16202a', '--ink-3': '#5e6975', '--dew': '#276a82', '--dew-tint': '#e3f0f5', '--th-bar': b['--ad-bar']!, '--th-bar-ink': b['--ad-bar-ink']!, '--th-bar-line': b['--ad-bar-line']!, '--th-bar-accent': b['--ad-bar-accent']! };
+    ? { '--canvas': '#0d1115', '--rail': '#11161c', '--surface': '#141a20', '--mist-2': '#222c35', '--line': '#29333d', '--line-strong': '#3a4651', '--ink': '#e7edf2', '--ink-3': '#8795a2', '--dew': '#5fb0cc', '--dew-tint': '#16303a', '--th-bar': b['--ad-bar']!, '--th-bar-ink': b['--ad-bar-ink']!, '--th-bar-line': b['--ad-bar-line']!, '--th-bar-accent': b['--ad-bar-accent']! }
+    : { '--canvas': '#f6f8fa', '--rail': '#eff3f6', '--surface': '#ffffff', '--mist-2': '#dfe5ea', '--line': '#dce2e8', '--line-strong': '#c3ccd5', '--ink': '#16202a', '--ink-3': '#5e6975', '--dew': '#276a82', '--dew-tint': '#e3f0f5', '--th-bar': b['--ad-bar']!, '--th-bar-ink': b['--ad-bar-ink']!, '--th-bar-line': b['--ad-bar-line']!, '--th-bar-accent': b['--ad-bar-accent']! };
 }
 
 /** A seed from HCT hue and chroma, at the tone the picker shows it (the scheme decides the role tones). */

@@ -1,4 +1,4 @@
-/* Same track as Tabs: a recessed pill with a clear bubble for the selection. */
+/* Flat hairline track with a crisp elevated sliding thumb. */
 .track {
   /* hugs its options: inside a flex column (a settings pane) it would
      otherwise stretch to the full width with the options crammed left */
@@ -10,7 +10,7 @@
   padding: 4px;
   border-radius: var(--r-pill);
   background: var(--mist);
-  box-shadow: inset 0 1px 3px rgba(var(--shadow-tint), 0.1), inset 0 0 0 1px var(--glass-edge);
+  box-shadow: inset 0 0 0 1px var(--line);
   position: relative;
 }
 
@@ -38,16 +38,22 @@
   composes: capCentred from './capCentre.module.css';
 }
 
-/* toolbar size: Grid · List next to a search field */
+/* compact size: 32px total height (26px option + 3px track pad), Settings & Care */
 .small {
   padding: 3px;
 }
 
 .small .option {
-  --label-box: 34px;
-  min-width: 0;
-  padding: 0 14px;
+  --label-box: 26px;
+  min-width: 44px;
+  padding: 0 12px;
   font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .small .option {
+    --label-box: 34px;
+  }
 }
 
 .option:hover {

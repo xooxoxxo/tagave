@@ -180,7 +180,7 @@ describe('sliding pill: placed exactly on its item and centred', () => {
     }
     // the strut and the min-height read the same box height
     expect(rule(read('./SegmentedControl.module.css'), '.option')).toMatch(/--label-box: 40px;[\s\S]*min-height: var\(--label-box\)/);
-    expect(rule(read('./SegmentedControl.module.css'), '.small .option')).toMatch(/--label-box: 34px/);
+    expect(rule(read('./SegmentedControl.module.css'), '.small .option')).toMatch(/--label-box: 26px/);
     expect(rule(read('./Tabs.module.css'), '.tab')).toMatch(/--label-box: 40px;[\s\S]*min-height: var\(--label-box\)/);
     const centre = read('./capCentre.module.css');
     // baseline = half the box + half the cap height, whole pixel by the strut, the fraction by a transform

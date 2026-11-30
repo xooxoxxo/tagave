@@ -65,11 +65,11 @@ function fill(theme: Map<string, string>, spec: string): string {
 
 const textPairs: [ink: string, surface: string][] = [
   // body text on every surface
-  ['ink', 'canvas'], ['ink', 'surface'], ['ink', 'mist'], ['ink', 'mist-2'],
-  ['ink-2', 'canvas'], ['ink-2', 'surface'], ['ink-2', 'mist'], ['ink-2', 'dew-tint'],
-  ['ink-3', 'canvas'], ['ink-3', 'surface'], ['ink-3', 'mist'],
+  ['ink', 'canvas'], ['ink', 'rail'], ['ink', 'surface'], ['ink', 'mist'], ['ink', 'mist-2'],
+  ['ink-2', 'canvas'], ['ink-2', 'rail'], ['ink-2', 'surface'], ['ink-2', 'mist'], ['ink-2', 'dew-tint'],
+  ['ink-3', 'canvas'], ['ink-3', 'rail'], ['ink-3', 'surface'], ['ink-3', 'mist'],
   // links and the quiet button
-  ['dew', 'canvas'], ['dew', 'surface'], ['dew', 'mist'], ['dew', 'dew-tint'],
+  ['dew', 'canvas'], ['dew', 'rail'], ['dew', 'surface'], ['dew', 'mist'], ['dew', 'dew-tint'],
   ['accent-hover', 'canvas'], ['accent-hover', 'surface'],
   // drop labels: the body colour and the lower half of the gradient
   ['dew-ink', 'dew'], ['dew-ink', 'dew+dew-lo'], ['dew-ink', 'dew-press'], ['dew-ink', 'accent-hover'],
@@ -85,7 +85,7 @@ const textPairs: [ink: string, surface: string][] = [
 ];
 
 const nonTextPairs: [mark: string, surface: string][] = [
-  ['ring', 'canvas'], ['ring', 'surface'], ['ring', 'mist'],
+  ['ring', 'canvas'], ['ring', 'rail'], ['ring', 'surface'], ['ring', 'mist'],
   ['ok', 'canvas'], ['warn', 'canvas'], ['danger', 'canvas'], ['dew', 'canvas'],
   // focus indicator: the 2px --ring outline around a focused control, on every
   // surface a control sits on (including a selected row), and the invalid

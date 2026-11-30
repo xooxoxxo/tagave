@@ -35,7 +35,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const colourGroups: [string, RegExp][] = [
-  ['Surfaces', /^--(canvas|surface|mist|mist-2|line|line-strong)$/],
+  ['Surfaces', /^--(canvas|rail|surface|mist|mist-2|line|line-strong)$/],
   ['Ink', /^--ink/],
   ['Dew accent', /^--(dew|chip-on-ink)/],
   ['Danger', /^--danger/],

@@ -5,9 +5,11 @@ import { describe, expect, it } from 'vitest';
 
 /*
  * Page and feature CSS (everything outside components/ui) stays on the design
- * system: colours come from tokens so both themes work, no control gets the
- * old small radius, and a class on an h1/h2 never asks the thin display face
- * for a weight it is not loaded in (that would be a synthesised bold).
+ * system: colours come from tokens so both themes work, radii come from tokens
+ * (including the operational --r-tight/--r-control/--r-item/--r-panel/
+ * --r-popover/--r-avatar tokens, never raw 1px–12px literals), and a class on
+ * an h1/h2 never asks the thin display face for a weight it is not loaded in
+ * (that would be a synthesised bold).
  */
 const src = fileURLToPath(new URL('../../', import.meta.url));
 const walk = (dir: string): string[] =>
@@ -45,6 +47,18 @@ describe('page CSS', () => {
       .map(m => m[1]!.trim())
       .filter(value => /\b([1-9]|1[0-2])px\b/.test(value));
     expect(small).toEqual([]);
+  });
+
+  it('allows tokenized operational radii while rejecting raw 1px–12px pixel literals', () => {
+    const tokens = css(join(src, 'styles/tokens.css'));
+    const operationalTokens = ['--r-tight', '--r-control', '--r-item', '--r-panel', '--r-popover', '--r-avatar'];
+    for (const token of operationalTokens) {
+      expect(tokens, token).toMatch(new RegExp(`${token}:\\s*[^;]+;`));
+      expect(/\b([1-9]|1[0-2])px\b/.test(`var(${token})`)).toBe(false);
+    }
+    expect(/\b([1-9]|1[0-2])px\b/.test('8px')).toBe(true);
+    expect(/\b([1-9]|1[0-2])px\b/.test('6px')).toBe(true);
+    expect(/\b([1-9]|1[0-2])px\b/.test('12px')).toBe(true);
   });
 });
 

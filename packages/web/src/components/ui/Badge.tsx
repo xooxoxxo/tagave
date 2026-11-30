@@ -2,18 +2,24 @@ import { ReactNode } from 'react';
 import styles from './Badge.module.css';
 
 export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
+export type BadgeVariant = 'tonal' | 'dot';
 
 interface BadgeProps {
   tone?: BadgeTone;
   /** sm: a marker inside a line of small text (a record's format, its copies) */
   size?: 'md' | 'sm';
+  /** dot: borderless 6px status dot + plain tabular text for operational rows */
+  variant?: BadgeVariant;
+  /** Shorthand for variant="dot" */
+  dot?: boolean;
   children: ReactNode;
   className?: string;
 }
 
-export function Badge({ tone = 'neutral', size = 'md', children, className }: BadgeProps) {
+export function Badge({ tone = 'neutral', size = 'md', variant, dot = false, children, className }: BadgeProps) {
+  const isDot = variant === 'dot' || (variant === undefined && dot);
   return (
-    <span className={[styles.badge, styles[`tone-${tone}`], size === 'sm' ? styles.sm : undefined, className].filter(Boolean).join(' ')}>
+    <span className={[styles.badge, styles[`tone-${tone}`], size === 'sm' ? styles.sm : undefined, isDot ? styles.dot : undefined, className].filter(Boolean).join(' ')}>
       {children}
     </span>
   );
