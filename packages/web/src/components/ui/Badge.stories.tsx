@@ -18,6 +18,10 @@ export const Tones: Story = {
   render: () => <Row><Badge>Draft</Badge><Badge tone="success">Applied</Badge><Badge tone="warning">Needs review</Badge><Badge tone="danger">Failed</Badge><Badge tone="info">Processing</Badge><Badge tone="accent">Compilation</Badge></Row>,
 };
 
+export const DotStatus: Story = {
+  render: () => <Row><Badge dot>Idle</Badge><Badge dot tone="success">2 factors</Badge><Badge dot tone="warning">Needs review</Badge><Badge dot tone="danger">Failed</Badge><Badge dot tone="info">Running</Badge><Badge dot tone="accent">Owner</Badge></Row>,
+};
+
 export const LongText: Story = {
   render: () => <div style={{ width: 160 }}><Badge tone="warning">Four different album-artist tags</Badge></div>,
 };

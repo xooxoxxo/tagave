@@ -10,19 +10,12 @@ import { BrandMark } from '../BrandMark';
 const stripComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '');
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-describe('button gloss', () => {
+describe('button finish', () => {
   const css = stripComments(read('./Button.module.css'));
 
-  it('has no discrete glint (no ::after layer at all)', () => {
-    expect(css).not.toMatch(/::after/);
+  it('has no discrete glint or glossy sheen layers', () => {
+    expect(css).not.toMatch(/::after|::before/);
     expect(stripComments(read('../../styles/tokens.css'))).not.toContain('--clear-glint');
-  });
-
-  it('keeps the sheen above the label: at most 30% of the height, fading to nothing', () => {
-    const sheen = css.match(/\.button::before\s*\{([^}]*)\}/)?.[1] ?? '';
-    const height = Number(sheen.match(/height:\s*(\d+)%/)?.[1]);
-    expect(height).toBeLessThanOrEqual(30);
-    expect(sheen).toMatch(/rgba\(255, 255, 255, 0\) 100%/);
   });
 
   it('sets the label weight on the label itself, so a button and a link button match', () => {

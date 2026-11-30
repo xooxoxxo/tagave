@@ -13,25 +13,25 @@ const rule = (css: string, selector: RegExp) => css.match(new RegExp(`${selector
 describe('button motion', () => {
   const css = read('./Button.module.css');
 
-  it('never moves the capsule on hover: no transform, no scale, no filter', () => {
+  it('never moves the button on hover: no transform, no scale, no filter', () => {
     const hovers = [...css.matchAll(/\n\.[\w-]+:hover:not\([^)]*\)[^{]*\{([^}]*)\}/g)].map((m) => m[1] ?? '');
     expect(hovers.length).toBeGreaterThan(0);
     for (const hover of hovers) expect(hover).not.toMatch(/transform|scale|filter|translate/);
-    // hover lights the surface instead: the sheen brightens
-    expect(rule(css, /\n\.button:hover:not\([^)]*\)/)).toMatch(/--b-sheen-boost:\s*0\.\d+/);
+    expect(rule(css, /\n\.button:hover:not\([^)]*\)/)).toMatch(/background-color:\s*var\(--accent-hover\)/);
   });
 
-  it('keeps the outer drop shadow of rest on hover and press (nothing lifts or grows)', () => {
-    const outer = /0 10px 22px -10px color-mix\(in srgb, var\(--b-glow\) 70%, transparent\)/;
-    expect(rule(css, /\n\.button/)).toMatch(outer);
-    expect(rule(css, /\n\.button:hover:not\([^)]*\)/)).toMatch(outer);
-    expect(rule(css, /\n\.button:active:not\([^)]*\)/)).toMatch(outer);
+  it('keeps buttons flat matte with no gradients, specular sheen, backdrop-filter, or heavy shadows', () => {
+    expect(css).not.toMatch(/linear-gradient|radial-gradient|backdrop-filter|::before/);
+    expect(rule(css, /\n\.secondary/)).toMatch(/background-color:\s*var\(--surface\)/);
+    expect(rule(css, /\n\.secondary/)).toMatch(/border-color:\s*var\(--line-strong\)/);
+    expect(rule(css, /\n\.button/)).toMatch(/border-radius:\s*var\(--r-control\)/);
+    expect(rule(css, /\n\.button:disabled:not\(\[aria-busy="true"\]\),\s*\.button\[aria-disabled="true"\]/)).not.toMatch(/grayscale/);
   });
 
-  it('presses as an inset: the element stays put, the label sinks and comes straight back', () => {
+  it('presses in place: the element stays put, the label sinks and comes straight back', () => {
     const active = rule(css, /\n\.button:active:not\([^)]*\)/);
     expect(active).not.toMatch(/transform/);
-    expect(active).toMatch(/inset 0 3px 7px/);
+    expect(active).toMatch(/background-color:\s*var\(--dew-press\)/);
     for (const m of css.slice(0, css.indexOf('prefers-reduced-motion')).matchAll(/\n[^{]*:active[^{]*\{([^}]*)\}/g)) {
       const block = m[0];
       if (/>\s*\.label/.test(block)) expect(block).toMatch(/transform:\s*translateY\(1px\)/);
@@ -50,10 +50,6 @@ describe('button motion', () => {
     expect(quietSm).toBeGreaterThan(0);
     expect(iconRule).toBeGreaterThan(quietSm);
     expect(rule(css, /\n\.label svg,\s*\.button > svg/)).toMatch(/display:\s*block/);
-  });
-
-  it('never shows the sheen on a quiet button, pressed included', () => {
-    expect(css).toMatch(/\.quiet:active::before[^{]*\{[^}]*display:\s*none/);
   });
 
   it('drops every transform under reduced motion', () => {

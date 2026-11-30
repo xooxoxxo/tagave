@@ -1,96 +1,39 @@
 /*
- * Gummy-glass drops. The only shiny things in the interface.
- * Layers, bottom to top:
- *   border-box   metallic rim (1.5px gradient border)
- *   padding-box  body gradient + an internal glow from below
- *   ::before     specular sheen, a soft band that fades out above the label
- *   .label       the text, positioned above the sheen
- * There is no discrete glint: a small white dot at the top-left read as a
- * rendering bug, so the gloss comes from the sheen and rim alone.
- * Theme-dependent parts come from tokens (--drop-text-shadow, --clear-*),
- * so there are no theme selectors in this file.
+ * Flat matte buttons. Primary uses a clean solid --dew fill with subtle hover
+ * and press states; secondary is completely flat --surface with a 1px hairline
+ * border; quiet and quiet-danger are text-only until touched. No gradients,
+ * no specular sheen, no backdrop-filter.
  *
- * Interaction keeps the capsule where it is: hover lights the surface (the
- * sheen brightens, the rim glints, the inner depth deepens a touch) and
- * press sinks the content into the capsule. The element itself never moves,
- * scales or grows its outer shadow.
+ * Interaction keeps the button in place: hover shifts fill/border cleanly and
+ * press sinks the label 1px inside the button without moving the control itself.
  */
-@property --b-sheen-boost {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 0;
-}
-
 .button {
-  --b-hover-wash: rgba(255, 255, 255, 0.1);
-  --b-top: var(--dew-hi);
-  --b-mid: var(--dew);
-  --b-bot: var(--dew-lo);
   --b-ink: var(--dew-ink);
-  --b-glow: var(--dew);
-  --b-sheen: 0.4;
-  --b-sheen-boost: 0;
   position: relative;
   isolation: isolate;
-  /* The sheen (::before) spans 92% of the width at the top. On a circle
-     (icon-only) its ends stuck out past the curve as two light corners, the
-     "square cutout" around round buttons (2026-10-15): clip the inside to the
-     button's own shape. Outer shadows and the focus ring are not clipped. */
   overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-sm);
   min-height: var(--h-control);
-  padding: 0 26px;
-  border: 1.5px solid transparent;
-  border-radius: var(--r-pill);
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
   cursor: pointer;
   font: 600 15px / 1 var(--font-body);
   letter-spacing: 0.01em;
   white-space: nowrap;
   color: var(--b-ink);
   text-decoration: none;
-  text-shadow: var(--drop-text-shadow);
-  background:
-    radial-gradient(120% 90% at 50% 120%, color-mix(in srgb, var(--b-top) 55%, transparent) 0, transparent 60%) padding-box,
-    linear-gradient(180deg, var(--b-mid) 0%, var(--b-mid) 45%, var(--b-bot) 100%) padding-box,
-    linear-gradient(180deg, var(--rim-a), var(--rim-b) 60%, var(--rim-a)) border-box;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.18),
-    0 1px 1px rgba(var(--shadow-tint), 0.18),
-    0 10px 22px -10px color-mix(in srgb, var(--b-glow) 70%, transparent);
+  text-shadow: none;
+  background-color: var(--dew);
+  box-shadow: none;
   /* the element never moves: this also beats the global :where(button:active) nudge */
   transform: none;
-  transition: --b-sheen-boost 200ms ease, box-shadow 220ms ease, background-color 200ms ease;
+  transition: background-color var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
   -webkit-tap-highlight-color: transparent;
   user-select: none;
-}
-
-/* specular sheen: the dewdrop lens. It fades to nothing by 30% of the height,
-   before the cap line of the label, so every glyph pixel sits on the body
-   colour and keeps its 4.5:1 contrast. */
-.button::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  left: 4%;
-  right: 4%;
-  top: 2px;
-  height: 30%;
-  border-radius: var(--r-pill);
-  pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, calc(var(--b-sheen) + var(--b-sheen-boost))) 0%,
-    rgba(255, 255, 255, calc((var(--b-sheen) + var(--b-sheen-boost)) * 0.35)) 55%,
-    rgba(255, 255, 255, 0) 100%
-  );
-  /* soft ends: the band fades out sideways too, so it never reads as a shape */
-  -webkit-mask-image: linear-gradient(90deg, transparent, black 22%, black 78%, transparent);
-  mask-image: linear-gradient(90deg, transparent, black 22%, black 78%, transparent);
-  transition: opacity 200ms ease;
 }
 
 /* The label carries the weight itself, so a <button>, a LinkButton <a> and
@@ -102,8 +45,7 @@
   align-items: center;
   gap: var(--space-sm);
   min-width: 0;
-  /* the release: the content comes straight back up, no overshoot (the
-     springy pop read as a wobble, 2026-10-26) */
+  /* the release: the content comes straight back up, no overshoot */
   transition: transform 140ms var(--ease-out);
 }
 
@@ -117,38 +59,14 @@
   flex-shrink: 0;
 }
 
-/* Hover: the surface answers, the capsule stays put. The sheen brightens, the
-   rim picks up a thin inner glint and a faint wash (--b-hover-wash) lightens
-   the body, the same step on every variant, so the hover is seen without
-   anything moving. The outer shadow is the resting one: nothing lifts,
-   nothing grows. */
 .button:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-  --b-sheen-boost: 0.14;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.75),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
-    inset 0 -4px 10px rgba(0, 0, 0, 0.22),
-    inset 0 0 0 999px var(--b-hover-wash),
-    0 1px 1px rgba(var(--shadow-tint), 0.18),
-    0 10px 22px -10px color-mix(in srgb, var(--b-glow) 70%, transparent);
+  background-color: var(--accent-hover);
 }
 
-/* Press: an inset. The inner shadow deepens, the sheen dims and the content
-   sinks 1px inside the capsule (80ms). Letting go runs the label's base
-   transition back up. */
 .button:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-  --b-sheen-boost: 0;
   transition-duration: var(--dur-fast);
   transition-timing-function: ease-out;
-  box-shadow:
-    inset 0 3px 7px rgba(0, 0, 0, 0.26),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
-    0 1px 1px rgba(var(--shadow-tint), 0.18),
-    0 10px 22px -10px color-mix(in srgb, var(--b-glow) 70%, transparent);
-}
-
-.button:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"])::before {
-  opacity: 0.55;
+  background-color: var(--dew-press);
 }
 
 .button:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) > .label {
@@ -162,71 +80,46 @@
   outline-offset: 3px;
 }
 
+/* Calm muted flat disabled state (no grayscale filter blob; --ink-3 on --mist passes AA) */
 .button:disabled:not([aria-busy="true"]),
 .button[aria-disabled="true"] {
   cursor: not-allowed;
-  filter: grayscale(1);
-  opacity: 0.5;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 5px rgba(0, 0, 0, 0.08);
+  background-color: var(--mist);
+  border-color: var(--line);
+  color: var(--ink-3);
+  box-shadow: none;
+  opacity: 1;
 }
 
-/* ---- Primary: the dew drop (one per view) ---- */
+/* ---- Primary: clean solid dew fill (one per view) ---- */
 .primary {
-  --b-sheen: 0.4; /* capped so the white label never washes out */
+  background-color: var(--dew);
+  color: var(--dew-ink);
 }
 
-/* ---- Secondary: clear frosted bubble ---- */
+/* ---- Secondary: flat matte surface with 1px hairline border ---- */
 .secondary {
-  /* the clear bubble darkens a touch in light (white on white shows nothing) */
-  --b-hover-wash: color-mix(in srgb, var(--ink) 5%, transparent);
   --b-ink: var(--ink);
-  --b-glow: var(--ink-3);
-  --b-sheen: var(--clear-sheen);
-  text-shadow: none;
-  background:
-    radial-gradient(120% 90% at 50% 120%, color-mix(in srgb, var(--dew-tint) 90%, transparent) 0, transparent 65%) padding-box,
-    linear-gradient(180deg, color-mix(in srgb, var(--surface) 92%, transparent), color-mix(in srgb, var(--mist) 90%, transparent)) padding-box,
-    var(--b-rim) border-box;
-  /* The rim is a hairline all the way round, lighter at the top. It used to
-     run from --rim-a (near-white) to --glass-edge: on a light surface the
-     top half vanished and the bubble read as missing its top (2026-10-26). */
-  --b-rim: linear-gradient(180deg, color-mix(in srgb, var(--line-strong) 70%, var(--rim-a)), var(--line-strong));
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  box-shadow: var(--clear-shadow);
+  color: var(--ink);
+  background-color: var(--surface);
+  border-color: var(--line-strong);
+  box-shadow: none;
 }
 
 .secondary:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-  --b-sheen-boost: 0.12;
-  box-shadow:
-    inset 0 1px 0 var(--clear-hi),
-    inset 0 0 0 1px color-mix(in srgb, var(--clear-hi) 45%, transparent),
-    inset 0 -4px 10px rgba(var(--shadow-tint), 0.1),
-    inset 0 0 0 999px var(--b-hover-wash),
-    0 1px 1px rgba(var(--shadow-tint), 0.1),
-    0 10px 22px -14px rgba(var(--shadow-tint), 0.45);
+  background-color: var(--mist);
+  border-color: var(--ink-3);
 }
 
 .secondary:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-  box-shadow:
-    inset 0 3px 7px rgba(var(--shadow-tint), 0.22),
-    inset 0 0 0 1px var(--glass-edge),
-    0 1px 1px rgba(var(--shadow-tint), 0.1),
-    0 10px 22px -14px rgba(var(--shadow-tint), 0.45);
-}
-
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .secondary {
-    background:
-      linear-gradient(180deg, var(--surface), var(--mist)) padding-box,
-      var(--b-rim) border-box;
-  }
+  background-color: var(--mist-2);
+  border-color: var(--ink-3);
 }
 
 /* ---- Quiet (and its old name, ghost): text until touched ----
    Quiet danger is the same text button in the danger ink: Delete, Stop and
-   other destructive triggers. No fill and no glow; the action is confirmed in
-   the dialog, whose final button is the only full danger drop. */
+   other destructive triggers. No fill; the action is confirmed in the dialog,
+   whose final button is the only solid danger button. */
 .quiet,
 .ghost {
   --b-ink: var(--dew);
@@ -239,36 +132,22 @@
 .quiet,
 .ghost,
 .quiet-danger {
-  background: transparent;
+  background-color: transparent;
   border-color: transparent;
   box-shadow: none;
-  text-shadow: none;
-  padding: 0 18px;
-}
-
-.quiet::before,
-.ghost::before,
-.quiet-danger::before,
-.quiet:active::before,
-.ghost:active::before,
-.quiet-danger:active::before {
-  /* no sheen, pressed included: the press used to bring back a band of
-     sheen across the top of a quiet circle */
-  display: none;
+  padding: 0 14px;
 }
 
 .quiet:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]),
 .ghost:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]),
 .quiet-danger:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-  background: color-mix(in srgb, var(--b-ink) 7%, transparent);
-  box-shadow: none;
+  background-color: color-mix(in srgb, var(--b-ink) 8%, transparent);
 }
 
 .quiet:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]),
 .ghost:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]),
 .quiet-danger:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-  background: color-mix(in srgb, var(--b-ink) 12%, transparent);
-  box-shadow: none;
+  background-color: color-mix(in srgb, var(--b-ink) 14%, transparent);
 }
 
 .quiet:disabled:not([aria-busy="true"]),
@@ -277,17 +156,26 @@
 .quiet[aria-disabled="true"],
 .ghost[aria-disabled="true"],
 .quiet-danger[aria-disabled="true"] {
-  box-shadow: none;
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--ink-3);
 }
 
-/* ---- Danger: the same drop, danger tint. Only for the confirm dialog's
-   final button (and a second-press confirmation), never at rest on a page. ---- */
+/* ---- Danger: solid danger fill. Only for the confirm dialog's final button
+   (and a second-press confirmation), never at rest on a page. ---- */
 .danger {
-  --b-top: var(--danger-hi);
-  --b-mid: var(--danger);
-  --b-bot: var(--danger-lo);
   --b-ink: var(--danger-ink);
-  --b-glow: var(--danger);
+  color: var(--danger-ink);
+  background-color: var(--danger);
+  border-color: transparent;
+}
+
+.danger:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+  background-color: color-mix(in srgb, var(--danger) 80%, var(--danger-lo));
+}
+
+.danger:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+  background-color: color-mix(in srgb, var(--danger) 65%, var(--danger-lo));
 }
 
 /* ---- Sizes ---- */
@@ -297,26 +185,27 @@
 
 .button.size-sm {
   min-height: var(--h-control-sm);
-  padding: 0 16px;
+  padding: 0 14px;
   font-size: 13px;
 }
 
 .button.quiet.size-sm,
 .button.ghost.size-sm,
 .button.quiet-danger.size-sm {
-  padding: 0 12px;
+  padding: 0 10px;
 }
 
 /* ---- Icon-only: a circle ----
    A square box, no padding, the glyph a block in the flex centre. The size
    classes are named in the selector so the padding of a quiet small button
-   (0 12px, three classes) can never win: it pushed every small quiet icon
+   (0 10px, three classes) can never win: it pushed every small quiet icon
    4px right of centre (player keys, queue rows, rename, 2026-10-26). */
 .button.icon,
 .button.icon.size-md,
 .button.icon.size-sm {
   width: var(--h-control);
   padding: 0;
+  border-radius: var(--r-pill);
 }
 
 .button.icon.size-sm {
@@ -326,22 +215,6 @@
 .button.icon > .label {
   display: grid;
   place-items: center;
-}
-
-/* On a circle the sheen is a soft cap that follows the curve: the straight
-   band of a pill cut a flat chord across the top of the circle. */
-.button.icon::before {
-  inset: 1px;
-  height: auto;
-  border-radius: 50%;
-  -webkit-mask-image: none;
-  mask-image: none;
-  background: radial-gradient(
-    80% 55% at 50% 0%,
-    rgba(255, 255, 255, calc((var(--b-sheen) + var(--b-sheen-boost)) * 0.9)) 0%,
-    rgba(255, 255, 255, calc((var(--b-sheen) + var(--b-sheen-boost)) * 0.3)) 45%,
-    rgba(255, 255, 255, 0) 70%
-  );
 }
 
 .button.icon svg {
@@ -395,7 +268,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .button,
-  .button::before,
   .label {
     transition: none;
   }
@@ -416,10 +288,6 @@
     color: ButtonText;
     forced-color-adjust: none;
     text-shadow: none;
-  }
-
-  .button::before {
-    display: none;
   }
 
   .button:disabled {

@@ -1,22 +1,22 @@
 # tagave design system: Porcelain & Dew
 
-A calm, airy catalogue with plenty of whitespace. Surfaces stay flat and quiet, and the controls you press are the tactile part of the interface: glossy, translucent drops that look soft and 3D. PRODUCT.md covers product strategy.
+A calm, airy catalogue with plenty of whitespace. Surfaces, inputs, badges, chips and buttons stay flat and matte, divided by crisp 1px hairlines, with dew blue reserved for the primary action, links, focus and active selections. PRODUCT.md covers product strategy.
 
 ## Sources of truth
 
 - `packages/web/src/styles/tokens.css`: every colour, type, space, radius, motion and layer token, for light and dark.
-- `packages/web/src/styles/index.css`: baseline element styles. They are wrapped in `:where()`, so any class overrides them. Every action in the app is a `Button`, `IconButton` or `LinkButton`; a bare `<button>` is only ever structural (a clickable row, a tab, a star, a disclosure). Its baseline is deliberately flat: a `--accent` background colour, the pill radius and no shadow, gradient or filter, so a page class that sets only `background-color` or `background: transparent` replaces it completely. Bare `h1` takes the headline role and bare `h2` the title role, so page titles and section heads are set in the thin display face; `h3` and below stay in the body face. `baselineStyles.test.ts` guards this, and `pageStyles.test.ts` keeps hex colours, small radii and heavy display weights out of page CSS.
+- `packages/web/src/styles/index.css`: baseline element styles. They are wrapped in `:where()`, so any class overrides them. Every action in the app is a `Button`, `IconButton` or `LinkButton`; a bare `<button>` is only ever structural (a clickable row, a tab, a star, a disclosure). Its baseline is deliberately flat: a `--accent` background colour and no shadow, gradient or filter, so a page class that sets only `background-color` or `background: transparent` replaces it completely. Bare `h1` takes the headline role and bare `h2` the title role, so page titles and section heads are set in the thin display face; `h3` and below stay in the body face. `baselineStyles.test.ts` guards this, and `pageStyles.test.ts` keeps hex colours, raw small pixel radii and heavy display weights out of page CSS while permitting tokenized radii (`--r-tight` through `--r-popover`, `--r-avatar`).
 - `packages/web/src/components/ui/`: production primitives.
 - `packages/web/src/theme.ts`: the theme preference (system, light or dark).
 - **Storybook** (`packages/web/.storybook`, stories next to each component as `*.stories.tsx`, foundations in `packages/web/src/stories`): the reference for what exists. Every primitive with its props, a usage note, and a story per variant, size and state, in both themes, rendered with the app's fonts, tokens and global styles; the Foundations pages read the tokens live from `tokens.css`. `pnpm --filter @tagave/web storybook` runs it on port 6006; `build-storybook` builds it to `packages/web/storybook-static`.
 
 ## Principles
 
-1. **Quiet stage, tactile actors.** Surfaces are flat and hairlines are 1px. Content gets no decorative gradients. Depth, gloss and colour are only for things you can press. If everything shines, nothing does.
+1. **Quiet stage, flat matte controls.** Surfaces are flat and hairlines are 1px. Content, badges, chips, fields and buttons carry no decorative gradients, specular sheens or backdrop blurs. Colour is reserved for the primary action, links, focus rings and small status dots.
 2. **Thin display, sturdy body.** The display face at weight 200 or 300 carries the elegance. Body text is never lighter than 400. Data is never set in the display face.
-3. **One accent, dew blue.** The only other hue is danger. Status colours are desaturated and appear only as small dots or tinted notes, never as fills.
+3. **One accent, dew blue.** The only other hue is danger. Status colours are desaturated and appear only as small dots or tinted notes, never as heavy fills.
 4. **Air.** Sections sit 72 to 96px apart and cards have 20 to 24px of padding. Content is at most 1080px wide on marketing pages and 1280px in the app.
-5. **Same drop, both themes.** In dark mode the primary button stays the same dew drop, lit from inside: a lighter body with a dark label. It is never inverted.
+5. **Same accent discipline, both themes.** In dark mode the primary button stays a solid dew fill lit cleanly for dark surfaces, with a dark label (`--dew-ink`). It is never inverted.
 
 ## Typography
 
@@ -47,9 +47,11 @@ Components use the palette tokens. Legacy names such as `--bg-primary`, `--text-
 | Role | Token | Light | Dark |
 | --- | --- | --- | --- |
 | Canvas | `--canvas` | #F6F8FA | #0D1115 |
-| Surface (cards) | `--surface` | #FFFFFF | #141A20 |
+| Rail (navigation) | `--rail` | #EFF3F6 | #11161C |
+| Surface (cards, inputs) | `--surface` | #FFFFFF | #141A20 |
 | Recessed / hover | `--mist` | #EBEFF3 | #1B232B |
 | Hairline | `--line` | #DCE2E8 | #29333D |
+| Control border | `--line-strong` | #C3CCD5 | #3A4651 |
 | Text | `--ink` / `--ink-2` / `--ink-3` | #16202A / #46525E / #5E6975 | #E7EDF2 / #A9B5C0 / #8795A2 |
 | Accent | `--dew` (with `-hi`, `-lo`, `-tint`) | #276A82 | #5FB0CC |
 | Label on accent | `--dew-ink` (legacy `--on-accent`) | #FFFFFF | #04202A |
@@ -68,60 +70,47 @@ Components use the palette tokens. Legacy names such as `--bg-primary`, `--text-
 ## Scale
 
 - Space: `--space` is 4px, with steps of 4, 8, 12, 16, 20, 24, 32, 40, 48, 72 and 96px (`--space-xs` to `--space-4xl`).
-- Radius: `--r-pill` for every control, `--r-card` 24px, `--r-cover` 18px, `--r-inner` 14px (textareas, thumbnails, notes) and `--r-kbd` 8px. No control is square or has a small radius.
-- Controls: `--h-control` 48px, `--h-control-sm` 36px, `--h-chip` 30px. On coarse pointers a small control grows to 44px.
-- Motion: `--dur-fast` 80ms (press), `--dur` 180ms, `--dur-slow` 280ms, `--ease-out`, `--ease-spring`, and `--dur-pop` 360ms with `--ease-pop`, the springy release of a pressed button's label.
+- Radius: `--r-tight` 6px (compact badges, Care filters, thumbnails), `--r-control` 8px (inputs, selects, buttons, chips), `--r-item` 10px (nav items, rail links, active rows), `--r-panel` 12px (flat bordered panes, callouts), `--r-popover` 16px (popovers, modals, command search), `--r-cover` 14px (album sleeves), `--r-card` 12px, `--r-inner` 8px, `--r-kbd` 8px, `--r-avatar` 50% (circular user monogram), and `--r-pill` 999px (icon buttons, status dots, count pills, segmented tracks). Radii in page CSS always come from tokens, never raw `1px–12px` literals.
+- Controls: `--h-control` 48px (40px on phones), `--h-control-sm` 36px, `--h-setting` 32px (40px on coarse pointers and phones), `--h-chip` 30px. Standard field widths: `--field-sm` 112px, `--field-md` 240px, `--field-lg` 320px. On coarse pointers a small button or dense field grows to 44px.
+- Motion: `--dur-fast` 80ms (press), `--dur` 180ms, `--dur-slow` 280ms, `--ease-out`, `--ease-spring`, and `--dur-indicator` 300ms for sliding indicators.
 
-## Buttons: the drop
+## Buttons
 
-`Button` takes `variant` (`primary | secondary | quiet | quiet-danger | danger`, where the older `ghost` is the same as `quiet`), `size` (`md | sm`), `icon`, and `loading`. The label is always rendered inside a child `<span>` so that it sits above the gloss layers. `IconButton` is a circular drop that needs a `label` for its accessible name. `LinkButton` takes the same props for navigation. Never put a link inside a button.
+`Button` takes `variant` (`primary | secondary | quiet | quiet-danger | danger`, where the older `ghost` is the same as `quiet`), `size` (`md | sm`), `icon`, and `loading`. The label is always rendered inside a child `<span>` with Figtree 600, so a `<button>`, a `LinkButton` and a button with a page class all render the same. `IconButton` is a circular (`--r-pill`) button that needs a `label` for its accessible name. `LinkButton` takes the same props for navigation. Never put a link inside a button.
 
-A drop is built from these layers, back to front:
+Buttons are flat matte controls (`--r-control`, 8px) with no gradients, no specular sheen and no `backdrop-filter`:
 
-1. A metallic rim: a 1.5px gradient border drawn with the `padding-box` / `border-box` double background.
-2. The body gradient, with a glow rising from below.
-3. A top inner highlight and a bottom inner shade.
-4. A tinted drop shadow.
-5. A specular sheen: a soft band over the top 30% that fades to nothing before the cap line of the label and fades out at both ends. Every glyph pixel therefore sits on the body colour, so labels keep 4.5:1 in both themes (measured on rendered pixels: 6.05:1 on the light primary, 5.57:1 on the dark one).
-
-There is no discrete glint. The small white dot the first version put at the top-left read as a rendering bug.
-
-The label `<span>` sets its own weight (Figtree 600), so a `<button>`, a `LinkButton` and a button with a page class all render the same.
+- **Primary:** clean solid `--dew` fill with `--dew-ink` label, shifting to `--accent-hover` on hover and `--dew-press` on press. Use at most one per view.
+- **Secondary:** completely flat `--surface` fill with a 1px `--line-strong` border and `--ink` label, shifting to `--mist` / `--mist-2` on hover and press.
+- **Quiet:** text in `--dew` with a faint dew wash on hover.
+- **Quiet danger:** text in `--danger` with a faint danger wash on hover. This is how a destructive trigger rests on a page (Delete, Stop, Discard); a two-press confirmation only changes its label.
+- **Danger:** solid `--danger` fill with `--danger-ink` label. It appears only as the final button of a confirm dialog (`tone: 'danger'`), never at rest on a page, so nothing red competes with the primary action.
+- **Revert is not delete.** Undoing applied changes is a secondary button with the undo icon (`UndoIcon`), not a danger button.
 
 States:
 
-- The capsule never moves: no translate, no scale, no outer shadow growth on hover or press.
-- Hover lights the surface: the sheen brightens a little, the rim picks up a thin inner glint and the depth inside deepens a touch.
-- Press is an inset: over 80ms the inner shadow deepens, the sheen dims and the label sinks 1px inside the capsule. Letting go springs the label back past its place and settles (`--dur-pop`, `--ease-pop`). Quiet buttons sink their label the same way. Reduced motion keeps the light changes and drops the label movement.
+- The button never moves: no translate, no scale, no shadow growth on hover or press.
+- Press sinks the label 1px inside the button (`--dur-fast`) and returns cleanly over 140ms (`--ease-out`). Reduced motion keeps colour changes and drops label movement.
 - Focus shows a 2px `--ring` outline with a 3px offset.
-- Disabled is desaturated at half opacity.
-- Loading keeps the width and colour, swaps the label for a spinner (the label stays in the accessibility tree), sets `aria-busy` and blocks repeat presses.
-
-Variants:
-
-- **Primary:** the dew drop. Use at most one per view.
-- **Secondary:** a clear frosted bubble.
-- **Quiet:** text in `--dew` until touched.
-- **Quiet danger:** the same text button in `--danger`, with a faint danger wash on hover. This is how a destructive trigger rests on a page (Delete, Stop, Discard); a two-press confirmation only changes its label.
-- **Danger:** the full drop with the danger tint. It appears only as the final button of a confirm dialog (`tone: 'danger'`), never at rest on a page, so nothing red glows next to the primary.
-- **Revert is not delete.** Undoing applied changes is a secondary bubble with the undo icon (`UndoIcon`), not a danger button.
+- Disabled renders as a calm flat muted state (`--mist` fill, `--line` border, `--ink-3` label; transparent fill for quiet variants) without grayscale filters.
+- Loading keeps the width and variant colour, swaps the label for a spinner (the label stays in the accessibility tree), sets `aria-busy` and blocks repeat presses.
 
 `Button` defaults to `type="button"`. A form's submit button must set `type="submit"`. Labels are verbs in sentence case, one to three words.
 
-Accessibility and fallbacks: reduced motion turns every transform off. Forced-colours mode switches to system `ButtonFace` / `ButtonText` with a 2px border and no gloss. Where `backdrop-filter` is unsupported, the secondary bubble falls back to an opaque surface.
+Accessibility and fallbacks: reduced motion turns every transform off. Forced-colours mode switches to system `ButtonFace` / `ButtonText` with a 2px border.
 
 ## Other primitives
 
-- **Input, Select, Textarea, TextField:** recessed pills, 48px tall (36px with `dense`), with a 1px `--control-border` (`--line-strong`) border and an inner shadow. Focus turns the border `--dew` and adds a 4px dew halo, and `:focus-visible` adds a solid 2px `--ring` outline (`--danger` when invalid). The outline is the indicator that must reach 3:1; the halo is decoration. `TextField` owns the label, ID, required marker, hint, error and `aria-describedby`. Its `previousValue` shows a pending change struck through, with a dew dot, for bulk tag editing. Leave `previousValue` undefined when there is no pending change. `null` (an absent tag), `''` and whitespace-only values read "(empty)", never nothing. Textareas use `--r-inner`. Checkboxes and radios stay native, with `accent-color`.
-- **SearchField:** a search pill with a leading icon and a trailing `/` hint. It needs a `label` for its accessible name. Pressing `/` anywhere outside a text field focuses it.
-- **Chip:** a 30px pill in Figtree 500 13px. With `onClick` it becomes a toggle button with `aria-pressed`. An `active` chip uses a dew tint with a deep dew label. `dot` adds a 6px status dot. Chips get no sheen.
-- **Badge:** a quiet status pill. The state is written in words, and the colour appears only as a dot. `statusTone()` maps plan and job states to a tone.
+- **Input, Select, Textarea, TextField:** flat matte fields (`--r-control`, 8px), 48px tall (36px with `dense`, 44px on coarse pointers), with a flat `--surface` fill and 1px `--control-border` (`--line-strong`) border, zero vertical gradients and zero inset trough shadows. Focus turns the border `--dew` with a subtle 3px dew halo, and `:focus-visible` adds a solid 2px `--ring` outline (`--danger` when invalid). The outline is the indicator that must reach 3:1; the halo is decoration. `TextField` owns the label, ID, required marker, hint, error and `aria-describedby`. Its `previousValue` shows a pending change struck through, with a dew dot, for bulk tag editing. Leave `previousValue` undefined when there is no pending change. `null` (an absent tag), `''` and whitespace-only values read "(empty)", never nothing. Checkboxes and radios stay native, with `accent-color`.
+- **SearchField:** a flat search field (`--r-control`) with a leading icon and a trailing `/` hint. It needs a `label` for its accessible name. Pressing `/` anywhere outside a text field focuses it.
+- **Chip:** a 30px flat matte control (`--r-control`, 8px) with a 1px `--line` border and `--surface` fill in Figtree 500 13px. With `onClick` it becomes a toggle button with `aria-pressed`. An `active` chip uses a flat `--dew-tint` fill with `--chip-on-ink` label. `dot` adds a 6px status dot. No gradients or bevel shadows.
+- **Badge:** a quiet flat tonal status label (`--r-tight`, 6px) with a 6px status dot, or a borderless dot-status (`variant="dot"` / `dot`) rendering a 6px dot beside plain tabular text for operational rows. No gradients or inset bevels. `statusTone()` maps plan and job states to a tone.
 - **Banner:** a flat tinted note (`--r-inner`) with a status dot. It explains an outcome or a condition the viewer can act on.
-- **CoverArt, CoverChip:** every album cover (album grid and list, artist discography, Home, the album page) is a `CoverArt`: an intact square with `--r-cover` corners. Without art it draws a dew-tinted field, a thin groove mark and the title's initials in the display face; no emoji and no track count. State badges are `CoverChip`s: small frosted chips floating in a corner of the cover, with the state in words and a status dot. There is no strip across the bottom of the cover. `dimmed="missing"` fades and desaturates the art and adds a dashed rim; the chip stays at full strength.
-- **Card, StatCard, Surface:** cards are opaque `--surface` with a 1px `--line` border, `--r-card` and a soft long shadow. They get no gloss and never nest for decoration. StatCard values are body-face, tabular data. `Surface variant="glass"` is only for layers that float over content: popovers, the sticky plan bar, toasts. Never put glass on glass or behind large scrolling areas.
-- **Tabs:** a recessed pill track. The active tab is a clear bubble resting in it. There is one tab stop, and Left/Right (wrapping), Home and End move between tabs. Pass the real `panelId`. Tabs switch a local section; use navigation links to move between pages. On a narrow screen the track scrolls sideways: `useScrollFade` brings the current tab into view and fades whichever edge hides more tabs (`data-scroll-fade` in `index.css`), and the strip snaps to whole tabs, so a cut label reads as "more this way". Any other sideways strip (the album sections, the Settings sections on a phone) uses the same hook.
+- **CoverArt, CoverChip:** every album cover (album grid and list, artist discography, Home, the album page) is a `CoverArt`: an intact square with `--r-cover` (14px) corners. Without art it draws a dew-tinted field, a thin groove mark and the title's initials in the display face; no emoji and no track count. State badges are `CoverChip`s: small frosted chips floating in a corner of the cover, with the state in words and a status dot. There is no strip across the bottom of the cover. `dimmed="missing"` fades and desaturates the art and adds a dashed rim; the chip stays at full strength.
+- **Card, StatCard, Surface:** cards are opaque `--surface` with a 1px `--line` border, `--r-card` (12px) and an ultra-subtle hairline elevation (`--shadow-card`). They get no gloss and never nest for decoration. StatCard values are body-face, tabular data. `Surface variant="glass"` is only for layers that float over content: popovers, the sticky plan bar, toasts. Never put glass on glass or behind large scrolling areas.
+- **Tabs:** a flat hairline track (`--mist`) with an elevated `--surface` sliding thumb (`SlidingPill`). There is one tab stop, and Left/Right (wrapping), Home and End move between tabs. Pass the real `panelId`. Tabs switch a local section; use navigation links to move between pages. On a narrow screen the track scrolls sideways: `useScrollFade` brings the current tab into view and fades whichever edge hides more tabs (`data-scroll-fade` in `index.css`), and the strip snaps to whole tabs, so a cut label reads as "more this way". Any other sideways strip (the album sections, the Settings sections on a phone) uses the same hook.
 - **ConfirmDialog:** every confirmation goes through `confirmDialog({ title, message, confirmLabel, tone })`, which resolves true or false; `ConfirmHost` is mounted once at the root. It is a modal `<dialog>` labelled by its title and described by its message: the page behind is inert, Tab stays inside, Esc or a click on the backdrop cancels, and focus returns to the control that opened it. Focus starts on the confirm button, or on Cancel when `tone: 'danger'`. The title is a question, the confirm label is the verb ("Delete", "Apply changes"). Never call `window.confirm()` or `alert()`; a test guards this. An action asks first (danger tone) when it loses something one click cannot get back or stops work in progress, such as Forget on a key, Revoke on a link or Cancel on a run; one that is undone by one click (removing a price) does not ask (`askFirst` holds the settings pages' confirms).
-- **SegmentedControl / ThemeSwitch:** native radio buttons in the same pill track.
+- **SegmentedControl / ThemeSwitch:** native radio buttons in a flat `--mist` track with a 1px `--line` hairline and a crisp `--surface` sliding thumb (`SlidingPill`). `size="sm"` is compact (`32px` total height, `min-width: 44px` per option; `40px` on coarse pointers) for operational rows and toolbars.
 - **Tooltip:** a small glass label that opens on hover and focus. It closes on Escape, blur or pointer leave, can itself be hovered, and adds `aria-describedby` to its trigger. `side` (top, bottom) and `align` (center, start, end) keep it inside the panel when its trigger sits near an edge. Use it only for supplementary text.
 - **Table:** 44px rows with hairline dividers, no zebra stripes and `--mist` on hover. Column heads use the label style. Numbers are tabular. The table scrolls inside its own container on narrow screens.
 - **Menu:** the "⋯" menu. A clear `IconButton` opens a glass list of actions (`role="menu"`); arrow keys, Home and End move, Escape or a click outside closes and focus returns to the trigger. It renders into `<body>` so no stacking context covers it, flips above the trigger when there is no room below, and on a phone (640px and below) becomes a sheet on the bottom edge over a soft scrim.
@@ -182,9 +171,9 @@ Maintenance is an app-wide mode (the wrench toggle in the bar, the Library care 
 
 **Don't**
 
-- Don't put gloss, rims or sheen on cards, inputs, tables or navigation.
+- Don't put gloss, gradients, rims, sheen or backdrop-filter on cards, badges, chips, inputs, secondary buttons, tables or navigation.
 - Don't use purple gradients, cream with terracotta, neon on black, or a second accent hue.
-- Don't use square or small-radius buttons.
+- Don't use raw literal `1px–12px` radii in page CSS — always use the radius tokens (`--r-tight`, `--r-control`, `--r-item`, `--r-panel`, `--r-popover`).
 - Don't set body text, table data or labels in the display face.
 - Don't invert the primary button between themes.
 - Don't hard-code colours in page CSS. Use the tokens so both themes work.
@@ -193,10 +182,10 @@ Maintenance is an app-wide mode (the wrench toggle in the bar, the Library care 
 
 Every page uses this system: navigation, Home, the album grid and album page, artists, search, Library care, tag changes and the plan wizard, background activity, every settings section (on `SettingsGroup` and `SettingsRow`), setup, onboarding and sign-in. Some page CSS still uses the legacy token names; they resolve to the palette, so rename them when you touch a rule. When you add or change a page:
 
-1. Use the primitives for every action: one primary drop per view, clear bubbles for the rest, quiet text buttons for dismiss and cancel. Destructive triggers are quiet danger text; the red drop lives only in the confirm dialog.
-2. Filters and suggestions are chips (surface to mist, the active one dew-tinted). In the album filter rail every row is checkbox, left-aligned label, then the count flush right in tabular figures, and a row shows a tooltip only when its label is cut off; fields take the global recessed pill, so a page class only sizes them.
+1. Use the primitives for every action: one solid primary button per view, flat secondary buttons for the rest, quiet text buttons for dismiss and cancel. Destructive triggers are quiet danger text; the solid red button lives only in the confirm dialog.
+2. Filters and suggestions are flat matte chips (`--r-control`, active one dew-tinted). In the album filter rail every row is checkbox, left-aligned label, then the count flush right in tabular figures, and a row shows a tooltip only when its label is cut off; fields take the global flat control baseline (`--r-control`), so a page class only sizes them.
 3. Floating layers (search, the review decision bar, toasts, the wizard footer) are glass; cards and tables stay opaque and flat.
-4. Use tokens for every colour. No hex, `white` or `rgba(0,0,0,…)` in page CSS.
+4. Use tokens for every colour and radius. No hex, `white`, `rgba(0,0,0,…)` or raw small pixel radii in page CSS.
 
 Extract a new pattern into `components/ui` only after it has at least three comparable uses, and add each new variant to the catalogue.
 

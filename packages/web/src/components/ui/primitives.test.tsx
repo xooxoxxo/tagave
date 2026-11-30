@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Button, IconButton, buttonClassName } from './Button';
+import { Badge } from './Badge';
 import { Chip } from './Chip';
 import { SearchField, TextField } from './FormControl';
 import { Tooltip } from './Tooltip';
@@ -60,6 +61,16 @@ describe('Chip', () => {
 
   it('draws a decorative status dot', () => {
     expect(renderToStaticMarkup(<Chip dot="warn">Needs review</Chip>)).toMatch(/<span class="[^"]*dot-warn[^"]*" aria-hidden="true">/);
+  });
+});
+
+describe('Badge', () => {
+  it('renders a flat tonal badge by default and supports the dot-status variant', () => {
+    const tonal = renderToStaticMarkup(<Badge tone="success">Applied</Badge>);
+    expect(tonal).toMatch(/class="[^"]*badge[^"]*tone-success[^"]*"/);
+    expect(tonal).not.toMatch(/\bdot\b/);
+    expect(renderToStaticMarkup(<Badge tone="accent" variant="dot">Owner</Badge>)).toMatch(/class="[^"]*tone-accent[^"]*dot/);
+    expect(renderToStaticMarkup(<Badge tone="success" dot>2 factors</Badge>)).toMatch(/class="[^"]*tone-success[^"]*dot/);
   });
 });
 

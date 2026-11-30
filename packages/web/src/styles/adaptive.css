@@ -37,7 +37,8 @@
   --chip-on-ink: var(--ad-chip);
   --ring: var(--ad-ring);
   --canvas: var(--ad-canvas);
-  --wash: radial-gradient(1200px 600px at 80% -10%, var(--ad-wash), transparent 70%);
+  --rail: color-mix(in srgb, var(--ad-canvas) 65%, var(--mist));
+  --wash: radial-gradient(1200px 600px at 80% -10%, color-mix(in srgb, var(--ad-wash) 55%, transparent), transparent 68%);
   /* the legacy names, restated: on :root they resolved against the theme's own --dew */
   --accent: var(--dew);
   --accent-color: var(--dew);

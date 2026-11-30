@@ -19,6 +19,7 @@
   /* ---- 1. Theme palette (light) ---- */
   /* surfaces */
   --canvas: #f6f8fa;
+  --rail: #eff3f6;          /* sidebar, Settings rail, Care rail */
   --surface: #ffffff;
   --mist: #ebeff3;          /* recessed and hover fill */
   --mist-2: #dfe5ea;        /* pressed fill */
@@ -65,7 +66,7 @@
   --clear-sheen: 0.7;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%235e6975' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
   --clear-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -3px 8px rgba(22, 52, 70, 0.08), 0 1px 1px rgba(22, 52, 70, 0.1), 0 10px 22px -14px rgba(22, 52, 70, 0.45);
-  --wash: radial-gradient(1200px 600px at 80% -10%, color-mix(in srgb, var(--dew-tint) 70%, transparent), transparent 70%);
+  --wash: radial-gradient(1200px 600px at 80% -10%, color-mix(in srgb, var(--dew-tint) 38%, transparent), transparent 68%);
   /* legacy rgb triplets that follow the theme */
   --accent-rgb: 39, 106, 130;
   --success-rgb: 56, 115, 82;
@@ -122,15 +123,26 @@
   --space-3xl: 4.5rem;
   --space-4xl: 6rem;
 
-  --r-pill: 999px;          /* every control */
-  --r-card: 24px;
-  --r-cover: 18px;
-  --r-inner: 14px;
+  --r-tight: 6px;           /* compact badges, Care filters, thumbnails */
+  --r-control: 8px;         /* inputs, selects, buttons, chips */
+  --r-item: 10px;           /* nav items, rail links, active selection rows */
+  --r-panel: 12px;          /* flat bordered panes, code blocks, callouts */
+  --r-popover: 16px;        /* popovers, modals, command overlays */
+  --r-avatar: 50%;          /* circular human monogram */
+  --r-pill: 999px;          /* pills, icon buttons, status dots, counts */
+  --r-card: 12px;
+  --r-cover: 14px;
+  --r-inner: 8px;
   --r-kbd: 8px;
 
   --h-control: 48px;
   --h-control-sm: 36px;
+  --h-setting: 32px;
   --h-chip: 30px;
+
+  --field-sm: 112px;
+  --field-md: 240px;
+  --field-lg: 320px;
 
   --dur-fast: 80ms;
   --dur: 180ms;
@@ -146,7 +158,7 @@
      crossfade over the same time. */
   --dur-indicator: 300ms;
 
-  --shadow-card: inset 0 1px 0 var(--highlight), 0 24px 48px -32px rgba(var(--shadow-tint), 0.4);
+  --shadow-card: 0 1px 2px rgba(var(--shadow-tint), 0.05);
   --shadow-float: inset 0 1px 0 color-mix(in srgb, var(--highlight) 60%, transparent), 0 18px 40px -18px rgba(var(--shadow-tint), 0.45);
 
   --z-sticky: 100;
@@ -220,7 +232,16 @@
 /* A phone: 40px controls instead of 48 (owner, 2026-11-03: "let's make
    things a bit more compact"); still a finger's target with the row gaps. */
 @media (max-width: 720px) {
-  :root { --h-control: 40px; }
+  :root {
+    --h-control: 40px;
+    --h-setting: 40px;
+  }
+}
+
+@media (pointer: coarse) {
+  :root {
+    --h-setting: 40px;
+  }
 }
 
 /* ---- Dark palette: follows the OS unless the viewer chose light ---- */
@@ -228,6 +249,7 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
     --canvas: #0d1115;
+    --rail: #11161c;
     --surface: #141a20;
     --mist: #1b232b;
     --mist-2: #222c35;
@@ -266,7 +288,7 @@
     --clear-sheen: 0.16;
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238795a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
     --clear-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -3px 8px rgba(0, 0, 0, 0.35), 0 10px 22px -14px rgba(0, 0, 0, 0.8);
-    --wash: radial-gradient(1200px 600px at 80% -10%, rgba(22, 48, 58, 0.55), transparent 70%);
+    --wash: radial-gradient(1200px 600px at 80% -10%, rgba(22, 48, 58, 0.3), transparent 68%);
     --accent-rgb: 95, 176, 204;
     --success-rgb: 109, 190, 143;
     --warning-rgb: 217, 169, 74;
@@ -293,6 +315,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --canvas: #0d1115;
+  --rail: #11161c;
   --surface: #141a20;
   --mist: #1b232b;
   --mist-2: #222c35;
@@ -331,7 +354,7 @@
   --clear-sheen: 0.16;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238795a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
   --clear-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -3px 8px rgba(0, 0, 0, 0.35), 0 10px 22px -14px rgba(0, 0, 0, 0.8);
-  --wash: radial-gradient(1200px 600px at 80% -10%, rgba(22, 48, 58, 0.55), transparent 70%);
+  --wash: radial-gradient(1200px 600px at 80% -10%, rgba(22, 48, 58, 0.3), transparent 68%);
   --accent-rgb: 95, 176, 204;
   --success-rgb: 109, 190, 143;
   --warning-rgb: 217, 169, 74;

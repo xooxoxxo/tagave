@@ -1,13 +1,13 @@
-/* Recessed pills: quiet, no gloss. The drops are the only shiny controls. */
+/* Flat matte fields: clean --surface fill, 1px border, --r-control radius. */
 .control {
   min-height: var(--h-control);
   min-width: 0;
   max-width: 100%;
-  padding: 0 20px;
+  padding: 0 14px;
   border: 1px solid var(--control-border);
-  border-radius: var(--r-pill);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--mist) 70%, var(--surface)), var(--surface));
-  box-shadow: inset 0 2px 4px rgba(var(--shadow-tint), 0.07);
+  border-radius: var(--r-control);
+  background-color: var(--surface);
+  box-shadow: none;
   color: var(--ink);
   font: 400 15px / 1.4 var(--font-body);
   transition: border-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
@@ -19,7 +19,7 @@
 
 .control:focus {
   border-color: var(--dew);
-  box-shadow: inset 0 2px 4px rgba(var(--shadow-tint), 0.05), 0 0 0 4px color-mix(in srgb, var(--dew) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dew) 18%, transparent);
 }
 
 /* The halo is decoration; the focus indicator that has to reach 3:1 is this
@@ -37,7 +37,7 @@
 .control:disabled {
   opacity: var(--opacity-disabled);
   cursor: not-allowed;
-  background: var(--mist);
+  background-color: var(--mist);
 }
 
 .control[aria-invalid="true"] {
@@ -49,36 +49,37 @@
 }
 
 .control[aria-invalid="true"]:focus {
-  box-shadow: inset 0 2px 4px rgba(var(--shadow-tint), 0.05), 0 0 0 4px color-mix(in srgb, var(--danger) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
 .select {
   appearance: none;
   -webkit-appearance: none;
-  padding-right: 44px;
-  background:
-    var(--chevron) no-repeat right 18px center / 12px 12px,
-    linear-gradient(180deg, color-mix(in srgb, var(--mist) 70%, var(--surface)), var(--surface));
+  padding-right: 38px;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  background-size: 12px 12px;
   cursor: pointer;
 }
 
 .textarea {
   min-height: 7rem;
-  padding: 14px 18px;
-  border-radius: var(--r-inner);
+  padding: 10px 14px;
+  border-radius: var(--r-control);
   line-height: 1.55;
   resize: vertical;
 }
 
 .dense {
   min-height: var(--h-control-sm);
-  padding-inline: 16px;
+  padding-inline: 12px;
   font-size: var(--font-size-sm);
 }
 
 .select.dense {
-  padding-right: 38px;
-  background-position: right 14px center, 0 0;
+  padding-right: 34px;
+  background-position: right 12px center;
 }
 
 /* Touch: a small button grows to 44px (Button.module.css), so the dense
@@ -106,7 +107,7 @@
   font-size: var(--font-size-xs);
   line-height: var(--line-height-normal);
   max-width: 65ch;
-  padding-inline: 20px;
+  padding-inline: 2px;
 }
 
 .hint {
@@ -117,7 +118,7 @@
   color: var(--danger);
 }
 
-/* ---- Search pill: leading icon, trailing "/" hint ---- */
+/* ---- Search field: leading icon, trailing "/" hint ---- */
 .search {
   position: relative;
   display: flex;
@@ -127,8 +128,8 @@
 
 .search > .control {
   width: 100%;
-  padding-left: 46px;
-  padding-right: 52px;
+  padding-left: 40px;
+  padding-right: 44px;
 }
 
 .search > .control::-webkit-search-decoration,
@@ -138,22 +139,22 @@
 
 .searchIcon {
   position: absolute;
-  left: 18px;
-  width: 18px;
-  height: 18px;
+  left: 14px;
+  width: 16px;
+  height: 16px;
   color: var(--ink-3);
   pointer-events: none;
 }
 
 .kbd {
   position: absolute;
-  right: 14px;
+  right: 10px;
   font: 400 11px / 1 var(--font-mono);
   color: var(--ink-3);
-  padding: 5px 8px;
-  border-radius: var(--r-kbd);
+  padding: 4px 7px;
+  border-radius: var(--r-tight);
   border: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--mist);
   pointer-events: none;
 }
 
@@ -163,13 +164,13 @@
 }
 
 .search > .dense {
-  padding-left: 40px;
+  padding-left: 36px;
 }
 
 .search > .dense ~ .searchIcon {
-  left: 14px;
-  width: 16px;
-  height: 16px;
+  left: 12px;
+  width: 15px;
+  height: 15px;
 }
 
 /* ---- Pending change (bulk tag editing): old value struck through, dew dot ---- */
@@ -177,7 +178,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  padding-inline: 20px;
+  padding-inline: 2px;
   font-size: var(--font-size-xs);
   color: var(--ink-3);
 }
