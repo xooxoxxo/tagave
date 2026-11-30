@@ -44,9 +44,9 @@ const withStatus = { args: { status: <span role="status" style={{ color: 'var(--
 /** tags inline on each story: the indexer reads them statically */
 const phone = { globals: { viewport: { value: 'phone' } }, render: (args) => <SettingsGroup {...args}><Rows /></SettingsGroup> } satisfies Story;
 
-export const Default: Story = {};
-export const WithHelp: Story = withHelp;
-export const WithStatus: Story = withStatus;
+export const Default: Story = { tags: ['viewport-1440'] };
+export const WithHelp: Story = { ...withHelp, tags: ['viewport-1440'] };
+export const WithStatus: Story = { ...withStatus, tags: ['viewport-1440'] };
 export const PhoneDefault: Story = { ...phone, tags: ['phone'] };
 export const PhoneWithHelp: Story = { ...phone, ...withHelp, tags: ['phone'] };
 export const PhoneWithStatus: Story = { ...phone, ...withStatus, tags: ['phone'] };
@@ -79,9 +79,9 @@ const failed = { args: { title: 'Connection', meta: null, after: <SettingsSave d
 const instantAt = (width?: number): NonNullable<Story['render']> => (args) => <Stack {...(width ? { width } : {})}><SettingsGroup {...args}><InstantRows /></SettingsGroup></Stack>;
 const typedAt = (width?: number): NonNullable<Story['render']> => (args) => <Stack {...(width ? { width } : {})}><SettingsGroup {...args}><TypedRows /></SettingsGroup></Stack>;
 
-export const InstantChoiceSaved: Story = { ...instant, name: 'Instant choice saved', render: instantAt(880) };
-export const TypedGroupChanged: Story = { ...changed, name: 'Typed group, changed', render: typedAt(880) };
-export const TypedGroupFailed: Story = { ...failed, name: 'Typed group, failed', render: typedAt(880) };
+export const InstantChoiceSaved: Story = { ...instant, name: 'Instant choice saved', tags: ['viewport-1440'], render: instantAt(880) };
+export const TypedGroupChanged: Story = { ...changed, name: 'Typed group, changed', tags: ['viewport-1440'], render: typedAt(880) };
+export const TypedGroupFailed: Story = { ...failed, name: 'Typed group, failed', tags: ['viewport-1440'], render: typedAt(880) };
 export const PhoneInstantChoiceSaved: Story = { ...instant, ...onPhone, name: 'Phone instant choice saved', render: instantAt(), tags: ['phone'] };
 export const PhoneTypedGroupChanged: Story = { ...changed, ...onPhone, name: 'Phone typed group, changed', render: typedAt(), tags: ['phone'] };
 export const PhoneTypedGroupFailed: Story = { ...failed, ...onPhone, name: 'Phone typed group, failed', render: typedAt(), tags: ['phone'] };
