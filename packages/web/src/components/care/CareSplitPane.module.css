@@ -103,8 +103,13 @@
 
 .filterCount {
   font-size: 0.75rem;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
-  opacity: 0.78;
+  color: var(--ink-3);
+}
+
+.filterChipActive .filterCount {
+  color: var(--chip-on-ink);
 }
 
 /* Buttonless 2-line hairline queue rows */
@@ -205,8 +210,7 @@
 }
 
 .queueRowSelected .queueAside {
-  color: var(--chip-on-ink);
-  opacity: 0.85;
+  color: var(--ink-2);
 }
 
 .queueSecondary {
@@ -219,8 +223,7 @@
 }
 
 .queueRowSelected .queueSecondary {
-  color: var(--chip-on-ink);
-  opacity: 0.85;
+  color: var(--ink-2);
 }
 
 /* Right detail studio pane (~58-60%) */

@@ -367,7 +367,7 @@ function LibraryCareStoryShell({ who, tab, maintenance, itemCount, titleNode, br
       itemCount={itemCount ?? null}
       titleNode={titleNode}
       breadcrumb={breadcrumb ?? null}
-      layout={isSplitCareView(tab) ? 'split' : 'scroll'}
+      layout={body && isSplitCareView(tab) ? 'split' : 'scroll'}
       actions={hideMaintenance ? null : <MaintenanceControlView on={maintenance} onChange={noop} />}
       footer={storyFooter(who.owner)}
       onSelect={noop}
