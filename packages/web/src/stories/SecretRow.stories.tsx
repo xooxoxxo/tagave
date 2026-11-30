@@ -4,9 +4,9 @@
  * - Editing: inline 240px (--field-md) password input + primary `Save` + quiet `Cancel`
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { SettingsGroup } from '../ui';
-import { Stack } from '../../stories/fixtures';
-import { SecretRow } from './SecretRow';
+import { SettingsGroup } from '../components/ui';
+import { SecretRow } from '../components/settings/SecretRow';
+import { Stack } from './fixtures';
 
 const noop = () => undefined;
 
@@ -36,8 +36,9 @@ function SecretPair({ editing = false }: { editing?: boolean }) {
 }
 
 const meta = {
-  title: 'Components/Settings/Secret row',
+  title: 'Settings/Secret row',
   component: SecretPair,
+  tags: ['!autodocs'],
   args: { editing: false },
   render: (args) => <Stack width={880}><SecretPair {...args} /></Stack>,
 } satisfies Meta<typeof SecretPair>;
@@ -46,7 +47,7 @@ type Story = StoryObj<typeof meta>;
 
 const phone = { globals: { viewport: { value: 'phone' } }, render: (args: { editing?: boolean }) => <SecretPair {...args} /> } satisfies Story;
 
-export const AtRest: Story = { name: 'At rest' };
-export const Editing: Story = { args: { editing: true } };
+export const AtRest: Story = { name: 'At rest', tags: ['viewport-1440'] };
+export const Editing: Story = { tags: ['viewport-1440'], args: { editing: true } };
 export const PhoneAtRest: Story = { ...phone, name: 'Phone, at rest', tags: ['phone'] };
 export const PhoneEditing: Story = { ...phone, name: 'Phone, editing', tags: ['phone'], args: { editing: true } };

@@ -82,8 +82,9 @@
 .storyShell {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
-  min-height: 100dvh;
+  height: 100dvh;
   width: 100%;
+  overflow: hidden;
   background: var(--canvas);
   color: var(--ink);
 }
@@ -134,6 +135,9 @@
 
   .storyShell {
     grid-template-columns: 1fr;
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
   }
 
   .storyRail {
