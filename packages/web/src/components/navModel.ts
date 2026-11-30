@@ -6,8 +6,8 @@
  *   their module is on.
  * - Care, for those who look after the library (`library.edit`): Library
  *   care (with its open tasks) and Tag changes. A listener gets none.
- * - The account menu: Your settings, Settings (only with a server section,
- *   settingsSections.ts), Sign out.
+ * - The account menu: one unified Settings entry (role-gated inside Settings)
+ *   and Sign out.
  */
 import type { Role } from '@tagave/shared';
 import { pageTitles } from '../utils/pageTitles';
@@ -68,13 +68,12 @@ export function sidebarNav(o: { pathname: string; canCare: boolean; taskCount: n
   return { browse, care };
 }
 
-export type IdentityItem = { key: 'you' | 'settings' | 'signout'; label: string; to?: string };
+export type IdentityItem = { key: 'settings' | 'signout'; label: string; to?: string };
 
-/** The person menu: `settings` for anyone with a server section (`settingsNav(role).length > 0`). */
-export function identityMenu(o: { hasSettings: boolean }): IdentityItem[] {
+/** The account menu: one unified Settings entry for every role, plus Sign out. */
+export function identityMenu(): IdentityItem[] {
   return [
-    { key: 'you', label: pageTitles['/you'], to: '/you' },
-    ...(o.hasSettings ? [{ key: 'settings' as const, label: pageTitles['/settings'], to: '/settings' }] : []),
+    { key: 'settings', label: pageTitles['/settings'], to: '/settings' },
     { key: 'signout', label: 'Sign out' },
   ];
 }

@@ -65,10 +65,10 @@ describe('a row’s link', () => {
     expect(link('autotagger', false)).toBeNull();
   });
 
-  it('DJ, Listen elsewhere and Music Connections link Your settings while on', () => {
-    expect(link('dj', true)).toEqual({ label: 'Your settings', to: '/you/dj' });
-    expect(link('listen-links', true, false, 'listen-elsewhere')).toEqual({ label: 'Your settings', to: '/you/listen-elsewhere' });
-    expect(link('mc', true, false, 'music-connections')).toEqual({ label: 'Your settings', to: '/you/connections' });
+  it('DJ, Listen elsewhere and Music Connections link personal Settings while on', () => {
+    expect(link('dj', true)).toEqual({ label: 'Your settings', to: '/settings/dj' });
+    expect(link('listen-links', true, false, 'listen-elsewhere')).toEqual({ label: 'Your settings', to: '/settings/listen-elsewhere' });
+    expect(link('mc', true, false, 'music-connections')).toEqual({ label: 'Your settings', to: '/settings/connections' });
     for (const id of ['dj', 'listen-links', 'mc']) expect(link(id, false)).toBeNull();
   });
 
@@ -148,8 +148,8 @@ describe('Settings › Modules › Autotagger', () => {
 });
 
 describe('where the old sections went', () => {
-  it('each old address has a home in Your settings', () => {
-    expect(MOVED_SECTIONS).toEqual({ connections: '/you/connections', 'listen-elsewhere': '/you/listen-elsewhere', playback: '/you/listening', listening: '/you/listening' });
+  it('each old address has a home in unified Settings', () => {
+    expect(MOVED_SECTIONS).toEqual({ playback: '/settings/listening' });
     expect(moduleSlug('mc')).toBe('music-connections');
     expect(moduleSlug('listen-links')).toBe('listen-elsewhere');
     expect(moduleSlug('lyrics')).toBe('lyrics');
@@ -300,18 +300,19 @@ describe('a module page on the settings layout', () => {
   });
 
   it("Lidarr's groups only while it is on", () => {
-    const form = (enabled: boolean) => renderToStaticMarkup(<LidarrSettingsForm view={{ ...LIDARR_VIEW, enabled }} draft={draftOf(LIDARR_VIEW)} tested={null} error={null} onChange={() => undefined} onTest={() => undefined} onSave={() => undefined} onDisconnect={() => undefined} />);
+    const form = (enabled: boolean, url = LIDARR_VIEW.connection!.url) => renderToStaticMarkup(<LidarrSettingsForm view={{ ...LIDARR_VIEW, enabled }} draft={{ ...draftOf(LIDARR_VIEW), url }} tested={null} error={null} onChange={() => undefined} onTest={() => undefined} onSave={() => undefined} onDisconnect={() => undefined} />);
     expect(form(false)).toBe('');
     const on = form(true);
     expect(on).toMatch(/<section aria-label="Connection"/);
     expect(on).toMatch(/<section aria-label="Library"/);
     expect(on.indexOf('aria-label="Connection"')).toBeLessThan(on.indexOf('aria-label="Library"'));
-    // one Save for the whole connection, its choices inside it
-    expect(on.match(/>Save</g)).toHaveLength(1);
+    // Save is hidden while clean and appears once edited
+    expect(on).not.toMatch(/>Save</);
+    expect(form(true, 'http://lidarr.local:8686').match(/>Save</g)).toHaveLength(1);
     expect(on).not.toMatch(/<h2/);
   });
 
   it('Your listening only while a player answers', () => {
-    expect(content).toMatch(/installed && <YourPart group="Listening" label="Your listening" to="\/you\/listening" \/>/);
+    expect(content).toMatch(/installed && <YourPart group="Listening" label="Your listening" to="\/settings\/listening" \/>/);
   });
 });

@@ -39,7 +39,7 @@ describe('ConnectionsPanel', () => {
     expect(html).toContain('Not granted');
     expect(html).toContain('Available');
     expect(html).toContain('Linked');
-    for (const label of ['>Sync<', 'Re-approve', '>Save address<', 'Revoke']) expect(html).toContain(label);
+    for (const label of ['>Sync<', 'Re-approve', 'Revoke']) expect(html).toContain(label);
   });
 
   it('offers Link back with this tagave’s address once there is a link, never before', () => {
@@ -109,11 +109,10 @@ describe('Your settings › Connections on the settings layout', () => {
     expect(render({})).not.toContain('<h2');
   });
 
-  it("a connection's address has one Save, disabled until changed", () => {
+  it("a connection's address hides Save address until edited", () => {
     const html = group(render({}), 'review-gatherer');
     expect(html).toMatch(/<input[^>]*type="url"[^>]*value="http:\/\/reviews.example.com:8080"/);
-    expect(html.match(/>Save address</g)).toHaveLength(1);
-    expect(button(html, 'Save address')).toContain('disabled=""');
+    expect(button(html, 'Save address')).toBe('');
     // its state as the group's meta
     expect(html).toContain('Linked');
   });

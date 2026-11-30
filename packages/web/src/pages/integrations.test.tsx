@@ -71,10 +71,10 @@ describe('Settings › Modules › Integrations', () => {
     expect(html).toContain('Set · ••••a1b2');
     expect(html).toMatch(/>Forget</);
     expect(html).toMatch(/>Replace</);
-    // the AcoustID key, not set yet: Set, no Forget for it
+    // the AcoustID key, not set yet: Set, no Forget for it; secrets stay collapsed until Set/Replace is clicked
     expect(html).toContain('Not set');
     expect(html.match(/>Forget</g)).toHaveLength(1);
-    expect(html.match(/type="password"/g)).toHaveLength(2);
+    expect(html.match(/type="password"/g) ?? []).toHaveLength(0);
     // the Contact's Save is a button of its own, and sends the contact alone
     const onSaveContact = vi.fn();
     const saves = viewElements(props({ contact: 'robin@example.org', onSaveContact })).filter((e) => e.type === SettingsSave);

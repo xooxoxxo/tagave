@@ -37,13 +37,10 @@ export function moduleSlug(id: string): string {
 }
 
 /**
- * Where the old settings sections went: /settings/<old> → its home in Your
- * settings (spec §8), one hop (routing/redirects.ts reads this table).
- * Links in docs, release notes and owner asks keep working.
+ * Legacy section slugs that moved into canonical unified Settings routes
+ * (routing/redirects.ts reads this table). Links in docs and release notes
+ * keep working in one hop.
  */
 export const MOVED_SECTIONS: Readonly<Record<string, string>> = {
-  connections: '/you/connections',
-  'listen-elsewhere': '/you/listen-elsewhere',
-  playback: '/you/listening',
-  listening: '/you/listening',
+  playback: '/settings/listening',
 };

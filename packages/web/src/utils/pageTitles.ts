@@ -15,17 +15,17 @@ export const pageTitles = {
   '/work': 'Library care',
   '/plans': 'Tag changes',
   '/settings': 'Settings',
-  '/you': 'Your settings',
 } as const;
 
 export type MainPage = keyof typeof pageTitles;
 
-/** Older paths that open inside a main page (Library care's tabs, Background activity among them). */
+/** Older paths that open inside a main page (Library care's tabs, legacy /you). */
 const aliases: Record<string, MainPage> = {
   '/queue': '/work',
   '/identify': '/work',
   '/attention': '/work',
   '/jobs': '/work',
+  '/you': '/settings',
 };
 
 /** The main page a path belongs to, or null (sign in, setup, onboarding). */

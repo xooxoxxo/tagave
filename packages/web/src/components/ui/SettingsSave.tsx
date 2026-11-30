@@ -1,7 +1,10 @@
 /**
- * A typed group's one Save (the save model, DESIGN.md): primary, disabled
- * until the draft differs from the saved value, busy while it goes; why it
- * waits (`Set the key first`) and the save's outcome sit beside it.
+ * Dirty-only 32px footer bar for typed Settings groups (§4.3):
+ * - At rest (not dirty, not pending, no status or reason): renders nothing,
+ *   eliminating permanent greyed-out disabled Save blobs.
+ * - After a save/failure (clean with status): renders quiet `<SaveStatus>`.
+ * - While dirty (or saving, or blocked by a `reason`): renders a crisp
+ *   right-aligned 32px bar (`Unsaved changes` · optional `Reset` · `Save`).
  */
 import { Button } from './Button';
 import { SaveStatus, type SaveState } from './SaveStatus';
@@ -13,6 +16,8 @@ export interface SettingsSaveProps {
   /** The save is on its way. */
   pending?: boolean;
   onSave: () => void;
+  /** Optional Reset button shown beside Save while dirty. */
+  onReset?: () => void;
   state?: SaveState;
   /** The API's detail when it failed. */
   detail?: string | null;
@@ -21,14 +26,54 @@ export interface SettingsSaveProps {
   label?: string;
   /** 'submit' leaves the press to the form's onSubmit; 'button' (default) calls onSave. */
   type?: 'submit' | 'button';
+  /** Compact inline mode (omits "Unsaved changes" label when rendered beside an input). */
+  inline?: boolean;
 }
 
-export function SettingsSave({ dirty, pending = false, onSave, state = null, detail = null, reason = null, label = 'Save', type = 'button' }: SettingsSaveProps) {
+export function SettingsSave({
+  dirty,
+  pending = false,
+  onSave,
+  onReset,
+  state = null,
+  detail = null,
+  reason = null,
+  label = 'Save',
+  type = 'button',
+  inline = false,
+}: SettingsSaveProps) {
+  const showActions = dirty || pending || !!reason;
+  if (!showActions && !state) return null;
+
+  if (!showActions) {
+    return (
+      <div className={styles.save}>
+        <SaveStatus state={state} detail={detail} />
+      </div>
+    );
+  }
+
   return (
     <div className={styles.save}>
-      <Button variant="primary" type={type} loading={pending} disabled={!dirty || !!reason} onClick={type === 'submit' ? undefined : onSave}>{label}</Button>
+      {dirty && !pending && !reason && !inline && (
+        <span className={styles.unsaved}>Unsaved changes</span>
+      )}
       {reason && <span className={styles.reason}>{reason}</span>}
       <SaveStatus state={state} detail={detail} />
+      {dirty && !pending && onReset && (
+        <Button variant="quiet" size="sm" className={styles.saveAction} onClick={onReset}>Reset</Button>
+      )}
+      <Button
+        variant="primary"
+        size="sm"
+        className={styles.saveAction}
+        type={type}
+        loading={pending}
+        disabled={!dirty || !!reason}
+        onClick={type === 'submit' ? undefined : onSave}
+      >
+        {label}
+      </Button>
     </div>
   );
 }

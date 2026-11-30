@@ -31,11 +31,11 @@ describe('youNav', () => {
 describe('youGate', () => {
   const on: YouModules = { player: true, dj: true, listenElsewhere: true, connections: true };
 
-  it('a Your settings module section that is off goes to Account', () => {
-    expect(youGate('dj', { ...on, dj: false })).toBe('/you/account');
-    expect(youGate('listening', { ...on, player: false })).toBe('/you/account');
-    expect(youGate('listen-elsewhere', { ...on, listenElsewhere: false })).toBe('/you/account');
-    expect(youGate('connections', { ...on, connections: false })).toBe('/you/account');
+  it('a personal module section that is off goes to Account & security', () => {
+    expect(youGate('dj', { ...on, dj: false })).toBe('/settings/account');
+    expect(youGate('listening', { ...on, player: false })).toBe('/settings/account');
+    expect(youGate('listen-elsewhere', { ...on, listenElsewhere: false })).toBe('/settings/account');
+    expect(youGate('connections', { ...on, connections: false })).toBe('/settings/account');
   });
 
   it('a module section waits while its module loads', () => {

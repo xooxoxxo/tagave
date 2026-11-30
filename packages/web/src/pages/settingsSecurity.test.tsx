@@ -55,10 +55,10 @@ describe('Your settings › Account › Security', () => {
     expect(html).toContain('At least 12 characters');
   });
 
-  it('Sign out other devices is Off and On', () => {
+  it('Sign out other devices is Off and On, and Change password hides until ready', () => {
     const html = render();
     expect(html).not.toContain('type="checkbox"');
     expect(html).toMatch(/role="radiogroup" aria-label="Sign out other devices"/);
-    expect(html).toMatch(/<button[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*Change password/);
+    expect(html).not.toContain('Change password');
   });
 });

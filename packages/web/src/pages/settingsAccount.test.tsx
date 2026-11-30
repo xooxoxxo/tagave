@@ -31,10 +31,12 @@ describe('Your settings › Account', () => {
     expect(html).not.toMatch(/<h2/);
   });
 
-  it('Save waits for a new name', () => {
-    expect(saveButton(render())).toMatch(/disabled/);
-    expect(saveButton(render({ draft: '  ' }))).toMatch(/disabled/);
-    expect(saveButton(render({ draft: 'Robin Doe' }))).not.toMatch(/disabled/);
+  it('Save appears only when the name changes (dirty-only footer bar)', () => {
+    expect(saveButton(render())).toBe('');
+    expect(saveButton(render({ draft: '  ' }))).toBe('');
+    const dirtyBtn = saveButton(render({ draft: 'Robin Doe' }));
+    expect(dirtyBtn).not.toBe('');
+    expect(dirtyBtn).not.toMatch(/disabled/);
   });
 
   it('saved and failed', () => {

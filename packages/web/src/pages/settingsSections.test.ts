@@ -13,11 +13,11 @@ describe('settingsNav', () => {
   });
 
   it('an editor sees Tag writing and Follow rules', () => {
-    expect(values('editor')).toEqual(['tag-writing', 'following']);
+    expect(values('editor')).toEqual(['tag-writing', 'follow-rules']);
   });
 
   it('the owner sees the spec order', () => {
-    expect(values('owner')).toEqual(['library', 'tag-writing', 'following', 'people', 'modules', 'backups', 'updates', 'status']);
+    expect(values('owner')).toEqual(['library', 'tag-writing', 'follow-rules', 'people', 'modules', 'backups', 'updates', 'status']);
   });
 
   it('Genre mapping and Background activity are Library care\'s', () => {

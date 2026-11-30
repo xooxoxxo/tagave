@@ -102,8 +102,8 @@ export interface ModuleRowView {
 /** The modules whose Off/On is in their row: they have no page of their own. */
 const SWITCHED_IN_ROW: ReadonlySet<string> = new Set(['autotagger', 'dj', 'listen-links', 'mc', 'playlists', 'similar-artists']);
 
-/** Each person's part of a module, in Your settings. */
-const YOUR_PART: Readonly<Record<string, string>> = { dj: '/you/dj', 'listen-links': '/you/listen-elsewhere', mc: '/you/connections' };
+/** Each person's part of a module, in Personal Settings. */
+const YOUR_PART: Readonly<Record<string, string>> = { dj: '/settings/dj', 'listen-links': '/settings/listen-elsewhere', mc: '/settings/connections' };
 
 /**
  * A row's link: a module with a page of its own links it as Settings (its
@@ -867,7 +867,7 @@ export function SettingsModuleContent({ slug }: { slug: string }) {
           <CatalogueSwitch id="player" name="Player" />
           <SettingsPlaybackContent />
           {/* each person's own part, once a player server answers (Not set up says it already) */}
-          {installed && <YourPart group="Listening" label="Your listening" to="/you/listening" />}
+          {installed && <YourPart group="Listening" label="Your listening" to="/settings/listening" />}
         </>
       );
     }

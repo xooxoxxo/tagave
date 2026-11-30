@@ -1,14 +1,16 @@
 /**
- * Settings is the server's (spec §3): only the sections the role may open,
- * a search above them that filters over a static index of labels. Built on
- * the pure views only (SectionNav, SettingsSearch): nothing here asks the
- * server.
+ * Unified Settings — Dedicated 240px Settings rail (Personal + role-gated
+ * Server groups), cross-scope Search settings (`/` + explicit clear), inline
+ * module breadcrumbs (`Modules / Lidarr`), and spacious cardless editorial
+ * hairline rows directly on --canvas. Built on pure views only.
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import type { DropPoolView, InviteView, NamingView, OidcSettingsResponse, Role, ScanRoot, StorageOverview, UserView } from '@tagave/shared';
-import { LinkButton, PageShell, SettingsGroup } from '../components/ui';
+import { LinkButton, SettingsGroup } from '../components/ui';
+import { AccountFooter } from '../components/AccountFooter';
+import { SettingsRail } from '../components/settings/SettingsRail';
 import { InviteGroup, OpenLinksGroup, PeopleGroup, PendingLinkRow, UserRow } from '../components/users/UsersList';
 import { SignInServiceForm, draftFrom } from '../components/users/SignInService';
 import { IntegrationsView } from '../pages/SettingsProvidersPage';
@@ -24,13 +26,12 @@ import { MusicFoldersView } from '../pages/SettingsScanRootsPage';
 import { DeletingView } from '../pages/SettingsDeletingPage';
 import { TagWritingView } from '../pages/SettingsTagWritesPage';
 import { FollowRulesView } from '../pages/SettingsFollowRulesPage';
-import { SectionNav } from '../components/settings/SectionNav';
-import { SettingsSearch } from '../components/settings/SettingsSearch';
 import { ModuleSwitchView, ModulesListView, moduleLink, type ModuleRowView } from '../pages/SettingsModulesPage';
+import { SettingsShell, type SettingsBreadcrumb } from '../pages/SettingsPage';
 import { searchSettings } from '../pages/settingsIndex';
-import { settingsNav } from '../pages/settingsSections';
-import { settingsNavItems } from '../pages/settingsNavItems';
-import page from '../pages/SettingsPage.module.css';
+import { settingsNav, youNav } from '../pages/settingsSections';
+
+const ALL_MODS = { player: true, dj: true, listenElsewhere: true, connections: true };
 
 interface Args {
   role: Role;
@@ -42,28 +43,50 @@ interface Args {
   content?: ReactNode;
   /** the frame's heading when it is not the section's (a module page names the module) */
   heading?: string;
+  breadcrumb?: SettingsBreadcrumb | null;
 }
 
-function ServerSettings({ role, section, query = '', updateAvailable = false, content = null, heading }: Args) {
+function UnifiedSettings({ role, section, query = '', updateAvailable = false, content = null, heading, breadcrumb = null }: Args) {
   const [q, setQ] = useState(query);
-  const visible = settingsNav(role);
-  const searchable = visible.length > 1;
-  const hits = searchSettings(searchable ? q : '', visible);
-  const label = heading ?? visible.find((s) => s.value === section)?.label;
+  const personal = youNav(ALL_MODS);
+  const server = settingsNav(role);
+  const hits = searchSettings(q, {
+    personal,
+    server,
+    canCare: role !== 'listener',
+    autotaggerOn: true,
+    booksOn: false,
+  });
+  const label = heading ?? [...personal, ...server].find((s) => s.value === section)?.label ?? null;
+  const railProps = {
+    query: q,
+    onQueryChange: setQ,
+    hits,
+    current: section,
+    updateAvailable,
+    onBack: noop,
+    onNavigate: noop,
+  };
   return (
-    <PageShell title="Settings" sticky>
-      <div className={page.layout} data-view={section ? 'section' : 'list'}>
-        <SectionNav
-          className={page.sectionNav}
-          label="Settings sections"
-          items={settingsNavItems(hits, updateAvailable)}
-          current={section}
-          search={searchable ? <SettingsSearch value={q} onChange={setQ} /> : undefined}
-          empty="No match"
+    <SettingsShell
+      view={section ? 'section' : 'list'}
+      heading={label}
+      breadcrumb={breadcrumb}
+      rail={<SettingsRail variant="rail" {...railProps} />}
+      phoneList={<SettingsRail variant="list" {...railProps} />}
+      footer={
+        <AccountFooter
+          name="Robin"
+          email="robin@example.com"
+          role={role}
+          dot={role === 'owner' && updateAvailable ? 'a new version is available' : null}
+          onNavigate={noop}
+          onSignOut={noop}
         />
-        <div className={page.content}>{label && <h2>{label}</h2>}{content}</div>
-      </div>
-    </PageShell>
+      }
+    >
+      {content}
+    </SettingsShell>
   );
 }
 
@@ -98,7 +121,7 @@ const modules = <>
   {integrations}
 </>;
 
-/** Settings › Modules › Lidarr: the Module group, then Connection and Library (only while it is on). */
+/** Settings › Modules › Lidarr: breadcrumb Modules / Lidarr, Module group, Connection and Library. */
 const lidarrPage = <>
   <SettingsGroup title="Module"><ModuleSwitchView layout="row" name="Lidarr" on meta="2 getting" onSwitch={noop} /></SettingsGroup>
   <LidarrSettingsForm view={LIDARR_VIEW} draft={draftOf(LIDARR_VIEW)} tested={null} error={null} onChange={noop} onTest={noop} onSave={noop} onDisconnect={noop} rootCheck={{ reach: 'writable', path: '/data/music/_Inbox', mountPath: '/data/music', error: null }} />
@@ -108,6 +131,7 @@ const lidarrOff = <>
   <SettingsGroup title="Module"><ModuleSwitchView layout="row" name="Lidarr" on={false} onSwitch={noop} /></SettingsGroup>
   <LidarrSettingsForm view={{ ...LIDARR_VIEW, enabled: false }} draft={draftOf(LIDARR_VIEW)} tested={null} error={null} onChange={noop} onTest={noop} onSave={noop} onDisconnect={noop} />
 </>;
+const lidarrCrumb: SettingsBreadcrumb = { parentLabel: 'Modules', parentTo: '/settings/modules', currentLabel: 'Lidarr' };
 
 const day = (days: number) => new Date(Date.UTC(2026, 10, 16) - days * 86_400_000).toISOString();
 const PEOPLE: UserView[] = [
@@ -221,18 +245,18 @@ const followRules = (
 
 const meta = {
   title: 'Settings/Server',
-  component: ServerSettings,
+  component: UnifiedSettings,
   tags: ['!autodocs'],
   args: { role: 'owner', section: 'modules' },
   parameters: {
     layout: 'fullscreen',
     docs: {
       description: {
-        component: 'Settings: the server’s sections only (an editor sees Tag writing and Follow rules). The search filters the list by section and row labels; a hit lists the labels it matched. Each section is its one heading, then groups.',
+        component: 'Unified Settings drilldown: dedicated 240px rail (Personal + role-gated Server), cross-scope search with module sub-pages & Autotagger Library care cross-link, inline breadcrumbs, and spacious cardless 2-column hairline groups.',
       },
     },
   },
-} satisfies Meta<typeof ServerSettings>;
+} satisfies Meta<typeof UnifiedSettings>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 
@@ -241,30 +265,32 @@ const phone = { globals: { viewport: { value: 'phone' } } } satisfies Story;
 
 /** Every section, Modules open with Integrations under the list. */
 export const Owner: Story = { tags: ['viewport-1440'], args: { role: 'owner', section: 'modules', content: modules } };
-/** Tag writing first, nothing of the owner's. */
-export const Editor: Story = { tags: ['viewport-1440'], args: { role: 'editor', section: 'tag-writing' } };
-/** `drop` finds Library by its Drop pool row. */
-export const SearchHit: Story = { name: 'Search hit', tags: ['viewport-1440'], args: { role: 'owner', section: 'library', query: 'drop' } };
+/** Editor: Personal + Tag writing and Follow rules under Server. */
+export const Editor: Story = { tags: ['viewport-1440'], args: { role: 'editor', section: 'tag-writing', content: tagWriting } };
+/** Cross-scope search: `drop` finds Library (Drop pool) AND Lidarr sub-page (Use the drop pool). */
+export const SearchHit: Story = { name: 'Search hit', tags: ['viewport-1440'], args: { role: 'owner', section: 'library', query: 'drop', content: library } };
+/** Cross-scope search: `autotagger` surfaces Modules + quiet `Open in Library care ↗` link. */
+export const SearchAutotaggerCrossLink: Story = { name: 'Search, Autotagger cross-link', tags: ['viewport-1440'], args: { role: 'owner', section: 'modules', query: 'autotagger', content: modules } };
 export const NoMatch: Story = { name: 'No match', tags: ['viewport-1440'], args: { role: 'owner', section: 'library', query: 'zzz' } };
-/** The owner's update dot stays on Updates. */
-export const UpdateOnUpdates: Story = { name: 'Update on Updates', tags: ['viewport-1440'], args: { role: 'owner', section: 'updates', updateAvailable: true } };
+/** The owner's update dot sits flush right on Updates and on Robin's avatar. */
+export const UpdateOnUpdates: Story = { name: 'Update on Updates', tags: ['viewport-1440'], args: { role: 'owner', section: 'updates', updateAvailable: true, content: updates } };
 
-/** Library: a group per music folder, then Naming, Drop pool and Deleting. */
+/** Library: music folders, Naming, Drop pool and Deleting. */
 export const Library: Story = { tags: ['viewport-1440'], args: { role: 'owner', section: 'library', content: library } };
-/** Tag writing: Tag writes Off and On, the policy's choices saved at once, the separator typed. */
+/** Tag writing: Tag writes Off and On, policy choices, dirty-only separator Save. */
 export const TagWriting: Story = { name: 'Tag writing', tags: ['viewport-1440'], args: { role: 'owner', section: 'tag-writing', content: tagWriting } };
-/** Follow rules: a tick saves, Auto-follow at waits for its Save. */
-export const FollowRules: Story = { name: 'Follow rules', tags: ['viewport-1440'], args: { role: 'editor', section: 'following', content: followRules } };
+/** Follow rules: Include, Exclude, dirty-only Auto-follow Save. */
+export const FollowRules: Story = { name: 'Follow rules', tags: ['viewport-1440'], args: { role: 'editor', section: 'follow-rules', content: followRules } };
 
-/** People: People, Invite, Open links, then the sign-in service's two groups. */
+/** People: People, Invite, Open links, Sign-in service. */
 export const People: Story = { tags: ['viewport-1440'], args: { role: 'owner', section: 'people', content: people } };
-/** Settings › Modules › Lidarr: the frame names the module; Module, Connection, Library. */
-export const ModulePage: Story = { name: 'Module page', tags: ['viewport-1440'], args: { role: 'owner', section: 'modules', heading: 'Lidarr', content: lidarrPage } };
-/** Lidarr off: the Module group alone, nothing else of Lidarr. */
-export const ModulePageOff: Story = { name: 'Module page, off', tags: ['viewport-1440'], args: { role: 'owner', section: 'modules', heading: 'Lidarr', content: lidarrOff } };
+/** Settings › Modules › Lidarr: inline `Modules / Lidarr` breadcrumb + Module, Connection, Library. */
+export const ModulePage: Story = { name: 'Module page', tags: ['viewport-1440'], args: { role: 'owner', section: 'modules', heading: 'Lidarr', breadcrumb: lidarrCrumb, content: lidarrPage } };
+/** Lidarr off: Module group alone with breadcrumb. */
+export const ModulePageOff: Story = { name: 'Module page, off', tags: ['viewport-1440'], args: { role: 'owner', section: 'modules', heading: 'Lidarr', breadcrumb: lidarrCrumb, content: lidarrOff } };
 /** Updates: Running now, Update checks. */
 export const Updates: Story = { tags: ['viewport-1440'], args: { role: 'owner', section: 'updates', content: updates } };
-/** Status: System status, then Storage, Database, Folders, Free space, Tag change cleanup. */
+/** Status: System status, Storage, Database, Folders, Free space, Tag change cleanup. */
 export const Status: Story = { tags: ['viewport-1440'], args: { role: 'owner', section: 'status', content: status } };
 
 export const PhoneOwner: Story = { ...phone, name: 'Phone, owner', tags: ['phone'], args: { role: 'owner', section: null } };
@@ -274,18 +300,13 @@ export const PhoneNoMatch: Story = { ...phone, name: 'Phone, no match', tags: ['
 export const PhoneUpdateOnUpdates: Story = { ...phone, name: 'Phone, update on Updates', tags: ['phone'], args: { role: 'owner', section: null, updateAvailable: true } };
 export const PhoneLibrary: Story = { ...phone, name: 'Phone, Library', tags: ['phone'], args: { role: 'owner', section: 'library', content: library } };
 export const PhoneTagWriting: Story = { ...phone, name: 'Phone, Tag writing', tags: ['phone'], args: { role: 'owner', section: 'tag-writing', content: tagWriting } };
-export const PhoneFollowRules: Story = { ...phone, name: 'Phone, Follow rules', tags: ['phone'], args: { role: 'editor', section: 'following', content: followRules } };
+export const PhoneFollowRules: Story = { ...phone, name: 'Phone, Follow rules', tags: ['phone'], args: { role: 'editor', section: 'follow-rules', content: followRules } };
 export const PhoneModules: Story = { ...phone, name: 'Phone, Modules', tags: ['phone'], args: { role: 'owner', section: 'modules', content: modules } };
 export const PhonePeople: Story = { ...phone, name: 'Phone, People', tags: ['phone'], args: { role: 'owner', section: 'people', content: people } };
-export const PhoneModulePage: Story = { ...phone, name: 'Phone, module page', tags: ['phone'], args: { role: 'owner', section: 'modules', heading: 'Lidarr', content: lidarrPage } };
+export const PhoneModulePage: Story = { ...phone, name: 'Phone, module page', tags: ['phone'], args: { role: 'owner', section: 'modules', heading: 'Lidarr', breadcrumb: lidarrCrumb, content: lidarrPage } };
 export const PhoneUpdates: Story = { ...phone, name: 'Phone, Updates', tags: ['phone'], args: { role: 'owner', section: 'updates', content: updates } };
 export const PhoneStatus: Story = { ...phone, name: 'Phone, Status', tags: ['phone'], args: { role: 'owner', section: 'status', content: status } };
 
-/*
- * The updater read the music share's fstab line: no nofail (a problem, the
- * suggested line behind "?") and a soft mount (a note). Both "?" open, so
- * the long fstab line shows it wraps inside its box.
- */
 const statusMusicShare = (
   <SystemStatusView
     data={{ ok: true, checkedAt: '2026-11-04T08:00:00.000Z', checks: [{ id: 'database', title: 'Database', status: 'pass', detail: 'Postgres 17' }] }}
@@ -299,6 +320,5 @@ const openMusicShareHelp: Story['play'] = async ({ canvasElement }) => {
   await userEvent.click(await canvas.findByRole('button', { name: 'Help: Music share mount' }));
   await expect(await canvas.findByText(/x-systemd\.automount/)).toBeVisible();
 };
-/** Status with the music share rows, their help open. */
 export const StatusMusicShare: Story = { name: 'Status, music share at boot', tags: ['viewport-1440'], args: { role: 'owner', section: 'status', content: statusMusicShare }, play: openMusicShareHelp };
 export const PhoneStatusMusicShare: Story = { ...phone, name: 'Phone, Status, music share at boot', tags: ['phone'], args: { role: 'owner', section: 'status', content: statusMusicShare }, play: openMusicShareHelp };

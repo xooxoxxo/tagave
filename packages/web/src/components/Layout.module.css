@@ -12,6 +12,18 @@
   --sidebar-w: 60px;
 }
 
+.container[data-drilldown='settings'] {
+  --sidebar-w: 240px;
+}
+
+.container[data-drilldown='care'] {
+  --sidebar-w: 236px;
+}
+
+.drilldownSlot {
+  display: none;
+}
+
 .nav {
   width: var(--sidebar-w);
   flex: 0 0 var(--sidebar-w);
@@ -366,6 +378,34 @@
   }
   .container[data-sidebar='rail'] .modePill {
     display: none;
+  }
+
+  /* Full-screen drilldown workspace (Settings 240px, Library care 236px):
+     replaces main sidebar links while keeping AccountFooter & PlayerBar intact. */
+  .container[data-drilldown] .nav {
+    padding: 16px 12px 12px;
+  }
+  .container[data-drilldown] .sidebarHeader,
+  .container[data-drilldown] .navScroll,
+  .container[data-drilldown] .modePill {
+    display: none;
+  }
+  .container[data-drilldown] .drilldownSlot {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+  }
+  /* Active in-app update takeover hides the Settings rail so the run view centres cleanly. */
+  .container[data-drilldown='settings']:has([data-update-takeover]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .container[data-drilldown='settings']:has([data-update-takeover]) .nav {
+    display: none;
+  }
+  .container[data-drilldown='settings']:has([data-update-takeover]) > .contentArea {
+    grid-column: 1;
   }
 }
 

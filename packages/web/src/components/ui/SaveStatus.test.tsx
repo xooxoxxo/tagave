@@ -6,7 +6,7 @@ import { SettingsGroup } from './SettingsGroup';
 
 const noop = () => {};
 /** The Save button's opening tag. */
-const saveButton = (html: string) => /<button[^>]*>/.exec(html)?.[0] ?? '';
+const saveButton = (html: string) => /<button[^>]*>(?:(?!<\/button>)[\s\S])*(?:Save|Change)[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
 
 describe('SaveStatus', () => {
   it('saved reads ✓ Saved as a status', () => {
@@ -29,23 +29,35 @@ describe('SaveStatus', () => {
   });
 });
 
-describe('SettingsSave', () => {
-  it('Save waits for a change', () => {
-    expect(saveButton(renderToStaticMarkup(<SettingsSave dirty={false} onSave={noop} />))).toMatch(/disabled/);
-    const dirty = saveButton(renderToStaticMarkup(<SettingsSave dirty onSave={noop} />));
-    expect(dirty).not.toMatch(/disabled/);
+describe('SettingsSave (dirty-only 32px footer bar)', () => {
+  it('renders nothing at rest (no permanent disabled grey blob) and shows quiet status after save', () => {
+    expect(renderToStaticMarkup(<SettingsSave dirty={false} onSave={noop} />)).toBe('');
+    const saved = renderToStaticMarkup(<SettingsSave dirty={false} onSave={noop} state="saved" />);
+    expect(saved).toContain('✓ Saved');
+    expect(saved).not.toContain('<button');
+  });
+
+  it('renders Unsaved changes, optional Reset, and 32px primary Save when dirty', () => {
+    const html = renderToStaticMarkup(<SettingsSave dirty onSave={noop} onReset={noop} />);
+    expect(html).toContain('Unsaved changes');
+    expect(html).toMatch(/>Reset</);
+    const btn = saveButton(html);
+    expect(btn).not.toMatch(/disabled/);
+    expect(btn).toContain('size-sm');
+
     const pending = saveButton(renderToStaticMarkup(<SettingsSave dirty pending onSave={noop} />));
     expect(pending).toMatch(/disabled/);
     expect(pending).toContain('aria-busy="true"');
+
     const waits = renderToStaticMarkup(<SettingsSave dirty reason="Set the key first" onSave={noop} />);
     expect(saveButton(waits)).toMatch(/disabled/);
-    expect(waits.slice(waits.indexOf('</button>'))).toMatch(/^<\/button><span[^>]*>Set the key first<\/span>/);
+    expect(waits).toContain('Set the key first');
   });
 
-  it('reads Save unless told otherwise, and shows its status beside it', () => {
+  it('reads Save unless told otherwise, and supports custom labels and submit type', () => {
     const html = renderToStaticMarkup(<SettingsSave dirty onSave={noop} state="saved" />);
     expect(html).toMatch(/<button[^>]*>(<span[^>]*>)?Save(<\/span>)?<\/button>/);
-    expect(html.indexOf('</button>')).toBeLessThan(html.indexOf('✓ Saved'));
+    expect(html).toContain('✓ Saved');
     expect(renderToStaticMarkup(<SettingsSave dirty onSave={noop} label="Save contact" />)).toMatch(/>Save contact(<\/span>)?<\/button>/);
     expect(renderToStaticMarkup(<SettingsSave dirty onSave={noop} type="submit" />)).toContain('type="submit"');
   });

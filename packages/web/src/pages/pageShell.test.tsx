@@ -20,8 +20,12 @@ const rule = (text: string, selector: string) =>
 const router = source('../router.tsx');
 /** Components routed under the app frame (getParentRoute: layoutRoute). */
 const framed = [...router.matchAll(/getParentRoute: \(\) => layoutRoute,[^}]*?component: (?:guarded\('[\w.]+', )?(\w+)/g)].map((m) => m[1]!);
-/** Not pages in the frame's rhythm: the narrow, centred first-run wizard steps. */
-const EXEMPT = new Set(['OnboardingPage', 'ProtectAccountPage']);
+/**
+ * Not pages in the standard PageShell rhythm: the narrow, centred first-run
+ * wizard steps and full-screen drilldown workspaces (SettingsPage owns its own
+ * spacious cardless editorial canvas + dedicated 240px rail).
+ */
+const EXEMPT = new Set(['OnboardingPage', 'ProtectAccountPage', 'SettingsPage']);
 const fileFor = (component: string) => `./${component}.tsx`;
 
 describe('page shell contract', () => {

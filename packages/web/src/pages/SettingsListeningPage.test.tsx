@@ -56,8 +56,8 @@ describe('ListeningSettingsView', () => {
   });
   it('explains the shared account on the owner’s server', () => {
     const html = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null } })} />);
-    expect(html).toContain('Add login');
     expect(html).toContain('Shared account');
+    expect(html).toContain('>User name<');
   });
   it('turns the Last.fm return into a sentence', () => {
     expect(lastfmReturnMessage('connected')?.tone).toBe('success');
@@ -110,10 +110,10 @@ describe('Your settings › Listening on the settings layout', () => {
     const set = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: { ...base.account, phonePassword: true } })} />);
     expect(formAround(set, 'Phone password')).toMatch(/>Replace<\/span>/);
     expect(formAround(set, 'Phone password')).toMatch(/>Forget<\/span>/);
-    // the own login never carries it
+    // the own login never carries it; Save stays hidden while clean
     const mine = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: own })} />);
     expect(mine).not.toContain('Phone password');
-    expect(formAround(mine, 'Server scrobbles')).toMatch(/>Save</);
+    expect(formAround(mine, 'Server scrobbles')).not.toMatch(/>Save</);
   });
 
   it('Forget reports like Set: ✓ Saved, or Not saved as an alert', () => {
@@ -129,13 +129,13 @@ describe('Your settings › Listening on the settings layout', () => {
     expect(page).toMatch(/clearPhone\.isError \? problem\(clearPhone\.error, 'Not saved'\)/);
   });
 
-  it('the own login: User name, Password and Server scrobbles join one Save', () => {
+  it('the own login: User name, Password and Server scrobbles join one dirty-only Save', () => {
     const html = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: shared })} />);
     const form = formAround(html, 'Server scrobbles');
-    for (const label of ['>User name<', '>Password<', '>Server scrobbles<', '>Add login<']) expect(form).toContain(label);
+    for (const label of ['>User name<', '>Password<', '>Server scrobbles<']) expect(form).toContain(label);
     expect(form).toMatch(/role="radiogroup" aria-label="Server scrobbles"/);
-    // nothing typed yet: Add login waits
-    expect(form).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*Add login/);
+    // nothing typed yet: dirty-only Save hides Add login
+    expect(form).not.toContain('Add login');
   });
 
   it('Loves saves at once', () => {
@@ -172,7 +172,7 @@ describe('ScrobblingSettingsPanel', () => {
     expect(html).toMatch(/hidden="">[\s\S]*last\.fm\/api\/account\/create/);
     expect(html).not.toContain('Application name');
     expect(html).toContain('API key');
-    expect(html).toContain('>Save<');
+    expect(html).toContain('Shared secret');
   });
   it('shows a saved key as Set, by its last four characters, with Replace and Forget', () => {
     const html = renderToStaticMarkup(<ScrobblingSettingsPanel view={set} onSave={noop} onRemove={noop} />);

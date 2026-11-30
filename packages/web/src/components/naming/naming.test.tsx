@@ -35,19 +35,20 @@ describe('Settings › Library › Naming', () => {
     expect(html).not.toContain('—');
   });
 
-  it('groups Naming, then Examples; one Save, Reset beside it', () => {
+  it('groups Naming, then Examples; dirty-only Save, Reset beside it', () => {
     const html = render();
     expect(html.indexOf('aria-label="Naming"')).toBeGreaterThan(-1);
     expect(html.indexOf('aria-label="Naming"')).toBeLessThan(html.indexOf('aria-label="Examples"'));
     for (const label of ['Folder', 'File', 'Soundtrack', 'Compilation']) expect(html).toContain(`>${label}</span>`);
-    expect(html.match(/>Save</g)).toHaveLength(1);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
+    // clean state omits disabled Save; unsaved Naming view shows Save
+    expect(html).not.toMatch(/>Save</);
+    expect(render({ view: { ...NAMING, saved: false } }).match(/>Save</g)).toHaveLength(1);
     expect(html).toContain('>Reset<');
     expect(html).not.toMatch(/<h2/);
   });
 
   it('Leave alone is a row of Naming, saved by its Save', () => {
-    const html = render({ view: { ...NAMING, rules: { ...NAMING.rules, leaveAlone: ['_Unsorted'] } } });
+    const html = render({ view: { ...NAMING, saved: false, rules: { ...NAMING.rules, leaveAlone: ['_Unsorted'] } } });
     expect(html).not.toContain('<section aria-label="Leave alone"');
     const naming = html.slice(html.indexOf('<section aria-label="Naming"'), html.indexOf('<section aria-label="Examples"'));
     expect(naming).toContain('>Leave alone</span>');
@@ -68,12 +69,12 @@ describe('Settings › Library › Drop pool', () => {
     expect(render({ state: 'failed', detail: 'folder is read-only' })).toMatch(/role="alert">Folder is read-only\.</);
   });
 
-  it('Off and On saves at once, the folder with Save', () => {
+  it('Off and On saves at once, the folder uses dirty-only Save', () => {
     const html = render();
     expect(html).toMatch(/<section aria-label="Drop pool"/);
     expect(html).toMatch(/role="radiogroup" aria-label="Drop pool"/);
     expect(html).toContain('>Folder</span>');
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
+    expect(html).not.toMatch(/>Save</);
     expect(html).toContain('Ready · /music/_Inbox');
     expect(html).not.toMatch(/<h2/);
   });

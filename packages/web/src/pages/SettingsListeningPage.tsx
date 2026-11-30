@@ -449,7 +449,7 @@ export function SettingsListeningContent() {
       return { lastfmReturn: q.get('lastfm'), lastfmQueued: Number(q.get('queued')) || null };
     } catch { return { lastfmReturn: null, lastfmQueued: null }; }
   });
-  // the ?lastfm= note is read once; the address goes back to plain /you/listening
+  // the ?lastfm= note is read once; the address goes back to plain /settings/listening
   useEffect(() => {
     if (lastfmReturn) {
       try { globalThis.history?.replaceState(globalThis.history.state, '', globalThis.location.pathname); } catch { /* keep it */ }

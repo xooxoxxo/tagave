@@ -42,7 +42,7 @@ export function ThemeSetting() {
     <ThemeGroup failed={failed}>
       <ThemeGallery
         choice={choice} dark={dark} onPick={pick}
-        onCustom={phone ? () => void navigate({ to: '/you/$section', params: { section: CUSTOM_THEME_SECTION } }) : undefined}
+        onCustom={phone ? () => void navigate({ to: '/settings/$section', params: { section: CUSTOM_THEME_SECTION } }) : undefined}
       />
       {!phone && choice.theme === 'custom' && <CustomEditor spec={choice.custom ?? CUSTOM_START} dark={dark} onChange={edit} />}
     </ThemeGroup>

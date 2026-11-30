@@ -1,11 +1,15 @@
 /**
- * The grouped settings list (the Backups pattern): a small uppercase head
- * (title, optional `?` help, a save status, a meta value on the right), then
- * the rows on one surface. A row is a label on the left and one compact
- * control (or a value) on the right, rows divided by a hairline.
+ * Spacious cardless 2-column editorial hairline SettingsGroup (§4.3):
+ * Left column (220px): sentence-case group title + optional `?` help +
+ * optional quiet subtitle/meta/status.
+ * Right column (1fr, max 620px): crisp 1px hairline-divided rows directly on
+ * --canvas (no <Surface> card, no drop shadow), plus optional footer/after.
+ *
+ * SettingsRow always wraps `[value, children]` together in one right-aligned
+ * flex slot (`justify-content: flex-end; gap: 12px`) regardless of `help`, so
+ * values never drift into the horizontal center of the row.
  */
 import type { ReactNode } from 'react';
-import { Surface } from './Card';
 import { HelpToggle } from './HelpToggle';
 import styles from './SettingsGroup.module.css';
 
@@ -15,13 +19,13 @@ export interface SettingsGroupProps {
   id?: string;
   /** Behind a `?` beside the title. */
   help?: ReactNode;
-  /** Right-aligned in the head, e.g. "3 · 1.2 MB". */
+  /** Quiet subtitle or status line under the title, e.g. "2 factors" or "3 · 1.2 MB". */
   meta?: ReactNode;
-  /** Beside the title, e.g. `<SaveStatus>` after an instant choice. */
+  /** Beside/under the title, e.g. `<SaveStatus>` after an instant choice. */
   status?: ReactNode;
-  /** The rows; they share one surface. A group with none has no surface. */
+  /** The rows, separated by 1px hairlines. */
   children?: ReactNode;
-  /** More inside the section, below the rows' surface (Backups lists its files there). */
+  /** Content below the rows inside the right column (dirty-only Save bar, inline flows, tables). */
   after?: ReactNode;
   className?: string;
 }
@@ -32,16 +36,28 @@ function shown(node: ReactNode): boolean {
 }
 
 export function SettingsGroup({ title, id, help, meta, status, children, after, className }: SettingsGroupProps) {
+  const hasBody = shown(children) || shown(after);
   return (
-    <section id={id} aria-label={title} className={[styles.group, className].filter(Boolean).join(' ')}>
+    <section
+      id={id}
+      aria-label={title}
+      data-setting-group={title}
+      className={[styles.group, className].filter(Boolean).join(' ')}
+    >
       <div className={styles.groupHead}>
-        <h3 className={styles.groupTitle}>{title}</h3>
-        {shown(help) && <HelpToggle label={title}>{help}</HelpToggle>}
-        {status}
+        <div className={styles.groupTitleRow}>
+          <h3 className={styles.groupTitle}>{title}</h3>
+          {shown(help) && <HelpToggle label={title}>{help}</HelpToggle>}
+        </div>
         {shown(meta) && <span className={styles.groupMeta}>{meta}</span>}
+        {status}
       </div>
-      {children && <Surface padded={false} className={styles.list}>{children}</Surface>}
-      {after}
+      {hasBody && (
+        <div className={styles.groupBody}>
+          {shown(children) && <div className={styles.list}>{children}</div>}
+          {after}
+        </div>
+      )}
     </section>
   );
 }
@@ -60,23 +76,23 @@ export interface SettingsRowProps {
 
 export function SettingsRow({ label, help, value, children, as = 'label' }: SettingsRowProps) {
   const Tag = as;
+  const hasRight = shown(value) || shown(children);
   if (!help) {
     return (
-      <Tag className={styles.row}>
+      <Tag className={styles.row} data-setting-label={label}>
         <span className={styles.rowLabel}>{label}</span>
-        {value}
-        {children}
+        {hasRight && <span className={styles.rowControl}>{value}{children}</span>}
       </Tag>
     );
   }
   // A button inside a <label> would take the label from the control, so with
-  // help the row is a div: the label (laid out as if it were not there) still
-  // wraps the text and the control, and the `?` sits outside it, after the text.
+  // help the row is a div: the label (display: contents) still wraps the text
+  // and the control, and the `?` sits outside it, after the text.
   return (
-    <div className={`${styles.row} ${styles.withHelp}`}>
+    <div className={`${styles.row} ${styles.withHelp}`} data-setting-label={label}>
       <Tag className={styles.rowField}>
         <span className={styles.rowLabel}>{label}</span>
-        <span className={styles.rowControl}>{value}{children}</span>
+        {hasRight && <span className={styles.rowControl}>{value}{children}</span>}
       </Tag>
       <HelpToggle label={label}>{help}</HelpToggle>
     </div>

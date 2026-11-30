@@ -33,16 +33,17 @@ const render = (over: Partial<GenreMappingViewProps> = {}) => renderToStaticMark
 );
 
 describe('Library care › Genre mapping', () => {
-  it('three groups, one Save with Reset', () => {
+  it('three groups, dirty-only Save with Reset', () => {
     const html = render();
     const at = (t: string) => html.indexOf(`<section aria-label="${t}"`);
     expect(at('Genre mapping')).toBeGreaterThan(-1);
     expect(at('Genre mapping')).toBeLessThan(at('Effective genres'));
     expect(at('Effective genres')).toBeLessThan(at('Raw tags'));
-    expect(html.match(/>Save</g)).toHaveLength(1);
+    expect(html).not.toMatch(/>Save</);
     expect(html.match(/>Reset</g)).toHaveLength(1);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
-    expect(render({ dirty: true })).not.toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
+    const dirty = render({ dirty: true });
+    expect(dirty.match(/>Save</g)).toHaveLength(1);
+    expect(dirty).not.toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
     expect(html).not.toMatch(/<h2/);
     expect(html).not.toContain('Saving...');
   });

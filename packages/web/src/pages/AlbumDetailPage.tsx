@@ -681,7 +681,7 @@ export function AlbumDetailPage() {
         </Button>
       );
     }
-    if (fix.action === 'follow-rules') return <LinkButton variant="quiet" size="sm" to="/settings/$section" params={{ section: 'following' }}>{fix.actionLabel}</LinkButton>;
+    if (fix.action === 'follow-rules') return <LinkButton variant="quiet" size="sm" to="/settings/$section" params={{ section: 'follow-rules' }}>{fix.actionLabel}</LinkButton>;
     return null;
   };
 
@@ -1013,7 +1013,7 @@ export function AlbumDetailPage() {
       label: shortAlbumArt && shortAlbumWaves ? 'Use still artwork' : 'Animate album artwork',
       onSelect: () => setDisplayPrefs({ shortAlbumArt: true, shortAlbumWaves: !shortAlbumArt || !shortAlbumWaves }),
     } : null,
-    customize: () => void navigate({ to: '/you/$section', params: { section: 'appearance' }, hash: 'album-widgets' }),
+    customize: () => void navigate({ to: '/settings/$section', params: { section: 'appearance' }, hash: 'album-widgets' }),
     onToggleMaintenance: () => setMaintenance(!maintenance),
     listen: listenLinks.data?.available ? listenLinks.data.links : [],
     queue: playState && !playState.disabled ? {

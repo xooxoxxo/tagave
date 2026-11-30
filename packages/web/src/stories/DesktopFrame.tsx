@@ -198,7 +198,6 @@ export function DesktopFrame({
             name={person.name}
             email={person.email}
             role={person.role}
-            hasSettings={person.hasSettings}
             dot={dot}
             collapsed={isRail}
             onNavigate={noop}

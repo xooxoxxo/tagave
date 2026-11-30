@@ -59,9 +59,9 @@ export const PlayerWithoutUpdater: Story = { render: () => page({ view: { ...BAS
 export const PlayerNotAvailableHere: Story = { render: () => page({ view: { ...BASE_VIEW, mode: 'command', verified: false, problem: null, modules: [{ ...PLAYER, available: false, reason: 'Not available on this install.' }] } }) };
 export const NotSigned: Story = { render: () => page({ view: { ...BASE_VIEW, verified: false, problem: 'the release manifest does not match its signature: it was changed after tagave signed it (key 3f0c9a1e5b7d2c44)', modules: [] } }) };
 export const PlayerPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => page({ view: { ...BASE_VIEW, run: playerRun('running'), modules: [{ ...PLAYER, state: 'installing' }, DUMMY] } }) };
-/** The owner's Player page: the server's part here, each person's Listening a row away in Your settings. */
-export const OwnerPlayerPage: Story = { name: 'Owner Player page', render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/you/listening" /></> };
-export const OwnerPlayerPagePhone: Story = { name: 'Owner Player page, phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/you/listening" /></> };
+/** The owner's Player page: the server's part here, each person's Listening a row away in Personal Settings. */
+export const OwnerPlayerPage: Story = { name: 'Owner Player page', render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/settings/listening" /></> };
+export const OwnerPlayerPagePhone: Story = { name: 'Owner Player page, phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/settings/listening" /></> };
 
 /** A module that is a setting (Lidarr): the same Off | On, with its label and what it holds. */
 export const SettingSwitch: Story = { render: () => <><h2>Lidarr</h2><ModuleSwitchView name="Lidarr" label="Get missing albums" on meta="2 getting" onSwitch={noop} /></> };

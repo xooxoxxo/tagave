@@ -1,12 +1,12 @@
 /**
- * Your settings is the person's own (spec §2): everyone has it, so the nav
- * takes no role. A module section shows only while its module is on for
- * them; a link to one that is off goes to Account (the modules rule). A
- * plain module, not the lazy page chunk, so Layout and the router can read
- * it.
+ * Personal settings sections (Personal group inside unified Settings):
+ * everyone has Account & security and Appearance; a module section
+ * (Listening, DJ, Listen elsewhere, Connections) is listed while its module
+ * is on. A link to a module section that is off redirects to Account &
+ * security (the modules rule). Plain module so Layout and router can read it.
  */
 
-/** Whether each module with a part of the person's is on; null while unknown. */
+/** Whether each module with a personal section is on; null while unknown. */
 export type YouModules = {
   player: boolean | null;
   dj: boolean | null;
@@ -24,7 +24,7 @@ export type YouSection = {
 };
 
 export const YOU_SECTIONS: readonly YouSection[] = [
-  { value: 'account', label: 'Account' },
+  { value: 'account', label: 'Account & security' },
   { value: 'appearance', label: 'Appearance' },
   // Appearance › Theme › Custom, a screen of its own on a phone
   { value: 'custom-theme', label: 'Custom theme', unlisted: true },
@@ -34,21 +34,25 @@ export const YOU_SECTIONS: readonly YouSection[] = [
   { value: 'connections', label: 'Connections', module: 'connections' },
 ];
 
-/** The listed sections, a module section only while its module is on. */
+/** The listed personal sections, a module section only while its module is on. */
 export function youNav(modules: YouModules): YouSection[] {
   return YOU_SECTIONS.filter((s) => !s.unlisted && (!s.module || modules[s.module] === true));
 }
 
+/** Look up a personal section by slug. */
+export function personalSection(value: string): YouSection | undefined {
+  return YOU_SECTIONS.find((s) => s.value === value);
+}
+
 /**
- * A section's address and its module: off goes to Account (replace), never
- * an Off value; `wait` while the module loads (the heading alone); null
- * opens it.
+ * A personal section's address and its module: off goes to Account & security
+ * (replace), never an Off value; `wait` while the module loads; null opens it.
  */
-export function youGate(section: string, modules: YouModules): '/you/account' | 'wait' | null {
+export function youGate(section: string, modules: YouModules): '/settings/account' | 'wait' | null {
   const module = YOU_SECTIONS.find((s) => s.value === section)?.module;
   if (!module) return null;
   const on = modules[module];
-  if (on === false) return '/you/account';
+  if (on === false) return '/settings/account';
   return on === null ? 'wait' : null;
 }
 

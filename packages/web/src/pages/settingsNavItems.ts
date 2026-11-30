@@ -9,10 +9,10 @@ import type { SearchHit } from './settingsIndex';
 
 export function settingsNavItems(hits: readonly SearchHit[], updateAvailable: boolean): SectionNavItem[] {
   return hits.map((hit) => ({
-    value: hit.section,
+    value: hit.id,
     label: hit.label,
-    to: `/settings/${hit.section}`,
+    to: hit.to,
     dot: hit.section === 'updates' && updateAvailable,
-    ...(hit.matches.length > 0 ? { detail: hit.matches.join(', ') } : {}),
+    ...(hit.matches.length > 0 ? { detail: hit.matches.join(', ') } : hit.hint ? { detail: hit.hint } : {}),
   }));
 }

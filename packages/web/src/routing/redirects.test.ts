@@ -7,10 +7,9 @@ import { SERVER_SECTIONS } from '../pages/settingsSections';
 import { WORK_TABS } from '../pages/workTabs';
 
 /*
- * Every moved address redirects to its new home (spec §8), carrying its
- * query, in one hop. Without `who` only the rows that hold for anyone
- * apply; the page adds the role rows once the role is known, and the
- * module rows once the module's state is (the modules rule).
+ * Every legacy /you/* and moved /settings/* address redirects to its canonical
+ * home under unified Settings (/settings/<section>) or Library care (/work),
+ * carrying its query in one hop with replace: true.
  */
 const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -34,56 +33,46 @@ function go(pathname: string, search: Record<string, unknown> = Q, who?: Who, ex
 }
 
 describe('redirectFor', () => {
-  it('/settings/account goes to /you/account', () => {
-    expect(go('/settings/account').to).toBe('/you/account');
+  it('legacy /you and /you/<section> redirect to unified /settings/* preserving query strings', () => {
+    expect(go('/you').to).toBe('/settings');
+    expect(go('/you/account', { oidc: 'linked' }).to).toBe('/settings/account');
+    expect(go('/you/appearance').to).toBe('/settings/appearance');
+    expect(go('/you/custom-theme').to).toBe('/settings/custom-theme');
+    expect(go('/you/listening', { lastfm: 'connected', queued: '12' }).to).toBe('/settings/listening');
+    expect(go('/you/dj').to).toBe('/settings/dj');
+    expect(go('/you/listen-elsewhere').to).toBe('/settings/listen-elsewhere');
+    expect(go('/you/connections', { linked: 'l1' }).to).toBe('/settings/connections');
+    expect(go('/you/connections', { error: 'access_denied' }).to).toBe('/settings/connections');
+    expect(go('/you/security').to).toBe('/settings/account');
+    expect(go('/you/unknown').to).toBe('/settings');
   });
 
-  it('/settings/security goes to /you/account', () => {
-    expect(go('/settings/security').to).toBe('/you/account');
+  it('/settings/security goes to /settings/account', () => {
+    expect(go('/settings/security').to).toBe('/settings/account');
   });
 
-  it('/settings/appearance goes to /you/appearance', () => {
-    expect(go('/settings/appearance').to).toBe('/you/appearance');
-  });
-
-  it('/settings/custom-theme goes to /you/custom-theme', () => {
-    expect(go('/settings/custom-theme').to).toBe('/you/custom-theme');
-  });
-
-  it('each MOVED_SECTIONS entry goes straight to /you', () => {
+  it('each MOVED_SECTIONS entry goes straight to canonical /settings/*', () => {
     const keys = Object.keys(MOVED_SECTIONS);
-    expect(keys.sort()).toEqual(['connections', 'listen-elsewhere', 'listening', 'playback']);
+    expect(keys).toEqual(['playback']);
     for (const key of keys) {
       const r = go(`/settings/${key}`, {});
-      expect(r.to).toMatch(/^\/you\//);
+      expect(r.to).toMatch(/^\/settings\//);
       expect(r.to).toBe(MOVED_SECTIONS[key]);
       expect(redirectFor(r.to, {})).toBeNull();
       expect(redirectFor(r.to, {}, LISTENER)).toBeNull();
     }
-    expect(go('/settings/playback', {}).to).toBe('/you/listening');
-    expect(go('/settings/listening', {}).to).toBe('/you/listening');
-    expect(go('/settings/connections', {}).to).toBe('/you/connections');
-    expect(go('/settings/listen-elsewhere', {}).to).toBe('/you/listen-elsewhere');
+    expect(go('/settings/playback', { lastfm: 'ok' }).to).toBe('/settings/listening');
   });
 
-  it('/settings/connections keeps ?linked= and ?error=', () => {
-    expect(go('/settings/connections', { linked: 'l1' }).to).toBe('/you/connections');
-    expect(go('/settings/connections', { error: 'access_denied' }).to).toBe('/you/connections');
+  it('a Music Connections return goes to /settings/connections for the owner too', () => {
+    expect(go('/settings/modules/music-connections', { linked: 'l1' }).to).toBe('/settings/connections');
+    expect(go('/settings/modules/music-connections', { error: 'access_denied' }).to).toBe('/settings/connections');
+    expect(go('/settings/modules/music-connections', { linked: 'l1' }, OWNER).to).toBe('/settings/connections');
   });
 
-  it('/settings/listening keeps ?lastfm= and ?queued=', () => {
-    expect(go('/settings/listening', { lastfm: 'ok', queued: '12' }).to).toBe('/you/listening');
-  });
-
-  it('a Music Connections return goes to Your settings for the owner too', () => {
-    expect(go('/settings/modules/music-connections', { linked: 'l1' }).to).toBe('/you/connections');
-    expect(go('/settings/modules/music-connections', { error: 'access_denied' }).to).toBe('/you/connections');
-    expect(go('/settings/modules/music-connections', { linked: 'l1' }, OWNER).to).toBe('/you/connections');
-  });
-
-  it('a Last.fm return goes to Your settings', () => {
-    expect(go('/settings/modules/player', { lastfm: 'ok' }).to).toBe('/you/listening');
-    expect(go('/settings/modules/player', { lastfm: 'connected', queued: '3' }, OWNER).to).toBe('/you/listening');
+  it('a Last.fm return goes to /settings/listening', () => {
+    expect(go('/settings/modules/player', { lastfm: 'ok' }).to).toBe('/settings/listening');
+    expect(go('/settings/modules/player', { lastfm: 'connected', queued: '3' }, OWNER).to).toBe('/settings/listening');
   });
 
   it('the owner keeps the Player, Lidarr and Books pages', () => {
@@ -97,29 +86,29 @@ describe('redirectFor', () => {
     expect(redirectFor('/settings/modules/player', {})).toBeNull();
   });
 
-  it("a listener's Player page goes to Your settings", () => {
-    for (const who of [LISTENER, EDITOR]) expect(go('/settings/modules/player', Q, who).to).toBe('/you/listening');
+  it("a non-owner's Player page goes to /settings/listening", () => {
+    for (const who of [LISTENER, EDITOR]) expect(go('/settings/modules/player', Q, who).to).toBe('/settings/listening');
     // the role rows wait for the role
     expect(redirectFor('/settings/modules/player', {})).toBeNull();
   });
 
-  it('the Autotagger\'s settings page goes to its tab while on', () => {
+  it("the Autotagger's settings page goes to its tab while on", () => {
     for (const who of [OWNER, EDITOR]) {
       expect(redirectFor('/settings/modules/autotagger', {}, withModules(who, { autotagger: true }))).toEqual({ to: '/work', search: { tab: 'autotagger' } });
       expect(go('/settings/modules/autotagger', Q, withModules(who, ON), { ...Q, tab: 'autotagger' }).to).toBe('/work');
     }
   });
 
-  it('the Autotagger\'s settings page with the module off: Modules for the owner', () => {
+  it("the Autotagger's settings page with the module off: Modules for the owner", () => {
     expect(go('/settings/modules/autotagger', Q, withModules(OWNER, { autotagger: false })).to).toBe('/settings/modules');
   });
 
-  it('the Autotagger\'s settings page with the module off: Library care for others', () => {
+  it("the Autotagger's settings page with the module off: Library care for editors, Settings for listeners", () => {
     expect(go('/settings/modules/autotagger', { ...Q, tab: 'autotagger' }, withModules(EDITOR, { autotagger: false }), Q).to).toBe('/work');
-    expect(go('/settings/modules/autotagger', Q, withModules(LISTENER, { autotagger: false })).to).toBe('/you');
+    expect(go('/settings/modules/autotagger', Q, withModules(LISTENER, { autotagger: false })).to).toBe('/settings');
   });
 
-  it('a module row waits for the module\'s state', () => {
+  it("a module row waits for the module's state", () => {
     expect(redirectFor('/settings/modules/autotagger', {})).toBeNull();
     for (const who of [OWNER, EDITOR, LISTENER]) {
       expect(redirectFor('/settings/modules/autotagger', {}, who)).toBeNull();
@@ -130,11 +119,11 @@ describe('redirectFor', () => {
     }
   });
 
-  it('DJ, Listen elsewhere and Music Connections go to Your settings while on, the owner\'s too', () => {
+  it("DJ, Listen elsewhere and Music Connections go to personal Settings while on, the owner's too", () => {
     for (const who of [OWNER, EDITOR, LISTENER]) {
-      expect(go('/settings/modules/dj', Q, withModules(who, ON)).to).toBe('/you/dj');
-      expect(go('/settings/modules/listen-elsewhere', Q, withModules(who, ON)).to).toBe('/you/listen-elsewhere');
-      expect(go('/settings/modules/music-connections', Q, withModules(who, ON)).to).toBe('/you/connections');
+      expect(go('/settings/modules/dj', Q, withModules(who, ON)).to).toBe('/settings/dj');
+      expect(go('/settings/modules/listen-elsewhere', Q, withModules(who, ON)).to).toBe('/settings/listen-elsewhere');
+      expect(go('/settings/modules/music-connections', Q, withModules(who, ON)).to).toBe('/settings/connections');
     }
   });
 
@@ -142,7 +131,7 @@ describe('redirectFor', () => {
     const cases: Array<[string, string]> = [['/settings/modules/dj', 'dj'], ['/settings/modules/listen-elsewhere', 'listen-links'], ['/settings/modules/music-connections', 'mc']];
     for (const [path, id] of cases) {
       expect(go(path, Q, withModules(OWNER, { [id]: false })).to, path).toBe('/settings/modules');
-      for (const who of [EDITOR, LISTENER]) expect(go(path, Q, withModules(who, { [id]: false })).to, path).toBe('/you/account');
+      for (const who of [EDITOR, LISTENER]) expect(go(path, Q, withModules(who, { [id]: false })).to, path).toBe('/settings/account');
     }
   });
 
@@ -153,10 +142,10 @@ describe('redirectFor', () => {
     expect(moduleRowOf('/settings/modules/player')).toBeNull();
   });
 
-  it('a personal return goes to Your settings whatever the module\'s state', () => {
+  it("a personal return goes to /settings/* whatever the module's state", () => {
     for (const who of [OWNER, EDITOR, LISTENER]) {
-      expect(go('/settings/modules/music-connections', { linked: 'l1' }, withModules(who, OFF)).to).toBe('/you/connections');
-      expect(go('/settings/modules/player', { lastfm: 'ok' }, withModules(who, OFF)).to).toBe('/you/listening');
+      expect(go('/settings/modules/music-connections', { linked: 'l1' }, withModules(who, OFF)).to).toBe('/settings/connections');
+      expect(go('/settings/modules/player', { lastfm: 'ok' }, withModules(who, OFF)).to).toBe('/settings/listening');
     }
   });
 
@@ -188,17 +177,13 @@ describe('redirectFor', () => {
     expect(go('/settings/genre-mapping', { tab: 'activity', job: 'j1' }, undefined, { tab: 'genres', job: 'j1' }).to).toBe('/work');
   });
 
-  it("a listener's Settings goes to Your settings", () => {
-    expect(go('/settings', Q, LISTENER).to).toBe('/you');
-    expect(go('/settings/modules', Q, LISTENER).to).toBe('/you');
-    expect(go('/settings/modules', Q, EDITOR).to).toBe('/you');
-    expect(redirectFor('/settings', {})).toBeNull();
+  it('unified /settings stays for every role; non-owner /settings/modules goes to /settings/account', () => {
+    for (const who of [undefined, OWNER, EDITOR, LISTENER]) {
+      expect(redirectFor('/settings', {}, who)).toBeNull();
+    }
+    expect(go('/settings/modules', Q, LISTENER).to).toBe('/settings/account');
+    expect(go('/settings/modules', Q, EDITOR).to).toBe('/settings/account');
     expect(redirectFor('/settings/modules', {})).toBeNull();
-  });
-
-  it("an editor's Settings stays", () => {
-    expect(redirectFor('/settings', {}, EDITOR)).toBeNull();
-    expect(redirectFor('/settings', {}, OWNER)).toBeNull();
     expect(redirectFor('/settings/tag-writing', {}, EDITOR)).toBeNull();
   });
 
@@ -225,18 +210,17 @@ describe('redirectFor', () => {
 
   it('old chains are one hop', () => {
     expect(go('/settings/tag-writes').to).toBe('/settings/tag-writing');
-    expect(go('/settings/follow-rules').to).toBe('/settings/following');
+    expect(go('/settings/following').to).toBe('/settings/follow-rules');
     expect(go('/settings/scan-roots').to).toBe('/settings/library');
-    for (const from of ['/settings/tag-writes', '/settings/follow-rules', '/settings/scan-roots', '/settings/genres', '/settings/genre-mapping', '/settings/activity', '/jobs']) {
+    for (const from of ['/you', '/you/account', '/you/connections', '/settings/tag-writes', '/settings/following', '/settings/scan-roots', '/settings/genres', '/settings/genre-mapping', '/settings/activity', '/jobs']) {
       const r = redirectFor(from, {})!;
       expect(redirectFor(r.to, r.search, withModules(OWNER, ON)), from).toBeNull();
     }
   });
 
-  it('every /you address and every server section is left alone', () => {
+  it('every canonical personal and server section is left alone', () => {
     for (const who of [undefined, OWNER, EDITOR, LISTENER]) {
-      expect(redirectFor('/you', {}, who)).toBeNull();
-      for (const s of YOU_SECTIONS) expect(redirectFor(`/you/${s.value}`, { linked: 'l1', lastfm: 'ok' }, who)).toBeNull();
+      for (const s of YOU_SECTIONS) expect(redirectFor(`/settings/${s.value}`, { linked: 'l1', lastfm: 'ok' }, who)).toBeNull();
     }
     for (const who of [undefined, OWNER, EDITOR]) {
       for (const s of SERVER_SECTIONS) {
@@ -248,19 +232,18 @@ describe('redirectFor', () => {
 
   it('a trailing slash is the same address', () => {
     expect(go('/settings/users/').to).toBe('/settings/people');
-    expect(go('/settings/', Q, LISTENER).to).toBe('/you');
-    expect(go('/settings/modules/player/', { lastfm: 'ok' }).to).toBe('/you/listening');
+    expect(go('/you/').to).toBe('/settings');
+    expect(go('/settings/modules/player/', { lastfm: 'ok' }).to).toBe('/settings/listening');
   });
 
   it('every target is a real section', () => {
     expect(seen.length).toBeGreaterThan(0);
-    const you = new Set(YOU_SECTIONS.map((s) => `/you/${s.value}`));
+    const personal = new Set(YOU_SECTIONS.map((s) => `/settings/${s.value}`));
     const server = new Set(SERVER_SECTIONS.map((s) => `/settings/${s.value}`));
     const tabs = new Set<unknown>(WORK_TABS);
     for (const { to, search } of seen) {
-      // Library care: a real tab, or none (Review matches)
       const work = to === '/work' && (search['tab'] === undefined || tabs.has(search['tab']));
-      expect(to === '/you' || you.has(to) || server.has(to) || to === '/settings/modules' || work, to).toBe(true);
+      expect(to === '/settings' || personal.has(to) || server.has(to) || to === '/settings/modules' || work, to).toBe(true);
     }
   });
 
@@ -272,10 +255,8 @@ describe('redirectFor', () => {
       const after = router.slice(m.index!, m.index! + 400);
       expect(after).toMatch(/throw redirect\(\{[^}]*replace: true[^}]*\}\)/);
     }
-    // the moved addresses have no routes of their own left
     expect(router).not.toMatch(/MOVED_SECTIONS/);
-    expect(router).not.toMatch(/path: '\/settings\/(providers|system|scan-roots|tag-writes|genres|follow-rules)'/);
-    // the old Background activity address goes through the same table
+    expect(router).not.toMatch(/path: '\/settings\/(providers|system|scan-roots|tag-writes|genres|following)'/);
     const jobs = router.slice(router.indexOf('const jobsOldRoute'));
     expect(jobs.slice(0, jobs.indexOf('});'))).toMatch(/beforeLoad: redirectMoved/);
     expect(router).not.toMatch(/section: 'activity'/);
