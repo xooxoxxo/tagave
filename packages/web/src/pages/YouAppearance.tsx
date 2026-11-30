@@ -39,9 +39,10 @@ export function YouAppearanceView({ theme }: { theme: ReactNode }) {
 function DisplaySettings() {
   const [prefs, setPrefs] = useDisplayPrefs();
   return <>
-    <SettingsGroup title="Sidebar">
+    <SettingsGroup title="Navigation" meta="Sidebar and top search">
       <SettingsRow as="div" label="Sidebar">
         <SegmentedControl
+          size="sm"
           label="Sidebar"
           value={prefs.sidebarMode}
           onChange={(v) => setPrefs({ sidebarMode: v })}
@@ -50,6 +51,7 @@ function DisplaySettings() {
       </SettingsRow>
       <SettingsRow as="div" label="Search bar">
         <SegmentedControl
+          size="sm"
           label="Search bar"
           value={prefs.showSearchBar ? 'on' : 'off'}
           onChange={(v) => setPrefs({ showSearchBar: v === 'on' })}
@@ -63,7 +65,7 @@ function DisplaySettings() {
       after={<div><Button variant="quiet" size="sm" onClick={() => setPrefs({ albumWidgets: DEFAULT_ALBUM_WIDGETS })}>Restore defaults</Button></div>}
     >
       <SettingsRow as="div" label="Short albums">
-        <SegmentedControl label="Short album artwork" value={prefs.shortAlbumArt ? prefs.shortAlbumWaves ? 'waves' : 'still' : 'off'}
+        <SegmentedControl size="sm" label="Short album artwork" value={prefs.shortAlbumArt ? prefs.shortAlbumWaves ? 'waves' : 'still' : 'off'}
           onChange={(v) => setPrefs({ shortAlbumArt: v !== 'off', shortAlbumWaves: v === 'waves' })}
           options={[{ value: 'still', label: 'Still' }, { value: 'waves', label: 'Waves' }, { value: 'off', label: 'Off' }]} />
       </SettingsRow>
@@ -81,12 +83,12 @@ function DisplaySettings() {
     </SettingsGroup>
     <SettingsGroup title="Artists">
       <SettingsRow as="div" label="Artist page">
-        <SegmentedControl label="Artist page" value={prefs.artistLayout} onChange={(v) => setPrefs({ artistLayout: v })} options={[{ value: 'name', label: 'Name first' }, { value: 'albums', label: 'Like albums' }]} />
+        <SegmentedControl size="sm" label="Artist page" value={prefs.artistLayout} onChange={(v) => setPrefs({ artistLayout: v })} options={[{ value: 'name', label: 'Name first' }, { value: 'albums', label: 'Like albums' }]} />
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title="Player">
       <SettingsRow as="div" label="Equalizer glow">
-        <SegmentedControl label="Equalizer glow" value={prefs.eqGlow ? 'on' : 'off'} onChange={(v) => setPrefs({ eqGlow: v === 'on' })} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
+        <SegmentedControl size="sm" label="Equalizer glow" value={prefs.eqGlow ? 'on' : 'off'} onChange={(v) => setPrefs({ eqGlow: v === 'on' })} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
       </SettingsRow>
     </SettingsGroup>
   </>;

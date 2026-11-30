@@ -1,10 +1,10 @@
+/* Flat hairline-divided people & open-links lists directly on --canvas */
 .list {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--surface);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .row {
@@ -12,7 +12,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm) var(--space-md);
-  padding: var(--space-md) var(--space-lg);
+  padding: 12px 0;
   min-width: 0;
 }
 
@@ -67,7 +67,8 @@
 }
 
 .roleSelect {
-  min-width: 8.5rem;
+  width: var(--field-sm);
+  min-width: var(--field-sm);
 }
 
 .under {
@@ -121,7 +122,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
-  padding-inline: var(--space-md);
 }
 
 .linkPanel .actions { padding-inline: 0; }
@@ -134,8 +134,8 @@
   min-width: 0;
 }
 
-/* a typed field in a row */
-.field { width: 16rem; max-width: 100%; min-width: 0; }
+/* standardized medium field width (--field-md: 240px) */
+.field { width: var(--field-md); max-width: 100%; min-width: 0; }
 
 .value {
   min-width: 0;
@@ -146,7 +146,7 @@
 
 @media (max-width: 640px) {
   .row {
-    padding: var(--space-md);
+    padding: 12px 0;
   }
 
   .controls {
@@ -158,5 +158,5 @@
     align-items: stretch;
   }
 
-  .field { width: 10rem; }
+  .field { width: 100%; }
 }

@@ -159,6 +159,7 @@ function CleanupChoice({ preview, onChange }: { preview: TagChangeCleanupPreview
       <p><strong>{plansText(preview.revertible.plans)}</strong> can still be reverted. Deleting {preview.revertible.plans === 1 ? 'it' : 'them'} makes those changes permanent.</p>
       <div className={styles.choice}>
         <SegmentedControl
+          size="sm"
           label="Plans that can still be reverted"
           value={include ? 'delete' : 'keep'}
           onChange={(v) => { const next = v === 'delete'; setInclude(next); onChange(next); }}
@@ -198,6 +199,7 @@ export function TagChangeCleanupView({ scope, onScope, preview, counting = false
     <SettingsGroup title="Tag change cleanup">
       <SettingsRow as="div" label="Which plans">
         <SegmentedControl
+          size="sm"
           label="Which plans"
           value={scope}
           onChange={onScope}

@@ -5,14 +5,14 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { BASE_VIEW, DUMMY, PLAYER, playerRun } from './modulesFixtures';
 
 /** A row as moduleRows makes it: the control and link follow from the module. */
-const listRow = (slug: string, id: string, name: string, on: boolean, hasPage: boolean): ModuleRowView =>
-  ({ slug, name, state: on ? 'On' : 'Off', on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id, slug, name, on, hasPage }) });
+const listRow = (slug: string, id: string, name: string, on: boolean, hasPage: boolean, summary?: string): ModuleRowView =>
+  ({ slug, name, ...(summary ? { summary } : {}), state: on ? 'On' : 'Off', on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id, slug, name, on, hasPage }) });
 
 const ROWS: ModuleRowView[] = [
-  listRow('player', 'player', 'Player', true, true),
+  listRow('player', 'player', 'Player', true, true, '512 MB memory · 260 MB disk'),
   listRow('autotagger', 'autotagger', 'Autotagger', true, false),
   listRow('dj', 'dj', 'DJ', true, false),
-  listRow('lidarr', 'lidarr', 'Lidarr', false, true),
+  listRow('lidarr', 'lidarr', 'Lidarr', false, true, 'Get missing albums'),
   listRow('playlists', 'playlists', 'Playlists', false, false),
 ];
 

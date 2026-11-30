@@ -1,13 +1,13 @@
 /* Settings › Modules and a module's page. */
 .page { display: flex; flex-direction: column; gap: var(--space-lg); min-width: 0; }
-.meta { margin: 0; color: var(--ink-3); font-size: var(--font-size-xs); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.meta { margin: 0; color: var(--ink-3); font-size: var(--font-size-xs); line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .command { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-xs); flex-wrap: wrap; min-width: 0; }
 .command code {
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   padding: .3rem .5rem;
   border: 1px solid var(--line);
-  border-radius: var(--r-inner);
+  border-radius: var(--r-control);
   background: var(--surface);
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -15,7 +15,8 @@
 }
 .hint { margin: 0; color: var(--ink-2); font-size: var(--font-size-sm); line-height: var(--line-height-relaxed); }
 .hint code { overflow-wrap: anywhere; }
-.error { margin: 0; color: var(--danger-ink); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+/* --danger-ink is the label on a danger fill (white on light); inline page errors MUST use --danger */
+.error { margin: 0; color: var(--danger); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 /* Turn off's dialog: values lines (Kept · its requests), then each choice as
    its label beside an Off | On */
 .value { margin: 0 0 var(--space-sm); color: var(--ink-2); font-size: var(--font-size-sm); line-height: var(--line-height-relaxed); }
@@ -24,39 +25,64 @@
 .field { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); margin-top: var(--space-sm); min-width: 0; }
 .fieldLabel { color: var(--ink); font-size: var(--font-size-sm); font-weight: 500; }
 
-/* The list: one row per module, a hairline between: its name, its Off | On
-   (or its state, for a module switched on its own page), its link. On a
-   phone the name sits over the control and the link. */
-.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+/* Unified aligned hairline grid inside SettingsGroup:
+   [Name + muted 1-line stat] left · [compact Off|On OR dot On] middle · [Configure › / Library care › / Personal ›] right */
+.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; min-width: 0; }
 .row {
   display: grid;
-  grid-template-columns: minmax(8rem, 1fr) minmax(0, auto) minmax(0, auto);
-  grid-template-areas: "name control link";
+  grid-template-columns: minmax(0, 1fr) auto minmax(6.5rem, auto);
+  grid-template-areas:
+    "name control link"
+    "meta control link";
   align-items: center;
-  gap: var(--space-xs) var(--space-md);
-  min-height: 3.25rem;
-  padding: var(--space-sm) 0;
-  border-bottom: 1px solid var(--line);
+  column-gap: var(--space-md);
+  row-gap: 2px;
+  min-height: 52px;
+  padding: 10px 0;
   min-width: 0;
 }
-.rowName { grid-area: name; min-width: 0; font-size: var(--font-size-base); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
-.rowControl { grid-area: control; min-width: 0; justify-self: end; }
-.rowState { color: var(--ink-3); font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
-.rowState[data-on] { color: var(--ink-2); }
-.rowLink { grid-area: link; justify-self: end; display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 44px; color: var(--ink-2); font-size: var(--font-size-sm); text-decoration: none; min-width: 0; transition: color var(--dur) ease; }
-.rowLink:hover { color: var(--chip-on-ink); }
+.row + .row { border-top: 1px solid var(--line); }
+.rowName { grid-area: name; min-width: 0; font-size: 0.9375rem; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.rowSummary { grid-area: meta; min-width: 0; color: var(--ink-3); font-size: var(--font-size-xs); line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rowSwitchSlot { grid-area: control; justify-self: end; min-width: 0; }
+.rowSwitchSlot:has(.switchGrid) { display: contents; }
+.switchGrid { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
+.row .switchGrid { display: contents; }
+.rowMeta { grid-area: meta; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rowControl { grid-area: control; min-width: 0; justify-self: end; display: inline-flex; align-items: center; gap: var(--space-sm); }
+.rowLink { grid-area: link; justify-self: end; display: inline-flex; align-items: center; gap: 4px; min-height: var(--h-setting); color: var(--ink-2); font-size: var(--font-size-sm); font-weight: 500; text-decoration: none; white-space: nowrap; min-width: 0; border-radius: var(--r-tight); transition: color var(--dur-fast) ease; }
+.rowLink:hover { color: var(--dew); }
+.rowLink:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .chevron { flex: none; display: inline-flex; color: var(--ink-3); }
-.chevron svg { width: 18px; height: 18px; }
+.chevron svg { width: 16px; height: 16px; }
 @media (max-width: 640px) {
-  .row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); grid-template-areas: "name name" "control link"; align-items: start; }
-  .rowControl { justify-self: start; }
-  .rowLink { align-self: center; }
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name link"
+      "meta meta"
+      "control control";
+    row-gap: 6px;
+  }
+  .rowControl,
+  .rowSwitchSlot { justify-self: start; }
 }
 
-/* A module's page: Off | On first, its values under it. */
-.switch { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
+/* Quiet inline cross-link replacing awkward single-row LinkRow cards */
+.crossLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  font-size: var(--font-size-sm);
+}
+.crossLinkNote { color: var(--ink-3); }
+
+/* A module's page: standalone switch label & row values before Off | On. */
 .switchLabel { font-size: var(--font-size-sm); font-weight: 500; color: var(--ink); }
-/* A module's page: its row in the Module group, the values before the Off | On. */
 .rowValues { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; text-align: right; }
 .rowValue { color: var(--ink-3); font-size: var(--font-size-xs); line-height: 1.5; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .rowError { color: var(--danger); font-size: var(--font-size-xs); overflow-wrap: anywhere; }

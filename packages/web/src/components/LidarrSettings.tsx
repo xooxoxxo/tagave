@@ -154,6 +154,7 @@ export function LidarrSettingsForm({ view, draft, tested, error, testing = false
           {view.pool && (
             <SettingsRow as="div" label="Use the drop pool" help="tagave makes the drop pool's folder Lidarr's root folder">
               <SegmentedControl
+                size="sm"
                 label="Use the drop pool"
                 value={draft.useDropPool ? 'on' : 'off'}
                 onChange={(v) => set('useDropPool', v === 'on')}

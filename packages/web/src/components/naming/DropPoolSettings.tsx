@@ -82,11 +82,22 @@ export function DropPoolSettingsView({ view, pending = false, onPut, state = nul
       <SettingsGroup
         title="Drop pool"
         help="Albums dropped in this folder are identified, then imported by the naming rules or left in Library care › Inbox"
-        status={changed === 'choice' ? <SaveStatus state={state} detail={detail} /> : null}
-        after={view.enabled ? <div className={styles.buttons}><SettingsSave type="submit" dirty={dirty} pending={pending && changed === 'folder'} onSave={() => undefined} state={changed === 'folder' ? state : null} detail={detail} /></div> : undefined}
+        after={view.enabled ? (
+          <SettingsSave
+            type="submit"
+            dirty={dirty}
+            pending={pending && changed === 'folder'}
+            onSave={() => undefined}
+            onReset={() => setDir(null)}
+            state={changed === 'folder' ? state : null}
+            detail={detail}
+          />
+        ) : undefined}
       >
-        <SettingsRow as="div" label="Drop pool">
+        <SettingsRow as="div" label="Watch folder">
+          {changed === 'choice' && <SaveStatus state={state} detail={detail} />}
           <SegmentedControl
+            size="sm"
             label="Drop pool"
             value={view.enabled ? 'on' : 'off'}
             onChange={(v) => onPut(v === 'on' ? body(currentRoot, savedDir) : { enabled: false }, () => setDir(null))}
@@ -95,14 +106,14 @@ export function DropPoolSettingsView({ view, pending = false, onPut, state = nul
         </SettingsRow>
         {view.enabled && view.roots.length > 1 && (
           <SettingsRow label="Music folder">
-            <Select dense value={currentRoot} disabled={pending} onChange={(e) => onPut(body(e.currentTarget.value, savedDir), () => undefined)}>
+            <Select dense className={styles.fieldShort} value={currentRoot} disabled={pending} onChange={(e) => onPut(body(e.currentTarget.value, savedDir), () => undefined)}>
               {view.roots.map((r) => <option key={r.id} value={r.id}>{r.path}</option>)}
             </Select>
           </SettingsRow>
         )}
         {view.enabled && (
           <SettingsRow label="Folder">
-            <Input dense className={`${styles.field} ${styles.mono}`} value={currentDir} spellCheck={false} autoComplete="off" onChange={(e) => setDir(e.currentTarget.value)} />
+            <Input dense className={`${styles.fieldShort} ${styles.mono}`} value={currentDir} spellCheck={false} autoComplete="off" onChange={(e) => setDir(e.currentTarget.value)} />
           </SettingsRow>
         )}
         {found && (

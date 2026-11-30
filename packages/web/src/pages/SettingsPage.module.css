@@ -1,5 +1,6 @@
 /* Unified Settings drilldown stage (§4.3): spacious cardless editorial canvas. */
 .canvas {
+  --h-control-sm: var(--h-setting);
   width: 100%;
   max-width: 980px;
   padding: 44px clamp(32px, 5vw, 72px) 64px;
@@ -76,6 +77,52 @@
 
 .canvas:has([data-update-takeover]) > .header {
   display: none;
+}
+
+/* Quiet inline cross-link between Personal and Server settings (replaces LinkRow card) */
+.crossLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  font-size: var(--font-size-sm);
+}
+
+.crossLinkNote {
+  color: var(--ink-3);
+}
+
+.crossLinkAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-2);
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: var(--r-tight);
+  transition: color var(--dur-fast) ease;
+}
+
+.crossLinkAction:hover {
+  color: var(--dew);
+}
+
+.crossLinkAction:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.crossLinkChevron {
+  display: inline-flex;
+  color: var(--ink-3);
+}
+
+.crossLinkChevron svg {
+  width: 16px;
+  height: 16px;
 }
 
 /* Standalone story frame: reproduces Layout's 240px Settings rail + canvas when mounted outside Layout. */

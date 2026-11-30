@@ -157,6 +157,7 @@ export function SettingsUsersPage() {
                 <div className={list.choice}>
                   <span aria-hidden="true">Remove passkeys and authenticator</span>
                   <SegmentedControl
+                    size="sm"
                     label="Remove passkeys and authenticator"
                     value={clearFactors ? 'on' : 'off'}
                     onChange={(v) => setClearFactors(v === 'on')}

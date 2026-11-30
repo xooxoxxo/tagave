@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AccountView, type AccountViewProps } from './SettingsAccountPage';
+import { OidcLinkRow } from '../components/users/OidcLinkSection';
 
 const noop = () => {};
 const props = (over: Partial<AccountViewProps> = {}): AccountViewProps => ({
@@ -14,18 +15,28 @@ const render = (over: Partial<AccountViewProps> = {}) => renderToStaticMarkup(<A
 const saveButton = (html: string) => /<button[^>]*>(?:(?!<\/button>)[\s\S])*Save(<\/span>)?<\/button>/.exec(html)?.[0] ?? '';
 
 describe('Your settings › Account', () => {
-  it('Profile is one group: Name, Email, Role', () => {
-    const html = render();
+  it('Profile merges Name, Email, Role (dot badge) and sign-in service link into one group', () => {
+    const html = render({
+      oidc: <OidcLinkRow view={{ name: 'Authentik', linked: true, linkedAt: '2026-11-03T10:00:00Z', canUnlink: true }} onLink={noop} onUnlink={noop} />,
+    });
     expect(html).toMatch(/<section aria-label="Profile"/);
     expect(html).toMatch(/<h3[^>]*>Profile<\/h3>/);
+    expect(html).toContain('Identity and sign-in link');
+    // Only one SettingsGroup section (Authentik is a row inside Profile, not a second card/group)
+    expect(html.match(/<section aria-label=/g)).toHaveLength(1);
     const name = html.indexOf('>Name<');
     const email = html.indexOf('>Email<');
     const role = html.indexOf('>Role<');
+    const auth = html.indexOf('>Authentik<');
     expect(name).toBeGreaterThan(-1);
     expect(name).toBeLessThan(email);
     expect(email).toBeLessThan(role);
+    expect(role).toBeLessThan(auth);
     expect(html).toContain('robin@example.com');
     expect(html).toContain('Editor');
+    expect(html).toMatch(/_dot_/);
+    expect(html).toContain('Linked ·');
+    expect(html).toContain('Unlink');
     expect(html).toMatch(/<input[^>]*maxLength="255"/);
     expect(html).toMatch(/<input[^>]*autoComplete="name"/);
     expect(html).not.toMatch(/<h2/);

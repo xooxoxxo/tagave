@@ -53,7 +53,7 @@ export function SettingsDjView({ availableHere, settings: s, onChange: update, s
   return (
     <SettingsGroup title="DJ" status={<SaveStatus state={state} detail={detail} />}>
       <SettingsRow as="div" label="Crossfade">
-        <SegmentedControl label="Crossfade" value={s.crossfade} onChange={(crossfade) => update({ crossfade })} options={CROSSFADE} />
+        <SegmentedControl size="sm" label="Crossfade" value={s.crossfade} onChange={(crossfade) => update({ crossfade })} options={CROSSFADE} />
       </SettingsRow>
       <SettingsRow label="Length" help="Used with a fixed crossfade">
         <Select dense value={String(s.lengthSec)} disabled={!fixed} onChange={(e) => update({ lengthSec: Number(e.currentTarget.value) })}>
@@ -61,10 +61,10 @@ export function SettingsDjView({ availableHere, settings: s, onChange: update, s
         </Select>
       </SettingsRow>
       <SettingsRow as="div" label="Beat-aligned">
-        <SegmentedControl label="Beat-aligned" value={s.beatAligned ? 'on' : 'off'} onChange={(v) => update({ beatAligned: v === 'on' })} options={ON_OFF} />
+        <SegmentedControl size="sm" label="Beat-aligned" value={s.beatAligned ? 'on' : 'off'} onChange={(v) => update({ beatAligned: v === 'on' })} options={ON_OFF} />
       </SettingsRow>
       <SettingsRow as="div" label="Gapless albums">
-        <SegmentedControl label="Gapless albums" value={s.gaplessAlbums ? 'on' : 'off'} onChange={(v) => update({ gaplessAlbums: v === 'on' })} options={ON_OFF} />
+        <SegmentedControl size="sm" label="Gapless albums" value={s.gaplessAlbums ? 'on' : 'off'} onChange={(v) => update({ gaplessAlbums: v === 'on' })} options={ON_OFF} />
       </SettingsRow>
     </SettingsGroup>
   );

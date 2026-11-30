@@ -22,17 +22,16 @@
   min-width: 0;
 }
 
-/* a typed field in a row */
-.field { width: 14rem; max-width: 100%; min-width: 0; }
+/* standardized medium field width (--field-md: 240px) */
+.field { width: var(--field-md); max-width: 100%; min-width: 0; }
 
 .attribution {
   margin: 0;
-  padding-inline: var(--space-md);
   color: var(--ink-3);
   font-size: var(--font-size-xs);
   line-height: var(--line-height-relaxed);
 }
 
 @media (max-width: 720px) {
-  .field { width: 10rem; }
+  .field { width: 100%; }
 }

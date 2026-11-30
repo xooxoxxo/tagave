@@ -8,7 +8,7 @@
  */
 import { useState, type ReactNode } from 'react';
 import { backupFrequency, backupFrequencySchema, NIGHTLY_BACKUP_HOUR, type BackupEntryView, type BackupKindSummaryView, type BackupKindView, type BackupSettingsView, type BackupsStatus } from '@tagave/shared';
-import { Badge, Banner, Button, Menu, SaveStatus, Select, SettingsGroup, SettingsRow, Surface, confirmDialog, showToast, useSaveFlash, type SaveState } from '../components/ui';
+import { Badge, Banner, Button, Menu, SaveStatus, Select, SettingsGroup, SettingsRow, confirmDialog, showToast, useSaveFlash, type SaveState } from '../components/ui';
 import { backupDownloadUrl, useBackUpNow, useBackups, useDeleteBackup, useSaveBackupSettings } from '../hooks/useBackups';
 import { formatBytes } from '../utils/format';
 import { shortDate } from '../utils/time';
@@ -110,11 +110,9 @@ function Group({ kind, summary, backups, status, save, restoreCommand, onDelete,
       status={<SaveStatus state={status} detail={save ?? null} />}
       meta={list.length > 0 ? <>{list.length} · {formatBytes(list.reduce((s, b) => s + b.bytes, 0))}</> : undefined}
       after={list.length > 0 && (
-        <Surface padded={false} className={styles.list}>
-          <ul className={styles.items}>
-            {list.map((b) => <BackupRow key={b.name} b={b} expires={expiring.has(b.name)} restoreCommand={restoreCommand} onDelete={onDelete} deleting={deleting} />)}
-          </ul>
-        </Surface>
+        <ul className={styles.items}>
+          {list.map((b) => <BackupRow key={b.name} b={b} expires={expiring.has(b.name)} restoreCommand={restoreCommand} onDelete={onDelete} deleting={deleting} />)}
+        </ul>
       )}
     >
       {children}

@@ -35,15 +35,15 @@ describe('Settings › Library › Naming', () => {
     expect(html).not.toContain('—');
   });
 
-  it('groups Naming, then Examples; dirty-only Save, Reset beside it', () => {
+  it('groups Naming, then Examples; dirty-only Save & Reset hide while clean', () => {
     const html = render();
     expect(html.indexOf('aria-label="Naming"')).toBeGreaterThan(-1);
     expect(html.indexOf('aria-label="Naming"')).toBeLessThan(html.indexOf('aria-label="Examples"'));
     for (const label of ['Folder', 'File', 'Soundtrack', 'Compilation']) expect(html).toContain(`>${label}</span>`);
-    // clean state omits disabled Save; unsaved Naming view shows Save
+    // clean state omits disabled Save and Reset; unsaved Naming view shows Save
     expect(html).not.toMatch(/>Save</);
+    expect(html).not.toContain('>Reset<');
     expect(render({ view: { ...NAMING, saved: false } }).match(/>Save</g)).toHaveLength(1);
-    expect(html).toContain('>Reset<');
     expect(html).not.toMatch(/<h2/);
   });
 

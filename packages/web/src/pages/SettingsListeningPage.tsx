@@ -235,7 +235,7 @@ function OwnLoginGroup({ account, busy, error, saved, onSave, onRemove }: OwnLog
   const after = (
     <div className={styles.actions}>
       <SettingsSave type="submit" label={own ? 'Save' : 'Add login'} dirty={ready} pending={busy} onSave={() => undefined} state={error ? 'failed' : saved} detail={error} />
-      {own && <Button variant="quiet-danger" onClick={onRemove} disabled={busy}>Use shared</Button>}
+      {own && <Button size="sm" variant="quiet-danger" onClick={onRemove} disabled={busy}>Use shared</Button>}
     </div>
   );
   return (
@@ -249,7 +249,7 @@ function OwnLoginGroup({ account, busy, error, saved, onSave, onRemove }: OwnLog
           <Input dense className={styles.field} type="password" autoComplete="current-password" placeholder={own ? 'Saved' : undefined} value={d.password} onChange={(e) => set({ password: e.currentTarget.value })} />
         </SettingsRow>
         <SettingsRow as="div" label="Server scrobbles" help="On: your server sends your scrobbles itself, so tagave does not">
-          <SegmentedControl label="Server scrobbles" value={d.serverScrobbles ? 'on' : 'off'} onChange={(v) => set({ serverScrobbles: v === 'on' })} options={ON_OFF} />
+          <SegmentedControl size="sm" label="Server scrobbles" value={d.serverScrobbles ? 'on' : 'off'} onChange={(v) => set({ serverScrobbles: v === 'on' })} options={ON_OFF} />
         </SettingsRow>
       </SettingsGroup>
     </form>

@@ -22,6 +22,7 @@ import { LIDARR_VIEW } from './lidarrFixtures';
 import { APP_BUILD, FEED, WORKER_OLD, WORKER_SAME } from './updatesFixtures';
 import { DropPoolSettingsView } from '../components/naming/DropPoolSettings';
 import { NamingSettingsView } from '../components/naming/NamingSettings';
+import { LibraryTabsView } from '../pages/SettingsLibraryPage';
 import { MusicFoldersView } from '../pages/SettingsScanRootsPage';
 import { DeletingView } from '../pages/SettingsDeletingPage';
 import { TagWritingView } from '../pages/SettingsTagWritesPage';
@@ -90,15 +91,24 @@ function UnifiedSettings({ role, section, query = '', updateAvailable = false, c
   );
 }
 
-const moduleRow = (slug: string, id: string, name: string, on: boolean, hasPage: boolean): ModuleRowView =>
-  ({ slug, name, state: on ? 'On' : 'Off', on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id, slug, name, on, hasPage }) });
+const moduleRow = (slug: string, id: string, name: string, on: boolean, hasPage: boolean, summary?: string): ModuleRowView =>
+  ({ slug, name, ...(summary ? { summary } : {}), state: on ? 'On' : 'Off', on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id, slug, name, on, hasPage }) });
 const MODULE_ROWS: ModuleRowView[] = [
-  moduleRow('player', 'player', 'Player', true, true),
-  moduleRow('lidarr', 'lidarr', 'Lidarr', false, true),
+  moduleRow('player', 'player', 'Player', true, true, '512 MB memory · 260 MB disk'),
+  moduleRow('autotagger', 'autotagger', 'Autotagger', true, false),
+  moduleRow('dj', 'dj', 'DJ', true, false),
+  moduleRow('lidarr', 'lidarr', 'Lidarr', false, true, 'Get missing albums'),
   moduleRow('listen-elsewhere', 'listen-links', 'Listen elsewhere', true, false),
   moduleRow('music-connections', 'mc', 'Music Connections', true, false),
   moduleRow('playlists', 'playlists', 'Playlists', true, false),
 ];
+const MODULE_META: Record<string, string> = {
+  autotagger: '4 runs · 1,230 decisions',
+  dj: '8,200 of 15,380 tracks analysed',
+  'listen-elsewhere': '240 albums · 88 artists',
+  'music-connections': '2 connections · 410 items',
+  playlists: '6 playlists · 3 people',
+};
 
 const noop = () => undefined;
 
@@ -117,7 +127,7 @@ const integrations = (
 );
 
 const modules = <>
-  <ModulesListView rows={MODULE_ROWS} switchFor={(slug) => { const r = MODULE_ROWS.find((x) => x.slug === slug)!; return <ModuleSwitchView name={r.name} on={r.on} onSwitch={() => undefined} />; }} />
+  <ModulesListView rows={MODULE_ROWS} switchFor={(slug) => { const r = MODULE_ROWS.find((x) => x.slug === slug)!; return <ModuleSwitchView name={r.name} on={r.on} meta={MODULE_META[slug] ?? null} onSwitch={() => undefined} />; }} />
   {integrations}
 </>;
 
@@ -212,12 +222,15 @@ const POOL: DropPoolView = {
   enabled: true, scanRootId: ROOTS[0]!.id, dirPath: '_Inbox', path: '/music/_Inbox', hostPath: null,
   roots: [{ id: ROOTS[0]!.id, path: '/music' }], counts: { waiting: 1, inbox: 3, imported: 42, skipped: 0 }, problem: null, state: 'ready',
 };
-const library = <>
-  <MusicFoldersView roots={ROOTS} onUpdate={() => Promise.resolve(null)} onScan={noop} onCheck={noop} onRemove={noop} onAdd={() => true} />
-  <NamingSettingsView view={NAMING} onSave={noop} />
-  <DropPoolSettingsView view={POOL} onPut={noop} />
-  <DeletingView mode="mark" trashAvailable onChange={noop} />
-</>;
+const libraryView = (defaultTab: 'folders' | 'naming' | 'drop-pool' = 'folders') => (
+  <LibraryTabsView
+    defaultTab={defaultTab}
+    folders={<MusicFoldersView roots={ROOTS} onUpdate={() => Promise.resolve(null)} onScan={noop} onCheck={noop} onRemove={noop} onAdd={() => true} />}
+    naming={<NamingSettingsView view={NAMING} onSave={noop} />}
+    dropPool={<><DropPoolSettingsView view={POOL} onPut={noop} /><DeletingView mode="mark" trashAvailable onChange={noop} /></>}
+  />
+);
+const library = libraryView('folders');
 const tagWriting = (
   <TagWritingView
     enabled
@@ -275,8 +288,10 @@ export const NoMatch: Story = { name: 'No match', tags: ['viewport-1440'], args:
 /** The owner's update dot sits flush right on Updates and on Robin's avatar. */
 export const UpdateOnUpdates: Story = { name: 'Update on Updates', tags: ['viewport-1440'], args: { role: 'owner', section: 'updates', updateAvailable: true, content: updates } };
 
-/** Library: music folders, Naming, Drop pool and Deleting. */
+/** Library: sub-tabbed Folders, Naming, and Drop pool & Deleting. */
 export const Library: Story = { tags: ['viewport-1440'], args: { role: 'owner', section: 'library', content: library } };
+export const LibraryNaming: Story = { name: 'Library, Naming', tags: ['viewport-1440'], args: { role: 'owner', section: 'library', content: libraryView('naming') } };
+export const LibraryDropPool: Story = { name: 'Library, Drop pool & Deleting', tags: ['viewport-1440'], args: { role: 'owner', section: 'library', content: libraryView('drop-pool') } };
 /** Tag writing: Tag writes Off and On, policy choices, dirty-only separator Save. */
 export const TagWriting: Story = { name: 'Tag writing', tags: ['viewport-1440'], args: { role: 'owner', section: 'tag-writing', content: tagWriting } };
 /** Follow rules: Include, Exclude, dirty-only Auto-follow Save. */

@@ -16,11 +16,13 @@ interface Props {
   email: string;
   onDone: () => void;
   onCancel?: () => void;
+  /** Compact 32px control scale for inline Settings flows (dense inputs + sm buttons). */
+  compact?: boolean;
 }
 
 type Step = { at: 'password' } | { at: 'scan'; uri: string; codes: string[] } | { at: 'codes'; codes: string[] };
 
-export function AuthenticatorSetup({ email, onDone, onCancel }: Props) {
+export function AuthenticatorSetup({ email, onDone, onCancel, compact = false }: Props) {
   const [step, setStep] = useState<Step>({ at: 'password' });
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -80,6 +82,8 @@ export function AuthenticatorSetup({ email, onDone, onCancel }: Props) {
           </div>
         </div>
         <TextField
+          dense={compact}
+          className={compact ? styles.compactField : undefined}
           label="Code from the app"
           value={code}
           onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -90,8 +94,8 @@ export function AuthenticatorSetup({ email, onDone, onCancel }: Props) {
         />
         {error && <Banner tone="danger">{error}</Banner>}
         <div className={styles.actions}>
-          <Button type="submit" loading={pending} disabled={code.length !== 6}>Turn on</Button>
-          {onCancel && <Button type="button" variant="quiet" onClick={onCancel}>Cancel</Button>}
+          <Button type="submit" size={compact ? 'sm' : 'md'} loading={pending} disabled={code.length !== 6}>Turn on</Button>
+          {onCancel && <Button type="button" size={compact ? 'sm' : 'md'} variant="quiet" onClick={onCancel}>Cancel</Button>}
         </div>
       </form>
     );
@@ -100,6 +104,8 @@ export function AuthenticatorSetup({ email, onDone, onCancel }: Props) {
   return (
     <form className={styles.form} onSubmit={start}>
       <TextField
+        dense={compact}
+        className={compact ? styles.compactField : undefined}
         label="Your password"
         type="password"
         value={password}
@@ -109,8 +115,8 @@ export function AuthenticatorSetup({ email, onDone, onCancel }: Props) {
       />
       {error && <Banner tone="danger">{error}</Banner>}
       <div className={styles.actions}>
-        <Button type="submit" loading={pending} disabled={!password}>Continue</Button>
-        {onCancel && <Button type="button" variant="quiet" onClick={onCancel}>Cancel</Button>}
+        <Button type="submit" size={compact ? 'sm' : 'md'} loading={pending} disabled={!password}>Continue</Button>
+        {onCancel && <Button type="button" size={compact ? 'sm' : 'md'} variant="quiet" onClick={onCancel}>Cancel</Button>}
       </div>
     </form>
   );

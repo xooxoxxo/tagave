@@ -27,29 +27,26 @@
 
 /* the groups and their rows are SettingsGroup and SettingsRow (components/ui) */
 
-.list {
-  border-radius: var(--r-inner);
-}
-
 .retention { border-top: 1px solid var(--line); }
 
-/* one width for every control on the page */
-.control { width: 9.5rem; flex: none; }
+/* standardized medium width for every control on the page (--field-md: 240px) */
+.control { width: var(--field-md); max-width: 100%; flex: none; }
 
 .items {
   list-style: none;
   margin: 0;
   padding: 0;
+  border-top: 1px solid var(--line);
 }
 
-/* a backup: date · version · size · ⋯ */
+/* a backup: date · version · size · ⋯ (flat cardless hairline rows) */
 .item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--space-md);
-  min-height: 52px;
-  padding: 0 8px 0 var(--space-md);
+  min-height: 48px;
+  padding: 8px 0;
   font-size: var(--font-size-sm);
   color: var(--ink);
 }
@@ -98,5 +95,5 @@
   }
   .meta > .size::before { content: '· '; }
   .item > :last-child { grid-column: 2; grid-row: 1 / span 2; }
-  .control { width: 8.5rem; }
+  .control { width: var(--field-sm); min-width: 8.5rem; }
 }

@@ -8,6 +8,7 @@
  * - Collapses cleanly to 1 column at <=1080px.
  */
 .group {
+  --h-control-sm: var(--h-setting);
   display: grid;
   grid-template-columns: 220px minmax(0, 620px);
   column-gap: 48px;

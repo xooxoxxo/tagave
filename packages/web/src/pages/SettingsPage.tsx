@@ -26,7 +26,7 @@ import { DESKTOP_SHELL_QUERY } from '../components/navModel';
 import { DrilldownRailPortal, useDrilldownRailContext, type DrilldownReturn } from '../components/DrilldownRail';
 import { usePhoneSubpage } from '../components/appBarTitle';
 import { SettingsRail } from '../components/settings/SettingsRail';
-import { LinkRow } from '../components/settings/LinkRow';
+import { ChevronRightIcon } from '../components/ui';
 import { findSettingElement, highlightSettingElement } from '../components/settings/highlightSetting';
 import { NotAvailable } from '../components/access/NotAvailable';
 import { CustomThemeScreen } from '../themes/ThemeSetting';
@@ -37,6 +37,7 @@ import { SettingsListeningContent } from './SettingsListeningPage';
 import { SettingsDjContent } from './SettingsDjPage';
 import { SettingsListenElsewhereContent } from './SettingsListenElsewherePage';
 import { SettingsConnectionsContent } from './SettingsConnectionsPage';
+import { SettingsLibraryTabs } from './SettingsLibraryPage';
 import { SettingsScanRootsContent } from './SettingsScanRootsPage';
 import { NamingSettings } from '../components/naming/NamingSettings';
 import { DropPoolSettings } from '../components/naming/DropPoolSettings';
@@ -242,7 +243,7 @@ export function SettingsPage() {
                 {section === 'dj' && <SettingsDjContent />}
                 {section === 'listen-elsewhere' && <SettingsListenElsewhereContent />}
                 {section === 'connections' && <SettingsConnectionsContent />}
-                {section === 'library' && <><SettingsScanRootsContent /><NamingSettings /><DropPoolSettings /><SettingsDeletingContent /></>}
+                {section === 'library' && <SettingsLibraryTabs folders={<SettingsScanRootsContent />} naming={<NamingSettings />} dropPool={<><DropPoolSettings /><SettingsDeletingContent /></>} />}
                 {section === 'tag-writing' && <SettingsTagWritesContent />}
                 {section === 'follow-rules' && <SettingsFollowRulesContent />}
                 {section === 'people' && <><SettingsUsersPage /><SignInService /></>}
@@ -260,9 +261,17 @@ export function SettingsPage() {
   );
 }
 
-/** The owner's player server stays in Settings › Modules › Player. */
+/** Quiet inline cross-link from Personal › Listening to Server › Modules › Player. */
 export function PlayerServerRow() {
-  return <LinkRow group="Server" label="Player server" to="/settings/modules/player" />;
+  return (
+    <div className={styles.crossLink}>
+      <span className={styles.crossLinkNote}>Server connection, scan, and Last.fm app key</span>
+      <Link to={'/settings/modules/player' as never} className={styles.crossLinkAction}>
+        <span>Player server</span>
+        <span className={styles.crossLinkChevron} aria-hidden="true"><ChevronRightIcon /></span>
+      </Link>
+    </div>
+  );
 }
 
 /**

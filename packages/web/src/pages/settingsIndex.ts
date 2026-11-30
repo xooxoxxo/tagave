@@ -6,6 +6,7 @@
  * while Autotagger is enabled.
  */
 import { MODULE_PAGES } from './moduleSettings';
+import { libraryTabForLabel } from './SettingsLibraryPage';
 
 export type IndexScope = 'personal' | 'server' | 'module';
 
@@ -27,7 +28,7 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   // SettingsAccountPage + SettingsSecurityPage + OidcLinkSection + SecurityPasskeys
   ...entries('personal', 'account', [
     'Profile', 'Name', 'Email', 'Role',
-    'Sign-in', 'Second factors',
+    'Sign-in protection',
     'Passkeys and security keys',
     'Authenticator app', 'Backup codes', 'Trusted devices',
     'Password', 'Current password', 'New password', 'New password again', 'Sign out other devices',
@@ -35,7 +36,7 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   // YouAppearance + ThemeSetting
   ...entries('personal', 'appearance', [
     'Theme', 'Light and dark',
-    'Sidebar', 'Search bar',
+    'Navigation', 'Sidebar', 'Search bar',
     'Albums', 'Short albums',
     'Artists', 'Artist page',
     'Player', 'Equalizer glow',
@@ -204,12 +205,14 @@ export function searchSettings(query: string, visibility: SearchVisibility): Sea
       .filter((e) => e.scope === 'server' && e.section === s.value && hits(e.label))
       .map((e) => e.label);
     if (matches.length > 0 || hits(s.label)) {
+      const libraryTab = s.value === 'library' && matches.length > 0 ? libraryTabForLabel(matches[0]!) : null;
       found.push({
         id: s.value,
         section: s.value,
         scope: 'server',
         label: s.label,
         to: `/settings/${s.value}`,
+        ...(libraryTab && libraryTab !== 'folders' ? { search: { tab: libraryTab } } : {}),
         matches,
       });
     }

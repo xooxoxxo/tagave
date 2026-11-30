@@ -40,8 +40,8 @@
   max-width: 100%;
 }
 
-/* a typed field in a row */
-.field { width: 14rem; max-width: 100%; min-width: 0; }
+/* standardized medium field width (--field-md: 240px) */
+.field { width: var(--field-md); max-width: 100%; min-width: 0; }
 
 /* what went wrong, beside the row's control */
 .fieldError {

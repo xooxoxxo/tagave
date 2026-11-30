@@ -176,9 +176,10 @@ interface FolderGroupProps {
 
 function FolderGroup({ root, busy, onUpdate, onScan, onCheck, onRemove, now }: FolderGroupProps) {
   const choice = useSaveFlash();
+  const [lastSwitch, setLastSwitch] = useState<'enabled' | 'writable' | null>(null);
   const saveFlash = useSaveFlash();
   const base = useMemo<FolderFields>(() => ({ folderLink: root.folderLink ?? '', pollIntervalS: root.pollIntervalS }), [root.folderLink, root.pollIntervalS]);
-  const { draft, set } = useSettingsDraft(base);
+  const { draft, set, reset } = useSettingsDraft(base);
   const fields = draft ?? base;
   const { patch, problem } = folderPatch(base, fields);
   const dirty = patch !== null;
@@ -188,14 +189,15 @@ function FolderGroup({ root, busy, onUpdate, onScan, onCheck, onRemove, now }: F
   const scanning = root.lastStatus === 'scanning';
   const writesLocked = !root.writable && !canEnableWrites(root);
 
-  const change = async (data: Partial<ScanRoot>) => {
+  const change = async (which: 'enabled' | 'writable', data: Partial<ScanRoot>) => {
+    setLastSwitch(which);
     choice.clear();
     const failed = await onUpdate(root, data);
     if (failed === null) choice.saved(); else choice.failed(failed || null);
   };
   const setWrites = async (on: boolean) => {
     if (on && !(await confirmDialog({ title: 'Allow writes under this folder?', message: <><p><code>{root.path}</code></p><p>Every write can be reverted.</p></>, confirmLabel: 'Allow writes' }))) return;
-    await change({ writable: on });
+    await change('writable', { writable: on });
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -214,39 +216,60 @@ function FolderGroup({ root, busy, onUpdate, onScan, onCheck, onRemove, now }: F
   ].join(' · ');
 
   const actions = (
-    <div className={styles.actions}>
-      <SettingsSave type="submit" dirty={dirty} pending={saving} onSave={() => undefined} state={saveFlash.state} detail={saveFlash.detail} />
-      <Button variant="secondary" size="sm" onClick={() => onScan(root)} loading={scanning} disabled={busy || root.validationStatus !== 'ok'}>Scan</Button>
-      <Button variant="secondary" size="sm" onClick={() => onCheck(root)} disabled={busy}>Check</Button>
-      <Button variant="quiet-danger" size="sm" onClick={() => onRemove(root)} disabled={busy}>Remove</Button>
+    <div className={styles.footer}>
+      <SettingsSave
+        type="submit"
+        dirty={dirty}
+        pending={saving}
+        onSave={() => undefined}
+        onReset={reset}
+        state={saveFlash.state}
+        detail={saveFlash.detail}
+      />
+      <div className={styles.actions}>
+        <Button variant="secondary" size="sm" onClick={() => onScan(root)} loading={scanning} disabled={busy || root.validationStatus !== 'ok'}>Scan</Button>
+        <Button variant="secondary" size="sm" onClick={() => onCheck(root)} disabled={busy}>Check</Button>
+        <Button variant="quiet-danger" size="sm" onClick={() => onRemove(root)} disabled={busy}>Remove</Button>
+      </div>
     </div>
   );
 
   return (
     <form onSubmit={(e) => void save(e)} noValidate>
-      <SettingsGroup title={root.displayName} meta={<code className={styles.path}>{root.path}</code>} status={<SaveStatus state={choice.state} detail={choice.detail} />} after={actions}>
+      <SettingsGroup title={root.displayName} meta={<code className={styles.path}>{root.path}</code>} after={actions}>
         <SettingsRow as="div" label="Scanning">
-          <SegmentedControl label="Scanning" value={root.enabled ? 'on' : 'off'} onChange={(v) => void change({ enabled: v === 'on' })} options={ON_OFF} />
+          {lastSwitch === 'enabled' && <SaveStatus state={choice.state} detail={choice.detail} />}
+          <SegmentedControl size="sm" label="Scanning" value={root.enabled ? 'on' : 'off'} onChange={(v) => void change('enabled', { enabled: v === 'on' })} options={ON_OFF} />
         </SettingsRow>
         <SettingsRow as="div" label="Allow writes" help={writesLocked ? `On once the worker has checked the folder and sees a read-write mount. ${ALLOW_WRITES_HELP}` : ALLOW_WRITES_HELP}>
+          {lastSwitch === 'writable' && <SaveStatus state={choice.state} detail={choice.detail} />}
           <SegmentedControl
+            size="sm"
             label="Allow writes"
             value={root.writable ? 'on' : 'off'}
             onChange={(v) => void setWrites(v === 'on')}
             options={[ON_OFF[0]!, { ...ON_OFF[1]!, disabled: writesLocked }]}
           />
         </SettingsRow>
-        <SettingsRow label="Rescan every" help={RESCAN_HELP} value={problem?.pollIntervalS ? <span className={styles.problem}>{problem.pollIntervalS}</span> : <span className={styles.value}>{rescanLabel(fields.pollIntervalS)}</span>}>
-          <Input
-            dense
-            className={styles.number}
-            type="number"
-            min={MIN_RESCAN_S}
-            step={60}
-            value={Number.isNaN(fields.pollIntervalS) ? '' : fields.pollIntervalS}
-            aria-invalid={problem?.pollIntervalS ? true : undefined}
-            onChange={(e) => set({ pollIntervalS: e.currentTarget.value === '' ? Number.NaN : Number(e.currentTarget.value) })}
-          />
+        <SettingsRow label="Rescan every" help={RESCAN_HELP}>
+          <span className={styles.fieldStack}>
+            <span className={styles.numberRow}>
+              <Input
+                dense
+                className={styles.number}
+                type="number"
+                min={MIN_RESCAN_S}
+                step={60}
+                value={Number.isNaN(fields.pollIntervalS) ? '' : fields.pollIntervalS}
+                aria-invalid={problem?.pollIntervalS ? true : undefined}
+                onChange={(e) => set({ pollIntervalS: e.currentTarget.value === '' ? Number.NaN : Number(e.currentTarget.value) })}
+              />
+              {!problem?.pollIntervalS && !Number.isNaN(fields.pollIntervalS) && (
+                <span className={styles.unit}>{rescanLabel(fields.pollIntervalS)}</span>
+              )}
+            </span>
+            {problem?.pollIntervalS && <span className={styles.problem} role="alert">{problem.pollIntervalS}</span>}
+          </span>
         </SettingsRow>
         <SettingsRow as="div" label="Found" value={<span className={styles.value}>{found}</span>} />
         <SettingsRow as="div" label="Check" help={check.help} value={<span className={check.problem ? styles.problem : styles.value} role={check.problem ? 'alert' : undefined}>{check.text}</span>} />
@@ -256,18 +279,20 @@ function FolderGroup({ root, busy, onUpdate, onScan, onCheck, onRemove, now }: F
         <SettingsRow
           label="Folder link"
           help="Where your own computer sees this folder. An album's Open folder link is this plus the album's folder."
-          value={problem?.folderLink ? <span className={styles.problem}>{problem.folderLink}</span> : undefined}
         >
-          <Input
-            dense
-            className={styles.field}
-            value={fields.folderLink}
-            onChange={(e) => set({ folderLink: e.currentTarget.value })}
-            placeholder="smb://nas/music/"
-            aria-invalid={problem?.folderLink ? true : undefined}
-            spellCheck={false}
-            autoCapitalize="off"
-          />
+          <span className={styles.fieldStack}>
+            <Input
+              dense
+              className={styles.field}
+              value={fields.folderLink}
+              onChange={(e) => set({ folderLink: e.currentTarget.value })}
+              placeholder="smb://nas/music/"
+              aria-invalid={problem?.folderLink ? true : undefined}
+              spellCheck={false}
+              autoCapitalize="off"
+            />
+            {problem?.folderLink && <span className={styles.problem} role="alert">{problem.folderLink}</span>}
+          </span>
         </SettingsRow>
       </SettingsGroup>
     </form>
@@ -321,7 +346,7 @@ export function AddMusicFolder({ adding, error, onAdd }: { adding: boolean; erro
           <Input dense className={styles.number} type="number" min={60} step={60} value={folder.pollIntervalS} disabled={adding} onChange={(e) => setFolder({ ...folder, pollIntervalS: Number(e.currentTarget.value) })} />
         </SettingsRow>
         <SettingsRow as="div" label="Allow writes" help={ALLOW_WRITES_HELP}>
-          <SegmentedControl label="Allow writes" value={folder.writable ? 'on' : 'off'} onChange={(v) => setFolder({ ...folder, writable: v === 'on' })} options={ON_OFF.map((o) => ({ ...o, disabled: adding }))} />
+          <SegmentedControl size="sm" label="Allow writes" value={folder.writable ? 'on' : 'off'} onChange={(v) => setFolder({ ...folder, writable: v === 'on' })} options={ON_OFF.map((o) => ({ ...o, disabled: adding }))} />
         </SettingsRow>
       </SettingsGroup>
     </form>

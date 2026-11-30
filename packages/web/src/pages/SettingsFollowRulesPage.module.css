@@ -19,8 +19,8 @@
   align-items: center;
   gap: var(--space-sm);
 }
-.field { width: 5rem; }
+.field { width: var(--field-sm); }
 .suffix { color: var(--ink-3); font-size: var(--font-size-sm); }
 
-/* the group's Save, under its rows */
-.save { padding-inline: var(--space-md); }
+/* the group's Save, flush under its rows */
+.save { display: flex; justify-content: flex-end; }

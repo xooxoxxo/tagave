@@ -38,8 +38,8 @@
   text-align: right;
 }
 
-/* a typed field in a row */
-.field { width: 16rem; max-width: 100%; min-width: 0; }
+/* standardized large field width for URLs (--field-lg: 320px) */
+.field { width: var(--field-lg); max-width: 100%; min-width: 0; }
 
 .fieldError {
   color: var(--danger);
@@ -64,5 +64,5 @@
 }
 
 @media (max-width: 720px) {
-  .field { width: 10rem; }
+  .field { width: 100%; }
 }

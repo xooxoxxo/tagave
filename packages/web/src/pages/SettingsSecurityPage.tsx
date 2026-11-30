@@ -1,12 +1,14 @@
 /**
- * Your settings › Account: how the account is protected, as groups after the
- * Account group (spec §6). Sign-in (the health line), passkeys and security
- * keys, the authenticator app, backup codes, trusted devices, and the
- * password. Each subject is a SettingsGroup of rows; a flow (set up the
- * authenticator, confirm your password) opens under its group's rows.
+ * Settings › Account & security: how the account is protected, merged onto
+ * spacious cardless editorial groups:
+ * - Sign-in protection: passkeys & security keys, authenticator app, and
+ *   backup codes in one unified group with live factor health in its meta.
+ * - Trusted devices: remembered browsers (or quiet `None` meta when empty).
+ * - Password: current/new/confirm inputs with non-shifting inline errors and
+ *   a crisp `Sign out other devices` checkbox tied to `Change password`.
  */
-import { useState } from 'react';
-import { Badge, Banner, Button, Input, SaveStatus, SegmentedControl, SettingsGroup, SettingsRow, SettingsSave, TextField, confirmDialog, useSaveFlash } from '../components/ui';
+import { useState, type FormEvent } from 'react';
+import { Badge, Banner, Button, Input, SaveStatus, SettingsGroup, SettingsRow, SettingsSave, TextField, confirmDialog, useSaveFlash } from '../components/ui';
 import { AuthenticatorSetup } from '../components/AuthenticatorSetup';
 import { BackupCodesPanel } from '../components/BackupCodesPanel';
 import { useMe } from '../hooks';
@@ -15,7 +17,7 @@ import { authClient } from '../services/authClient';
 import { shortDate } from '../utils/time';
 import { signInErrorMessage } from './loginErrors';
 import { accountHealth, deviceLabel, type SecurityStatus } from './securityModel';
-import { PasskeysSection } from './SecurityPasskeys';
+import { PasskeyRows } from './SecurityPasskeys';
 import styles from './SettingsSecurityPage.module.css';
 
 function when(iso: string | null): string {
@@ -38,136 +40,158 @@ export function SettingsSecurityPage() {
 export function SecurityView({ data, email }: { data: SecurityStatus; email: string }) {
   return (
     <div className={styles.page}>
-      <Overview data={data} />
-      <PasskeysSection data={data} />
-      <AuthenticatorSection data={data} email={email} />
-      {data.twoFactor.enabled && <BackupCodesSection data={data} email={email} />}
+      <SignInProtectionSection data={data} email={email} />
       <TrustedDevicesSection data={data} />
       <PasswordSection />
     </div>
   );
 }
 
-function Overview({ data }: { data: SecurityStatus }) {
-  const health = accountHealth(data);
-  return (
-    <SettingsGroup title="Sign-in">
-      <SettingsRow as="div" label="Second factors" value={<Badge tone={health.tone}>{health.text}</Badge>} />
-    </SettingsGroup>
-  );
-}
+type ProtectionFlow =
+  | 'idle'
+  | 'enrol'
+  | 'disable'
+  | 'regen-password'
+  | { kind: 'codes'; codes: string[] };
 
-function AuthenticatorSection({ data, email }: { data: SecurityStatus; email: string }) {
+/** Unified Sign-in protection group: health dot in meta, passkeys, authenticator app, backup codes. */
+function SignInProtectionSection({ data, email }: { data: SecurityStatus; email: string }) {
   const refresh = useRefreshSecurity();
-  const [mode, setMode] = useState<'idle' | 'enrol' | 'disable'>('idle');
+  const health = accountHealth(data);
+  const on = data.twoFactor.enabled;
+  const left = data.twoFactor.backupCodesLeft;
+
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const [flow, setFlow] = useState<ProtectionFlow>('idle');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const on = data.twoFactor.enabled;
 
-  const disable = async (e: React.FormEvent) => {
+  const openFlow = (next: ProtectionFlow) => {
+    setPassword('');
+    setError(null);
+    setFlow(next);
+  };
+
+  const disable = async (e: FormEvent) => {
     e.preventDefault();
     setPending(true);
     setError(null);
-    const { error } = await authClient().twoFactor.disable({ password });
+    const { error: err } = await authClient().twoFactor.disable({ password });
     setPending(false);
-    if (error) {
-      setError(error.code === 'INVALID_PASSWORD' ? 'That is not your password.' : signInErrorMessage(error));
+    if (err) {
+      setError(err.code === 'INVALID_PASSWORD' ? 'That is not your password.' : signInErrorMessage(err));
       return;
     }
     setPassword('');
-    setMode('idle');
+    setFlow('idle');
     await refresh();
   };
 
-  const flow = mode === 'enrol' ? (
-    <AuthenticatorSetup
-      email={email}
-      onCancel={() => setMode('idle')}
-      onDone={async () => {
-        setMode('idle');
-        await refresh();
-      }}
-    />
-  ) : mode === 'disable' ? (
-    <form className={styles.form} onSubmit={disable}>
-      <TextField label="Your password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus />
+  const regenerate = async (e: FormEvent) => {
+    e.preventDefault();
+    setPending(true);
+    setError(null);
+    const { data: res, error: err } = await authClient().twoFactor.generateBackupCodes({ password });
+    setPending(false);
+    if (err || !res) {
+      setError(err?.code === 'INVALID_PASSWORD' ? 'That is not your password.' : signInErrorMessage(err));
+      return;
+    }
+    setPassword('');
+    setFlow({ kind: 'codes', codes: res.backupCodes });
+  };
+
+  const flowNode = flow === 'enrol' ? (
+    <div className={styles.flowBox}>
+      <AuthenticatorSetup
+        compact
+        email={email}
+        onCancel={() => openFlow('idle')}
+        onDone={async () => {
+          openFlow('idle');
+          await refresh();
+        }}
+      />
+    </div>
+  ) : flow === 'disable' ? (
+    <form className={`${styles.form} ${styles.flowBox}`} onSubmit={(e) => void disable(e)}>
+      <TextField
+        dense
+        className={styles.field}
+        label="Your password"
+        type="password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        autoComplete="current-password"
+        autoFocus
+      />
       {error && <Banner tone="danger">{error}</Banner>}
       <div className={styles.actions}>
-        <Button type="submit" variant="quiet-danger" loading={pending} disabled={!password}>Turn off</Button>
-        <Button type="button" variant="quiet" onClick={() => setMode('idle')}>Cancel</Button>
+        <Button size="sm" type="submit" variant="quiet-danger" loading={pending} disabled={!password}>Turn off</Button>
+        <Button size="sm" type="button" variant="quiet" onClick={() => openFlow('idle')}>Cancel</Button>
       </div>
     </form>
+  ) : flow === 'regen-password' ? (
+    <form className={`${styles.form} ${styles.flowBox}`} onSubmit={(e) => void regenerate(e)}>
+      <TextField
+        dense
+        className={styles.field}
+        label="Your password"
+        type="password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        autoComplete="current-password"
+        autoFocus
+      />
+      {error && <Banner tone="danger">{error}</Banner>}
+      <div className={styles.actions}>
+        <Button size="sm" type="submit" loading={pending} disabled={!password}>Make new codes</Button>
+        <Button size="sm" type="button" variant="quiet" onClick={() => openFlow('idle')}>Cancel</Button>
+      </div>
+    </form>
+  ) : typeof flow === 'object' ? (
+    <div className={styles.flowBox}>
+      <BackupCodesPanel
+        codes={flow.codes}
+        email={email}
+        onDone={async () => {
+          openFlow('idle');
+          await refresh();
+        }}
+      />
+    </div>
   ) : null;
 
+  const count = left === null ? 'Unknown' : `${left} of 10 left`;
+
   return (
-    <SettingsGroup title="Authenticator app" after={flow}>
+    <SettingsGroup
+      title="Sign-in protection"
+      meta={<Badge dot tone={health.tone}>{health.text}</Badge>}
+      status={passkeyError ? <SaveStatus state="failed" detail={passkeyError} /> : null}
+      after={flowNode}
+    >
+      <PasskeyRows data={data} onError={setPasskeyError} />
       <SettingsRow
         as="div"
         label="Authenticator app"
         help={on ? 'Turning it off also forgets trusted devices and backup codes.' : undefined}
         value={<span className={styles.value}>{on ? 'On' : 'Not set'}</span>}
       >
-        {mode === 'idle' && (on
-          ? <Button size="sm" variant="quiet-danger" onClick={() => setMode('disable')}>Turn off</Button>
-          : <Button size="sm" onClick={() => setMode('enrol')}>Set up</Button>)}
+        {flow === 'idle' && (on
+          ? <Button size="sm" variant="quiet-danger" onClick={() => openFlow('disable')}>Turn off</Button>
+          : <Button size="sm" onClick={() => openFlow('enrol')}>Set up</Button>)}
       </SettingsRow>
-    </SettingsGroup>
-  );
-}
-
-function BackupCodesSection({ data, email }: { data: SecurityStatus; email: string }) {
-  const refresh = useRefreshSecurity();
-  const [mode, setMode] = useState<'idle' | 'password' | { codes: string[] }>('idle');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const left = data.twoFactor.backupCodesLeft;
-
-  const regenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPending(true);
-    setError(null);
-    const { data: res, error } = await authClient().twoFactor.generateBackupCodes({ password });
-    setPending(false);
-    if (error || !res) {
-      setError(error?.code === 'INVALID_PASSWORD' ? 'That is not your password.' : signInErrorMessage(error));
-      return;
-    }
-    setPassword('');
-    setMode({ codes: res.backupCodes });
-  };
-
-  const flow = mode === 'password' ? (
-    <form className={styles.form} onSubmit={regenerate}>
-      <TextField label="Your password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus />
-      {error && <Banner tone="danger">{error}</Banner>}
-      <div className={styles.actions}>
-        <Button type="submit" loading={pending} disabled={!password}>Make new codes</Button>
-        <Button type="button" variant="quiet" onClick={() => setMode('idle')}>Cancel</Button>
-      </div>
-    </form>
-  ) : typeof mode === 'object' ? (
-    <BackupCodesPanel
-      codes={mode.codes}
-      email={email}
-      onDone={async () => {
-        setMode('idle');
-        await refresh();
-      }}
-    />
-  ) : null;
-
-  const count = left === null ? 'Unknown' : `${left} of 10 left`;
-  return (
-    <SettingsGroup title="Backup codes" after={flow}>
-      <SettingsRow
-        as="div"
-        label="Backup codes"
-        value={left !== null && left <= 3 ? <Badge tone="warning">{count}</Badge> : <span className={styles.value}>{count}</span>}
-      >
-        {mode === 'idle' && <Button size="sm" variant="secondary" onClick={() => setMode('password')}>Make new codes</Button>}
-      </SettingsRow>
+      {on && (
+        <SettingsRow
+          as="div"
+          label="Backup codes"
+          value={left !== null && left <= 3 ? <Badge dot tone="warning">{count}</Badge> : <span className={styles.value}>{count}</span>}
+        >
+          {flow === 'idle' && <Button size="sm" variant="secondary" onClick={() => openFlow('regen-password')}>Make new codes</Button>}
+        </SettingsRow>
+      )}
     </SettingsGroup>
   );
 }
@@ -184,30 +208,33 @@ function TrustedDevicesSection({ data }: { data: SecurityStatus }) {
     if (ok) forget.mutate(id);
   };
   return (
-    <SettingsGroup title="Trusted devices" status={forget.error ? <SaveStatus state="failed" detail="Could not forget that device." /> : null}>
-      {data.trustedDevices.length === 0
-        ? <SettingsRow as="div" label="Trusted devices" value={<span className={styles.value}>None</span>} />
-        : data.trustedDevices.map((d) => (
-          <SettingsRow
-            key={d.id}
-            as="div"
-            label={deviceLabel(d.userAgent)}
-            value={<span className={styles.value}>
-              {d.current && <Badge tone="neutral">This device</Badge>}{' '}
-              {when(d.lastUsedAt)} · until {day(d.expiresAt)}{d.ipAddress ? ` · ${d.ipAddress}` : ''}
-            </span>}
-          >
-            <Button variant="quiet-danger" size="sm" onClick={() => void onForget(d.id, d.current)} disabled={forget.isPending}>Forget</Button>
-          </SettingsRow>
-        ))}
+    <SettingsGroup
+      title="Trusted devices"
+      meta={data.trustedDevices.length === 0 ? 'None' : null}
+      status={forget.error ? <SaveStatus state="failed" detail="Could not forget that device." /> : null}
+    >
+      {data.trustedDevices.map((d) => (
+        <SettingsRow
+          key={d.id}
+          as="div"
+          label={deviceLabel(d.userAgent)}
+          value={<span className={styles.value}>
+            {d.current && <Badge tone="neutral">This device</Badge>}{' '}
+            {when(d.lastUsedAt)} · until {day(d.expiresAt)}{d.ipAddress ? ` · ${d.ipAddress}` : ''}
+          </span>}
+        >
+          <Button variant="quiet-danger" size="sm" onClick={() => void onForget(d.id, d.current)} disabled={forget.isPending}>Forget</Button>
+        </SettingsRow>
+      ))}
     </SettingsGroup>
   );
 }
 
 /**
- * Current, new, new again and Sign out other devices; one action, Change
- * password. Sign out other devices is part of that action, not an instant
- * choice: it means nothing until the password changes.
+ * Current, new, new again, and Sign out other devices; one action, Change
+ * password. Sign out other devices is a checkbox option submitted with the
+ * password change (never a fake instant-save segmented control). Inline
+ * validation errors stack cleanly beneath each field without shifting inputs.
  */
 function PasswordSection() {
   const refresh = useRefreshSecurity();
@@ -222,7 +249,7 @@ function PasswordSection() {
   const mismatch = repeat.length > 0 && repeat !== next;
   const ready = !!current && next.length >= 12 && next === repeat;
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!ready || pending) return;
     setPending(true);
@@ -250,19 +277,23 @@ function PasswordSection() {
           <Input dense className={styles.field} type="password" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" />
         </SettingsRow>
         <SettingsRow label="New password" help="At least 12 characters">
-          <Input dense className={styles.field} type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" aria-invalid={tooShort || undefined} />
-          {tooShort && <span className={styles.fieldError}>Too short</span>}
+          <span className={styles.fieldStack}>
+            <Input dense className={styles.field} type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" aria-invalid={tooShort || undefined} />
+            {tooShort && <span className={styles.fieldError} role="alert">Too short</span>}
+          </span>
         </SettingsRow>
         <SettingsRow label="New password again">
-          <Input dense className={styles.field} type="password" value={repeat} onChange={(e) => setRepeat(e.target.value)} autoComplete="new-password" aria-invalid={mismatch || undefined} />
-          {mismatch && <span className={styles.fieldError}>Not the same</span>}
+          <span className={styles.fieldStack}>
+            <Input dense className={styles.field} type="password" value={repeat} onChange={(e) => setRepeat(e.target.value)} autoComplete="new-password" aria-invalid={mismatch || undefined} />
+            {mismatch && <span className={styles.fieldError} role="alert">Not the same</span>}
+          </span>
         </SettingsRow>
-        <SettingsRow as="div" label="Sign out other devices">
-          <SegmentedControl
-            label="Sign out other devices"
-            value={signOutOthers ? 'on' : 'off'}
-            onChange={(v) => setSignOutOthers(v === 'on')}
-            options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
+        <SettingsRow label="Sign out other devices">
+          <input
+            type="checkbox"
+            className={styles.check}
+            checked={signOutOthers}
+            onChange={(e) => setSignOutOthers(e.target.checked)}
           />
         </SettingsRow>
       </SettingsGroup>

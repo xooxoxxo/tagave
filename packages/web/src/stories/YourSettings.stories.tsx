@@ -13,7 +13,7 @@ import { ThemeGallery } from '../themes/ThemePicker';
 import { ThemeGroup } from '../themes/ThemeSetting';
 import { AccountView } from '../pages/SettingsAccountPage';
 import { SecurityView } from '../pages/SettingsSecurityPage';
-import { OidcLinkPanel } from '../components/users/OidcLinkSection';
+import { OidcLinkRow } from '../components/users/OidcLinkSection';
 import type { SecurityStatus } from '../pages/securityModel';
 import { ListeningSettingsView } from '../pages/SettingsListeningPage';
 import { PlayerServerRow, SettingsShell } from '../pages/SettingsPage';
@@ -77,21 +77,36 @@ const security = (over: Partial<SecurityStatus> = {}): SecurityStatus => ({
 });
 const protectedAccount = security({
   twoFactor: { enabled: true, backupCodesLeft: 7 },
+  passkeys: [
+    { id: 'pk1', name: '1Password', aaguid: 'bada5566-a7aa-401f-bd96-45619a55120d', deviceType: 'multiDevice', backedUp: true, transports: ['internal'], createdAt: at(10000) },
+    { id: 'pk2', name: 'YubiKey 5C', aaguid: 'cb69481e-8ff7-4039-93ec-0a2729a154a8', deviceType: 'singleDevice', backedUp: false, transports: ['usb'], createdAt: at(30000) },
+  ],
   trustedDevices: [
-    { id: 'd1', userAgent: SAFARI, ipAddress: null, createdAt: at(20000), lastUsedAt: at(5), expiresAt: new Date(Date.UTC(2026, 11, 16)).toISOString(), current: true },
+    { id: 'd1', userAgent: SAFARI, ipAddress: '192.0.2.4', createdAt: at(20000), lastUsedAt: at(5), expiresAt: new Date(Date.UTC(2026, 11, 16)).toISOString(), current: true },
     { id: 'd2', userAgent: FIREFOX, ipAddress: null, createdAt: at(30000), lastUsedAt: at(2000), expiresAt: new Date(Date.UTC(2026, 11, 2)).toISOString(), current: false },
   ],
 });
 
-/** Account & security: Profile, Authentik link, then Security's groups. */
+/** Account & security: merged Profile (+ Authentik) and Sign-in protection groups. */
 function Account({ draft = 'Robin', status = protectedAccount, securityOnly = false }: { draft?: string; status?: SecurityStatus; securityOnly?: boolean }) {
   const [client] = useState(() => new QueryClient());
   const [name, setName] = useState(draft);
   return <QueryClientProvider client={client}>
-    {!securityOnly && <>
-      <AccountView name="Robin" email="robin@example.com" role="owner" draft={name} onDraft={setName} onSave={noop} pending={false} state={null} detail={null} />
-      <OidcLinkPanel view={{ name: 'Authentik', linked: true, linkedAt: at(9000), canUnlink: true }} onLink={noop} onUnlink={noop} />
-    </>}
+    {!securityOnly && (
+      <AccountView
+        name="Robin"
+        email="robin@example.com"
+        role="owner"
+        draft={name}
+        onDraft={setName}
+        onSave={noop}
+        onReset={() => setName('Robin')}
+        pending={false}
+        state={null}
+        detail={null}
+        oidc={<OidcLinkRow view={{ name: 'Authentik', linked: true, linkedAt: at(9000), canUnlink: true }} onLink={noop} onUnlink={noop} />}
+      />
+    )}
     <SecurityView data={status} email="robin@example.com" />
   </QueryClientProvider>;
 }

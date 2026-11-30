@@ -24,8 +24,8 @@ export const CUSTOM_THEME_SECTION = 'custom-theme';
  */
 export function ThemeGroup({ failed = false, children }: { failed?: boolean; children: ReactNode }) {
   return (
-    <SettingsGroup title="Theme" status={failed ? <SaveStatus state="failed" /> : null} after={children}>
-      <SettingsRow as="div" label="Light and dark"><ThemeSwitch /></SettingsRow>
+    <SettingsGroup title="Theme" meta="Light, dark, and colour" status={failed ? <SaveStatus state="failed" /> : null} after={children}>
+      <SettingsRow as="div" label="Light and dark"><ThemeSwitch size="sm" /></SettingsRow>
     </SettingsGroup>
   );
 }

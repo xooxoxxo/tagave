@@ -53,3 +53,8 @@
   gap: var(--space-xs);
   flex-wrap: wrap;
 }
+
+.compactField {
+  width: var(--field-md);
+  max-width: 100%;
+}

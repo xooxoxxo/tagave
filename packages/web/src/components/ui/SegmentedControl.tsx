@@ -46,7 +46,7 @@ const themeOptions: SegmentedOption<ThemePreference>[] = [
 ];
 
 /** Light, dark, or follow the operating system (the default). */
-export function ThemeSwitch() {
+export function ThemeSwitch({ size = 'sm' }: { size?: 'md' | 'sm' }) {
   const [preference, setPreference] = useThemePreference();
-  return <SegmentedControl label="Colour theme" options={themeOptions} value={preference} onChange={setPreference} />;
+  return <SegmentedControl label="Colour theme" size={size} options={themeOptions} value={preference} onChange={setPreference} />;
 }

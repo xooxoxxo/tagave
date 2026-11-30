@@ -94,7 +94,7 @@ export function ContactRow({ stored, contact, onContact, onSaveContact, status =
           onChange={(e) => onContact(e.currentTarget.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && dirty) { e.preventDefault(); onSaveContact({ contactString: typed }); } }}
         />
-        <SettingsSave dirty={dirty} pending={!!status.pending} state={status.state ?? null} detail={status.detail ?? null} onSave={() => onSaveContact({ contactString: typed })} />
+        <SettingsSave inline dirty={dirty} pending={!!status.pending} state={status.state ?? null} detail={status.detail ?? null} onSave={() => onSaveContact({ contactString: typed })} />
       </span>
     </SettingsRow>
   );
@@ -170,6 +170,7 @@ export function IntegrationsView({
         value={keySet ? null : <span className={styles.valueOff}>Needs an AcoustID key</span>}
       >
         <SegmentedControl
+          size="sm"
           label="Fingerprinting"
           value={settings.fingerprintingEnabled ? 'on' : 'off'}
           onChange={(v) => { if (keySet && !fingerprintStatus.pending) onFingerprinting(v === 'on'); }}
