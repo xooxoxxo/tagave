@@ -1,11 +1,21 @@
 /**
- * What the sidebar and the person menu list for a role: Browse for everyone,
- * Care (Library care, Tag changes) for those who look after the library, and
- * the menu's Your settings, Settings, Sign out.
+ * What the sidebar and the account footer list for a role: Browse for everyone,
+ * Care (Library care, Tag changes) for those who look after the library, the
+ * menu's Your settings, Settings, Sign out, role labels, and the ⌘\ / Ctrl+\
+ * sidebar rail toggle shortcut.
  */
 import { describe, expect, it } from 'vitest';
 import { accountInitial } from './accountInitial';
-import { identityDot, identityMenu, sidebarNav } from './navModel';
+import {
+  DESKTOP_SHELL_QUERY,
+  identityDot,
+  identityMenu,
+  isMacPlatform,
+  isSidebarToggleShortcut,
+  roleLabel,
+  sidebarNav,
+  sidebarToggleLabel,
+} from './navModel';
 import { settingsNav } from '../pages/settingsSections';
 
 const allModules = { playlists: true, likes: true, books: true };
@@ -75,11 +85,44 @@ describe('identityMenu', () => {
   });
 });
 
-describe('identityDot', () => {
+describe('identityDot & roleLabel', () => {
   it("update dot is the owner's", () => {
     expect(identityDot({ owner: false, updateAvailable: true })).toBeNull();
     expect(identityDot({ owner: true, updateAvailable: false })).toBeNull();
     expect(identityDot({ owner: true, updateAvailable: true })).toBe('a new version is available');
+  });
+
+  it('formats role subtitles', () => {
+    expect(roleLabel('owner')).toBe('Owner');
+    expect(roleLabel('editor')).toBe('Editor');
+    expect(roleLabel('listener')).toBe('Listener');
+    expect(roleLabel(null)).toBe('');
+  });
+});
+
+describe('sidebar rail toggle shortcut (⌘\\ / Ctrl+\\)', () => {
+  const evt = (over: Partial<Parameters<typeof isSidebarToggleShortcut>[0]>) => ({
+    metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: '\\', code: 'Backslash', ...over,
+  });
+
+  it('matches ⌘\\ and Ctrl+\\ cleanly across desktop >=901px', () => {
+    expect(DESKTOP_SHELL_QUERY).toBe('(min-width: 901px)');
+    expect(isSidebarToggleShortcut(evt({ metaKey: true }))).toBe(true);
+    expect(isSidebarToggleShortcut(evt({ ctrlKey: true }))).toBe(true);
+    expect(isSidebarToggleShortcut(evt({ metaKey: true, key: '«', code: 'Backslash' }))).toBe(true);
+    expect(isSidebarToggleShortcut(evt({}))).toBe(false);
+    expect(isSidebarToggleShortcut(evt({ metaKey: true, shiftKey: true }))).toBe(false);
+    expect(isSidebarToggleShortcut(evt({ metaKey: true, altKey: true }))).toBe(false);
+    expect(isSidebarToggleShortcut(evt({ metaKey: true, key: 'k', code: 'KeyK' }))).toBe(false);
+  });
+
+  it('formats collapse/expand tooltip per OS', () => {
+    expect(isMacPlatform('MacIntel')).toBe(true);
+    expect(isMacPlatform('Linux x86_64')).toBe(false);
+    expect(sidebarToggleLabel(false, true)).toBe('Collapse sidebar · ⌘\\');
+    expect(sidebarToggleLabel(true, true)).toBe('Expand sidebar · ⌘\\');
+    expect(sidebarToggleLabel(false, false)).toBe('Collapse sidebar · Ctrl+\\');
+    expect(sidebarToggleLabel(true, false)).toBe('Expand sidebar · Ctrl+\\');
   });
 });
 

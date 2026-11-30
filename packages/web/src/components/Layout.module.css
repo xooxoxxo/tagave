@@ -1,76 +1,374 @@
-.container { display: flex; width: 100%; height: 100dvh; overflow: hidden; background: var(--bg-primary); color: var(--text-primary); }
-.nav { --nav-pad-x: 1.25rem; width: 248px; flex: 0 0 248px; display: flex; flex-direction: column; gap: 1.75rem; padding: .85rem var(--nav-pad-x) 0; background: var(--bg-nav); overflow-y: auto; }
-/* The phone bar's mark (it leads home); wider, the identity row carries
-   the mark, the wordmark and the person (IdentityRow). */
-.brand { display: none; align-items: center; gap: .6rem; font-family: var(--font-display); font-size: 1.75rem; font-weight: 300; letter-spacing: -.01em; line-height: 1.1; color: var(--ink); padding-inline: .5rem; }
-.brand:hover { color: var(--ink); }
-/* The mark is the agave from the wordmark; the logo file carries its own
-   colour, so no token applies. Sized in rem so it tracks the brand text. */
-.brandMark { width: 2rem; height: 2rem; object-fit: contain; flex: 0 0 auto; }
-/* The identity row heads the sidebar, the tablet bar and the phone's sheet. */
-.identity { flex: none; min-width: 0; }
-/* in the identity row the pill takes the room the slot gives it */
-.sideSearch { flex: 1 1 auto; min-width: 0; }
-/* Search: by default its own row under the identity row; Settings ›
-   Appearance can put it in that row (IdentityRow's search slot). On a phone
-   the bar has its own search key instead. */
+.container {
+  --sidebar-w: 236px;
+  display: flex;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.container[data-sidebar='rail'] {
+  --sidebar-w: 60px;
+}
+
+.nav {
+  width: var(--sidebar-w);
+  flex: 0 0 var(--sidebar-w);
+  display: flex;
+  flex-direction: column;
+  padding: 20px 14px 12px;
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.navSheet {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Top header row: 28px BrandMark + lowercase tagave + flush-right collapse button */
+.sidebarHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  margin-bottom: 16px;
+}
+
+.sidebarBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  border-radius: var(--r-item);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 1.3125rem;
+  font-weight: 300;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+  text-decoration: none;
+}
+
+.sidebarBrand:hover {
+  color: var(--ink);
+}
+
+.sidebarBrand:focus {
+  outline: none;
+}
+
+.sidebarBrand:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.brandMark {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  flex: none;
+}
+
+.wordmark {
+  white-space: nowrap;
+}
+
+.collapseButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.collapseButton:hover {
+  background: var(--mist);
+  color: var(--ink);
+}
+
+.collapseButton:focus {
+  outline: none;
+}
+
+.collapseButton:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.collapseButton:active {
+  transform: none;
+}
+
+/* Scrollable middle nav region */
+.navScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 12px;
+}
+
+.navLinks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navLink {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  color: var(--ink-2);
+  border-radius: var(--r-item);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.navLink:hover {
+  background: var(--mist);
+  color: var(--ink);
+}
+
+.navLink:focus {
+  outline: none;
+}
+
+.navLink:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.navLinkActive {
+  composes: navLink;
+  background: var(--dew-tint);
+  color: var(--chip-on-ink);
+}
+
+.navLinkActive:hover {
+  background: var(--dew-tint);
+  color: var(--chip-on-ink);
+}
+
+.navIcon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  color: var(--ink-3);
+  transition: color var(--dur-fast) ease;
+}
+
+.navLink:hover .navIcon {
+  color: var(--ink-2);
+}
+
+.navLinkActive .navIcon,
+.navLinkActive:hover .navIcon {
+  color: var(--chip-on-ink);
+}
+
+.navLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Care group (library.edit): 18px gap above, quiet 11px uppercase label */
+.navGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 18px;
+}
+
+.navGroupLabel {
+  margin: 0 0 6px;
+  padding-inline: 10px;
+  font: var(--type-label);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--ink-3);
+}
+
+/* Open tasks on Library care: right-aligned tabular count pill */
+.navCount {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 1.35rem;
+  height: 1.25rem;
+  margin-left: auto;
+  padding: 0 0.35rem;
+  border-radius: var(--r-pill);
+  background: var(--mist-2);
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.navLinkActive .navCount {
+  background: var(--surface);
+  color: var(--chip-on-ink);
+}
+
+/* Subtle 6px accent dot shown only in collapsed 60px rail mode */
+.navActivityDot {
+  display: none;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* <=900px top-bar elements are hidden on desktop */
+.menuButton,
+.mobileBackSlot,
+.mobileBarTitle,
+.pageTitle,
+.barSearch,
+.drawerScrim {
+  display: none;
+}
+
+.main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  outline: none;
+}
+
+.contentArea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The player bar's row: full width under the sidebar and page on desktop */
+.playerRow {
+  flex: none;
+  min-width: 0;
+}
+
+/* ---- Desktop (>=901px): 236px <-> 60px collapsible left rail ---- */
 @media (min-width: 901px) {
-  /* Beside the wordmark the pill has little room: it drops the shortcut,
-     then becomes the 44px search circle (IdentityRow's slot is the container). */
-  @container (max-width: 8.5rem) { .nav .sideSearch kbd { display: none; } }
-  @container (max-width: 6rem) {
-    .nav .sideSearch { flex: none; width: 2.75rem; padding: 0; justify-content: center; }
-    .nav .sideSearch .searchLabel { display: none; }
+  .container {
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    transition: grid-template-columns 200ms var(--ease-out);
+  }
+  .nav {
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    min-height: 0;
+    transition: padding 200ms var(--ease-out);
+  }
+  .contentArea {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .playerRow {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  /* Collapsed 60px slim icon rail */
+  .container[data-sidebar='rail'] .nav {
+    padding: 20px 10px 12px;
+  }
+  .container[data-sidebar='rail'] .sidebarHeader {
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 0;
+    padding-bottom: 12px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .container[data-sidebar='rail'] .wordmark {
+    display: none;
+  }
+  .container[data-sidebar='rail'] .navLink,
+  .container[data-sidebar='rail'] .navLinkActive {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    margin-inline: auto;
+    justify-content: center;
+  }
+  .container[data-sidebar='rail'] .navLabel,
+  .container[data-sidebar='rail'] .navCount,
+  .container[data-sidebar='rail'] .navGroupLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .container[data-sidebar='rail'] .navGroup {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .container[data-sidebar='rail'] .navActivityDot {
+    display: block;
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--dew);
+    box-shadow: 0 0 0 2px var(--rail);
+  }
+  .container[data-sidebar='rail'] .modePill {
+    display: none;
   }
 }
-/* A search pill with the recessed fill every field has: it opens the search
-   dialog,
-so it reads as a field,
-not as a drop. */
-.searchButton { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.75rem; padding: 0 .6rem 0 .9rem; background: linear-gradient(180deg, color-mix(in srgb, var(--mist) 70%, var(--surface)), var(--surface)); color: var(--ink-3); border: 1px solid var(--line); border-radius: var(--r-pill); box-shadow: inset 0 2px 4px rgba(var(--shadow-tint), .07); font-size: .8125rem; font-weight: 400; text-align: left; transition: border-color var(--dur) ease, color var(--dur) ease; }
-.searchButton:hover:not(:disabled) { background: linear-gradient(180deg, color-mix(in srgb, var(--mist) 70%, var(--surface)), var(--surface)); border-color: var(--line-strong); color: var(--ink-2); }
-.searchButton:active:not(:disabled) { transform: none; background: var(--mist); }
-.searchButton kbd { white-space: nowrap; margin-left: auto; }
-.searchIcon { width: 1rem; height: 1rem; flex: 0 0 auto; }
-.searchLabel { min-width: 0; }
-.barSearch { display: none; }
-.navSheet { display: contents; }
-.navLinks { display: flex; flex-direction: column; gap: .2rem; }
-/* The phone menu button: a clear circle like the search pill, hidden until
-   the bar collapses. */
-.menuButton { display: none; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; min-height: 2.75rem; padding: 0; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink-2); box-shadow: inset 0 1px 0 var(--highlight); }
-.menuButton:hover:not(:disabled) { background: var(--mist); color: var(--ink); }
-.menuButton:active:not(:disabled) { transform: none; background: var(--mist); }
-.menuButton svg { width: 1.25rem; height: 1.25rem; }
-.menuButton { position: relative; }
-.menuDot { position: absolute; top: .45rem; right: .45rem; width: .5rem; height: .5rem; border-radius: var(--r-pill); background: var(--dew); box-shadow: 0 0 0 2px var(--surface); }
-@media (forced-colors: active) { .menuDot { background: Highlight; } }
 
-.navLink { position: relative; padding: .65rem 1rem; color: var(--ink-2); border-radius: var(--r-pill); font-size: .9375rem; font-weight: 500; letter-spacing: .01em; transition: background-color var(--dur) ease, color var(--dur) ease; }
-.navLink:hover { background: var(--mist); color: var(--ink); }
-.navLinkActive { composes: navLink; background: var(--dew-tint); color: var(--chip-on-ink); font-weight: 600; box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px var(--glass-edge); }
-.navLinkActive:hover { background: var(--dew-tint); color: var(--chip-on-ink); }
-/* Care (library.edit): a second group under Browse, with a quiet label */
-.navGroup { display: flex; flex-direction: column; gap: .2rem; }
-.navGroupLabel { margin: 0 0 .35rem; padding-inline: 1rem; font: var(--type-label); text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); }
-.navGroup .navLink, .navGroup .navLinkActive { display: flex; align-items: center; gap: .5rem; }
-.navLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* open tasks on Library care: at the line's end */
-.navCount { display: inline-grid; place-items: center; flex: none; min-width: 1.35rem; height: 1.35rem; margin-left: auto; padding: 0 .35rem; border-radius: var(--r-pill); background: var(--mist-2); color: var(--ink-2); font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.navLinkActive .navCount { background: var(--surface); color: var(--chip-on-ink); }
-.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.main { flex: 1; min-width: 0; overflow-y: auto; outline: none; }
-.contentArea { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-/* The player bar's row: under the page on a tablet or phone; on a desktop
-   under the sidebar and the page both, the window's full width, so the
-   sidebar always ends on the bar's top edge (owner, 2026-11-14). */
-.playerRow { flex: none; min-width: 0; }
-@media (min-width: 901px) {
-  .container { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .nav { grid-column: 1; grid-row: 1; min-height: 0; }
-  .contentArea { grid-column: 2; grid-row: 1; }
-  .playerRow { grid-column: 1 / -1; grid-row: 2; }
-}
 .page { min-height: 100%; }
 .page > div { width: 100%; }
 .page:has([data-virtual-page]) { height: 100%; }
@@ -84,117 +382,45 @@ not as a drop. */
 .main:has([data-album-flow]) { display: flex; flex-direction: column; }
 .page:has([data-album-flow]) { flex: 1 0 auto; min-height: 0; }
 /* Home's kiosk view: exactly the pane's height on a desktop (DashboardPage) */
-/* The footer shares the pane with Home instead of sitting below a full-height
-   page, so the whole view (Discogs notice included) fits without scrolling. */
 @media (min-width: 901px) and (min-height: 640px) {
   .main:has([data-kiosk-page]) { display: flex; flex-direction: column; }
   .page:has([data-kiosk-page]) { flex: 1 1 auto; min-height: 0; }
   .page:has([data-kiosk-page]) > div { height: 100%; }
 }
-.skipLink { position: fixed; top: .5rem; left: .5rem; z-index: var(--z-modal); padding: .75rem 1.25rem; background: var(--surface); color: var(--dew); border: 1px solid var(--line-strong); border-radius: var(--r-pill); transform: translateY(-200%); }
+
+.skipLink {
+  position: fixed;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: var(--z-modal);
+  padding: 0.75rem 1.25rem;
+  background: var(--surface);
+  color: var(--dew);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  transform: translateY(-200%);
+}
 .skipLink:focus { transform: none; }
-@media (max-width: 900px) {
-  .container { flex-direction: column; }
-  .nav { position: relative; z-index: var(--z-sticky); flex: 0 0 auto; width: 100%; padding: .85rem 1.25rem; display: grid; grid-template-columns: 1fr auto; gap: .65rem 1rem; overflow: visible; }
-  .identity, .tools { grid-column: 1 / -1; }
-  .sideSearch { max-width: 20rem; }
-  /* Wrap rather than scroll. A scrolling strip put a permanent scrollbar under
-     the primary navigation and cut the last item in half; the short labels
-     fit on two rows at any tablet width. */
-  .navLinks { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; gap: .25rem; }
-  .navLink { white-space: nowrap; padding: .5rem .8rem; font-size: .8125rem; }
-  /* Care: one more wrapped row, its label leading */
-  .navGroup { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; gap: .25rem; }
-  .navGroupLabel { margin: 0; padding-inline: .25rem .5rem; }
-  .main { min-height: 0; }
-}
-/* The page's name in the phone's bar, where the wordmark was (sidebar and
-   tablet bar keep the wordmark and the links say where you are). */
-.pageTitle { display: none; }
-/* Phone: one row of the mark, the page's name, search and a menu button
-   (about 60px). The sidebar opens as a sheet under the bar; two rows of
-   links plus a fixed footer had taken 180px of an 860px screen. */
-@media (max-width: 720px) {
-  .nav { grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .25rem; padding: .3rem .5rem .3rem 1rem; border-bottom: 1px solid var(--line); }
-  .brand { display: flex; grid-column: 1; grid-row: 1; font-size: 1.3rem; gap: .5rem; padding: 0; }
-  .pageTitle { display: block; grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--font-size-lg) / 1.2 var(--font-body); color: var(--ink); }
-  /* a step under the 44px keys beside it */
-  .brandMark { width: 2.25rem; height: 2.25rem; }
-  /* The bar names the page, so the page's own heading is left to screen
-     readers, and a header that held only the heading keeps just the page's
-     top margin (tabs and toolbars would otherwise touch the bar). */
-  .page [data-page-title] { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  .page [data-title-only] { padding: .5rem 0 0; gap: 0; }
-  .page [data-title-only] > * { margin: 0; }
-  /* Search and the menu: embossed keys, no circles (the app's icon buttons,
-     ui/EmbossIconButton), 44px to the touch. */
-  .searchButton,
-  .searchButton:hover:not(:disabled),
-  .searchButton:active:not(:disabled),
-  .menuButton,
-  .menuButton:hover:not(:disabled),
-  .menuButton:active:not(:disabled) { background: transparent; border: 0; box-shadow: none; }
-  .searchButton { grid-column: 3; grid-row: 1; width: 2.75rem; min-height: 2.75rem; padding: 0; justify-content: center; color: var(--ink-2); }
-  .barSearch { display: flex; }
-  /* the bar's key is the search; the sheet repeats none */
-  .nav .tools, .nav .sideSearch { display: none; }
-  .searchLabel, .searchButton kbd { display: none; }
-  .searchIcon, .menuButton svg { width: 1.375rem; height: 1.375rem; filter: drop-shadow(0 -0.5px 0 var(--emboss-hi)) drop-shadow(0 1px 1px var(--emboss-lo)); }
-  .searchButton:active:not(:disabled) .searchIcon, .menuButton:active:not(:disabled) svg { opacity: .7; transform: translateY(1px); }
-  .menuButton { display: inline-flex; grid-column: 4; grid-row: 1; }
-  .searchButton:focus-visible, .menuButton:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--r-inner); }
-  .navSheet { display: none; }
-  /* The menu: the whole screen under the bar, down to the player bar (or the
-     foot), opaque, so no page shows through or below it. It mirrors the
-     desktop sidebar top to bottom: the identity row, Browse, Care. */
-  .navOpen .navSheet {
-    display: flex;
-    flex-direction: column;
-    position: fixed;
-    top: var(--nav-bar-h, 3.5rem);
-    left: 0;
-    right: 0;
-    bottom: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    gap: .75rem;
-    padding: .5rem 1rem 0;
-    background: var(--bg-nav);
-  }
-  /* the player bar holds the foot of the screen: the sheet ends above it */
-  :global(html[data-player-bar]) .navOpen .navSheet { bottom: var(--player-bar-h, 0px); }
-  .navOpen .navLinks { flex-direction: column; flex-wrap: nowrap; gap: 2px; }
-  .navOpen .navLink { padding: .6rem 1rem; font-size: .9375rem; }
-  .navOpen .navGroup { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 2px; }
-  .navOpen .navGroupLabel { margin: .5rem 0 .35rem; padding-inline: 1rem; }
+
+/* Maintenance pill inside desktop sidebar */
+.modePill {
+  align-self: flex-start;
+  margin: 0 0 10px 4px;
 }
 
-/* ---- context-aware bar ---- */
-.tools { display: flex; align-items: center; gap: .5rem; }
-.tools .searchButton { flex: 1; min-width: 0; }
-/* Maintenance: the album page's own header carries its key; everywhere
-   else, while it is on, a small pill says so and turns it off. */
-.modePill { align-self: flex-start; margin: -.75rem 0 0 .25rem; }
-
-.phoneBar { display: none; align-items: center; gap: .25rem; min-width: 0; }
-/* the same 44px circle as search and the menu button, so a detail page's
-   bar is exactly as tall as every other page's (the title below stays put) */
-.phoneBar .backButton { width: 2.75rem; height: 2.75rem; min-height: 2.75rem; }
 .backButton { flex: none; }
-/* Detail pages on wider screens: a slim bar over the page, clear at rest,
-   frosted once the page's own title has scrolled under it. */
+
+/* Detail pages on desktop: slim bar over the page once the page title scrolls away */
 .appBar {
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
   display: flex;
   align-items: center;
-  gap: .5rem;
+  gap: 0.5rem;
   height: 56px;
-  /* an overlay: it takes no room, so a detail page's title row starts at
-     the same height as every other page's heading */
   margin-bottom: -56px;
-  padding: 0 calc(var(--page-pad));
+  padding: 0 var(--page-pad);
   background: transparent;
   box-shadow: 0 1px 0 transparent;
   opacity: 0;
@@ -202,10 +428,7 @@ not as a drop. */
   transform: translateY(-4px);
   transition: opacity 200ms var(--ease-out), transform 240ms var(--ease-out), visibility 0s linear 240ms, background-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
 }
-/* The back button in a detail page's title row sits over the page (on the
-   album page, over the cover's colours): a small clear pill keeps it
-   readable on any artwork. In the bar, which has its own glass, the pill
-   steps back. */
+
 .inlineBack,
 .inlineBack:hover:not(:disabled),
 .appBar .backButton,
@@ -216,7 +439,7 @@ not as a drop. */
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--line) 85%, transparent), 0 2px 10px -4px rgba(var(--shadow-tint), 0.35);
   color: var(--ink);
 }
-/* the bar's back button is a 30px key, smaller than a page control */
+
 .appBar .backButton { --h-control: 30px; }
 .appBarScrolled .backButton {
   background: transparent;
@@ -224,6 +447,7 @@ not as a drop. */
   backdrop-filter: none;
   box-shadow: none;
 }
+
 .appBarScrolled {
   opacity: 1;
   visibility: visible;
@@ -234,6 +458,7 @@ not as a drop. */
   backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
   box-shadow: 0 1px 0 var(--line);
 }
+
 .barTitle {
   min-width: 0;
   overflow: hidden;
@@ -246,117 +471,275 @@ not as a drop. */
   transition: opacity 200ms var(--ease-out), transform 240ms var(--ease-out);
 }
 .barTitleShown { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) {
-  .barTitle, .appBar, .appBarScrolled { transition: none; transform: none; }
-}
+
+/* The album & artist flows draw their own header */
+.main:has([data-album-flow]) > .appBar { display: none; }
+.main:has([data-artist-flow]) > .appBar { display: none; }
+
+/* ---- Unified Tablet & Phone Responsive Tier (<=900px) ---- */
 @media (max-width: 900px) {
-  /* no sidebar to sit in: the pill floats in the corner, clear of toasts */
+  .container {
+    flex-direction: column;
+  }
+
+  .nav {
+    position: relative;
+    z-index: var(--z-sticky);
+    flex: 0 0 auto;
+    width: 100%;
+    height: 56px;
+    min-height: 56px;
+    padding: 0 8px 0 8px;
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: center;
+    gap: 4px;
+    background: var(--rail);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow: visible;
+  }
+
+  .menuButton {
+    position: relative;
+    grid-column: 1;
+    grid-row: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-item);
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .menuButton:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
+
+  .menuButton:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .menuButton svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .menuDot {
+    position: absolute;
+    top: 9px;
+    right: 9px;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--dew);
+    box-shadow: 0 0 0 2px var(--rail);
+  }
+
+  .mobileBackSlot {
+    grid-column: 1;
+    grid-row: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mobileBackSlot .backButton {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .pageTitle,
+  .mobileBarTitle {
+    grid-column: 2;
+    grid-row: 1;
+    display: block;
+    min-width: 0;
+    padding-inline: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 600 1rem / 1.2 var(--font-body);
+    color: var(--ink);
+  }
+
+  .mobileBarTitle {
+    opacity: 0;
+    transition: opacity 180ms var(--ease-out);
+  }
+
+  .mobileBarTitleShown {
+    opacity: 1;
+  }
+
+  .barSearch {
+    grid-column: 3;
+    grid-row: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-item);
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .barSearch:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
+
+  .barSearch:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .searchIcon {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* Page heading is named by the 56px top bar on <=900px */
+  .page [data-page-title] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .page [data-title-only] {
+    padding: 0.5rem 0 0;
+    gap: 0;
+  }
+  .page [data-title-only] > * {
+    margin: 0;
+  }
+
+  .appBar {
+    display: none;
+  }
+
+  /* Playlists link hides inside <=900px drawer; MenuPlaylists lists them directly */
+  .wideOnly {
+    display: none;
+  }
+
+  .collapseButton {
+    display: none;
+  }
+
+  .navSheet {
+    display: none;
+  }
+
+  .drawerScrim {
+    display: block;
+    position: fixed;
+    top: var(--nav-bar-h, 56px);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    background: var(--scrim);
+  }
+
+  :global(html[data-player-bar]) .drawerScrim {
+    bottom: var(--player-bar-h, 0px);
+  }
+
+  /* Slide-over drawer: 300px on tablet (641-900px), full-width on phone (<=640px) */
+  .navOpen .navSheet {
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    top: var(--nav-bar-h, 56px);
+    left: 0;
+    bottom: 0;
+    width: 300px;
+    max-width: 100vw;
+    z-index: var(--z-sticky);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 14px 14px 12px;
+    background: var(--rail);
+    border-right: 1px solid var(--line);
+    box-shadow: var(--shadow-float);
+  }
+
+  :global(html[data-player-bar]) .navOpen .navSheet {
+    bottom: var(--player-bar-h, 0px);
+  }
+
+  .navOpen .sidebarHeader {
+    margin-bottom: 14px;
+  }
+
+  .main {
+    min-height: 0;
+  }
+
   .modePill {
     position: fixed;
     right: max(1rem, env(safe-area-inset-right));
     bottom: max(1rem, env(safe-area-inset-bottom));
     z-index: var(--z-sticky);
     margin: 0;
-    box-shadow: inset 0 1px 0 var(--highlight), 0 8px 24px -12px rgba(var(--shadow-tint), .45);
+    box-shadow: var(--shadow-float);
   }
-  /* the player bar holds the foot of the screen: the pill sits above it */
-  :global(html[data-player-bar]) .modePill { bottom: calc(1rem + var(--player-bar-h, 0px)); }
+  :global(html[data-player-bar]) .modePill {
+    bottom: calc(1rem + var(--player-bar-h, 0px));
+  }
 }
-/* The album flow draws its own header (back | album | Maintenance keys):
-   no app bar over it, and on a phone no top bar above it. The artist page
-   draws the same header. */
-.main:has([data-album-flow]) > .appBar { display: none; }
-.main:has([data-artist-flow]) > .appBar { display: none; }
+
+/* Phone (<=640px): full-width drawer */
+@media (max-width: 640px) {
+  .navOpen .navSheet {
+    right: 0;
+    width: auto;
+    border-right: 0;
+    box-shadow: none;
+  }
+}
+
+/* On phone, album and artist flows draw their own full-bleed header */
 @media (max-width: 720px) {
   .container:has([data-album-flow]) .nav { display: none; }
   .container:has([data-artist-flow]) .nav { display: none; }
-  /* detail pages: back button and the title that fades in, instead of the mark */
-  .navDetail .brand, .navDetail .pageTitle { display: none; }
-  .phoneBar { display: flex; grid-column: 1 / 3; grid-row: 1; }
-  .appBar { display: none; }
 }
 
-/* Playlists: a link in the sidebar and the tablet bar; on a phone the menu
-   sheet lists the playlists themselves (MenuPlaylists) */
-@media (max-width: 720px) {
-  .wideOnly { display: none; }
-}
-
-/* Settings › Appearance › Sidebar › Auto-hide (sidebarPeek.ts), a desktop
-   with a hovering pointer only (PEEK_QUERY). Hidden, the sidebar sits off
-   screen (Tab still reaches it, and focus brings it in) and the page takes
-   the whole width; a faint accent mark holds the left edge. Shown, it slides
-   over the page on the app's glass with a soft shadow to the right: an
-   overlay, so nothing in the page moves. It opens between the bars, from
-   under the page's top bar to the player bar's top edge (sidebarPeek.ts
-   measures both into --peek-top and --peek-bottom), so the header and the
-   player bar stay whole. Pinned, nothing here applies: the sidebar is in
-   the row and pushes the page, as Always. Below the query the mode never
-   applies (Layout reads the same query) and none of this lays anything out:
-   the tablet bar and the phone's menu sheet are the only navigation. */
-.peekMark, .pinItem { display: none; }
-@media (min-width: 1024px) and (hover: hover) {
-  .container[data-sidebar='peek'] .nav {
-    position: fixed;
-    top: var(--peek-top, 0px);
-    bottom: var(--peek-bottom, 0px);
-    left: 0;
-    z-index: calc(var(--z-sticky) + 1);
-    height: auto;
-    /* a short window: the sidebar scrolls */
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: none;
-    background: color-mix(in srgb, var(--canvas) 88%, var(--glass));
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
-    backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
-    box-shadow: inset -1px 0 0 var(--glass-edge);
-    transform: translateX(-100%);
-    transition: transform 280ms var(--ease-out), box-shadow 280ms var(--ease-out);
-  }
-  .container[data-sidebar='peek'][data-peek-shown] .nav {
-    transform: none;
-    box-shadow: inset -1px 0 0 var(--glass-edge), 24px 0 48px -24px rgba(var(--shadow-tint), .5);
-  }
-  .peekMark {
-    display: block;
-    position: fixed;
-    top: 50%;
-    left: 0;
-    z-index: var(--z-sticky);
-    width: 3px;
-    height: 64px;
-    margin-top: -32px;
-    border-radius: 0 var(--r-pill) var(--r-pill) 0;
-    background: var(--dew);
-    opacity: .35;
-    pointer-events: none;
-    transition: opacity var(--dur) var(--ease-out);
-  }
-  .container[data-peek-shown] .peekMark { opacity: 0; }
-  /* Pin: the foot of the nav list, quieter than a link */
-  .container[data-sidebar] .pinItem {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: .5rem;
-    margin-top: -1rem;
-    padding: .5rem 1rem;
-    min-height: 0;
-    border: 0;
-    border-radius: var(--r-pill);
-    background: transparent;
-    box-shadow: none;
-    color: var(--ink-3);
-    font-size: .8125rem;
-    font-weight: 500;
-    text-align: left;
-  }
-  .container[data-sidebar] .pinItem:hover:not(:disabled) { background: var(--mist); color: var(--ink-2); }
-  .container[data-sidebar] .pinItem:active:not(:disabled) { transform: none; }
-  .pinItem:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-}
-/* reduced motion: no slide, it appears and goes */
 @media (prefers-reduced-motion: reduce) {
-  .container[data-sidebar] .nav, .peekMark { transition: none; }
+  .container,
+  .nav,
+  .barTitle,
+  .appBar,
+  .appBarScrolled,
+  .mobileBarTitle {
+    transition: none;
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .menuDot,
+  .navActivityDot {
+    background: Highlight;
+  }
 }

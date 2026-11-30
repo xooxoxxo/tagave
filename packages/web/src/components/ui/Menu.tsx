@@ -12,7 +12,7 @@ export interface MenuItem {
   /** an external link instead of an action (opens in a new tab) */
   href?: string;
   disabled?: boolean;
-  tone?: 'danger';
+  tone?: 'danger' | 'quiet-danger';
   /** a hairline above this item, starting a new group */
   separated?: boolean;
   /** one of a set of choices (a sort): the chosen one carries a tick */
@@ -30,6 +30,8 @@ export interface MenuProps {
   /** the trigger's size: md (48px) by default, sm (36px; 44px on touch) beside a small button */
   size?: ButtonSize;
   className?: string;
+  /** extra class on the portalled menu surface (e.g. account popover width) */
+  menuClassName?: string;
   /**
    * A plain trigger styled by the caller instead of the clear bubble (the
    * album page's transport strip draws ⋯ as one of its keys).
@@ -39,6 +41,8 @@ export interface MenuProps {
   triggerProps?: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick' | 'onKeyDown' | 'className' | 'type'>;
   /** where the list lines up with a wide trigger: its right edge (the default) or its middle */
   align?: 'end' | 'centre';
+  /** 'bottom' opens under/above the trigger; 'right-end' opens to the right of the sidebar, bottom-aligned above the player bar */
+  placement?: 'bottom' | 'right-end';
 }
 
 export function MoreIcon() {
@@ -50,14 +54,15 @@ export function MoreIcon() {
 }
 
 /**
- * The "⋯" menu: a clear bubble that opens a glass list of actions. Arrow
- * keys, Home and End move between items, Enter picks, Escape or a click
- * outside closes and focus returns to the trigger. The list is placed in the
- * viewport (fixed), flipping above the trigger when there is no room below,
- * and closes when the page scrolls under it. It renders into <body>, so no
- * stacking context on the page can cover it.
+ * The "⋯" menu: a trigger that opens a list of actions. Arrow keys, Home and
+ * End move between items, Enter picks, Escape or a click outside closes and
+ * focus returns to the trigger. The list is placed in the viewport (fixed),
+ * flipping above the trigger when there is no room below (or anchored to the
+ * right of the sidebar when `placement="right-end"`), and closes when the
+ * page scrolls under it. It renders into <body>, so no stacking context on
+ * the page can cover it.
  */
-export function Menu({ label, items, heading, icon, size, className, triggerClassName, triggerProps, align = 'end' }: MenuProps) {
+export function Menu({ label, items, heading, icon, size, className, menuClassName, triggerClassName, triggerProps, align = 'end', placement = 'bottom' }: MenuProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   // phones: a sheet from the bottom edge, like a music app's track menu
@@ -73,7 +78,7 @@ export function Menu({ label, items, heading, icon, size, className, triggerClas
   }, []);
 
   const place = useCallback(() => {
-    if (globalThis.matchMedia?.('(max-width: 640px)').matches) {
+    if (placement !== 'right-end' && globalThis.matchMedia?.('(max-width: 640px)').matches) {
       setSheet(true);
       setPos({ top: 0, left: 0 });
       return;
@@ -86,11 +91,21 @@ export function Menu({ label, items, heading, icon, size, className, triggerClas
     const h = m.offsetHeight;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    if (placement === 'right-end') {
+      const aside = trigger.current?.closest('aside');
+      const railRight = aside ? aside.getBoundingClientRect().right : t.right;
+      const barH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--player-bar-h')) || 0;
+      const left = Math.min(Math.max(8, railRight + 8), vw - w - 8);
+      const bottomLimit = barH > 0 ? vh - barH - 12 : vh - 12;
+      const top = Math.max(8, Math.min(bottomLimit, t.bottom) - h);
+      setPos({ top, left });
+      return;
+    }
     const left = Math.min(Math.max(8, align === 'centre' ? t.left + t.width / 2 - w / 2 : t.right - w), vw - w - 8);
     const below = t.bottom + 6;
     const top = below + h > vh - 8 && t.top - 6 - h > 8 ? t.top - 6 - h : below;
     setPos({ top, left });
-  }, [align]);
+  }, [align, placement]);
 
   useLayoutEffect(() => {
     if (open) place();
@@ -192,13 +207,19 @@ export function Menu({ label, items, heading, icon, size, className, triggerClas
           id={id}
           role="menu"
           aria-label={label}
-          className={sheet ? `${styles.menu} ${styles.sheet}` : styles.menu}
+          className={[styles.menu, sheet ? styles.sheet : '', menuClassName ?? ''].filter(Boolean).join(' ')}
           style={sheet ? undefined : pos ? { top: pos.top, left: pos.left } : { visibility: 'hidden', top: 0, left: 0 }}
           onKeyDown={onKeyDown}
         >
           {heading && <div className={styles.heading} role="presentation">{heading}</div>}
           {items.map((item) => {
-            const cls = [styles.item, item.tone === 'danger' ? styles.danger : '', item.separated ? styles.separated : '', item.checked !== undefined ? styles.choice : ''].filter(Boolean).join(' ');
+            const cls = [
+              styles.item,
+              item.tone === 'danger' ? styles.danger : '',
+              item.tone === 'quiet-danger' ? styles.quietDanger : '',
+              item.separated ? styles.separated : '',
+              item.checked !== undefined ? styles.choice : '',
+            ].filter(Boolean).join(' ');
             const body = (
               <>
                 <span className={styles.itemLabel}>{item.label}</span>

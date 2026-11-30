@@ -116,12 +116,12 @@ describe('page shells', () => {
     expect(rule(read('../components/ui/SegmentedControl.module.css'), '.track')).toMatch(/align-self:\s*flex-start/);
   });
 
-  it('the sidebar starts with the identity row; the account pieces are gone', () => {
+  it('the sidebar docks AccountFooter at the foot and floats Search top-center without a top bar', () => {
     const tsx = source('../components/Layout.tsx');
-    expect(tsx).toMatch(/<IdentityRow/);
-    expect(tsx).not.toMatch(/SidebarAccount|AccountCompartment/);
-    // nothing sticks to the sidebar's foot any more
-    expect(rule(read('../components/Layout.module.css'), '.account')).toBe('');
+    expect(tsx).toMatch(/<AccountFooter/);
+    expect(tsx).toMatch(/<FloatingSearchTrigger/);
+    expect(tsx).not.toMatch(/IdentityRow|SidebarAccount|AccountCompartment|useSidebarPeek|SidebarPin|PeekMark/);
+    expect(read('../components/AccountFooter.module.css')).toMatch(/margin-top:\s*auto/);
   });
 
   it('the theme switch is not in the sidebar', () => {
@@ -130,33 +130,20 @@ describe('page shells', () => {
     expect(tsx).not.toMatch(/useThemePreference/);
   });
 
-  it('the desktop sidebar is there by default; Auto-hide is one implementation, chosen in Settings', () => {
-    const layout = source('../components/Layout.module.css');
-    const tsx = source('../components/Layout.tsx');
-    // the 0.28 edge tab and the 0.29 9px strip are gone; one wrapper-free sidebar
-    expect(tsx).not.toMatch(/sidebarKey|Open sidebar|sidebarDock|sidebarEdge|sidebarShown/);
-    expect(layout).not.toMatch(/sidebarDock|sidebarEdge/);
-    expect(tsx.match(/<aside/g)).toHaveLength(1);
-    expect(tsx).toMatch(/useSidebarPeek\(navRef/);
-    expect(source('./YouAppearance.tsx')).toMatch(/label="Sidebar"[^\n]*label: 'Always'[^\n]*label: 'Auto-hide'/);
-    // the sidebar scrolls as one column, nothing held at its foot
-    expect(rule(read('../components/Layout.module.css'), '.nav')).toMatch(/overflow-y: auto/);
-  });
-
-  it('Auto-hide lays out only on a desktop with a hovering pointer, by transform, and still under reduced motion', () => {
+  it('the desktop sidebar is a 236px <-> 60px collapsible rail on --rail toggled by ⌘\\ across >=901px', () => {
     const layout = read('../components/Layout.module.css');
-    const peek = source('../components/sidebarPeek.ts');
-    const query = peek.match(/PEEK_QUERY = '([^']+)'/)?.[1];
-    expect(query).toBe('(min-width: 1024px) and (hover: hover)');
-    // every rule for the peek sits inside that media query (below it: the tablet bar and the phone sheet)
-    const outside = layout.replace(/@media \(min-width: 1024px\) and \(hover: hover\) \{[\s\S]*?\n\}/, '');
-    expect(outside).not.toMatch(/data-sidebar='peek'/);
-    expect(outside).toMatch(/\.peekMark, \.pinItem \{ display: none; \}/);
-    // no width animation: transform (and the shadow) only
-    const inside = layout.slice(layout.indexOf("@media (min-width: 1024px) and (hover: hover)"));
-    const transitions = [...inside.matchAll(/transition:([^;]+);/g)].map((m) => m[1] ?? '').join(' ');
-    expect(transitions).not.toMatch(/width|left|margin|padding/);
-    expect(layout).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.container\[data-sidebar\] \.nav, \.peekMark \{ transition: none; \}/);
+    const tsx = source('../components/Layout.tsx');
+    expect(tsx.match(/<aside/g)).toHaveLength(1);
+    expect(tsx).toMatch(/isSidebarToggleShortcut\(e\)/);
+    expect(tsx).toMatch(/DESKTOP_SHELL_QUERY/);
+    expect(rule(layout, '.container')).toMatch(/--sidebar-w:\s*236px/);
+    expect(rule(layout, ".container[data-sidebar='rail']")).toMatch(/--sidebar-w:\s*60px/);
+    expect(rule(layout, '.nav')).toMatch(/background:\s*var\(--rail\)/);
+    expect(rule(layout, '.nav')).toMatch(/border-right:\s*1px solid var\(--line\)/);
+    expect(rule(layout, '.navScroll')).toMatch(/overflow-y:\s*auto/);
+    expect(source('./YouAppearance.tsx')).toMatch(/label: 'Expanded'[\s\S]*label: 'Icon rail'/);
+    expect(source('./YouAppearance.tsx')).toMatch(/label="Search bar"/);
+    expect(layout).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transition:\s*none;/);
   });
 
   it('on a phone an album or artist page hides the sidebar wherever it sits in the shell', () => {
@@ -190,9 +177,9 @@ describe('page shells', () => {
     expect(rule(inspector, '.rowToggle')).toMatch(/align-items: flex-start/);
   });
 
-  it('the player bar draws no rule on top (its own full-width row under the sidebar and the page)', () => {
+  it('the player bar draws a crisp 1px structural top border on opaque --surface', () => {
     const bar = rule(read('../components/PlayerBar.module.css'), '.bar');
-    // forced colours keep a system rule (no glass there); every theme draws none
-    expect(bar).not.toMatch(/border-top:[^;]*var\(--line/);
+    expect(bar).toMatch(/border-top:\s*1px solid var\(--line\)/);
+    expect(bar).toMatch(/background:\s*var\(--surface\)/);
   });
 });

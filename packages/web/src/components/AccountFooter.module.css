@@ -1,0 +1,256 @@
+/* Bottom circular account footer docked above PlayerBar (AccountFooter.tsx). */
+.root {
+  flex: none;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.desktopOnly {
+  display: block;
+}
+
+.drawerOnly {
+  display: none;
+}
+
+.menuAnchor {
+  display: flex;
+  width: 100%;
+}
+
+.trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-item);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.trigger:hover {
+  background: var(--mist);
+}
+
+.trigger:focus {
+  outline: none;
+}
+
+.trigger:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.triggerRail {
+  composes: trigger;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  margin-inline: auto;
+  justify-content: center;
+}
+
+/* 30px circular human monogram (replaces legacy 8px keycap tile) */
+.avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-avatar);
+  background: var(--dew-tint);
+  color: var(--chip-on-ink);
+  font: 600 0.8125rem / 1 var(--font-body);
+}
+
+/* 6px accent update dot on upper-right rim (owner only) */
+.dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--dew);
+  box-shadow: 0 0 0 2px var(--rail);
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 0.84375rem / 1.25 var(--font-body);
+  color: var(--ink);
+}
+
+.role,
+.drawerEmail {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 0.75rem / 1.2 var(--font-body);
+  color: var(--ink-3);
+}
+
+.chevron {
+  flex: none;
+  color: var(--ink-3);
+}
+
+/* Rightward 232px account popover */
+.popover {
+  width: 232px;
+  min-width: 232px;
+  max-width: min(232px, calc(100vw - 16px));
+}
+
+.who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-transform: none;
+  letter-spacing: normal;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 2px;
+}
+
+.popoverName {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 0.875rem / 1.25 var(--font-body);
+  color: var(--ink);
+}
+
+.popoverEmail {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 0.75rem / 1.25 var(--font-body);
+  color: var(--ink-3);
+}
+
+.menuDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--dew);
+}
+
+.error {
+  margin: 6px 0 0;
+  padding-inline: 8px;
+  font-size: 0.8125rem;
+  color: var(--danger);
+}
+
+/* Unified <=900px drawer: inline account header + actions, zero nested sheet */
+@media (max-width: 900px) {
+  .desktopOnly {
+    display: none;
+  }
+
+  .drawerOnly {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .drawerHeader {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 10px 6px;
+    min-width: 0;
+  }
+
+  .drawerActions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .drawerAction,
+  .drawerSignOut {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 40px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--r-item);
+    background: transparent;
+    font: 500 0.875rem / 1.2 var(--font-body);
+    color: var(--ink-2);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  }
+
+  .drawerAction:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
+
+  .drawerSignOut {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 var(--r-item) var(--r-item);
+    color: var(--ink-2);
+  }
+
+  .drawerSignOut:hover:not(:disabled) {
+    background: var(--mist);
+    color: var(--danger);
+  }
+
+  .drawerSignOut:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .drawerAction:focus-visible,
+  .drawerSignOut:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .avatar { border: 1px solid ButtonText; }
+  .dot, .menuDot { background: Highlight; }
+  .trigger:focus-visible, .drawerAction:focus-visible, .drawerSignOut:focus-visible { outline: 2px solid Highlight; }
+}

@@ -1,0 +1,121 @@
+/* Whisper-faint top-center floating Search trigger (no enclosing top bar). */
+.wrap {
+  position: absolute;
+  top: calc(var(--page-top) + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-sticky);
+  pointer-events: none;
+  transition: opacity var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
+}
+
+/* Smoothly displaces into the top-center SearchModal on click / ⌘K */
+.wrap[data-open] {
+  opacity: 0;
+  transform: translateX(-50%) translateY(8px) scale(1.04);
+}
+
+/* Hidden on <=900px where the 56px top bar provides the Search icon button */
+@media (max-width: 900px) {
+  .wrap {
+    display: none;
+  }
+}
+
+.pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: clamp(220px, 26vw, 310px);
+  height: 34px;
+  min-height: 34px;
+  padding: 0 8px 0 13px;
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+  color: var(--ink-3);
+  font: 400 0.8125rem / 1 var(--font-body);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+  transition:
+    background-color var(--dur) var(--ease-out),
+    border-color var(--dur) var(--ease-out),
+    color var(--dur) var(--ease-out),
+    box-shadow var(--dur) var(--ease-out);
+}
+
+.pill:hover:not(:disabled),
+.pill:focus-visible,
+.pill[data-hovered] {
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border-color: color-mix(in srgb, var(--dew) 55%, transparent);
+  color: var(--ink);
+  box-shadow: 0 0 24px -4px color-mix(in srgb, var(--dew) 35%, transparent);
+}
+
+.pill:focus {
+  outline: none;
+}
+
+.pill:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.pill:active:not(:disabled) {
+  transform: none;
+}
+
+.icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: currentColor;
+}
+
+.label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kbd {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 6px;
+  border-radius: var(--r-tight);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--mist) 60%, transparent);
+  color: var(--ink-3);
+  font: 500 0.6875rem / 1 var(--font-body);
+  white-space: nowrap;
+}
+
+.pill:hover:not(:disabled) .kbd,
+.pill:focus-visible .kbd,
+.pill[data-hovered] .kbd {
+  color: var(--ink-2);
+  border-color: var(--line-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wrap,
+  .pill {
+    transition: none;
+  }
+  .wrap[data-open] {
+    transform: translateX(-50%);
+  }
+}
+
+@media (forced-colors: active) {
+  .pill {
+    background: Canvas;
+    border-color: ButtonText;
+    color: ButtonText;
+  }
+  .pill:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

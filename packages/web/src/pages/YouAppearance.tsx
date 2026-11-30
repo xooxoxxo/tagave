@@ -30,24 +30,31 @@ export function YouAppearanceView({ theme }: { theme: ReactNode }) {
 }
 
 /**
- * Sidebar, album, artist and player display: whether the desktop sidebar
- * stays or hides (Auto-hide, components/sidebarPeek.ts), where the search
- * sits, the wordmark, the artwork under short albums and where each detail
- * sits in an album's header (the album page's Customize lands on
- * #album-widgets), the artist page's layout, the equalizer glow.
+ * Sidebar, floating search, album, artist and player display: whether the
+ * desktop sidebar is expanded or collapsed to the slim icon rail, whether
+ * the whisper-faint top-center search pill shows, the artwork under short
+ * albums and where each detail sits in an album's header (the album page's
+ * Customize lands on #album-widgets), the artist page's layout, the equalizer glow.
  */
 function DisplaySettings() {
   const [prefs, setPrefs] = useDisplayPrefs();
   return <>
     <SettingsGroup title="Sidebar">
       <SettingsRow as="div" label="Sidebar">
-        <SegmentedControl label="Sidebar" value={prefs.sidebarAutoHide ? 'autoHide' : 'always'} onChange={(v) => setPrefs({ sidebarAutoHide: v === 'autoHide' })} options={[{ value: 'always', label: 'Always' }, { value: 'autoHide', label: 'Auto-hide' }]} />
+        <SegmentedControl
+          label="Sidebar"
+          value={prefs.sidebarMode}
+          onChange={(v) => setPrefs({ sidebarMode: v })}
+          options={[{ value: 'expanded', label: 'Expanded' }, { value: 'rail', label: 'Icon rail' }]}
+        />
       </SettingsRow>
-      <SettingsRow as="div" label="Search box">
-        <SegmentedControl label="Search box" value={prefs.searchPlacement} onChange={(v) => setPrefs({ searchPlacement: v })} options={[{ value: 'below', label: 'Below' }, { value: 'beside', label: 'Beside' }]} />
-      </SettingsRow>
-      <SettingsRow as="div" label="Wordmark">
-        <SegmentedControl label="Wordmark" value={prefs.showWordmark ? 'shown' : 'hidden'} onChange={(v) => setPrefs({ showWordmark: v === 'shown' })} options={[{ value: 'shown', label: 'Shown' }, { value: 'hidden', label: 'Hidden' }]} />
+      <SettingsRow as="div" label="Search bar">
+        <SegmentedControl
+          label="Search bar"
+          value={prefs.showSearchBar ? 'on' : 'off'}
+          onChange={(v) => setPrefs({ showSearchBar: v === 'on' })}
+          options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
+        />
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup

@@ -224,23 +224,21 @@ describe('touch', () => {
   });
 });
 
-describe('the phone menu', () => {
-  it('is the whole screen under the bar, down to the player bar, mirroring the sidebar from the identity row down', () => {
+describe('the <=900px drawer menu', () => {
+  it('opens under the 56px bar down to the player bar, with Browse, Care, and AccountFooter inline at the foot', () => {
     const css = stripComments(read('../components/Layout.module.css'));
-    expect(css).toMatch(/\.navOpen \.navSheet \{[^}]*position: fixed;[^}]*top: var\(--nav-bar-h, 3\.5rem\);[^}]*bottom: 0;/);
-    expect(css).toMatch(/:global\(html\[data-player-bar\]\) \.navOpen \.navSheet \{ bottom: var\(--player-bar-h, 0px\); \}/);
+    expect(css).toMatch(/\.navOpen \.navSheet \{[^}]*position: fixed;[^}]*top: var\(--nav-bar-h, 56px\);[^}]*bottom: 0;/);
+    expect(css).toMatch(/:global\(html\[data-player-bar\]\) \.navOpen \.navSheet \{\s*bottom: var\(--player-bar-h, 0px\);\s*\}/);
     const tsx = read('../components/Layout.tsx');
     expect(tsx).toMatch(/setProperty\('--nav-bar-h'/);
-    // the sheet holds what the sidebar holds, in its order: the identity row, Browse, Care
+    // the drawer holds Browse, Care, and AccountFooter docked at the foot
     const sheet = tsx.slice(tsx.indexOf('id="main-navigation"'));
-    expect(sheet.indexOf('<IdentityRow')).toBeGreaterThan(-1);
-    expect(sheet.indexOf('<IdentityRow')).toBeLessThan(sheet.indexOf('aria-label="Main navigation"'));
+    expect(sheet.indexOf('aria-label="Main navigation"')).toBeGreaterThan(-1);
     expect(sheet.indexOf('aria-label="Main navigation"')).toBeLessThan(sheet.indexOf('>Care</h2>'));
-    // a navigation closes the sheet (the menu inside it closes itself on a pick)
-    const onNav = tsx.slice(tsx.indexOf('if (sheetOpen.current) {'), tsx.indexOf('}, [pathname, hideNow, focusPage]);'));
+    expect(sheet.indexOf('>Care</h2>')).toBeLessThan(sheet.indexOf('<AccountFooter'));
+    // a navigation closes the drawer and moves stray focus back to the page
+    const onNav = tsx.slice(tsx.indexOf('if (sheetOpen.current) {'), tsx.indexOf('}, [pathname, focusPage]);'));
     expect(onNav).toMatch(/setMenuOpen\(false\);/);
-    expect(onNav).toMatch(/hideNow\(\);/);
-    // focus left in the closing sheet (a link, or the monogram a menu pick refocused) goes to the page, not <body>
     expect(onNav).toMatch(/document\.getElementById\('main-navigation'\)\?\.contains\(active\)\) focusPage\(\);/);
     expect(onNav.indexOf('focusPage()')).toBeLessThan(onNav.indexOf('setMenuOpen(false)'));
     expect(tsx).toMatch(/const focusPage = useCallback\(\(\) => main\.current\?\.focus\(\{ preventScroll: true \}\), \[\]\)/);

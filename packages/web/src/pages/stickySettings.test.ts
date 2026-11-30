@@ -77,33 +77,24 @@ describe('settings: sticky header and section list', () => {
   });
 });
 
-describe('phone top bar: the page name in place of the wordmark', () => {
-  it('the bar renders the page title and a back key for a sub-page', () => {
+describe('<=900px top bar: unified 56px bar with page name and back key', () => {
+  it('the bar renders the page title, wordmark inside sidebarHeader, and back key for sub-pages', () => {
     const tsx = source('../components/Layout.tsx');
     expect(tsx).toMatch(/const title = pageTitle\(pathname\)/);
     expect(tsx).toMatch(/<span className=\{styles\.pageTitle\} aria-hidden="true">\{title\}<\/span>/);
-    // the bar carries the mark alone; the wordmark lives in the identity row
-    expect(tsx).not.toMatch(/styles\.wordmark/);
-    expect(source('../components/IdentityRow.tsx')).toMatch(/<span className=\{styles\.wordmark\}>tagave<\/span>/);
+    expect(tsx).toMatch(/<span className=\{styles\.wordmark\}>tagave<\/span>/);
     expect(tsx).toMatch(/navigate\(\{ to: subpage\.up \}\)/);
   });
 
-  it('on a phone the wordmark goes, the title shows, the page heading is screen-reader only', () => {
+  it('at <=900px the 56px top bar names the page and leaves the page heading to screen readers', () => {
     const css = read('../components/Layout.module.css');
-    expect(block(css, '.pageTitle')).toMatch(/display:\s*none/);
-    const phone = phoneBlock(css, '.pageTitle { display: block;');
-    expect(phone).toMatch(/\.pageTitle \{ display: block;/);
-    // the wordmark is the identity row's own class now, and the phone drops it there
-    const row = read('../components/IdentityRow.module.css');
-    expect(row).toMatch(/^\.wordmark \{/m);
-    expect(phoneBlock(row, '.wordmark')).toMatch(/\.wordmark \{ display: none; \}/);
-    // beside the search pill the mark is the pill's height
-    expect(row).toMatch(/\.beside \.mark \{ width: 2\.75rem; height: 2\.75rem; \}/);
-    expect(source('../components/IdentityRow.tsx')).toMatch(/search \? `\$\{styles\.row\} \$\{styles\.beside\}`/);
-    expect(phone).toMatch(/\.page \[data-page-title\] \{ position: absolute;/);
-    // a step under the bar, not the page's full top padding (the compact pass)
-    expect(phone).toMatch(/\.page \[data-title-only\] \{ padding: \.5rem 0 0;/);
-    // a detail page (back key) and a sub-page trade the mark and the name for the back bar
-    expect(css).toMatch(/\.navDetail \.brand, \.navDetail \.pageTitle \{ display: none; \}/);
+    const mobileStart = css.indexOf('@media (max-width: 900px)');
+    expect(mobileStart).toBeGreaterThan(-1);
+    const mobile = css.slice(mobileStart);
+    expect(mobile).toMatch(/height:\s*56px/);
+    expect(mobile).toMatch(/\.pageTitle,\s*\.mobileBarTitle\s*\{[\s\S]*display:\s*block/);
+    expect(mobile).toMatch(/\.page \[data-page-title\]\s*\{\s*position:\s*absolute;/);
+    expect(mobile).toMatch(/\.page \[data-title-only\]\s*\{\s*padding:\s*0\.5rem 0 0;/);
+    expect(mobile).toMatch(/\.mobileBackSlot\s*\{/);
   });
 });

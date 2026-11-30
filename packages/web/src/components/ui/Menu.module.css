@@ -3,27 +3,21 @@
   display: inline-flex;
 }
 
-/* Glass: the list floats over content. */
+/* Popover: floats crisply over content with a 1px structural hairline. */
 .menu {
   position: fixed;
   z-index: var(--z-dropdown);
   width: max-content;
-  min-width: 15rem;
+  min-width: 14.5rem;
   max-width: min(20rem, calc(100vw - 16px));
   max-height: min(70vh, 32rem);
   overflow-y: auto;
   padding: 6px;
-  border-radius: var(--r-inner);
-  border: 1px solid var(--glass-edge);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
-  backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  border-radius: var(--r-popover);
+  border: 1px solid var(--line);
+  background: var(--surface);
   box-shadow: var(--shadow-float);
   animation: menu-in var(--dur) var(--ease-out);
-}
-
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .menu { background: var(--surface); }
 }
 
 @keyframes menu-in {
@@ -45,10 +39,10 @@
   align-items: flex-start;
   gap: 1px;
   width: 100%;
-  min-height: 40px;
+  min-height: 38px;
   padding: 8px 12px;
   border: 0;
-  border-radius: calc(var(--r-inner) - 4px);
+  border-radius: var(--r-item);
   background: transparent;
   color: var(--ink);
   font: 500 14px / 1.35 var(--font-body);
@@ -59,7 +53,7 @@
 
 .item:hover,
 .item:focus-visible {
-  background: color-mix(in srgb, var(--mist) 80%, transparent);
+  background: var(--mist);
   color: var(--ink);
   outline: none;
 }
@@ -78,7 +72,11 @@
 }
 
 .itemLabel {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
 }
 
 .choice { position: relative; padding-right: 40px; }
@@ -92,7 +90,17 @@
 }
 
 .danger,
-.danger:hover {
+.danger:hover,
+.danger:focus-visible {
+  color: var(--danger);
+}
+
+.quietDanger {
+  color: var(--ink-2);
+}
+
+.quietDanger:hover,
+.quietDanger:focus-visible {
   color: var(--danger);
 }
 
@@ -134,7 +142,7 @@
   max-width: none;
   max-height: 72dvh;
   padding: 8px;
-  border-radius: var(--r-card);
+  border-radius: var(--r-popover);
   background: var(--surface);
   animation: sheet-in var(--dur-slow) var(--ease-out);
 }
