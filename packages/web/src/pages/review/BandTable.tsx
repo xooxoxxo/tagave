@@ -40,7 +40,7 @@ export function GatesPanelView({ rows, maxErrorRate, canAccept, onGoToAccept }: 
             <div key={r.band} className={styles.gateRow}>
               <span className={styles.gateBand}>{BAND_LABEL[r.band]}</span>
               <GateMeter row={r} maxErrorRate={maxErrorRate} />
-              <Badge tone={g.tone} size="sm">{g.label}</Badge>
+              <Badge variant="dot" tone={g.tone} size="sm">{g.label}</Badge>
             </div>
           );
         })}
@@ -76,7 +76,7 @@ export function BandTableView({ rows, canAccept, onDraw, onAccept, drawing = nul
             <span><span className={styles.cellLabel}>Checked</span>{count(r.checked)}</span>
             <span><span className={styles.cellLabel}>Errors</span>{count(r.errors)}</span>
             <span><span className={styles.cellLabel}>Upper bound</span>{r.checked > 0 ? percent(r.upper, 2) : 'Not checked'}</span>
-            <span><Badge tone={g.tone} size="sm">{g.label}</Badge></span>
+            <span><Badge variant="dot" tone={g.tone} size="sm">{g.label}</Badge></span>
             <span className={styles.bandAction}>
               {r.allowed && left > 0
                 ? canAccept && <Button size="sm" variant="secondary" onClick={() => onAccept(r.band)}>Accept band</Button>

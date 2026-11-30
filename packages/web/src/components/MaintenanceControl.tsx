@@ -12,9 +12,17 @@ const OPTIONS = [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }] a
 
 export function MaintenanceControlView({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   return (
-    <div className={styles.control}>
-      <span className={styles.label} aria-hidden="true">Maintenance</span>
-      <SegmentedControl label="Maintenance" size="sm" value={on ? 'on' : 'off'} onChange={(v) => onChange(v === 'on')} options={[...OPTIONS]} />
+    <div className={styles.control} title="Maintenance mode (⇧M)">
+      <span className={styles.label} aria-hidden="true">Maintenance:</span>
+      <span className={styles.segmented}>
+        <SegmentedControl
+          label="Maintenance"
+          size="sm"
+          value={on ? 'on' : 'off'}
+          onChange={(v) => onChange(v === 'on')}
+          options={[...OPTIONS]}
+        />
+      </span>
     </div>
   );
 }

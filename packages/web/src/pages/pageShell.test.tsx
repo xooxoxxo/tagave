@@ -23,9 +23,10 @@ const framed = [...router.matchAll(/getParentRoute: \(\) => layoutRoute,[^}]*?co
 /**
  * Not pages in the standard PageShell rhythm: the narrow, centred first-run
  * wizard steps and full-screen drilldown workspaces (SettingsPage owns its own
- * spacious cardless editorial canvas + dedicated 240px rail).
+ * spacious cardless editorial canvas + dedicated 240px rail; WorkPage, PlansPage
+ * and PlanPage share CareWorkspace + the dedicated 236px Care rail).
  */
-const EXEMPT = new Set(['OnboardingPage', 'ProtectAccountPage', 'SettingsPage']);
+const EXEMPT = new Set(['OnboardingPage', 'ProtectAccountPage', 'SettingsPage', 'WorkPage', 'PlansPage', 'PlanPage']);
 const fileFor = (component: string) => `./${component}.tsx`;
 
 describe('page shell contract', () => {
@@ -47,9 +48,13 @@ describe('page shell contract', () => {
     expect(css(cssFile)).not.toMatch(/max-width:\s*(calc\()?var\(--content-max\)/);
   });
 
-  it('detail pages lead their title with the back button', () => {
-    for (const page of ['ArtistPage', 'PlanPage']) {
-      expect(source(fileFor(page))).toMatch(/<PageShell\s+back\b/);
+  it('detail pages lead their title with the back button or drilldown breadcrumb', () => {
+    expect(source(fileFor('ArtistPage'))).toMatch(/<PageShell\s+back\b/);
+    // PlanPage lives inside the Library Care drilldown with a Tag changes breadcrumb
+    expect(source(fileFor('PlanPage'))).toMatch(/<CareWorkspace[\s\S]*breadcrumb=\{\{\s*label:\s*'Tag changes',\s*to:\s*'\/plans'\s*\}\}/);
+    // WorkPage and PlansPage share the dedicated Library Care workspace
+    for (const page of ['WorkPage', 'PlansPage', 'PlanPage']) {
+      expect(source(fileFor(page))).toMatch(/<CareWorkspace\b/);
     }
     // the album draws its own back key (the album page flow's header)
     const album = source('./AlbumDetailPage.tsx');

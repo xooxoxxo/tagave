@@ -1,0 +1,444 @@
+/* 2-pane Master-Detail Studio Workbench (§5.2) */
+.split {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Left queue pane (~40-42%, min 320px) */
+.queuePane {
+  flex: 0 0 clamp(320px, 41%, 480px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.queueToolbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.queueScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.queueList {
+  display: flex;
+  flex-direction: column;
+}
+
+.queueFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.queueEmpty {
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--ink-3);
+}
+
+/* Flat 6px-radius category filter chips (zero gradients) */
+.filterBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.filterChip,
+.filterChipActive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: var(--r-tight);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 0.8125rem / 1 var(--font-body);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.filterChip:hover:not(:disabled) {
+  background: var(--mist);
+  color: var(--ink);
+}
+
+.filterChip:focus-visible,
+.filterChipActive:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.filterChipActive,
+.filterChipActive:hover:not(:disabled) {
+  background: var(--dew-tint);
+  border-color: color-mix(in srgb, var(--dew) 45%, var(--line-strong));
+  color: var(--chip-on-ink);
+  font-weight: 600;
+}
+
+.filterCount {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+/* Buttonless 2-line hairline queue rows */
+.queueRow {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.queueRow:hover {
+  background: color-mix(in srgb, var(--mist) 65%, transparent);
+}
+
+.queueRowSelected {
+  composes: queueRow;
+  background: var(--dew-tint);
+  box-shadow: inset 2px 0 0 var(--dew);
+}
+
+.queueRowSelected:hover {
+  background: var(--dew-tint);
+}
+
+.queueLeading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
+}
+
+.queueRowButton {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 58px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 12px 20px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.queueLeading + .queueRowButton {
+  padding-left: 12px;
+}
+
+.queueRowButton:hover:not(:disabled),
+.queueRowButton:active:not(:disabled) {
+  background: transparent;
+  transform: none;
+}
+
+.queueRowButton:focus {
+  outline: none;
+}
+
+.queueRowButton:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.queueLine1 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.queuePrimary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 0.875rem / 1.35 var(--font-body);
+  color: var(--ink);
+}
+
+.queueRowSelected .queuePrimary {
+  color: var(--chip-on-ink);
+}
+
+.queueAside {
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.queueRowSelected .queueAside {
+  color: var(--chip-on-ink);
+  opacity: 0.85;
+}
+
+.queueSecondary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 0.8125rem / 1.35 var(--font-body);
+  color: var(--ink-3);
+}
+
+.queueRowSelected .queueSecondary {
+  color: var(--chip-on-ink);
+  opacity: 0.85;
+}
+
+/* Right detail studio pane (~58-60%) */
+.detailStage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.detailPane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.detailHeader {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 24px 28px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detailCover {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--r-tight);
+  overflow: hidden;
+  background: var(--mist);
+}
+
+.detailCover > * {
+  border-radius: var(--r-tight);
+}
+
+.detailHeadText {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.detailTitle {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.375rem;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.detailSubtitle {
+  margin: 0;
+  font: 500 0.875rem / 1.35 var(--font-body);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.detailMeta {
+  margin: 2px 0 0;
+  font: 400 0.8125rem / 1.4 var(--font-body);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.detailHeaderAction {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
+.detailBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.detailFooter {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 16px 28px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.detailEmpty {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  padding: 40px 28px;
+  color: var(--ink-3);
+}
+
+.muted {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--ink-3);
+}
+
+/* Mobile List -> Detail back bar (hidden on desktop >=901px) */
+.mobileDetailBar {
+  display: none;
+}
+
+.mobileBackBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-radius: var(--r-tight);
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 0.875rem / 1 var(--font-body);
+  cursor: pointer;
+}
+
+.mobileBackBtn:hover {
+  background: var(--mist);
+  color: var(--ink);
+}
+
+.mobileBackBtn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.mobileBackIcon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+/* Mobile & Tablet (<=900px): List -> Detail push stack */
+@media (max-width: 900px) {
+  .split {
+    display: block;
+    overflow: visible;
+  }
+
+  .queuePane {
+    flex: none;
+    width: 100%;
+    border-right: 0;
+  }
+
+  .queueToolbar {
+    padding: 12px 16px;
+  }
+
+  .queueScroll {
+    overflow: visible;
+  }
+
+  .queueRowButton {
+    padding: 12px 16px;
+  }
+
+  .detailStage {
+    overflow: visible;
+  }
+
+  .detailBody {
+    overflow: visible;
+    padding: 20px 16px;
+  }
+
+  .detailHeader {
+    padding: 18px 16px;
+    flex-wrap: wrap;
+  }
+
+  .detailFooter {
+    padding: 14px 16px;
+  }
+
+  .mobileDetailBar {
+    display: flex;
+    align-items: center;
+    height: 56px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas);
+  }
+
+  .split[data-mobile-detail='closed'] .detailStage {
+    display: none;
+  }
+
+  .split[data-mobile-detail='open'] .queuePane {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filterChip,
+  .filterChipActive,
+  .queueRow {
+    transition: none;
+  }
+}

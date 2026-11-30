@@ -58,7 +58,7 @@
   padding: var(--space-sm) var(--space-md);
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: var(--r-card);
+  border-radius: var(--r-panel);
   background: var(--mist);
   color: var(--ink);
   font: 400 12px / 1.55 var(--font-mono);
@@ -71,9 +71,8 @@
   padding: 0;
   list-style: none;
   border: 1px solid var(--line);
-  border-radius: var(--r-card);
+  border-radius: var(--r-panel);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 

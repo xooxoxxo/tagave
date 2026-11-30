@@ -193,5 +193,7 @@ describe('page shells', () => {
     expect(rule(layout, ".container[data-drilldown='settings']")).toMatch(/--sidebar-w:\s*240px/);
     expect(rule(layout, ".container[data-drilldown='care']")).toMatch(/--sidebar-w:\s*236px/);
     expect(layout).toMatch(/\.container\[data-drilldown\] \.drilldownSlot\s*\{[^}]*display:\s*flex/);
+    expect(tsx).toMatch(/isCarePath\(pathname\)/);
+    expect(layout).toMatch(/\.main:has\(\[data-care-split\]\)/);
   });
 });

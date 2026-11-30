@@ -54,7 +54,7 @@ export function GettingPanel() {
                 </p>
               </div>
               <div className={styles.actions}>
-                <Badge tone={TONE[it.state]}>{lidarrStateText(it)}</Badge>
+                <Badge variant="dot" tone={TONE[it.state]}>{lidarrStateText(it)}</Badge>
                 {it.state === 'not_found' && (
                   <Button variant="quiet" size="sm" disabled={retry.isPending} onClick={() => retry.mutate(it.id, { onError: (e) => showToast({ message: problem(e, 'Not sent to Lidarr'), tone: 'danger' }) })}>Retry</Button>
                 )}

@@ -24,7 +24,7 @@ export function StepStripView({ tiles, current, onStep }: { tiles: StepTile[]; c
   return (
     <ol className={styles.steps} aria-label="Steps">
       {tiles.map((t) => (
-        <li key={t.id}>
+        <li key={t.id} className={styles.stepItem}>
           <button
             type="button"
             className={styles.step}
@@ -33,8 +33,10 @@ export function StepStripView({ tiles, current, onStep }: { tiles: StepTile[]; c
             onClick={() => onStep(t.id)}
           >
             <span className={styles.stepTitle}>{t.title}</span>
-            <span className={styles.stepValue}>{t.value}</span>
-            {t.sub && <span className={styles.stepSub}>{t.sub}</span>}
+            <span className={styles.stepMeta}>
+              <span className={styles.stepValue}>{t.value}</span>
+              {t.sub && <span className={styles.stepSub}>{t.sub}</span>}
+            </span>
           </button>
         </li>
       ))}
@@ -153,7 +155,7 @@ const activeRun = (run: RunView | null) => !!run && (run.state === 'queued' || r
 export function runRows(run: RunView): Array<[string, ReactNode]> {
   const paid = run.deciderId !== 'local';
   const rows: Array<[string, ReactNode]> = [
-    ['State', run.state === 'paused' ? <Badge tone="warning">{`Paused · ${pauseLabel(run.pauseReason)}`}</Badge> : runStateLabel(run.state)],
+    ['State', run.state === 'paused' ? <Badge variant="dot" tone="warning">{`Paused · ${pauseLabel(run.pauseReason)}`}</Badge> : runStateLabel(run.state)],
     ['Population', POPULATION_LABEL[run.population]],
     ['Decider', run.modelLabel],
     ['Albums', run.state === 'done' ? count(run.albums) : `${count(decided(run))} of ${count(run.albums)}`],
@@ -200,6 +202,7 @@ export function RunStepView({ run, owner, ready, population, onPopulation, onRun
             <h3 className={styles.sectionTitle}>New run</h3>
           </div>
           <SegmentedControl
+            size="sm"
             label="Population"
             value={population}
             onChange={onPopulation}

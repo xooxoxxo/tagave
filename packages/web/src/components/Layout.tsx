@@ -5,7 +5,7 @@ import { SearchModal, type SearchScope } from './SearchModal';
 import { pageSearchScope } from '../utils/pageSearch';
 import { IconButton } from './ui';
 import { AccountFooter } from './AccountFooter';
-import { DrilldownRailContext, isSettingsPath, type DrilldownKind, type DrilldownReturn } from './DrilldownRail';
+import { DrilldownRailContext, isCarePath, isSettingsPath, type DrilldownKind, type DrilldownReturn } from './DrilldownRail';
 import { FloatingSearchTrigger, shouldShowFloatingSearch } from './FloatingSearchTrigger';
 import {
   DESKTOP_SHELL_QUERY,
@@ -52,9 +52,10 @@ export function Layout() {
   // Tablet & phone (<=900px): slide-over navigation drawer behind the 56px top bar.
   const [menuOpen, setMenuOpen] = useState(false);
   const [drilldownEl, setDrilldownEl] = useState<HTMLDivElement | null>(null);
-  const [drilldownKind, setDrilldownKind] = useState<DrilldownKind | null>(() => (isSettingsPath(pathname) ? 'settings' : null));
+  const pathDrilldown: DrilldownKind | null = isSettingsPath(pathname) ? 'settings' : isCarePath(pathname) ? 'care' : null;
+  const [drilldownKind, setDrilldownKind] = useState<DrilldownKind | null>(() => pathDrilldown);
   const lastAppRouteRef = useRef<DrilldownReturn>({ pathname: '/' });
-  if (!isSettingsPath(pathname)) {
+  if (!isSettingsPath(pathname) && !isCarePath(pathname)) {
     const searchObj = location.search as Record<string, unknown> | undefined;
     lastAppRouteRef.current = {
       pathname,
@@ -71,7 +72,7 @@ export function Layout() {
   const [maintenance, setMaintenance] = useMaintenance();
   const [{ sidebarMode, showSearchBar }, setPrefs] = useDisplayPrefs();
   const isDesktop = useMediaQuery(DESKTOP_SHELL_QUERY);
-  const drilldown: DrilldownKind | null = drilldownKind ?? (isSettingsPath(pathname) ? 'settings' : null);
+  const drilldown: DrilldownKind | null = drilldownKind ?? pathDrilldown;
   const isRail = isDesktop && !drilldown && sidebarMode === 'rail';
   const toggleSidebar = useCallback(
     () => setPrefs({ sidebarMode: sidebarMode === 'rail' ? 'expanded' : 'rail' }),

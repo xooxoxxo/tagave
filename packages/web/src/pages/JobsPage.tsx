@@ -1,18 +1,15 @@
 /**
- * Background activity (Library care › Background activity).
- *
- * Summary first: is anything running, does anything need the owner. Then
- * album identification in plain numbers with a way into the review queue,
- * then the tasks that failed (with the error and a retry), then a compact
- * list of recent work. Worker heartbeats never show; scheduled checks that
- * ran as expected stay folded away. `?job=<id>` highlights one task.
+ * Background activity (Library care › Activity, §5.2):
+ * Compact 1-line status strip (retiring the duplicated 24px Identification
+ * card) + flat hairline activity tables with 6px dot-only status labels.
+ * `?job=<id>` highlights one task.
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { MAINTENANCE_LABELS, type JobView, type JobsSummary } from '@tagave/shared';
 import { useCurrentLibrary, useIdentifyStats, useKickSweep, useJobs, useRetryJob } from '../hooks';
 import type { IdentifyStatsResponse } from '../hooks';
-import { Badge, Banner, Button, LinkButton, Table, Td, type BadgeTone } from '../components/ui';
+import { Badge, Banner, Button, Table, Td, type BadgeTone } from '../components/ui';
 import { formatRelativeTime } from '../utils/time';
 import { useMaintenanceTasks } from '../hooks/useMaintenance';
 import { MaintenanceTaskStatus } from '../components/MaintenanceTaskStatus';
@@ -58,7 +55,6 @@ export function JobsPage() {
   const retry = useRetryJob(libraryId);
   const [retryNote, setRetryNote] = useState<Record<string, string>>({});
 
-  // Bring the linked task into view once it has rendered.
   useEffect(() => {
     if (!focusId || !jobs) return;
     document.getElementById(`job-${focusId}`)?.scrollIntoView({ block: 'center' });
@@ -67,7 +63,6 @@ export function JobsPage() {
   if (!libraryId || isLoading) return <p className={styles.muted}>Loading activity…</p>;
   if (isError || !jobs) return <Banner tone="danger">Couldn’t load background activity.</Banner>;
 
-  // the API sends every task that needs the owner, and the rest running first, then newest first
   const attention = jobs.attention;
   const recent = jobs.data;
   const more = Math.max(0, jobs.pagination.total - jobs.pagination.offset - jobs.pagination.limit);
@@ -84,9 +79,14 @@ export function JobsPage() {
 
   return (
     <div className={styles.page}>
-      {attention.length === 0 && <Summary summary={jobs.summary} running={recent.filter((j) => j.status === 'running')}
+      <StatusStrip
+        summary={jobs.summary}
+        running={recent.filter((j) => j.status === 'running')}
         anyRetryable={attention.some((j) => j.retryable)}
-        pendingAlbums={stats && stats.sweep?.state !== 'running' ? stats.states.pending : undefined} />}
+        attentionCount={attention.length}
+        stats={stats}
+        libraryId={libraryId}
+      />
 
       {focusMissing && (
         <Banner tone="warning">
@@ -95,14 +95,12 @@ export function JobsPage() {
         </Banner>
       )}
 
-      {stats && <Identification stats={stats} libraryId={libraryId} />}
-
       {!!maintenance?.tasks.length && (
         <section className={styles.section} aria-labelledby="maintenance-activity">
           <h3 id="maintenance-activity" className={styles.sectionTitle}>Maintenance tasks</h3>
-          <ul>
+          <ul className={styles.maintList}>
             {maintenance.tasks.map((task) => (
-              <li key={task.id}>
+              <li key={task.id} className={styles.maintItem}>
                 <strong>{MAINTENANCE_LABELS[task.kind]}</strong>
                 <MaintenanceTaskStatus libraryId={libraryId} task={task} />
               </li>
@@ -162,82 +160,60 @@ export function JobsPage() {
   );
 }
 
-function Summary({ summary, running, anyRetryable, pendingAlbums }: {
+/** Compact 1-line status strip replacing the duplicated 24px Identification card. */
+function StatusStrip({ summary, running, anyRetryable, attentionCount, stats, libraryId }: {
   summary: JobsSummary;
   running: JobView[];
   anyRetryable: boolean;
-  pendingAlbums: number | undefined;
+  attentionCount: number;
+  stats: IdentifyStatsResponse | undefined;
+  libraryId: string;
 }) {
+  const kick = useKickSweep(libraryId);
   const m = summaryMessage({
     summary,
     runningNames: running.map((j) => j.label),
     anyRetryable,
-    pendingAlbums,
+    pendingAlbums: stats && stats.sweep?.state !== 'running' ? stats.states.pending : undefined,
     relative: formatRelativeTime,
   });
-  return (
-    <Banner tone={m.tone}>
-      <strong>{m.lead}</strong>{m.text ? ` ${m.text}` : ''}
-    </Banner>
-  );
-}
 
-function Identification({ stats, libraryId }: { stats: IdentifyStatsResponse; libraryId: string }) {
-  const kick = useKickSweep(libraryId);
-  const { states, total, rate, etaSeconds, sweep } = stats;
-  const running = sweep?.state === 'running';
-  const done = sweep?.progress.done ?? 0;
-  const sweepTotal = sweep?.progress.total || total;
-  const pct = running && sweepTotal > 0 ? Math.min(100, Math.round((done / sweepTotal) * 100)) : 0;
-  const finishedAt = !running ? sweep?.finishedAt ?? null : null;
-  const rateLine = identifyRateLine(rate, etaSeconds);
-
-  if (total === 0) return null;
+  const sweepRunning = stats?.sweep?.state === 'running';
+  const done = stats?.sweep?.progress.done ?? 0;
+  const sweepTotal = stats?.sweep?.progress.total || (stats?.total ?? 0);
+  const pct = sweepRunning && sweepTotal > 0 ? Math.min(100, Math.round((done / sweepTotal) * 100)) : 0;
+  const rateLine = stats ? identifyRateLine(stats.rate, stats.etaSeconds) : null;
+  const dotTone: BadgeTone = attentionCount > 0 ? 'warning' : sweepRunning || running.length > 0 ? 'info' : 'success';
 
   return (
-    <section className={styles.card} aria-labelledby="jobs-identify">
-      <div className={styles.cardHead}>
-        <h3 id="jobs-identify" className={styles.sectionTitle}>Album identification</h3>
-        {running && <Badge tone="info">Running</Badge>}
+    <div className={styles.statusStrip} role="status">
+      <div className={styles.statusLeft}>
+        <Badge variant="dot" tone={dotTone}>{m.lead}</Badge>
+        {m.text && <span className={styles.stripMeta}>{m.text}</span>}
+        {stats && stats.total > 0 && (
+          <span className={styles.stripMeta}>
+            {sweepRunning
+              ? `Identifying ${n(done)}/${n(sweepTotal)} (${pct}%)${rateLine ? ` · ${rateLine}` : ''}`
+              : `${n(stats.states.matched)} identified${stats.states.needsReview > 0 ? ` · ${n(stats.states.needsReview)} need review` : ''}${stats.states.unidentified > 0 ? ` · ${n(stats.states.unidentified)} unmatched` : ''}`}
+          </span>
+        )}
       </div>
 
-      {running ? (
-        <>
-          <p className={styles.lead}>{n(done)} of {n(sweepTotal)} checked ({pct}%)</p>
-          <div className={styles.bar} role="progressbar" aria-valuemin={0} aria-valuemax={sweepTotal} aria-valuenow={done} aria-label="Albums checked">
-            <div className={styles.barFill} style={{ width: `${pct}%` }} />
-          </div>
-          {rateLine && <p className={styles.hint}>{rateLine}</p>}
-        </>
-      ) : (
-        <p className={styles.lead}>
-          {states.pending > 0
-            ? `${plural(states.pending, 'album')} waiting`
-            : `All ${plural(total, 'album')} checked${finishedAt ? ` · ${formatRelativeTime(finishedAt)}` : ''}`}
-        </p>
-      )}
-
-      <dl className={styles.counts}>
-        <div><dt>Identified</dt><dd>{n(states.matched)}</dd></div>
-        <div><dt>Need review</dt><dd>{n(states.needsReview)}</dd></div>
-        <div><dt>No match</dt><dd>{n(states.unidentified)}</dd></div>
-      </dl>
-
-      <div className={styles.actions}>
-        {states.needsReview > 0 && (
-          <LinkButton to="/work" search={{ tab: 'review' }} size="sm">Review {plural(states.needsReview, 'match', 'matches')}</LinkButton>
+      <div className={styles.statusRight}>
+        {stats && stats.states.needsReview > 0 && (
+          <Link to="/work" search={{ tab: 'review' }} className={styles.stripLink}>Review matches</Link>
         )}
-        {states.unidentified > 0 && (
-          <LinkButton to="/work" search={{ tab: 'identify' }} size="sm" variant="secondary">View unmatched</LinkButton>
+        {stats && stats.states.unidentified > 0 && (
+          <Link to="/work" search={{ tab: 'identify' }} className={styles.stripLink}>Identify</Link>
         )}
-        {!running && states.pending > 0 && (
+        {stats && !sweepRunning && stats.states.pending > 0 && (
           <Button size="sm" variant="secondary" onClick={() => kick.mutate()} loading={kick.isPending} disabled={kick.isSuccess}>
             {kick.isSuccess ? 'Started' : 'Check now'}
           </Button>
         )}
+        {kick.isError && <span className={styles.error} role="alert">{problemMessage(kick.error)}</span>}
       </div>
-      {kick.isError && <p className={styles.error} role="alert">{problemMessage(kick.error)}</p>}
-    </section>
+    </div>
   );
 }
 
@@ -269,7 +245,7 @@ function JobTable({ jobs, focusId, action }: { jobs: JobView[]; focusId: string 
                   {job.error && !job.resolvedAt && <span className={styles.errorText} title={job.error}>{job.error}</span>}
                 </div>
               </Td>
-              <Td className={styles.statusCell}><Badge tone={badge.tone}>{badge.text}</Badge></Td>
+              <Td className={styles.statusCell}><Badge variant="dot" tone={badge.tone}>{badge.text}</Badge></Td>
               <Td className={styles.whenCell}>
                 <Link to="/work" search={{ tab: 'activity', job: job.id }} className={styles.whenLink}
                   title={`${new Date(job.at).toLocaleString()} (link to this task)`}>

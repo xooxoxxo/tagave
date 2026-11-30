@@ -56,8 +56,8 @@
 
 .barContainer {
   background: var(--mist);
-  border-radius: var(--r-inner);
-  height: 12px;
+  border-radius: var(--r-tight);
+  height: 8px;
   overflow: hidden;
 }
 

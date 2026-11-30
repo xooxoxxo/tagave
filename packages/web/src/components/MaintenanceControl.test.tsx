@@ -24,6 +24,7 @@ describe('MaintenanceControl', () => {
   });
 
   it("Library care's header holds it", () => {
-    expect(source('../pages/WorkPage.tsx')).toMatch(/actions=\{<MaintenanceControl/);
+    expect(source('./care/CareShell.tsx')).toMatch(/<MaintenanceControl \/>/);
+    expect(source('../pages/WorkPage.tsx')).toMatch(/<CareWorkspace\b/);
   });
 });

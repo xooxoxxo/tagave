@@ -31,10 +31,12 @@ function AgreementTable({ label, rows }: { label: string; rows: AgreementRow[] }
 
 export function AgreementView({ agreement }: { agreement: Agreement | null }) {
   return (
-    <section className={styles.section} aria-label="Agreement">
-      <h3 className={styles.sectionTitle}>Agreement</h3>
-      {agreement?.backtest ? <><h4 className={styles.tracklistHead}>Backtest</h4><AgreementTable label="Backtest" rows={agreement.backtest.rows} /></> : <Values rows={[['Backtest', 'None']]} />}
-      {agreement && agreement.queue.length > 0 ? <><h4 className={styles.tracklistHead}>Review queue</h4><AgreementTable label="Review queue" rows={agreement.queue} /></> : <Values rows={[['Review queue', 'None']]} />}
-    </section>
+    <details className={styles.agreementDetails} aria-label="Agreement">
+      <summary className={styles.agreementSummary}>Agreement</summary>
+      <div className={styles.agreementBody}>
+        {agreement?.backtest ? <><h4 className={styles.tracklistHead}>Backtest</h4><AgreementTable label="Backtest" rows={agreement.backtest.rows} /></> : <Values rows={[['Backtest', 'None']]} />}
+        {agreement && agreement.queue.length > 0 ? <><h4 className={styles.tracklistHead}>Review queue</h4><AgreementTable label="Review queue" rows={agreement.queue} /></> : <Values rows={[['Review queue', 'None']]} />}
+      </div>
+    </details>
   );
 }

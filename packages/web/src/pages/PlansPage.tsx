@@ -7,7 +7,9 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { api } from '../services/api';
 import { isFinishedPlanStatus, type TagPlan } from '@tagave/shared';
-import { PageShell, Button, IconButton, Table, Th, Td, TableRow, EmptyState, type TabItem } from '../components/ui';
+import { Button, Table, Th, Td, TableRow, EmptyState } from '../components/ui';
+import { CareWorkspace } from '../components/care/CareShell';
+import { CareFilterBar, type CareFilterOption } from '../components/care/CareSplitPane';
 import { PlanStatusBadge } from '../components/PlanStatusBadge';
 import { useCurrentLibrary } from '../hooks';
 import { useTagPlans, useDeleteTagPlan, useRenameTagPlan, useArchiveTagPlan } from '../hooks/usePlanWizard';
@@ -55,7 +57,7 @@ export function PlansPage() {
     : undefined;
 
   if (!libraryId) {
-    return <PageShell title="Tag changes">Loading...</PageShell>;
+    return <CareWorkspace active="plans" actions={null}>Loading…</CareWorkspace>;
   }
 
   const plans = plansResponse?.items ?? [];
@@ -102,34 +104,40 @@ export function PlansPage() {
   };
   if (liveCounts && plansResponse && JSON.stringify(liveCounts) !== JSON.stringify(lastCounts)) setLastCounts(liveCounts);
   const counts = liveCounts ?? lastCounts;
-  const statusTabs: TabItem[] = [
-    { label: 'All', value: 'all', ...(counts ? { count: counts.all } : {}) },
-    { label: 'Active', value: 'active', ...(counts ? { count: counts.active } : {}) },
-    { label: 'Finished', value: 'done', ...(counts ? { count: counts.done } : {}) },
-    { label: 'Archived', value: 'archived', count: plansResponse?.archivedCount ?? 0 },
+  const statusOptions: CareFilterOption[] = [
+    { value: 'all', label: 'All', ...(counts ? { count: counts.all } : {}) },
+    { value: 'active', label: 'Active', ...(counts ? { count: counts.active } : {}) },
+    { value: 'done', label: 'Finished', ...(counts ? { count: counts.done } : {}) },
+    { value: 'archived', label: 'Archived', count: plansResponse?.archivedCount ?? 0 },
   ];
 
   return (
-    <PageShell
-      title="Tag changes"
-      titleAction={
-        <IconButton label="Create plan" variant="primary" onClick={() => setShowWizard(true)}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-        </IconButton>
+    <CareWorkspace
+      active="plans"
+      itemCount={total > 0 ? total : null}
+      actions={
+        <Button variant="primary" size="sm" onClick={() => setShowWizard(true)}>
+          New plan
+        </Button>
       }
-      tabs={statusTabs}
-      activeTab={statusFilter}
-      onTabChange={(value) => {
-        setStatusFilter(value as 'all' | 'active' | 'done' | 'archived');
-        setOffset(0);
-      }}
     >
+      <div className={styles.filterRow}>
+        <CareFilterBar
+          label="Plan status"
+          options={statusOptions}
+          value={statusFilter}
+          onChange={(value) => {
+            setStatusFilter(value as 'all' | 'active' | 'done' | 'archived');
+            setOffset(0);
+          }}
+        />
+      </div>
+
       {isLoading ? (
-        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>Loading…</div>
+        <div className={styles.loadingState}>Loading…</div>
       ) : filteredPlans.length === 0 ? (
         <EmptyState
           title={showArchived ? 'No archived plans' : 'No plans'}
-
           action={
             statusFilter === 'all' ? (
               <Button variant="primary" size="sm" onClick={() => setShowWizard(true)}>
@@ -206,7 +214,7 @@ export function PlansPage() {
           {...(initialScope ? { albums: { ids: initialScope.albumIds, ...(initialScope.albumLabels ? { labels: initialScope.albumLabels } : {}) } } : {})}
         />
       )}
-    </PageShell>
+    </CareWorkspace>
   );
 }
 

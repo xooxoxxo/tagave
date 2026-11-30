@@ -5,6 +5,127 @@
   gap: var(--space-md);
 }
 
+/* 2-column plan workbench: full-height file diff table left + 260px summary/options/Apply right rail */
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 28px;
+  align-items: start;
+  min-width: 0;
+}
+
+.mainCol {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.sideRail {
+  position: sticky;
+  top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.railActions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.railActions > button {
+  width: 100%;
+  justify-content: center;
+}
+
+.deleteGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.deleteGroup > button {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.railSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.railTitle {
+  margin: 0;
+  font: 600 0.6875rem / 1.2 var(--font-body);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.railFacts,
+.railDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.railFacts > div,
+.railDetails > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.railFacts dt,
+.railDetails dt {
+  color: var(--ink-3);
+  flex: none;
+}
+
+.railFacts dd,
+.railDetails dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1040px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .sideRail {
+    position: static;
+    order: -1;
+  }
+
+  .railActions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .railActions > button {
+    width: auto;
+  }
+}
+
 .back { color: var(--ink-2); text-decoration: none; font-size: var(--font-size-sm); }
 .back:hover { color: var(--ink); }
 .headerActions { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
@@ -28,8 +149,8 @@
 .previewNotes { margin: 0; font-size: var(--font-size-sm); color: var(--ink-2); }
 
 .progress { display: flex; align-items: center; gap: var(--space-md); font-size: var(--font-size-sm); color: var(--ink-2); }
-.bar { flex: 1; height: 8px; border-radius: var(--r-pill); background: var(--mist); box-shadow: inset 0 1px 2px rgba(var(--shadow-tint), 0.1); overflow: hidden; }
-.fill { height: 100%; width: 100%; border-radius: var(--r-pill); background: linear-gradient(180deg, var(--dew-hi), var(--dew)); transform-origin: left; transform: scaleX(var(--scale, 1)); transition: transform var(--dur-slow) var(--ease-out); }
+.bar { flex: 1; height: 6px; border-radius: var(--r-pill); background: var(--mist); overflow: hidden; }
+.fill { height: 100%; width: 100%; border-radius: var(--r-pill); background: var(--dew); transform-origin: left; transform: scaleX(var(--scale, 1)); transition: transform var(--dur-slow) var(--ease-out); }
 
 @media (prefers-reduced-motion: reduce) {
   .fill {
@@ -118,8 +239,8 @@
 .count { margin-left: auto; font-size: var(--font-size-sm); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .pager { display: inline-flex; gap: var(--space-xs); }
 
-/* File list: one collapsed row per file */
-.files { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; }
+/* File list: flat hairline expandable diff table */
+.files { border: 1px solid var(--line); border-radius: var(--r-panel); background: var(--surface); overflow: hidden; }
 .file + .file { border-top: 1px solid var(--line); }
 
 .fileRow {
@@ -215,12 +336,15 @@ so the change reads at a glance. */
   .cellWhy { white-space: normal; }
 }
 
-/* Why a preview changes nothing: one line per reason, actions inline. */
-.reasons { margin: var(--space-sm) 0 0; padding-left: 1.1rem; display: grid; gap: var(--space-sm); }
-.reasonActions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-xs); }
+/* Crisp preflight checklist replacing multi-sentence bullet prose */
+.checklist { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.checkItem { font-size: 0.8125rem; color: var(--ink-2); }
+.checkRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.checkLine { min-width: 0; }
+.reasonActions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .reasonNote { display: block; margin-top: var(--space-xs); font-size: var(--font-size-sm); color: var(--text-secondary); }
 /* what happened to each album's identification, from the real job */
-.identifyLines { margin: var(--space-sm) 0 0; padding-left: 1rem; display: grid; gap: var(--space-xs); font-size: var(--font-size-sm); color: var(--ink-2); list-style: disc; }
+.identifyLines { margin: var(--space-xs) 0 0; padding-left: 1rem; display: grid; gap: 4px; font-size: 0.8125rem; color: var(--ink-2); list-style: disc; }
 .identifyReason { color: var(--ink-3); }
 
 /* What the plan is, for whoever wants it: collapsed so the header stays one line. */

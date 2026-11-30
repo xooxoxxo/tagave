@@ -1,22 +1,22 @@
 /**
- * Review matches (spec IDN-4): keyboard-first triage, one album at a time.
- *
- * The selected edition sits beside the files on disk, field by field (Album,
- * Artist, Year, Country, Tracks: ✓ agrees, ≈ close, ✗ differs), so the
- * difference is read rather than decoded. The editions found are a short
- * list beside it — provider mark (the link), year · country, a tag only when
- * the release is not Official, the edition details, and the match as a bar,
- * a percent and a word. Picking one swaps the comparison. An edition the
- * matcher missed can be pasted in; the owner's auto-accept rules live behind
- * the button by the album header. Every shortcut is behind "?".
+ * Review matches (Library care › Review matches, §5.2, spec IDN-4):
+ * Keyboard-first 2-pane studio workbench.
+ * - Left: queue of albums needing review (buttonless 2-line rows) + Auto-accept
+ *   status control.
+ * - Right: flat matte studio panes comparing the selected edition field by
+ *   field beside the files on disk, candidate editions list, paste-a-link
+ *   edition lookup, collapsible tracklist, and unclipped flat matte bottom
+ *   action bar (zero frosted floating glass).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { compareEdition, matchPercent, statusTag, type AutoAcceptView, type ComparisonRow } from '@tagave/shared';
 import { useCurrentLibrary } from '../hooks';
 import { api } from '../services/api';
 import { invalidateAlbumCare } from '../hooks/useGaps';
-import { Button, IconButton, Input } from '../components/ui';
+import { Button, CoverArt, EmptyState, IconButton, Input } from '../components/ui';
+import { CareDetailPane, CareQueueRow, CareSplitPane } from '../components/care/CareSplitPane';
 import { MatchMeter, SourceIcon, StatusTag } from './review/reviewParts';
 import { ShortcutsSheet } from './review/ReviewDialog';
 import { AutoAcceptDialog } from './review/AutoAcceptDialog';
@@ -211,185 +211,228 @@ export function ReviewPanel() {
   if (!items.length) {
     return (
       <div className={styles.emptyState}>
-        Nothing to review
+        <EmptyState title="Nothing to review" />
       </div>
     );
   }
-  if (!item) return null;
 
-  const localTrackCount = item.trackCount ?? item.tracks.length;
   const rules = rulesView.data?.rules;
-  const rows: ComparisonRow[] = candidate
-    ? compareEdition(
-      { title: item.title, artist: item.artist, year: item.year, trackCount: localTrackCount },
-      { title: candidate.title, artist: candidate.artistCredit || null, date: candidate.date, country: candidate.country, trackCount: candidate.trackCount, breakdown: candidate.breakdown },
-    )
-    : [];
-  const candTag = candidate ? statusTag(candidate.status) : null;
 
   return (
-    <div className={styles.review}>
-      <div className={styles.albumBar}>
-        <div className={styles.albumIdentity}>
-          <h2 className={styles.albumName}>{item.title ?? 'Untitled'}</h2>
-          <p className={styles.albumMeta}>
-            {item.artist ?? 'Unknown artist'}
-            {item.year ? ` · ${item.year}` : ''}
-            {` · ${localTrackCount} file${localTrackCount === 1 ? '' : 's'}`}
-            {item.formats?.length ? ` · ${item.formats.join(', ')}` : ''}
-          </p>
-          {item.dirPaths?.[0] && <p className={styles.albumPath} title={item.dirPaths[0]}>{item.dirPaths[0]}</p>}
-        </div>
-        <div className={styles.albumSide}>
-          <p className={styles.progress}>
-            <strong>{totalLeft}</strong> left
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setShowRules(true)}
-            disabled={!rulesView.data}
-            aria-haspopup="dialog"
-          >
-            <span className={rules?.enabled ? styles.dotOn : styles.dotOff} aria-hidden="true" />
-            {`Auto-accept · ${rules?.enabled ? 'on' : 'off'}`}
-          </Button>
-        </div>
-      </div>
-
-      <div className={styles.panels}>
-        <section className={styles.panel} aria-label="Selected edition beside your files">
-          {candidate ? (
-            <>
-              <div className={styles.best}>
-                <div className={styles.bestTitle}>
-                  <SourceIcon edition={candidate} />
-                  <div className={styles.bestText}>
-                    <p className={styles.bestName}>
-                      <span>{candidate.title}</span>
-                      {candTag && <StatusTag status={candTag} />}
-                    </p>
-                    {editionDetails(candidate) && <p className={styles.bestSub}>{editionDetails(candidate)}</p>}
-                  </div>
-                </div>
-                <MatchMeter percent={matchPercent(candidate.distance)} />
-              </div>
-              <table className={styles.compare}>
-                <caption className={styles.srOnly}>The selected edition compared with the files on disk</caption>
-                <colgroup>
-                  <col className={styles.cField} />
-                  <col />
-                  <col />
-                  <col className={styles.cMark} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th scope="col"><span className={styles.srOnly}>Field</span></th>
-                    <th scope="col">On disk</th>
-                    <th scope="col">This edition</th>
-                    <th scope="col"><span className={styles.srOnly}>Verdict</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.field}>
-                      <th scope="row">{r.label}</th>
-                      <td className={styles.diskValue}>{r.disk ?? '(empty)'}</td>
-                      <td>{r.edition ?? '(empty)'}</td>
-                      <td className={styles.markCell}>
-                        <span className={styles[`v_${r.verdict}`]} role="img" aria-label={VERDICT_WORD[r.verdict]} title={VERDICT_WORD[r.verdict]}>
-                          {VERDICT_MARK[r.verdict]}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          ) : (
-            <p className={styles.noCandidates}>
-              No edition matched
+    <div className={styles.splitWrap}>
+      <CareSplitPane
+        items={items}
+        getId={(q) => q.id}
+        selectedId={item?.id ?? null}
+        onSelect={(id) => {
+          const nextIdx = items.findIndex((q) => q.id === id);
+          if (nextIdx >= 0) goAlbum(nextIdx);
+        }}
+        listLabel="Matches to review"
+        mobileBackLabel="Review matches"
+        keyboard={false}
+        toolbar={
+          <div className={styles.queueBar}>
+            <p className={styles.progress}>
+              <strong>{totalLeft.toLocaleString()}</strong> left
             </p>
-          )}
-        </section>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowRules(true)}
+              disabled={!rulesView.data}
+              aria-haspopup="dialog"
+            >
+              <span className={rules?.enabled ? styles.dotOn : styles.dotOff} aria-hidden="true" />
+              {`Auto-accept · ${rules?.enabled ? 'on' : 'off'}`}
+            </Button>
+          </div>
+        }
+        renderRow={(q, { selected, open }) => {
+          const bestPct = q.bestDistance !== null ? `${matchPercent(q.bestDistance)}%` : undefined;
+          const edCount = q.candidates.length;
+          const sub = [
+            `${edCount} ${edCount === 1 ? 'edition' : 'editions'}`,
+            q.formats?.length ? q.formats.join(', ') : null,
+          ].filter(Boolean).join(' · ');
+          return (
+            <CareQueueRow
+              itemId={q.id}
+              selected={selected}
+              onSelect={open}
+              primary={`${q.artist ? `${q.artist} · ` : ''}${q.title ?? 'Untitled'}`}
+              secondary={sub}
+              aside={bestPct}
+            />
+          );
+        }}
+        renderDetail={(active) => {
+          const localTrackCount = active.trackCount ?? active.tracks.length;
+          const activeCand = active.id === item?.id ? candidate : active.candidates[0];
+          const activeCandIdx = active.id === item?.id ? candIdx : 0;
+          const rows: ComparisonRow[] = activeCand
+            ? compareEdition(
+              { title: active.title, artist: active.artist, year: active.year, trackCount: localTrackCount },
+              { title: activeCand.title, artist: activeCand.artistCredit || null, date: activeCand.date, country: activeCand.country, trackCount: activeCand.trackCount, breakdown: activeCand.breakdown },
+            )
+            : [];
+          const candTag = activeCand ? statusTag(activeCand.status) : null;
 
-        <section className={styles.panel} aria-labelledby="editions-heading">
-          <h3 id="editions-heading" className={styles.panelHeading}>Editions found · {item.candidates.length}</h3>
-          {item.candidates.length > 0 && (
-            <ul className={styles.editions} aria-label="Editions, best match first. Up and down arrows move the selection.">
-              {item.candidates.map((c, i) => {
-                const selected = i === candIdx;
-                const tag = statusTag(c.status);
-                const year = c.date ? c.date.slice(0, 4) : null;
-                const details = [sameText(c.title, item.title) ? null : c.title, editionDetails(c)].filter(Boolean).join(' · ');
-                return (
-                  <li key={c.id} className={selected ? styles.editionSelected : styles.edition} onClick={() => setCandId(c.id)}>
-                    <SourceIcon edition={c} />
-                    <button type="button" className={styles.editionPick} aria-pressed={selected} onClick={(e) => { e.stopPropagation(); setCandId(c.id); }}>
-                      <span className={styles.editionHead}>
-                        <span>{[year, c.country].filter(Boolean).join(' · ') || 'Unknown'}</span>
-                        {tag && <StatusTag status={tag} />}
+          return (
+            <CareDetailPane
+              cover={<CoverArt src={`/api/v1/images/album/${active.id}`} title={active.title ?? 'Untitled'} compact />}
+              title={active.title ?? 'Untitled'}
+              subtitle={active.artist ?? 'Unknown artist'}
+              meta={[
+                active.year ? String(active.year) : null,
+                `${localTrackCount} file${localTrackCount === 1 ? '' : 's'}`,
+                active.formats?.length ? active.formats.join(', ') : null,
+              ].filter(Boolean).join(' · ')}
+              headerAction={
+                <Link to="/albums/$albumId" params={{ albumId: active.id } as never} className={styles.openAlbum}>
+                  Open album ↗
+                </Link>
+              }
+              actions={
+                <div className={styles.actionBarFlat}>
+                  <div className={styles.actionButtons}>
+                    <Button type="button" size="sm" onClick={() => decide('match')} disabled={!activeCand}>
+                      Accept match
+                    </Button>
+                    <Button variant="secondary" size="sm" type="button" onClick={() => decide('as-is')}>
+                      Keep as-is
+                    </Button>
+                    <Button variant="quiet" size="sm" type="button" onClick={() => decide('ignore')}>
+                      Ignore album
+                    </Button>
+                  </div>
+                  <IconButton label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShowHelp(true)} aria-haspopup="dialog">
+                    <span className={styles.helpGlyph} aria-hidden="true">?</span>
+                  </IconButton>
+                </div>
+              }
+            >
+              {active.dirPaths?.[0] && (
+                <p className={styles.albumPath} title={active.dirPaths[0]}>{active.dirPaths[0]}</p>
+              )}
+
+              <div className={styles.panels}>
+                <section className={styles.panel} aria-label="Selected edition beside your files">
+                  {activeCand ? (
+                    <>
+                      <div className={styles.best}>
+                        <div className={styles.bestTitle}>
+                          <SourceIcon edition={activeCand} />
+                          <div className={styles.bestText}>
+                            <p className={styles.bestName}>
+                              <span>{activeCand.title}</span>
+                              {candTag && <StatusTag status={candTag} />}
+                            </p>
+                            {editionDetails(activeCand) && <p className={styles.bestSub}>{editionDetails(activeCand)}</p>}
+                          </div>
+                        </div>
+                        <MatchMeter percent={matchPercent(activeCand.distance)} />
+                      </div>
+                      <table className={styles.compare}>
+                        <caption className={styles.srOnly}>The selected edition compared with the files on disk</caption>
+                        <colgroup>
+                          <col className={styles.cField} />
+                          <col />
+                          <col />
+                          <col className={styles.cMark} />
+                        </colgroup>
+                        <thead>
+                          <tr>
+                            <th scope="col"><span className={styles.srOnly}>Field</span></th>
+                            <th scope="col">On disk</th>
+                            <th scope="col">This edition</th>
+                            <th scope="col"><span className={styles.srOnly}>Verdict</span></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((r) => (
+                            <tr key={r.field}>
+                              <th scope="row">{r.label}</th>
+                              <td className={styles.diskValue}>{r.disk ?? '(empty)'}</td>
+                              <td>{r.edition ?? '(empty)'}</td>
+                              <td className={styles.markCell}>
+                                <span className={styles[`v_${r.verdict}`]} role="img" aria-label={VERDICT_WORD[r.verdict]} title={VERDICT_WORD[r.verdict]}>
+                                  {VERDICT_MARK[r.verdict]}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </>
+                  ) : (
+                    <p className={styles.noCandidates}>No edition matched</p>
+                  )}
+                </section>
+
+                <section className={styles.panel} aria-labelledby="editions-heading">
+                  <h3 id="editions-heading" className={styles.panelHeading}>Editions found · {active.candidates.length}</h3>
+                  {active.candidates.length > 0 && (
+                    <ul className={styles.editions} aria-label="Editions, best match first. Up and down arrows move the selection.">
+                      {active.candidates.map((c, i) => {
+                        const selected = i === activeCandIdx;
+                        const tag = statusTag(c.status);
+                        const year = c.date ? c.date.slice(0, 4) : null;
+                        const details = [sameText(c.title, active.title) ? null : c.title, editionDetails(c)].filter(Boolean).join(' · ');
+                        return (
+                          <li key={c.id} className={selected ? styles.editionSelected : styles.edition} onClick={() => setCandId(c.id)}>
+                            <SourceIcon edition={c} />
+                            <button type="button" className={styles.editionPick} aria-pressed={selected} onClick={(e) => { e.stopPropagation(); setCandId(c.id); }}>
+                              <span className={styles.editionHead}>
+                                <span>{[year, c.country].filter(Boolean).join(' · ') || 'Unknown'}</span>
+                                {tag && <StatusTag status={tag} />}
+                              </span>
+                              {details && <span className={styles.editionSub}>{details}</span>}
+                            </button>
+                            <MatchMeter percent={matchPercent(c.distance)} />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  <AddEdition
+                    key={active.id}
+                    albumId={active.id}
+                    inputRef={pasteRef}
+                    onAdded={(candidateId) => {
+                      setCandId(candidateId);
+                      void refresh();
+                    }}
+                  />
+                </section>
+              </div>
+
+              <details className={styles.tracks}>
+                <summary className={styles.tracksSummary}>
+                  Tracks ({active.tracks.length})
+                </summary>
+                <ol className={styles.trackList}>
+                  {active.tracks.map((t) => (
+                    <li key={t.id} className={styles.trackRow}>
+                      <span className={styles.trackNo}>{t.trackNo ?? '–'}</span>
+                      <span className={styles.trackTitle}>{t.title ?? '(untitled)'}</span>
+                      <span className={styles.trackDur}>{fmtDur(t.durationMs)}</span>
+                      <span className={styles.trackMenu}>
+                        <TrackActions
+                          label={`More for ${t.title ?? 'this track'}`}
+                          summary={{ title: t.title ?? 'Untitled', subtitle: [active.artist, active.title].filter(Boolean).join(' · '), coverUrl: null }}
+                          source={{ trackIds: [t.id] }}
+                          albumId={active.id}
+                        />
                       </span>
-                      {details && <span className={styles.editionSub}>{details}</span>}
-                    </button>
-                    <MatchMeter percent={matchPercent(c.distance)} />
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          <AddEdition
-            key={item.id}
-            albumId={item.id}
-            inputRef={pasteRef}
-            onAdded={(candidateId) => {
-              setCandId(candidateId);
-              void refresh();
-            }}
-          />
-        </section>
-      </div>
-
-      <details className={styles.tracks}>
-        <summary className={styles.tracksSummary}>
-          Tracks
-        </summary>
-        <ol className={styles.trackList}>
-          {item.tracks.map((t) => (
-            <li key={t.id} className={styles.trackRow}>
-              <span className={styles.trackNo}>{t.trackNo ?? '–'}</span>
-              <span className={styles.trackTitle}>{t.title ?? '(untitled)'}</span>
-              <span className={styles.trackDur}>{fmtDur(t.durationMs)}</span>
-              <span className={styles.trackMenu}>
-                <TrackActions
-                  label={`More for ${t.title ?? 'this track'}`}
-                  summary={{ title: t.title ?? 'Untitled', subtitle: [item.artist, item.title].filter(Boolean).join(' · '), coverUrl: null }}
-                  source={{ trackIds: [t.id] }}
-                  albumId={item.id}
-                />
-              </span>
-            </li>
-          ))}
-        </ol>
-      </details>
-
-      {/* Pinned: on a long queue, a scroll per decision is a scroll per album. */}
-      <div className={styles.actionBar}>
-        <div className={styles.actionButtons}>
-          <Button type="button" onClick={() => decide('match')} disabled={!candidate}>
-            Accept match
-          </Button>
-          <Button variant="secondary" type="button" onClick={() => decide('as-is')}>
-            Keep as-is
-          </Button>
-          <Button variant="secondary" type="button" onClick={() => decide('ignore')}>
-            Ignore album
-          </Button>
-        </div>
-        <IconButton label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShowHelp(true)} aria-haspopup="dialog">
-          <span className={styles.helpGlyph} aria-hidden="true">?</span>
-        </IconButton>
-      </div>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            </CareDetailPane>
+          );
+        }}
+      />
 
       {showHelp && <ShortcutsSheet onClose={() => setShowHelp(false)} />}
       {showRules && rulesView.data && libraryId && (
@@ -463,6 +506,7 @@ function AddEdition({ albumId, inputRef, onAdded }: {
       <div className={styles.addRow}>
         <Input
           ref={inputRef}
+          dense
           id={`paste-${albumId}`}
           value={input}
           onChange={(e) => { setInput(e.target.value); setError(null); }}
@@ -473,7 +517,7 @@ function AddEdition({ albumId, inputRef, onAdded }: {
           aria-describedby={error || note ? `paste-${albumId}-msg` : undefined}
           onKeyDown={(e) => { if (e.key === 'Escape') (e.target as HTMLInputElement).blur(); }}
         />
-        <Button type="submit" variant="secondary" loading={busy}>Add</Button>
+        <Button type="submit" variant="secondary" size="sm" loading={busy}>Add</Button>
       </div>
       <p id={`paste-${albumId}-msg`} className={error ? styles.addError : styles.addNote} aria-live="polite">
         {error ?? (busy ? 'Looking it up…' : note)}

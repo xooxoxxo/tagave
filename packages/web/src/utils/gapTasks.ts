@@ -89,7 +89,7 @@ export function titleList(tracks: MissingTrack[], max = 6): string {
   return `${titles.slice(0, max).join(', ')} and ${titles.length - max} more`;
 }
 
-function missingOf(details: Record<string, unknown> | null | undefined): MissingTrack[] {
+export function missingOf(details: Record<string, unknown> | null | undefined): MissingTrack[] {
   const m = details?.['missing'];
   return Array.isArray(m) ? (m as MissingTrack[]) : [];
 }
@@ -237,6 +237,78 @@ export function wrongFix(gap: GapLike): WrongFix {
       };
     default:
       return { text: 'Hidden for this album.', action: null };
+  }
+}
+
+/** Concise status line for Care queue rows (no verbose sentences). */
+export function gapShortLine(gap: GapLike, opts: DescribeOptions & { all?: Record<string, unknown> } = {}): string {
+  const d = gap.details ?? {};
+  switch (gap.kind) {
+    case 'incomplete_album': {
+      const want = num(d['want']);
+      const n = missingCount(d);
+      return want != null ? `Missing ${n} of ${want} tracks` : `Missing ${plural(n, 'track')}`;
+    }
+    case 'duplicate': {
+      const n = num(d['count']) ?? 2;
+      return `${n} copies`;
+    }
+    case 'missing_album':
+      return 'Not in library';
+    case 'one_file_album': {
+      const n = num(d['tracks']);
+      const ms = num(d['fileMs']);
+      return ['Whole album in one file', n != null ? plural(n, 'track') : null, ms != null ? clockOf(ms) : null].filter(Boolean).join(' · ');
+    }
+    case 'quality': {
+      if (d['reason'] === 'audio_hash_mismatch') return 'Audio changed · plan paused';
+      const f = qualityFlagOf(gap);
+      if (!f) return 'Quality flag';
+      const issue = describeQualityFlag(f.key, f.value, opts.all, opts);
+      return issue.count ? `${issue.title} · ${issue.count}` : issue.title;
+    }
+    default:
+      return gap.kind.replace(/_/g, ' ');
+  }
+}
+
+/** Concise verb phrase for a task row (album/artist live on line 1, path & missing tracks in detail pane). */
+export function taskShortAction(gap: GapLike): string {
+  const d = gap.details ?? {};
+  switch (gap.kind) {
+    case 'incomplete_album': {
+      const n = missingCount(d);
+      return n === 1 ? 'Add 1 missing track' : `Add ${n} missing tracks`;
+    }
+    case 'duplicate': {
+      const n = num(d['count']) ?? 2;
+      return `Keep 1 of ${n} copies`;
+    }
+    case 'one_file_album': {
+      const n = num(d['tracks']);
+      return n != null ? `Split into ${n} tracks` : 'Split into tracks';
+    }
+    case 'missing_album':
+      return 'Add album to library';
+    case 'quality': {
+      const f = qualityFlagOf(gap);
+      if (!f) return 'Check quality flag';
+      const issue = describeQualityFlag(f.key, f.value);
+      const n = typeof f.value === 'number' ? f.value : 1;
+      switch (f.key) {
+        case 'noCover': return 'Add cover art';
+        case 'noAlbumTags': return 'Tag album files';
+        case 'noEmbeddedArt': return 'Embed cover art';
+        case 'missingMbIds': return issue.count ? `Write MusicBrainz IDs · ${issue.count}` : 'Write MusicBrainz IDs';
+        case 'parseErrors': return n === 1 ? 'Replace 1 unreadable file' : `Replace ${n} unreadable files`;
+        case 'lowBitrate': return n === 1 ? 'Replace 1 low-bitrate track' : `Replace ${n} low-bitrate tracks`;
+        case 'mixedLossless': return 'Separate lossless and lossy files';
+        default:
+          return issue.count ? `${issue.title} · ${issue.count}` : issue.title;
+      }
+    }
+    default:
+      return gap.kind.replace(/_/g, ' ');
   }
 }
 

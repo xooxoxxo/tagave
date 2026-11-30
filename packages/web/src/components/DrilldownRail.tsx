@@ -36,6 +36,11 @@ export function isSettingsPath(pathname: string): boolean {
   return pathname === '/settings' || pathname.startsWith('/settings/') || pathname === '/you' || pathname.startsWith('/you/');
 }
 
+/** True for any Library Care (/work or /plans) path. */
+export function isCarePath(pathname: string): boolean {
+  return pathname === '/work' || pathname.startsWith('/work/') || pathname === '/plans' || pathname.startsWith('/plans/');
+}
+
 /** Reads the Layout drilldown rail context (null outside Layout, e.g. standalone stories). */
 export function useDrilldownRailContext(): DrilldownRailContextValue | null {
   return useContext(DrilldownRailContext);

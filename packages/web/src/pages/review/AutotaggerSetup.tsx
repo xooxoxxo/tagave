@@ -118,7 +118,7 @@ export function AutotaggerSetupView({
       <SettingsGroup title="Decider">
         <SettingsRow as="div" label="Decider">
           <span className={styles.choice}>
-            <SegmentedControl label="Decider" value={draft.decider} onChange={(d) => onDraft({ ...draft, decider: d })} options={DECIDERS} />
+            <SegmentedControl size="sm" label="Decider" value={draft.decider} onChange={(d) => onDraft({ ...draft, decider: d })} options={DECIDERS} />
           </span>
         </SettingsRow>
       </SettingsGroup>

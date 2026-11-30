@@ -12,60 +12,82 @@
   padding-bottom: var(--space-2xl);
 }
 
-/* ---- the step strip ------------------------------------------------- */
+/* ---- slim 40px flat 4-step hairline horizontal stepper (§5.2) ------- */
 
 .steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-sm);
   margin: 0;
   padding: 0;
   list-style: none;
   min-width: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.stepItem {
+  min-width: 0;
+}
+
+.stepItem + .stepItem {
+  border-left: 1px solid var(--line);
 }
 
 .step {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
   width: 100%;
   min-width: 0;
-  height: 100%;
-  padding: var(--space-sm) var(--space-md);
-  border: 1px solid var(--line);
-  border-radius: var(--r-inner);
-  background: var(--mist);
-  color: var(--ink);
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
-.step:hover { background: var(--mist-2); }
-.step:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.step:hover { background: var(--mist); color: var(--ink); }
+.step:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .step[aria-current='step'] {
   background: var(--dew-tint);
-  border-color: var(--dew);
+  color: var(--chip-on-ink);
+  box-shadow: inset 0 -2px 0 var(--dew);
 }
 
 .stepTitle {
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: .14em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   color: var(--ink-2);
+  white-space: nowrap;
+}
+.step[aria-current='step'] .stepTitle {
+  color: var(--chip-on-ink);
+}
+.stepMeta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
 }
 .stepValue {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: 0.8125rem;
+  font-weight: 500;
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .step[data-status='done'] .stepValue { color: var(--ink-2); }
+.step[aria-current='step'] .stepValue { color: var(--chip-on-ink); }
 .stepSub {
-  font-size: var(--font-size-xs);
-  color: var(--ink-2);
+  font-size: 0.75rem;
+  color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -175,26 +197,30 @@
   overflow-wrap: anywhere;
 }
 
-/* ---- the spot check: the card beside the gates ---------------------- */
+/* ---- the spot check: clean 2-pane hairline studio split (§5.2) ------ */
 
 .stage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 17.5rem;
-  gap: var(--space-xl);
+  grid-template-columns: minmax(0, 1fr) 18.5rem;
+  gap: 0;
   align-items: start;
   min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-lg);
+  gap: 20px;
   min-width: 0;
-  padding: var(--space-xl);
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
+  padding: 24px 28px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
 
 .cardBar {
@@ -203,18 +229,21 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-sm) var(--space-md);
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
 }
 .position { color: var(--ink-2); font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
 
-.album { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
-.cover { flex: none; width: 4.5rem; }
-.albumText { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.album { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.cover { flex: none; width: 64px; height: 64px; border-radius: var(--r-tight); overflow: hidden; }
+.cover > * { border-radius: var(--r-tight); }
+.albumText { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .albumTitle {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 1.5rem;
-  font-weight: 300;
-  line-height: 1.2;
+  font-size: 1.375rem;
+  font-weight: 400;
+  line-height: 1.25;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -226,69 +255,137 @@
   margin: 0 0 var(--space-xs);
   font-size: 12px;
   font-weight: 500;
-  letter-spacing: .14em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 .track {
   display: grid;
   grid-template-columns: 1.75rem minmax(0, 1fr) auto;
   gap: var(--space-sm);
-  padding: 5px 0;
+  padding: 6px 0;
   border-top: 1px solid var(--line);
   font-size: var(--font-size-sm);
   color: var(--ink);
 }
-.trackNo, .trackLength { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.trackNo, .trackLength { color: var(--ink-3); font-family: var(--font-mono); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 .trackTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.edition { margin: 0; color: var(--ink-2); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.editionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.edition { margin: 0; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.editionMeta { display: inline-flex; align-items: center; gap: 12px; flex: none; }
+.probability {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
 
-.verdicts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); }
-.verdicts > button { width: 100%; }
+.verdicts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
 .kbd {
   display: inline-block;
-  min-width: 1.4rem;
-  margin-left: var(--space-xs);
-  padding: 1px 6px;
-  border-radius: var(--r-kbd);
-  border: 1px solid var(--line-strong);
-  font: 500 12px / 1.3 var(--font-mono);
-  color: var(--ink-2);
+  min-width: 1.35rem;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: var(--r-tight);
+  border: 1px solid currentColor;
+  opacity: 0.65;
+  font: 500 11px / 1.3 var(--font-mono);
   text-align: center;
 }
 
 .empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); }
 .emptyValue { margin: 0; font-size: var(--font-size-lg); color: var(--ink); font-variant-numeric: tabular-nums; }
 
-/* ---- the gates panel ------------------------------------------------ */
+/* ---- right gates & collapsed agreement rail ------------------------- */
 
-.side { display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; }
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  min-width: 0;
+  background: var(--canvas);
+}
 .side > a, .side > button { width: 100%; }
 
 .gates {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
-  padding: var(--space-md);
-  border: 1px solid var(--line);
-  border-radius: var(--r-inner);
-  background: var(--mist);
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
-.gatesTitle { margin: 0 0 var(--space-xs); font-size: var(--font-size-sm); font-weight: 600; color: var(--ink); }
-.gateRow { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) 7.75rem; align-items: center; gap: var(--space-sm); font-size: var(--font-size-sm); }
+.gatesTitle {
+  margin: 0 0 2px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+.gateRow { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; align-items: center; gap: 10px; font-size: 0.8125rem; }
 .gateRow > :last-child { justify-self: end; }
 .gateBand { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 
 .meter {
   position: relative;
-  height: 6px;
+  height: 5px;
   border-radius: var(--r-pill);
   background: var(--line);
 }
 .meterFill { position: absolute; inset: 0 auto 0 0; border-radius: var(--r-pill); background: var(--ink-3); }
 .meter[data-open] .meterFill { background: var(--dew); }
-.meterLine { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: var(--r-pill); background: var(--ink-2); }
+.meterLine { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: var(--r-pill); background: var(--ink-2); }
+
+/* Collapsed Agreement disclosure */
+.agreementDetails {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  min-width: 0;
+}
+
+.agreementSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  border-radius: var(--r-tight);
+}
+
+.agreementSummary::-webkit-details-marker { display: none; }
+.agreementSummary::before { content: '▸'; font-size: 0.75rem; color: var(--ink-3); transition: transform var(--dur-fast) ease; }
+.agreementDetails[open] > .agreementSummary::before { transform: rotate(90deg); }
+.agreementSummary:hover { color: var(--ink); }
+.agreementSummary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+
+.agreementBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
 
 /* ---- the accept step: one row per band ------------------------------ */
 
@@ -339,11 +436,14 @@
 
 @container (max-width: 760px) {
   .stage { grid-template-columns: minmax(0, 1fr); }
+  .card { border-right: 0; border-bottom: 1px solid var(--line); }
 }
 
 @container (max-width: 680px) {
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .card { padding: var(--space-lg); gap: var(--space-md); }
+  .stepItem:nth-child(odd) { border-left: 0; }
+  .stepItem:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .card { padding: 18px 16px; gap: 16px; }
   .tracklists { grid-template-columns: minmax(0, 1fr); gap: var(--space-md); }
   .band.bandHead { display: none; }
   .band {
@@ -355,7 +455,7 @@
   .bandAction { justify-self: start; }
   /* no keyboard on a phone: the verdict keys make room for the labels */
   .kbd { display: none; }
-  .verdicts { gap: var(--space-xs); }
+  .verdicts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-xs); }
   .verdicts > button { min-width: 0; padding-inline: var(--space-sm); }
   .figures th { letter-spacing: .06em; padding-right: var(--space-xs); }
   .figures td { padding-right: var(--space-xs); }

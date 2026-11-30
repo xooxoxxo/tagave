@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { allowedTab, parseWorkSearch, workModules, workTabGate, workTabs } from './workTabs';
+import { allowedTab, careNavGroups, careViewTitle, isSplitCareView, parseWorkSearch, workModules, workTabGate, workTabs } from './workTabs';
 
 const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -108,5 +108,49 @@ describe('the address', () => {
     const router = source('../router.tsx');
     expect(router).toMatch(/import \{[^}]*\bparseWorkSearch\b[^}]*\} from '\.\/pages\/workTabs'/);
     expect(router).not.toContain("'getting', 'autotagger'].includes");
+  });
+});
+
+describe('Library care rail groups', () => {
+  it('organizes owner views into Triage, Automation, and Files & jobs with Tag changes', () => {
+    const groups = careNavGroups({
+      ...owner,
+      lidarrOn: true,
+      autotaggerOn: true,
+      counts: { queue: 42, attention: 12, identify: 98, tasks: 5, inbox: 3 },
+    });
+    expect(groups.map((g) => g.label)).toEqual(['Triage', 'Automation', 'Files & jobs']);
+    expect(groups[0]!.items.map((i) => [i.id, i.label, i.count])).toEqual([
+      ['review', 'Review matches', 42],
+      ['attention', 'Resolve gaps', 12],
+      ['identify', 'Identify', 98],
+      ['tasks', 'Tasks', 5],
+    ]);
+    expect(groups[1]!.items.map((i) => i.id)).toEqual(['autotagger', 'genres']);
+    expect(groups[2]!.items.map((i) => i.id)).toEqual(['inbox', 'organize', 'moved', 'deleting', 'getting', 'plans', 'activity']);
+    const plansItem = groups[2]!.items.find((i) => i.id === 'plans');
+    expect(plansItem).toEqual({ id: 'plans', label: 'Tag changes', to: '/plans' });
+  });
+
+  it('hides owner-only file views from editors and module views when off', () => {
+    const groups = careNavGroups(editor);
+    expect(groups.map((g) => g.label)).toEqual(['Triage', 'Automation', 'Files & jobs']);
+    expect(groups[1]!.items.map((i) => i.id)).toEqual(['genres']);
+    expect(groups[2]!.items.map((i) => i.id)).toEqual(['plans', 'activity']);
+  });
+
+  it('names every view and marks split-pane triage views', () => {
+    expect(careViewTitle('attention')).toBe('Resolve gaps');
+    expect(careViewTitle('plans')).toBe('Tag changes');
+    expect(careViewTitle('activity')).toBe('Background activity');
+    expect(isSplitCareView('attention')).toBe(true);
+    expect(isSplitCareView('identify')).toBe(true);
+    expect(isSplitCareView('tasks')).toBe(true);
+    expect(isSplitCareView('inbox')).toBe(true);
+    expect(isSplitCareView('organize')).toBe(true);
+    expect(isSplitCareView('review')).toBe(true);
+    expect(isSplitCareView('autotagger')).toBe(false);
+    expect(isSplitCareView('activity')).toBe(false);
+    expect(isSplitCareView('plans')).toBe(false);
   });
 });
