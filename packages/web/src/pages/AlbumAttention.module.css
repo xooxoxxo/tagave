@@ -1,14 +1,12 @@
-/* One flat surface with full-width hairline rows; the expanded body lives
-   inside its row, never in a card of its own. */
+/* Flat 8px hairline strip matching MaintenanceInspector's calm grammar (zero shadow). */
 .strip {
-  --action-w: 12.5rem;
-  --chev-w: 2.75rem;
-  --head-pad: 20px;
-  --lead: calc(8px + 0.75rem); /* dot + gap: where the line's text starts */
+  --action-w: 11.5rem;
+  --chev-w: 2.5rem;
+  --head-pad: 16px;
+  --lead: calc(6px + 0.625rem); /* dot + gap: where the line's text starts */
   border: 1px solid var(--line);
-  border-radius: var(--r-card);
+  border-radius: var(--r-control);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
@@ -30,9 +28,9 @@
   grid-template-areas: "toggle action chev";
   align-items: center;
   column-gap: 0.75rem;
-  min-height: 60px;
-  padding: 8px 6px 8px var(--head-pad);
-  transition: background-color var(--dur) var(--ease-out);
+  min-height: 46px;
+  padding: 6px 6px 6px var(--head-pad);
+  transition: background-color var(--dur-fast) ease;
 }
 
 /* hover only (never left on after a click or while open), full-bleed like the hairlines */
@@ -84,8 +82,8 @@
 
 .dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: var(--r-pill);
   background: var(--line-strong);
 }

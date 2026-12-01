@@ -1,0 +1,273 @@
+/* Library Care drilldown workspace shell (§5.1–§5.2) */
+.workspaceSplit {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--canvas);
+}
+
+.workspaceScroll {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  min-width: 0;
+  background: var(--canvas);
+}
+
+/* Flush main header: no separate bordered card box, just a clean bottom hairline */
+.header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 64px;
+  padding: 12px 28px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.headerLeft {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.titleBlock {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 300;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.titleCustom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.itemCount {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.875rem;
+  color: var(--ink-3);
+}
+
+.breadcrumbLink {
+  color: var(--ink-3);
+  text-decoration: none;
+}
+
+.breadcrumbLink:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.breadcrumbSep {
+  color: var(--line-strong);
+}
+
+.headerCenter {
+  flex: 0 1 auto;
+  display: flex;
+  justify-content: center;
+}
+
+.headerActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stageSplit {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.stageScroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 28px clamp(20px, 3vw, 36px) 56px;
+}
+
+/* Mobile view switcher hidden on desktop (>=901px) */
+.mobileSwitcher {
+  display: none;
+}
+
+.switcherTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-tight);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 0.875rem / 1 var(--font-body);
+  cursor: pointer;
+  max-width: 100%;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.switcherTrigger:hover {
+  background: var(--mist);
+}
+
+.switcherTrigger:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.switcherLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switcherCount {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.switcherCaret {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--ink-3);
+}
+
+/* Storybook presentation frame */
+.storyShell {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  min-height: 100dvh;
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+.storyRail {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 16px 12px 12px;
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+}
+
+.storyMainSplit {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+  min-width: 0;
+}
+
+.storyMainScroll {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  min-width: 0;
+}
+
+/* Tablet & Phone (<=900px) */
+@media (max-width: 900px) {
+  .storyShell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .storyRail {
+    display: none;
+  }
+
+  .storyMainSplit {
+    height: auto;
+    min-height: 100dvh;
+  }
+
+  .workspaceSplit {
+    height: auto;
+    min-height: 100%;
+  }
+
+  .stageSplit {
+    overflow: visible;
+  }
+
+  .header {
+    padding: 10px 16px;
+    min-height: 54px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .headerCenter {
+    display: none;
+  }
+
+  .mobileSwitcher {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  /* On <=900px, the CareViewSwitcher trigger replaces the desktop h1 visually
+     (unless a custom titleNode like PlanPage's inline rename is provided). */
+  .titleBlock:not(:has(.titleCustom)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .stageScroll {
+    padding: 16px 16px 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switcherTrigger {
+    transition: none;
+  }
+}

@@ -1,5 +1,15 @@
 /* Tag plans page (XO-358) */
 
+.filterRow {
+  margin-bottom: 16px;
+}
+
+.loadingState {
+  padding: 2rem;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
 /* The name takes the flexible column and never shrinks to a sliver. */
 .cellName {
   min-width: 14rem;

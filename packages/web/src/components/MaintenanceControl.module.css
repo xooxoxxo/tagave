@@ -1,12 +1,29 @@
-/* Maintenance in Library care's header: a quiet label, then Off/On. */
+/* Maintenance in Library care's header: a quiet label + compact 30px 6px-radius Off/On switch. */
 .control {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-sm);
+  gap: 8px;
 }
 
 .label {
-  font: var(--type-label);
+  font: 500 0.8125rem / 1 var(--font-body);
   color: var(--ink-3);
   white-space: nowrap;
+}
+
+.segmented {
+  display: inline-flex;
+}
+
+.segmented > [role='radiogroup'] {
+  border-radius: var(--r-tight);
+  padding: 2px;
+}
+
+.segmented label {
+  min-height: 26px;
+  min-width: 40px;
+  padding: 0 10px;
+  border-radius: var(--r-tight);
+  font-size: 0.8125rem;
 }

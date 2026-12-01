@@ -142,15 +142,21 @@ export function SpotCheckCardView({ band, bands, onBand, item, coverUrl = null, 
           </div>
           {rows === 0 && <p className={styles.muted}>No tracks</p>}
 
-          <div className={styles.actions}>
+          <div className={styles.editionRow}>
             <p className={styles.edition}>{[item.chosen.title !== item.album.title ? item.chosen.title : null, edition].filter(Boolean).join(' · ')}</p>
-            {item.probability !== null && <Badge size="sm">{`Probability ${item.probability.toFixed(3)}`}</Badge>}
-            {item.stale && <Badge tone="warning" size="sm">Changed since</Badge>}
+            <div className={styles.editionMeta}>
+              {item.probability !== null && (
+                <span className={styles.probability} title={`Probability ${item.probability.toFixed(3)}`}>
+                  {`${(item.probability * 100).toFixed(1)}%`}
+                </span>
+              )}
+              {item.stale && <Badge variant="dot" tone="warning" size="sm">Changed since</Badge>}
+            </div>
           </div>
 
           <div className={styles.verdicts} role="group" aria-label="Verdict">
             {VERDICTS.map(([v, label, key]) => (
-              <Button key={v} variant={v === 'unsure' ? 'quiet' : 'secondary'} disabled={pending} aria-keyshortcuts={key} onClick={() => onVerdict(v)}>
+              <Button key={v} size="sm" variant={v === 'correct' ? 'primary' : v === 'unsure' ? 'quiet' : 'secondary'} disabled={pending} aria-keyshortcuts={key} onClick={() => onVerdict(v)}>
                 {label}<kbd className={styles.kbd} aria-hidden="true">{key}</kbd>
               </Button>
             ))}

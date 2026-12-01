@@ -33,6 +33,91 @@ export interface WorkTabsInput {
 
 const counted = (n: number) => (n > 0 ? { count: n } : {});
 
+export type CareViewId = WorkTab | 'plans';
+
+export type CareGroupId = 'triage' | 'automation' | 'files';
+
+export interface CareNavItem {
+  id: CareViewId;
+  label: string;
+  to: '/work' | '/plans';
+  search?: { tab: WorkTab };
+  count?: number;
+}
+
+export interface CareNavGroup {
+  id: CareGroupId;
+  label: string;
+  items: CareNavItem[];
+}
+
+/**
+ * Grouped navigation for the dedicated 236px Library Care rail (§5.1):
+ *   - TRIAGE: Review matches, Resolve gaps, Identify, Tasks
+ *   - AUTOMATION: Autotagger (module-gated), Genre mapping
+ *   - FILES & JOBS: Inbox, Organize, Moved, Deleting, Getting (module-gated),
+ *     Tag changes (/plans), Activity
+ */
+export function careNavGroups({ owner, editor, lidarrOn, autotaggerOn, counts }: WorkTabsInput): CareNavGroup[] {
+  const work = (id: WorkTab, label: string, count = 0): CareNavItem => ({
+    id,
+    label,
+    to: '/work',
+    search: { tab: id },
+    ...counted(count),
+  });
+  const triage: CareNavItem[] = [
+    work('review', 'Review matches', counts.queue),
+    work('attention', 'Resolve gaps', counts.attention),
+    work('identify', 'Identify', counts.identify),
+    work('tasks', 'Tasks', counts.tasks),
+  ];
+  const automation: CareNavItem[] = [
+    ...(editor && autotaggerOn === true ? [work('autotagger', 'Autotagger')] : []),
+    ...(editor ? [work('genres', 'Genre mapping')] : []),
+  ];
+  const files: CareNavItem[] = [
+    ...(owner ? [work('inbox', 'Inbox', counts.inbox)] : []),
+    ...(owner ? [work('organize', 'Organize')] : []),
+    ...(owner ? [work('moved', 'Moved')] : []),
+    ...(owner ? [work('deleting', 'Deleting')] : []),
+    ...(owner && lidarrOn === true ? [work('getting', 'Getting')] : []),
+    ...(editor ? [{ id: 'plans' as const, label: 'Tag changes', to: '/plans' as const }] : []),
+    ...(editor ? [work('activity', 'Activity')] : []),
+  ];
+  return [
+    { id: 'triage', label: 'Triage', items: triage },
+    ...(automation.length > 0 ? [{ id: 'automation' as const, label: 'Automation', items: automation }] : []),
+    ...(files.length > 0 ? [{ id: 'files' as const, label: 'Files & jobs', items: files }] : []),
+  ];
+}
+
+const CARE_VIEW_TITLES: Record<CareViewId, string> = {
+  review: 'Review matches',
+  attention: 'Resolve gaps',
+  identify: 'Identify',
+  tasks: 'Tasks',
+  autotagger: 'Autotagger',
+  genres: 'Genre mapping',
+  inbox: 'Inbox',
+  organize: 'Organize',
+  moved: 'Moved',
+  deleting: 'Deleting',
+  getting: 'Getting',
+  plans: 'Tag changes',
+  activity: 'Background activity',
+};
+
+/** Flush header title for each Library Care view. */
+export function careViewTitle(view: CareViewId): string {
+  return CARE_VIEW_TITLES[view];
+}
+
+/** Whether a Care view uses the full-height 2-pane studio workbench layout. */
+export function isSplitCareView(view: CareViewId): boolean {
+  return view === 'review' || view === 'attention' || view === 'tasks' || view === 'identify' || view === 'inbox' || view === 'organize';
+}
+
 /** The tabs this person sees, in order; a count only when there is one. */
 export function workTabs({ owner, editor, lidarrOn, autotaggerOn, counts }: WorkTabsInput): TabItem[] {
   return [

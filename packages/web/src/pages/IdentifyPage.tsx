@@ -1,15 +1,31 @@
 /**
- * Identification (XO-309): where every album stands, what is still waiting
- * and the albums that could not be matched, with what to do about them.
- * When nothing is pending the page says so plainly: no rate, no ETA, no
- * sweep button — the sweep runs by itself every five minutes.
+ * Library care › Identify (§5.2):
+ * Compact 1-row flat KPI strip + slim inline provenance bar above a 2-pane
+ * Master-Detail studio workbench for unmatched albums (left flat 6px reason
+ * filters + search + bulk select + 2-line queue rows; right inspector with
+ * directory path, closest candidate, error trace, retry, and inline manual
+ * MusicBrainz/Discogs match).
  */
-import { useState, useMemo, useEffect, useId } from 'react';
+import { useState, useMemo, useEffect, useId, type FormEvent } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useCurrentLibrary, useIdentifyStats, useIdentifyTriage, useRetryIdentify, useKickSweep, useIdentifyRequests, useCancelIdentifyRequest } from '../hooks';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useCurrentLibrary,
+  useIdentifyStats,
+  useIdentifyTriage,
+  useRetryIdentify,
+  useKickSweep,
+  useIdentifyRequests,
+  useCancelIdentifyRequest,
+  type IdentifyStatsResponse,
+  type PendingIdentifyRequest,
+  type TriageItem,
+} from '../hooks';
+import { api } from '../services/api';
 import { formatRelativeTime } from '../utils/time';
 import { docsUrl } from '../utils/docs';
-import { Banner, Button } from '../components/ui';
+import { Banner, Button, CoverArt, EmptyState, Input } from '../components/ui';
+import { CareDetailPane, CareFilterBar, CareQueueRow, CareSplitPane, type CareFilterOption } from '../components/care/CareSplitPane';
 import { useSystemChecks } from '../hooks/useSystem';
 import { workerLive } from './setupWizard';
 import { actionProblem, identifyNowNote, identifyProgressLine } from './identifyNow';
@@ -18,35 +34,488 @@ import { plural } from './planOutcome';
 import styles from './IdentifyPage.module.css';
 
 const REASON_LABEL: Record<string, string> = {
-  no_tags: 'no tags',
-  no_candidates: 'no candidates',
-  weak_candidates: 'weak candidates',
-  ambiguous: 'ambiguous',
-  provider_errors: 'provider errors',
-  job_failed: 'job failed',
-  unknown: 'unknown',
+  no_tags: 'No tags',
+  no_candidates: 'No candidates',
+  weak_candidates: 'Weak candidates',
+  ambiguous: 'Ambiguous',
+  provider_errors: 'Provider errors',
+  job_failed: 'Failed job',
+  unknown: 'Unknown',
 };
 
 const REASONS = [
-  { key: null, label: 'All' },
-  { key: 'no_tags', label: 'No tags' },
-  { key: 'no_candidates', label: 'No candidates' },
-  { key: 'weak_candidates', label: 'Weak candidates' },
-  { key: 'provider_errors', label: 'Provider errors' },
-  { key: 'job_failed', label: 'Failed jobs' },
+  { key: 'all', apiKey: null as string | null, label: 'All' },
+  { key: 'no_tags', apiKey: 'no_tags', label: 'No tags' },
+  { key: 'no_candidates', apiKey: 'no_candidates', label: 'No candidates' },
+  { key: 'weak_candidates', apiKey: 'weak_candidates', label: 'Weak candidates' },
+  { key: 'provider_errors', apiKey: 'provider_errors', label: 'Provider errors' },
+  { key: 'job_failed', apiKey: 'job_failed', label: 'Failed jobs' },
 ];
+
+const REQUEST_KIND: Record<string, string> = {
+  mbid: 'MusicBrainz release',
+  release_group: 'MusicBrainz release group',
+  discogs: 'Discogs',
+  reidentify: 'Re-identify',
+  sweep: 'Sweep',
+};
+
+export interface IdentifyViewProps {
+  stats: IdentifyStatsResponse;
+  items: readonly TriageItem[];
+  totalItems: number;
+  loadingItems?: boolean;
+  reason: string | null;
+  onReason: (reason: string | null) => void;
+  searchQ: string;
+  onSearchQ: (q: string) => void;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  checkedIds: ReadonlySet<string>;
+  onToggleItem: (id: string, checked: boolean) => void;
+  onToggleAll: (checked: boolean) => void;
+  page: number;
+  limit: number;
+  onPage: (page: number) => void;
+  progressLine?: string;
+  kickPending?: boolean;
+  kickNote?: string | null;
+  kickError?: string | null;
+  onKickSweep?: () => void;
+  requests?: readonly PendingIdentifyRequest[];
+  cancelPending?: boolean;
+  onCancelRequest?: (albumId: string) => void;
+  onOpenAlbum?: (albumId: string) => void;
+  retryPending?: boolean;
+  retryError?: string | null;
+  onRetrySelected?: () => void;
+  onRetryReason?: () => void;
+  onRetryOne?: (albumId: string) => void;
+  onManualMatch?: (albumId: string, input: string) => Promise<void>;
+  /** Optional cover URL resolver (stories pass inline data URLs to avoid API 404s). */
+  coverUrlOf?: (item: TriageItem) => string | null;
+  keyboard?: boolean;
+  initialMobileDetail?: boolean;
+}
+
+function ManualMatchForm({ albumId, onMatch }: { albumId: string; onMatch?: ((albumId: string, input: string) => Promise<void>) | undefined }) {
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setInput('');
+    setNote(null);
+    setError(null);
+  }, [albumId]);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || busy || !onMatch) return;
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      await onMatch(albumId, trimmed);
+      setInput('');
+      setNote('Manual match queued.');
+    } catch (err) {
+      setError(actionProblem(err, 'Could not queue manual match.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className={styles.manualForm} onSubmit={(e) => void submit(e)}>
+      <label htmlFor={`identify-manual-${albumId}`} className={styles.sectionLabel}>
+        Manual match (MusicBrainz or Discogs)
+      </label>
+      <div className={styles.manualRow}>
+        <Input
+          id={`identify-manual-${albumId}`}
+          dense
+          value={input}
+          onChange={(e) => { setInput(e.target.value); setError(null); }}
+          placeholder="musicbrainz.org/release/… or discogs.com/release/…"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <Button type="submit" variant="secondary" size="sm" loading={busy} disabled={!input.trim() || busy}>
+          Match
+        </Button>
+      </div>
+      {note && <p className={styles.statusNote} role="status">{note}</p>}
+      {error && <p className={styles.errorText} role="alert">{error}</p>}
+    </form>
+  );
+}
+
+export function IdentifyView({
+  stats,
+  items,
+  totalItems,
+  loadingItems = false,
+  reason,
+  onReason,
+  searchQ,
+  onSearchQ,
+  selectedId,
+  onSelect,
+  checkedIds,
+  onToggleItem,
+  onToggleAll,
+  page,
+  limit,
+  onPage,
+  progressLine = '',
+  kickPending = false,
+  kickNote = null,
+  kickError = null,
+  onKickSweep,
+  requests = [],
+  cancelPending = false,
+  onCancelRequest,
+  onOpenAlbum,
+  retryPending = false,
+  retryError = null,
+  onRetrySelected,
+  onRetryReason,
+  onRetryOne,
+  onManualMatch,
+  coverUrlOf = (item) => `/api/v1/images/album/${item.id}`,
+  keyboard = true,
+  initialMobileDetail = false,
+}: IdentifyViewProps) {
+  const selectAllId = useId();
+  const [requestsOpen, setRequestsOpen] = useState(false);
+
+  const total = stats.total;
+  const matched = stats.states.matched;
+  const share = (stats.identifiedShare * 100).toFixed(1);
+  const waiting = stats.states.pending;
+  const settled = waiting === 0;
+  const queue = stats.queue;
+  const offset = page * limit;
+
+  const sources = stats.sources ?? {};
+  const buckets = [
+    { key: 'mbid', label: 'Embedded MBID', count: sources['mbid'] ?? 0, className: styles.srcMbid },
+    { key: 'mb_search', label: 'MusicBrainz', count: sources['mb_search'] ?? 0, className: styles.srcMbSearch },
+    { key: 'discogs_search', label: 'Discogs', count: sources['discogs_search'] ?? 0, className: styles.srcDiscogs },
+    { key: 'manual', label: 'Manual', count: (sources['user_mbid'] ?? 0) + (sources['user_discogs'] ?? 0), className: styles.srcManual },
+    { key: 'unknown', label: 'Unknown', count: sources['unknown'] ?? 0, className: styles.srcUnknown },
+  ];
+  const liveTotal = buckets.reduce((n, b) => n + b.count, 0);
+  const pctOf = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(0)}%` : '0%');
+
+  const reasonCounts: Record<string, number> = {
+    no_tags: stats.reasons?.['no_tags'] ?? 0,
+    no_candidates: stats.reasons?.['no_candidates'] ?? 0,
+    weak_candidates: stats.reasons?.['weak_candidates'] ?? 0,
+    provider_errors: stats.reasons?.['provider_errors'] ?? 0,
+    job_failed: stats.reasons?.['job_failed'] ?? 0,
+  };
+
+  const filterOptions: CareFilterOption[] = REASONS
+    .filter((r) => !r.apiKey || r.apiKey === reason || (reasonCounts[r.apiKey] ?? 0) > 0)
+    .map((r) => ({
+      value: r.key,
+      label: r.label,
+      count: reasonChipCount(r.apiKey, stats),
+    }));
+
+  const hasPagination = totalItems > limit;
+
+  return (
+    <div className={styles.container}>
+      {/* Compact 1-row flat KPI strip + slim inline provenance bar */}
+      <div className={styles.kpiStrip}>
+        <div className={styles.kpiRow}>
+          <div className={styles.kpiPrimary}>
+            <span className={styles.kpiPercent}>{share}%</span>
+            <span className={styles.kpiSub}>of {total.toLocaleString()}</span>
+          </div>
+
+          <nav className={styles.kpiMetrics} aria-label="Albums by decision">
+            <Link className={styles.kpiLink} to="/albums" search={{ state: ['matched'] } as never}>
+              <strong>{matched.toLocaleString()}</strong> matched
+            </Link>
+            <Link className={styles.kpiLink} to="/work" search={{ tab: 'review' } as never}>
+              <strong>{stats.states.needsReview.toLocaleString()}</strong> review
+            </Link>
+            <span className={styles.kpiStat}>
+              <strong>{stats.states.unidentified.toLocaleString()}</strong> unmatched
+            </span>
+          </nav>
+
+          <div className={styles.kpiStatus} role="status">
+            <span className={styles.statusDot} data-tone={settled ? 'ok' : 'live'} aria-hidden="true" />
+            <span className={styles.kpiStatusText}>
+              {settled
+                ? 'All decided'
+                : `${waiting.toLocaleString()} waiting${progressLine ? ` · ${progressLine}` : ''}${queue.active > 0 ? ` · ${queue.active} running` : ''}`}
+            </span>
+            {!settled && onKickSweep && (
+              <Button variant="secondary" size="sm" onClick={onKickSweep} loading={kickPending}>
+                Identify now
+              </Button>
+            )}
+            {requests.length > 0 && (
+              <Button variant="quiet" size="sm" aria-expanded={requestsOpen} onClick={() => setRequestsOpen((v) => !v)}>
+                Requests ({requests.length})
+              </Button>
+            )}
+            <a className={styles.docsLink} href={docsUrl('features.md#identification')} target="_blank" rel="noreferrer">
+              Guide ↗
+            </a>
+          </div>
+        </div>
+
+        {(kickNote || kickError) && (
+          <div className={styles.kpiFeedback}>
+            {kickNote && <span className={styles.statusNote} role="status">{kickNote}</span>}
+            {kickError && <span className={styles.errorText} role="alert">{kickError}</span>}
+          </div>
+        )}
+
+        {liveTotal > 0 && (
+          <div className={styles.provenanceInline}>
+            <div className={styles.provenanceBar} role="img" aria-label="Match sources">
+              {buckets.filter((b) => b.count > 0).map((b) => (
+                <div
+                  key={b.key}
+                  className={`${styles.provenanceSegment} ${b.className}`}
+                  style={{ flexGrow: b.count }}
+                  title={`${b.label}: ${b.count.toLocaleString()} (${pctOf(b.count, liveTotal)})`}
+                />
+              ))}
+            </div>
+            <div className={styles.provenanceLegend}>
+              {buckets.filter((b) => b.count > 0).map((b) => (
+                <span key={b.key} className={styles.legendItem}>
+                  <span className={`${styles.legendSwatch} ${b.className}`} aria-hidden="true" />
+                  {b.label} <strong>{pctOf(b.count, liveTotal)}</strong>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {requestsOpen && requests.length > 0 && (
+          <div className={styles.requestList}>
+            {requests.map((r) => (
+              <div key={r.id} className={styles.requestRow}>
+                <button
+                  type="button"
+                  className={styles.requestAlbum}
+                  onClick={() => onOpenAlbum?.(r.album.id)}
+                >
+                  {r.album.artist ? `${r.album.artist} · ` : ''}{r.album.title ?? '(untitled)'}
+                </button>
+                <span className={styles.requestMeta}>
+                  {REQUEST_KIND[r.kind] ?? r.kind}{r.pinned ? ` ${r.pinned}` : ''} · {r.state === 'active' ? 'running' : r.state === 'retry' ? 'retrying' : r.jobsAhead === 0 ? 'next' : `${r.jobsAhead.toLocaleString()} ahead`} · {formatRelativeTime(r.createdAt)}
+                </span>
+                {onCancelRequest && (
+                  <Button variant="quiet" size="sm" onClick={() => onCancelRequest(r.album.id)} disabled={cancelPending || r.state === 'active'}>
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {retryError && <div className={styles.bannerWrap}><Banner tone="danger">{retryError}</Banner></div>}
+
+      {/* 2-pane unmatched queue + detail inspector */}
+      <CareSplitPane
+        items={items}
+        getId={(item) => item.id}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        listLabel="Unmatched albums"
+        mobileBackLabel="Identify"
+        keyboard={keyboard}
+        initialMobileDetail={initialMobileDetail}
+        toolbar={
+          <>
+            <CareFilterBar
+              label="Unmatched reasons"
+              options={filterOptions}
+              value={reason ?? 'all'}
+              onChange={(k) => onReason(k === 'all' ? null : k)}
+            />
+            <div className={styles.searchControls}>
+              <Input
+                dense
+                type="search"
+                aria-label="Filter unmatched albums"
+                placeholder="Filter by title or artist…"
+                value={searchQ}
+                onChange={(e) => onSearchQ(e.target.value)}
+              />
+            </div>
+            {items.length > 0 && (
+              <div className={styles.bulkBar}>
+                <label htmlFor={selectAllId} className={styles.bulkLabel}>
+                  <input
+                    id={selectAllId}
+                    type="checkbox"
+                    className={styles.checkboxInput}
+                    checked={checkedIds.size === items.length && items.length > 0}
+                    onChange={(e) => onToggleAll(e.target.checked)}
+                  />
+                  <span>{checkedIds.size > 0 ? `${checkedIds.size} selected` : 'Select all'}</span>
+                </label>
+                <div className={styles.bulkActions}>
+                  {checkedIds.size > 0 && onRetrySelected && (
+                    <Button variant="secondary" size="sm" onClick={onRetrySelected} loading={retryPending}>
+                      Retry selected
+                    </Button>
+                  )}
+                  {reason && checkedIds.size === 0 && onRetryReason && (
+                    <Button variant="secondary" size="sm" onClick={onRetryReason} loading={retryPending}>
+                      Retry all
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        }
+        footer={
+          hasPagination ? (
+            <>
+              <Button variant="secondary" size="sm" onClick={() => onPage(page - 1)} disabled={page === 0 || loadingItems}>
+                Prev
+              </Button>
+              <span className={styles.pageInfo}>
+                {offset + 1}–{Math.min(offset + limit, totalItems)} of {totalItems.toLocaleString()}
+              </span>
+              <Button variant="secondary" size="sm" onClick={() => onPage(page + 1)} disabled={offset + limit >= totalItems || loadingItems}>
+                Next
+              </Button>
+            </>
+          ) : undefined
+        }
+        emptyList={
+          loadingItems ? (
+            <p className={styles.muted}>Loading…</p>
+          ) : (
+            <EmptyState title="None in this category" />
+          )
+        }
+        emptyDetail={<p className={styles.muted}>{loadingItems ? 'Loading…' : 'No unmatched albums to inspect'}</p>}
+        renderRow={(item, { selected, open }) => {
+          const titleLine = `${item.artist ? `${item.artist} · ` : ''}${item.title ?? '(untitled)'}${item.year ? ` (${item.year})` : ''}`;
+          const formatStr = item.formats.length > 0 ? ` · ${item.formats.join(', ')}` : '';
+          const reasonText = REASON_LABEL[item.reason] ?? item.reason;
+          return (
+            <CareQueueRow
+              itemId={item.id}
+              selected={selected}
+              onSelect={open}
+              leading={
+                <input
+                  type="checkbox"
+                  className={styles.checkboxInput}
+                  aria-label={`Select ${item.title ?? 'album'}`}
+                  checked={checkedIds.has(item.id)}
+                  onChange={(e) => onToggleItem(item.id, e.target.checked)}
+                />
+              }
+              primary={titleLine}
+              secondary={`${plural(item.trackCount, 'track')}${formatStr} · ${reasonText}`}
+              aside={item.lastIdentifyAt ? formatRelativeTime(item.lastIdentifyAt) : 'never'}
+            />
+          );
+        }}
+        renderDetail={(item) => (
+          <CareDetailPane
+            cover={<CoverArt src={coverUrlOf(item)} title={item.title ?? '(untitled)'} compact />}
+            title={item.title ?? '(untitled)'}
+            subtitle={item.artist ?? undefined}
+            meta={[
+              item.year ? String(item.year) : null,
+              plural(item.trackCount, 'track'),
+              item.formats.length > 0 ? item.formats.join(', ') : null,
+            ].filter(Boolean).join(' · ')}
+            headerAction={
+              <Link to="/albums/$albumId" params={{ albumId: item.id } as never} className={styles.openAlbum}>
+                Open album ↗
+              </Link>
+            }
+            actions={
+              <>
+                {onRetryOne && (
+                  <Button variant="primary" size="sm" loading={retryPending} onClick={() => onRetryOne(item.id)}>
+                    Retry identify
+                  </Button>
+                )}
+              </>
+            }
+          >
+            <dl className={styles.facts}>
+              <div>
+                <dt>Reason</dt>
+                <dd>{REASON_LABEL[item.reason] ?? item.reason}</dd>
+              </div>
+              <div>
+                <dt>Attempts</dt>
+                <dd>{item.attempts}</dd>
+              </div>
+              <div>
+                <dt>Last tried</dt>
+                <dd>{item.lastIdentifyAt ? formatRelativeTime(item.lastIdentifyAt) : 'Never'}</dd>
+              </div>
+            </dl>
+
+            {item.dirPath && (
+              <div className={styles.section}>
+                <h3 className={styles.sectionLabel}>Directory</h3>
+                <p className={styles.monoPath}>{item.dirPath}</p>
+              </div>
+            )}
+
+            {item.best && (
+              <div className={styles.section}>
+                <h3 className={styles.sectionLabel}>Closest candidate</h3>
+                <p className={styles.candidateLine}>
+                  {item.best.title}{item.best.year ? ` (${item.best.year})` : ''}
+                </p>
+              </div>
+            )}
+
+            {item.error && (
+              <div className={styles.section}>
+                <h3 className={styles.sectionLabel}>Error trace</h3>
+                <pre className={styles.errorTrace}>{item.error}</pre>
+              </div>
+            )}
+
+            <ManualMatchForm albumId={item.id} onMatch={onManualMatch} />
+          </CareDetailPane>
+        )}
+      />
+    </div>
+  );
+}
 
 export function IdentifyPanel() {
   const { libraryId } = useCurrentLibrary();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [reason, setReason] = useState<string | null>(null);
   const [searchQ, setSearchQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(0);
-  const selectAllId = useId();
 
-  // 300 ms trailing debounce so typing does not fire a request per key
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQ(searchQ.trim()), 300);
     return () => clearTimeout(t);
@@ -62,348 +531,84 @@ export function IdentifyPanel() {
   const retry = useRetryIdentify(libraryId);
   const kickSweep = useKickSweep(libraryId);
   const system = useSystemChecks();
-  const kickNote = kickSweep.isSuccess ? identifyNowNote(kickSweep.data) : null;
   const { data: requests } = useIdentifyRequests(libraryId);
   const cancelRequest = useCancelIdentifyRequest(libraryId);
-  const REQUEST_KIND: Record<string, string> = { mbid: 'MusicBrainz release', release_group: 'MusicBrainz release group', discogs: 'Discogs', reidentify: 'Re-identify', sweep: 'Sweep' };
 
-  const limit = 100;
-  const offset = page * 100;
+  const manualMatch = useMutation({
+    mutationFn: ({ albumId, input }: { albumId: string; input: string }) =>
+      api.post(`/libraries/${libraryId}/albums/${albumId}/match-mbid`, { input }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['identify-requests', libraryId] });
+      void qc.invalidateQueries({ queryKey: ['identify-stats', libraryId] });
+      void qc.invalidateQueries({ queryKey: ['identify-triage', libraryId] });
+    },
+  });
 
-  const reasonCounts = useMemo(() => {
-    if (!stats) return {};
-    return {
-      no_tags: stats.reasons?.['no_tags'] ?? 0,
-      no_candidates: stats.reasons?.['no_candidates'] ?? 0,
-      weak_candidates: stats.reasons?.['weak_candidates'] ?? 0,
-      provider_errors: stats.reasons?.['provider_errors'] ?? 0,
-      job_failed: stats.reasons?.['job_failed'] ?? 0,
-    };
-  }, [stats]);
-
-  const handleRetryReason = () => {
-    if (!reason) return;
-    retry.mutate({ reason });
-    setSelectedIds(new Set());
-  };
-
-  const handleRetrySelected = () => {
-    if (selectedIds.size === 0) return;
-    retry.mutate({ albumIds: Array.from(selectedIds) });
-    setSelectedIds(new Set());
-  };
-
-  const handleToggleAll = (checked: boolean) => {
-    if (checked && triage) {
-      setSelectedIds(new Set(triage.items.map((item) => item.id)));
-    } else {
-      setSelectedIds(new Set());
-    }
-  };
-
-  if (!libraryId) {
-    return <div className={styles.container}>Loading...</div>;
+  if (!libraryId || (statsLoading && !stats)) {
+    return <div className={styles.loadingState}>Loading…</div>;
   }
-
-  if (statsLoading && !stats) {
-    return <div className={styles.container}>Loading…</div>;
-  }
-
   if (!stats) {
-    return <div className={styles.container}>Couldn’t load stats</div>;
+    return <div className={styles.loadingState}>Couldn’t load stats</div>;
   }
 
-  const total = stats.total;
-  const matched = stats.states.matched;
-  const share = (stats.identifiedShare * 100).toFixed(1);
-  const waiting = stats.states.pending;
-  const perMin = stats.rate.perMin;
-  const queue = stats.queue;
-  const settled = waiting === 0;
-  // Rate and ETA only mean something while albums wait; the rate counts
-  // albums decided in the last 15 minutes.
-  const progressLine = identifyProgressLine({ perMin, etaSeconds: stats.etaSeconds, queue, workerLive: workerLive(system.data?.checks) });
-  const scrollToUnmatched = () => document.getElementById('could-not-match')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
-  // Provenance of the live matches + the embedded-MBID fast path (XO-309).
-  // Both fields are absent on an older API during a rolling deploy.
-  const sources = stats.sources ?? {};
-  const fastPath = stats.fastPath ?? { eligible: 0, viaMbid: 0, viaOther: 0, undecided: 0, pending: 0 };
-  const buckets = [
-    { key: 'mbid', label: 'Embedded MBID', count: sources['mbid'] ?? 0, className: styles.srcMbid },
-    { key: 'mb_search', label: 'MusicBrainz search', count: sources['mb_search'] ?? 0, className: styles.srcMbSearch },
-    { key: 'discogs_search', label: 'Discogs', count: sources['discogs_search'] ?? 0, className: styles.srcDiscogs },
-    { key: 'manual', label: 'Manual', count: (sources['user_mbid'] ?? 0) + (sources['user_discogs'] ?? 0), className: styles.srcManual },
-    { key: 'unknown', label: 'Unknown', count: sources['unknown'] ?? 0, className: styles.srcUnknown },
-  ];
-  const liveTotal = buckets.reduce((n, b) => n + b.count, 0);
-  const pctOf = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '0%');
+  const items = triage?.items ?? [];
+  const progressLine = identifyProgressLine({
+    perMin: stats.rate.perMin,
+    etaSeconds: stats.etaSeconds,
+    queue: stats.queue,
+    workerLive: workerLive(system.data?.checks),
+  });
 
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-
-        {/* One figure, the three decisions as links, then what is going on now */}
-        <div className={styles.headerStrip}>
-          <div className={styles.identified}>
-            <div className={styles.identifiedPercent}>{share}%</div>
-            <div className={styles.identifiedLabel}>identified</div>
-            <div className={styles.identifiedNote}>of {total.toLocaleString()} albums</div>
-          </div>
-
-          <nav className={styles.decisions} aria-label="Albums by decision">
-            <Link className={styles.decision} to="/albums" search={{ state: ['matched'] } as never}>
-              <span className={styles.statValue}>{matched.toLocaleString()}</span>
-              <span className={styles.statLabel}>Matched</span>
-            </Link>
-            <Link className={styles.decision} to="/work" search={{ tab: 'review' } as never}>
-              <span className={styles.statValue}>{stats.states.needsReview.toLocaleString()}</span>
-              <span className={styles.statLabel}>Need review</span>
-            </Link>
-            <button type="button" className={styles.decision} onClick={scrollToUnmatched}>
-              <span className={styles.statValue}>{stats.states.unidentified.toLocaleString()}</span>
-              <span className={styles.statLabel}>No match</span>
-            </button>
-          </nav>
-        </div>
-
-        {settled ? (
-          <div className={styles.statusLine} role="status">
-            <span className={styles.statusDot} data-tone="ok" aria-hidden="true" />
-            <div>
-              <div className={styles.statusTitle}>All albums decided</div>
-              {requests && requests.items.length > 0 && <div className={styles.statusNote}>{requests.items.length} manual {requests.items.length === 1 ? 'request' : 'requests'} queued</div>}
-            </div>
-          </div>
-        ) : (
-          <div className={styles.statusLine} role="status">
-            <span className={styles.statusDot} data-tone="live" aria-hidden="true" />
-            <div className={styles.statusBody}>
-              <div className={styles.statusTitle}>{waiting.toLocaleString()} {waiting === 1 ? 'album' : 'albums'} waiting</div>
-              <div className={styles.statusNote}>
-                {progressLine}{queue.queued > 0 ? ` · ${queue.queued.toLocaleString()} queued` : ''}{queue.active > 0 ? ` · ${queue.active.toLocaleString()} running` : ''}{queue.retry > 0 ? ` · ${queue.retry.toLocaleString()} retrying` : ''}
-              </div>
-              {kickNote && <div className={styles.statusNote}>{kickNote}</div>}
-              {kickSweep.isError && <div className={styles.statusNote} role="alert">{actionProblem(kickSweep.error, 'Could not queue the albums.')}</div>}
-            </div>
-            <Button variant="secondary" size="sm" onClick={() => kickSweep.mutate()} loading={kickSweep.isPending} title="Queue the waiting albums now instead of at the next five-minute sweep">
-              Identify now
-            </Button>
-          </div>
-        )}
-
-        {reason && (
-          <div className={styles.headerActions}>
-            <Button variant="secondary" size="sm" onClick={handleRetryReason} disabled={retry.isPending}>
-              {retry.isPending ? 'Retrying...' : 'Retry all'}
-            </Button>
-          </div>
-        )}
-      </header>
-
-      {/* Manual requests: owner-initiated identify jobs still in the queue */}
-      {requests && requests.items.length > 0 && <section className={styles.requests}>
-        <div className={styles.provenanceHeader}>
-          <span className={styles.identifiedLabel}>Manual requests</span>
-          <span className={styles.provenanceTotal}>{requests ? `${requests.items.length} queued` : '…'}</span>
-        </div>
-        {(
-          <div className={styles.requestList}>
-            {requests.items.map((r) => (
-              <div key={r.id} className={styles.requestRow}>
-                <button className={styles.requestAlbum} onClick={() => navigate({ to: '/albums/$albumId', params: { albumId: r.album.id } as never })}>
-                  {r.album.artist ? `${r.album.artist} · ` : ''}{r.album.title ?? '(untitled)'}
-                </button>
-                <span className={styles.requestMeta}>
-                  {REQUEST_KIND[r.kind] ?? r.kind}{r.pinned ? ` ${r.pinned}` : ''} · {r.state === 'active' ? 'running' : r.state === 'retry' ? 'retrying' : r.jobsAhead === 0 ? 'next' : `${r.jobsAhead.toLocaleString()} ahead`} · {formatRelativeTime(r.createdAt)}
-                </span>
-                <Button variant="secondary" size="sm" onClick={() => cancelRequest.mutate(r.album.id)} disabled={cancelRequest.isPending || r.state === 'active'}>
-                  Cancel
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>}
-
-      {/* Provenance: how the live matches were found */}
-      <section className={styles.provenance}>
-        <div className={styles.provenanceHeader}>
-          <span className={styles.identifiedLabel}>How albums were matched</span>
-          <span className={styles.provenanceTotal}>{liveTotal} live {liveTotal === 1 ? 'match' : 'matches'}</span>
-        </div>
-        <div className={styles.provenanceBar} role="img" aria-label="Match sources">
-          {buckets.filter((b) => b.count > 0).map((b) => (
-            <div
-              key={b.key}
-              className={`${styles.provenanceSegment} ${b.className}`}
-              style={{ flexGrow: b.count }}
-              title={`${b.label}: ${b.count} (${pctOf(b.count, liveTotal)})`}
-            />
-          ))}
-        </div>
-        <div className={styles.provenanceLegend}>
-          {buckets.filter((b) => b.count > 0 || b.key === 'mbid').map((b) => (
-            <span key={b.key} className={styles.legendItem}>
-              <span className={`${styles.legendSwatch} ${b.className}`} />
-              {b.label} <strong>{b.count}</strong> <span className={styles.legendPct}>{pctOf(b.count, liveTotal)}</span>
-            </span>
-          ))}
-        </div>
-        <div className={styles.fastPathLine}>
-          {fastPath.eligible === 0
-            ? 'No embedded MusicBrainz IDs'
-            : `Embedded MBIDs: ${fastPath.eligible} · ${fastPath.viaMbid} via tag · ${fastPath.viaOther} via search${fastPath.undecided ? ` · ${fastPath.undecided} undecided` : ''}${fastPath.pending ? ` · ${fastPath.pending} pending` : ''}`}
-        </div>
-      </section>
-
-      <a id="could-not-match" className={styles.fastPathLine} href={docsUrl('features.md#identification')} target="_blank" rel="noreferrer">How to identify</a>
-
-      {/* Reason tabs */}
-      <div className={styles.tabs}>
-        {REASONS.filter((r) => !r.key || r.key === reason || (reasonCounts[r.key as keyof typeof reasonCounts] ?? 0) > 0).map((r) => (
-          <button
-            key={r.key || 'all'}
-            className={reason === r.key ? styles.tabActive : styles.tab}
-            onClick={() => {
-              setReason(r.key);
-              setPage(0);
-              setSelectedIds(new Set());
-            }}
-          >
-            {r.label} {reasonChipCount(r.key, stats)}
-          </button>
-        ))}
-      </div>
-
-      {/* Search */}
-      <div className={styles.searchBox}>
-        <input
-          type="text"
-          className={styles.searchInput}
-          placeholder="Search by title or artist..."
-          value={searchQ}
-          onChange={(e) => {
-            setSearchQ(e.target.value);
-            setPage(0);
-            setSelectedIds(new Set());
-          }}
-        />
-      </div>
-
-      {retry.isError && <Banner tone="danger">{actionProblem(retry.error, 'Could not queue the albums.')}</Banner>}
-
-      {/* Triage list */}
-      {triageLoading && <div className={styles.loading}>Loading items...</div>}
-      {triage && triage.items.length === 0 && (
-        <div className={styles.empty}>None in this category</div>
-      )}
-      {triage && triage.items.length > 0 && (
-        <>
-          {/* Checkbox row */}
-          <div className={styles.checkboxRow}>
-            <input
-              id={selectAllId}
-              type="checkbox"
-              className={styles.checkboxInput}
-              checked={selectedIds.size === triage.items.length && triage.items.length > 0}
-              onChange={(e) => handleToggleAll(e.target.checked)}
-            />
-            <label htmlFor={selectAllId} className={styles.checkboxLabel}>
-              {selectedIds.size > 0 ? `${selectedIds.size} selected` : 'Select all'}
-            </label>
-            {selectedIds.size > 0 && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handleRetrySelected}
-                disabled={retry.isPending}
-              >
-                {retry.isPending ? 'Retrying...' : 'Retry selected'}
-              </Button>
-            )}
-          </div>
-
-          {/* Items */}
-          <div className={styles.itemsList}>
-            {triage.items.map((item) => (
-              <div key={item.id} className={styles.item}>
-                <div className={styles.itemCheckbox}>
-                  <input
-                    type="checkbox"
-                    className={styles.checkboxInput}
-                    checked={selectedIds.has(item.id)}
-                    onChange={(e) => {
-                      const newIds = new Set(selectedIds);
-                      if (e.target.checked) {
-                        newIds.add(item.id);
-                      } else {
-                        newIds.delete(item.id);
-                      }
-                      setSelectedIds(newIds);
-                    }}
-                  />
-                </div>
-
-                <div
-                  className={styles.itemMain}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => navigate({ to: '/albums/$albumId', params: { albumId: item.id } as never })}
-                >
-                  <div className={styles.itemTitle}>
-                    {item.artist ? `${item.artist} · ` : ''}{item.title ?? '(untitled)'}{item.year ? ` (${item.year})` : ''}
-                  </div>
-                  <div className={styles.itemSecondary}>
-                    {plural(item.trackCount, 'track')} · {item.formats.join(', ')}{item.dirPath ? ` · ${item.dirPath}` : ''}
-                  </div>
-                </div>
-
-                <div className={styles.itemRight}>
-                  <div className={styles.itemReason}>{REASON_LABEL[item.reason] ?? item.reason}</div>
-                  {item.best && (
-                    <div className={styles.itemBest}>
-                      Closest: {item.best.title}{item.best.year ? ` (${item.best.year})` : ''}
-                    </div>
-                  )}
-                  {item.error && (
-                    <div className={styles.itemError} title={item.error}>
-                      {item.error.length > 60 ? `${item.error.slice(0, 60)}…` : item.error}
-                    </div>
-                  )}
-                  <div className={styles.itemMeta}>
-                    {item.attempts} {item.attempts === 1 ? 'attempt' : 'attempts'} · {item.lastIdentifyAt ? formatRelativeTime(item.lastIdentifyAt) : 'never run'}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Pagination */}
-          <div className={styles.pagination}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setPage(page - 1)}
-              disabled={page === 0 || triageLoading}
-            >
-              Prev
-            </Button>
-            <span className={styles.pageInfo}>
-              {offset + 1}–{Math.min(offset + limit, triage.total ?? 0)} of {triage.total ?? 0}
-            </span>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setPage(page + 1)}
-              disabled={!triage.total || offset + limit >= triage.total || triageLoading}
-            >
-              Next
-            </Button>
-          </div>
-        </>
-      )}
-    </div>
+    <IdentifyView
+      stats={stats}
+      items={items}
+      totalItems={triage?.total ?? items.length}
+      loadingItems={triageLoading}
+      reason={reason}
+      onReason={(next) => { setReason(next); setPage(0); setSelectedIds(new Set()); setSelectedId(null); }}
+      searchQ={searchQ}
+      onSearchQ={(q) => { setSearchQ(q); setPage(0); setSelectedIds(new Set()); }}
+      selectedId={selectedId}
+      onSelect={setSelectedId}
+      checkedIds={selectedIds}
+      onToggleItem={(id, checked) => {
+        const next = new Set(selectedIds);
+        if (checked) next.add(id); else next.delete(id);
+        setSelectedIds(next);
+      }}
+      onToggleAll={(checked) => {
+        setSelectedIds(checked ? new Set(items.map((i) => i.id)) : new Set());
+      }}
+      page={page}
+      limit={100}
+      onPage={(p) => { setPage(p); setSelectedIds(new Set()); setSelectedId(null); }}
+      progressLine={progressLine}
+      kickPending={kickSweep.isPending}
+      kickNote={kickSweep.isSuccess ? identifyNowNote(kickSweep.data) : null}
+      kickError={kickSweep.isError ? actionProblem(kickSweep.error, 'Could not queue the albums.') : null}
+      onKickSweep={() => kickSweep.mutate()}
+      requests={requests?.items ?? []}
+      cancelPending={cancelRequest.isPending}
+      onCancelRequest={(albumId) => cancelRequest.mutate(albumId)}
+      onOpenAlbum={(albumId) => void navigate({ to: '/albums/$albumId', params: { albumId } as never })}
+      retryPending={retry.isPending}
+      retryError={retry.isError ? actionProblem(retry.error, 'Could not queue the albums.') : null}
+      onRetrySelected={() => {
+        if (selectedIds.size === 0) return;
+        retry.mutate({ albumIds: Array.from(selectedIds) });
+        setSelectedIds(new Set());
+      }}
+      onRetryReason={() => {
+        if (!reason) return;
+        retry.mutate({ reason });
+        setSelectedIds(new Set());
+      }}
+      onRetryOne={(albumId) => retry.mutate({ albumIds: [albumId] })}
+      onManualMatch={async (albumId, input) => {
+        await manualMatch.mutateAsync({ albumId, input });
+      }}
+    />
   );
 }
 
@@ -411,11 +616,6 @@ export function IdentifyPanel() {
 export function IdentifyPage() {
   return (
     <div className={styles.container}>
-      <header className={styles.header}>
-        <div className={styles.headerTitle}>
-          <h1 className={styles.title}>Identification</h1>
-        </div>
-      </header>
       <IdentifyPanel />
     </div>
   );

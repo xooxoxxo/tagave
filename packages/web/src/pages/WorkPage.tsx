@@ -1,11 +1,13 @@
 /**
- * Library care (/work): the tabs that look after the library, from review
- * matches to Genre mapping and Background activity (spec §4), with
- * Maintenance in the header. Which tabs a person sees, and where a link to a
- * module that is off goes, is workTabs.ts; this page renders the panel.
+ * Library care (/work): dedicated 236px Care drilldown rail (§5.1) replacing
+ * the main sidebar on desktop (with grouped Triage / Automation / Files & jobs
+ * navigation) and a clean view-switcher sheet on <=900px, paired with a flush
+ * header and either the 2-pane studio workbench or flat scrollable workspace.
+ *
+ * All ?tab=<slug> URLs and module gates (workTabs.ts) are preserved verbatim.
  */
 import { useMemo } from 'react';
-import { Navigate, useSearch, useNavigate } from '@tanstack/react-router';
+import { Navigate, useSearch } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { useCan, useCurrentLibrary, useIdentifyStats, useGapCounts } from '../hooks';
 import { DeletingPanel } from './DeletingPage';
@@ -16,7 +18,6 @@ import { useInbox } from '../hooks/useNaming';
 import { GettingPanel } from './GettingPage';
 import { useFacets } from '../hooks/useFacets';
 import { api } from '../services/api';
-import { PageShell, TabItem } from '../components/ui';
 import { ReviewPanel } from './QueuePage';
 import { IdentifyPanel } from './IdentifyPage';
 import { AttentionPanel } from './AttentionPage';
@@ -24,9 +25,9 @@ import { TasksPanel } from './TasksPage';
 import { AutotaggerPanel } from './review/AutotaggerPanel';
 import { SettingsGenresContent } from './SettingsGenresPage';
 import { JobsPage } from './JobsPage';
-import { MaintenanceControl } from '../components/MaintenanceControl';
+import { CareWorkspace } from '../components/care/CareShell';
 import { identifyTodoCount } from './identifyCounts';
-import { allowedTab, workModules, workTabGate, workTabs, type WorkTab } from './workTabs';
+import { allowedTab, careNavGroups, isSplitCareView, workModules, workTabGate, workTabs, type WorkTab } from './workTabs';
 
 interface QueueData {
   items: unknown[];
@@ -35,7 +36,6 @@ interface QueueData {
 
 export function WorkPage() {
   const { libraryId } = useCurrentLibrary();
-  const navigate = useNavigate();
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const tab = typeof search['tab'] === 'string' ? search['tab'] : undefined;
   const owner = useCan('system.manage');
@@ -47,22 +47,16 @@ export function WorkPage() {
   const lidarrOn = modules['lidarr'] ?? null;
   const autotaggerOn = modules['autotagger'] ?? null;
 
-  // Fetch queue length for review tab count
   const { data: queueData } = useQuery({
     queryKey: ['queue', libraryId],
-    queryFn: () =>
-      api.get<QueueData>(`/libraries/${libraryId}/queue?limit=1`),
+    queryFn: () => api.get<QueueData>(`/libraries/${libraryId}/queue?limit=1`),
     enabled: !!libraryId,
   });
 
-  // Fetch identify stats for identify tab count
   const { data: stats } = useIdentifyStats(libraryId);
-
-  // Open gaps for the attention tab count, open tasks for the tasks tab
   const { data: gapsData } = useGapCounts(libraryId);
   const taskCount = gapsData?.tasks?.todo ?? 0;
 
-  // dropped albums waiting for the owner (the drop pool, 0081)
   const { data: inboxData } = useInbox(owner ? libraryId : undefined);
   const inboxCount = inboxData?.items.filter((i) => i.state === 'inbox').length ?? 0;
 
@@ -71,11 +65,11 @@ export function WorkPage() {
   const attentionTotal = useMemo(() => {
     const c = gapsData?.counts;
     if (!c) return 0;
-    return (c['incomplete_album'] ?? 0) + (c['duplicate'] ?? 0) + (c['missing_album'] ?? 0) + (c['one_file_album'] ?? 0);
+    return (c['incomplete_album'] ?? 0) + (c['duplicate'] ?? 0) + (c['missing_album'] ?? 0) + (c['one_file_album'] ?? 0) + (c['quality'] ?? 0);
   }, [gapsData]);
 
-  const tabs: TabItem[] = useMemo(
-    () => workTabs({
+  const tabInput = useMemo(
+    () => ({
       owner,
       editor,
       lidarrOn,
@@ -85,14 +79,24 @@ export function WorkPage() {
     [owner, editor, lidarrOn, autotaggerOn, queueCount, identifyCount, attentionTotal, taskCount, inboxCount],
   );
 
-  const handleTabChange = (newTab: string) => {
-    navigate({ to: '/work', search: { tab: newTab as WorkTab } });
-  };
+  const tabs = useMemo(() => workTabs(tabInput), [tabInput]);
+  const groups = useMemo(() => careNavGroups(tabInput), [tabInput]);
 
   // a tab mapped to a module that is off goes elsewhere (the modules rule)
   const gate = workTabGate({ tab, search, owner, modules });
   if (gate && 'to' in gate) return <Navigate to={gate.to as never} search={gate.search as never} replace />;
   const activeTab = gate ? (tab as WorkTab) : allowedTab(tab, tabs);
+
+  const activeCount = (() => {
+    switch (activeTab) {
+      case 'review': return queueCount > 0 ? queueCount : null;
+      case 'attention': return attentionTotal > 0 ? attentionTotal : null;
+      case 'identify': return identifyCount > 0 ? identifyCount : null;
+      case 'tasks': return taskCount > 0 ? taskCount : null;
+      case 'inbox': return inboxCount > 0 ? inboxCount : null;
+      default: return null;
+    }
+  })();
 
   const renderPanel = () => {
     // the module's state is still loading: hold the tab's place, never another tab
@@ -126,14 +130,13 @@ export function WorkPage() {
   };
 
   return (
-    <PageShell
-      title="Library care"
-      tabs={tabs}
-      activeTab={activeTab}
-      onTabChange={handleTabChange}
-      actions={<MaintenanceControl />}
+    <CareWorkspace
+      active={activeTab}
+      itemCount={activeCount}
+      layout={isSplitCareView(activeTab) ? 'split' : 'scroll'}
+      groups={groups}
     >
       {renderPanel()}
-    </PageShell>
+    </CareWorkspace>
   );
 }

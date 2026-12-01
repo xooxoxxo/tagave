@@ -1,18 +1,18 @@
 /**
- * Library care › Inbox (owner, 0081): albums dropped in the drop pool that
- * were not imported on their own: unsure or no match, already in the
- * library, failed or undone. Accept imports the best match, Pick release…
- * another one (a candidate, or a MusicBrainz release URL or MBID); for an
- * album already in the library, Replace or Keep both. The list looks again
- * every 5 s while the worker is on a row.
+ * Library care › Inbox (§5.2, owner, 0081): 2-pane Master-Detail studio
+ * workbench for albums dropped in the drop pool.
+ * - Left: buttonless 2-line queue rows (folder + status / song count / match %).
+ * - Right: exact from -> to path diff, existing album link, track pairing
+ *   table, release picker, and unclipped bottom action bar (Accept, Replace,
+ *   Keep both, Pick release, Skip).
  */
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { InboxAction, InboxItem, PoolCandidate } from '@tagave/shared';
 import { useCurrentLibrary } from '../hooks';
 import { releaseMbidOf, useInbox, useInboxAction } from '../hooks/useNaming';
-import { Button, EmptyState, Input, showToast } from '../components/ui';
-import styles from './DeletingPage.module.css';
+import { Badge, Button, EmptyState, Input, showToast, type BadgeTone } from '../components/ui';
+import { CareDetailPane, CareQueueRow, CareSplitPane } from '../components/care/CareSplitPane';
 import own from './OrganizePage.module.css';
 
 const REASON: Record<NonNullable<InboxItem['reason']>, string> = {
@@ -36,25 +36,36 @@ export function inboxLabel(item: Pick<InboxItem, 'state' | 'reason'>): string {
   return item.state === 'inbox' && item.reason ? REASON[item.reason] : STATE[item.state];
 }
 
+function inboxTone(item: Pick<InboxItem, 'state' | 'reason'>): BadgeTone {
+  if (item.reason === 'failed') return 'danger';
+  if (item.reason === 'unsure' || item.reason === 'in_library') return 'warning';
+  if (item.state === 'imported') return 'success';
+  if (item.state === 'identifying' || item.state === 'importing') return 'info';
+  return 'neutral';
+}
+
 const releaseText = (c: PoolCandidate) => [c.title, c.artist, c.year ? String(c.year) : null].filter(Boolean).join(' · ');
 
 function Pairing({ item }: { item: InboxItem }) {
   return (
     <div className={own.pairing}>
-      {item.pairing.map((p) => (
-        <PairRow key={p.relPath} p={p} />
-      ))}
+      <span className={own.pairHead}>File</span>
+      <span className={own.pairHead}>Matched track</span>
+      <span className={`${own.pairHead} ${own.pct}`}>Match</span>
+      {item.pairing.map((p) => {
+        const pos = p.position !== null ? `${p.disc !== null ? `${p.disc}-` : ''}${p.position}` : null;
+        return (
+          <div key={p.relPath} className={own.pairRow}>
+            <span className={own.file}>{p.relPath.split('/').pop()}</span>
+            <span>{pos ? `${pos} ${p.title ?? ''}` : 'Unknown'}</span>
+            <span className={`${own.pct} ${p.confidence !== null && p.confidence < 60 ? own.low : ''}`}>
+              {p.confidence !== null ? `${p.confidence}%` : 'Unknown'}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
-}
-
-function PairRow({ p }: { p: InboxItem['pairing'][number] }) {
-  const pos = p.position !== null ? `${p.disc !== null ? `${p.disc}-` : ''}${p.position}` : null;
-  return <>
-    <span className={own.file}>{p.relPath.split('/').pop()}</span>
-    <span>{pos ? `${pos} ${p.title ?? ''}` : 'Unknown'}</span>
-    <span className={`${own.pct} ${p.confidence !== null && p.confidence < 60 ? own.low : ''}`}>{p.confidence !== null ? `${p.confidence}%` : 'Unknown'}</span>
-  </>;
 }
 
 function PickRelease({ item, busy, onPick }: { item: InboxItem; busy: boolean; onPick: (mbid: string) => void }) {
@@ -67,9 +78,10 @@ function PickRelease({ item, busy, onPick }: { item: InboxItem; busy: boolean; o
   return (
     <div className={own.pick}>
       {item.candidates.filter((c) => c.mbid).map((c) => (
-        <div key={c.releaseId}>
-          <Button variant="quiet" size="sm" disabled={busy} onClick={() => onPick(c.mbid!)}>
-            {releaseText(c)} · {c.percent}%
+        <div key={c.releaseId} className={own.candidateRow}>
+          <span className={own.candidateText}>{releaseText(c)} · {c.percent}%</span>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => onPick(c.mbid!)}>
+            Use
           </Button>
         </div>
       ))}
@@ -81,82 +93,154 @@ function PickRelease({ item, busy, onPick }: { item: InboxItem; busy: boolean; o
   );
 }
 
-function InboxRow({ item, busy, act }: { item: InboxItem; busy: boolean; act: (action: InboxAction) => void }) {
-  const [tracks, setTracks] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const decide = item.state === 'inbox' || item.state === 'skipped';
-  const inLibrary = item.reason === 'in_library';
-  return (
-    <li className={`${styles.row} ${styles.wrapRow} ${own.inboxRow}`} data-item={item.id}>
-      <div className={styles.body}>
-        <p className={styles.title} title={item.folder}>{item.folder}</p>
-        <p className={styles.meta}>
-          <span><span className={`${own.label} ${item.reason === 'failed' ? own.labelWarn : ''}`}>{inboxLabel(item)}</span></span>
-          <span>{item.files === 1 ? '1 song' : `${item.files} songs`}</span>
-        </p>
-        {/* its own line: as a third item it wrapped on a phone and began with the separator dot */}
-        {item.best && <p className={styles.meta}><span>{releaseText(item.best)} · {item.best.percent}%</span></p>}
-        {inLibrary && item.existing && (
-          <p className={styles.meta}>
-            <span><Link to="/albums/$albumId" params={{ albumId: item.existing.albumId }} className={styles.link}>{item.existing.title}</Link></span>
-            {item.existing.artist && <span>{item.existing.artist}</span>}
-          </p>
-        )}
-        {item.toDir && <p className={own.path}>→ <span className={own.to}>{item.toDir}</span></p>}
-        {item.error && <p className={styles.error}>{item.error}</p>}
-        {tracks && item.pairing.length > 0 && <Pairing item={item} />}
-        {picking && <PickRelease item={item} busy={busy} onPick={(releaseMbid) => act({ action: 'pick', releaseMbid })} />}
-      </div>
-      <div className={`${styles.actions} ${own.wrapActions}`}>
-        {item.pairing.length > 0 && (
-          <Button variant="quiet" size="sm" aria-expanded={tracks} onClick={() => setTracks((v) => !v)}>Tracks</Button>
-        )}
-        {decide && inLibrary && <>
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => act({ action: 'replace' })}>Replace</Button>
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => act({ action: 'keepBoth' })}>Keep both</Button>
-        </>}
-        {decide && !inLibrary && <>
-          {item.best && <Button variant="secondary" size="sm" disabled={busy} onClick={() => act({ action: 'accept' })}>Accept</Button>}
-          <Button variant="quiet" size="sm" aria-expanded={picking} onClick={() => setPicking((v) => !v)}>Pick release…</Button>
-        </>}
-        {(item.state === 'inbox' || item.state === 'waiting') && (
-          <Button variant="quiet" size="sm" disabled={busy} onClick={() => act({ action: 'skip' })}>Skip</Button>
-        )}
-      </div>
-    </li>
-  );
-}
-
 export function InboxPanel() {
   const { libraryId } = useCurrentLibrary();
   const { data, isLoading, isError, refetch } = useInbox(libraryId);
   const action = useInboxAction(libraryId);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pickingFor, setPickingFor] = useState<string | null>(null);
 
-  if (isLoading) return <p className={styles.muted}>Loading…</p>;
+  useEffect(() => {
+    setPickingFor(null);
+  }, [selectedId]);
+
+  if (isLoading) return <p className={own.stateText}>Loading…</p>;
   if (isError || !data) {
-    return <p role="alert" className={styles.error}>Couldn’t load. <Button variant="quiet" size="sm" onClick={() => void refetch()}>Try again</Button></p>;
+    return (
+      <p role="alert" className={own.errorState}>
+        Couldn’t load. <Button variant="quiet" size="sm" onClick={() => void refetch()}>Try again</Button>
+      </p>
+    );
   }
-  if (data.items.length === 0) return <EmptyState title="Inbox empty" />;
-  const waiting = data.items.filter((i) => i.state === 'inbox').length;
+  if (data.items.length === 0) {
+    return <div className={own.emptyWrap}><EmptyState title="Inbox empty" /></div>;
+  }
+
+  const runAction = (itemId: string, a: InboxAction) => {
+    action.mutate({ itemId, action: a }, {
+      onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Not done. Try again.', tone: 'danger' }),
+    });
+  };
+
   return (
-    <div className={styles.container}>
-      <section aria-labelledby="inbox-list">
-        <div className={styles.head}>
-          <h2 id="inbox-list" className={styles.heading}>Inbox <span className={styles.count}>{waiting.toLocaleString()}</span></h2>
-        </div>
-        <ul className={styles.list}>
-          {data.items.map((item) => (
-            <InboxRow
-              key={item.id}
-              item={item}
-              busy={action.isPending && action.variables?.itemId === item.id}
-              act={(a) => action.mutate({ itemId: item.id, action: a }, {
-                onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Not done. Try again.', tone: 'danger' }),
-              })}
+    <div className={own.splitContainer}>
+      <CareSplitPane
+        items={data.items}
+        getId={(i) => i.id}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        listLabel="Drop pool inbox"
+        mobileBackLabel="Inbox"
+        renderRow={(item, { selected, open }) => {
+          const songsText = item.files === 1 ? '1 song' : `${item.files} songs`;
+          const secondary = [
+            inboxLabel(item),
+            songsText,
+            item.best ? `${item.best.percent}%` : null,
+          ].filter(Boolean).join(' · ');
+          return (
+            <CareQueueRow
+              itemId={item.id}
+              selected={selected}
+              onSelect={open}
+              primary={item.folder}
+              secondary={secondary}
             />
-          ))}
-        </ul>
-      </section>
+          );
+        }}
+        renderDetail={(item) => {
+          const busy = action.isPending && action.variables?.itemId === item.id;
+          const decide = item.state === 'inbox' || item.state === 'skipped';
+          const inLibrary = item.reason === 'in_library';
+          const picking = pickingFor === item.id;
+
+          return (
+            <CareDetailPane
+              title={item.folder}
+              subtitle={item.best ? `${releaseText(item.best)} · ${item.best.percent}%` : undefined}
+              meta={
+                <span className={own.metaInline}>
+                  <Badge variant="dot" tone={inboxTone(item)}>{inboxLabel(item)}</Badge>
+                  <span>{item.files === 1 ? '1 song' : `${item.files} songs`}</span>
+                </span>
+              }
+              headerAction={
+                inLibrary && item.existing ? (
+                  <Link to="/albums/$albumId" params={{ albumId: item.existing.albumId }} className={own.openLink}>
+                    Open existing ↗
+                  </Link>
+                ) : undefined
+              }
+              actions={
+                <>
+                  {decide && inLibrary && (
+                    <>
+                      <Button variant="primary" size="sm" disabled={busy} onClick={() => runAction(item.id, { action: 'replace' })}>Replace</Button>
+                      <Button variant="secondary" size="sm" disabled={busy} onClick={() => runAction(item.id, { action: 'keepBoth' })}>Keep both</Button>
+                    </>
+                  )}
+                  {decide && !inLibrary && (
+                    <>
+                      {item.best && (
+                        <Button variant="primary" size="sm" disabled={busy} onClick={() => runAction(item.id, { action: 'accept' })}>Accept</Button>
+                      )}
+                      <Button variant="secondary" size="sm" aria-expanded={picking} onClick={() => setPickingFor(picking ? null : item.id)}>
+                        {picking ? 'Hide release picker' : 'Pick release…'}
+                      </Button>
+                    </>
+                  )}
+                  {(item.state === 'inbox' || item.state === 'waiting') && (
+                    <Button variant="quiet" size="sm" disabled={busy} onClick={() => runAction(item.id, { action: 'skip' })}>Skip</Button>
+                  )}
+                </>
+              }
+            >
+              {item.toDir && (
+                <div className={own.section}>
+                  <h3 className={own.sectionLabel}>Destination</h3>
+                  <div className={own.diffBox}>
+                    <div className={own.diffLine}><span className={own.diffTag}>From</span><span className={own.monoText}>{item.folder}</span></div>
+                    <div className={own.diffLine}><span className={own.diffTag}>To</span><span className={own.monoTo}>{item.toDir}</span></div>
+                  </div>
+                </div>
+              )}
+
+              {inLibrary && item.existing && (
+                <div className={own.section}>
+                  <h3 className={own.sectionLabel}>Existing album</h3>
+                  <p className={own.detailText}>
+                    <Link to="/albums/$albumId" params={{ albumId: item.existing.albumId }} className={own.inlineLink}>
+                      {item.existing.title}
+                    </Link>
+                    {item.existing.artist ? ` · ${item.existing.artist}` : ''}
+                  </p>
+                </div>
+              )}
+
+              {item.error && (
+                <div className={own.section}>
+                  <h3 className={own.sectionLabel}>Error</h3>
+                  <p className={own.errorInline}>{item.error}</p>
+                </div>
+              )}
+
+              {picking && (
+                <div className={own.section}>
+                  <h3 className={own.sectionLabel}>Pick release</h3>
+                  <PickRelease item={item} busy={busy} onPick={(releaseMbid) => runAction(item.id, { action: 'pick', releaseMbid })} />
+                </div>
+              )}
+
+              {item.pairing.length > 0 && (
+                <div className={own.section}>
+                  <h3 className={own.sectionLabel}>Track pairing</h3>
+                  <Pairing item={item} />
+                </div>
+              )}
+            </CareDetailPane>
+          );
+        }}
+      />
     </div>
   );
 }

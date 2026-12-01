@@ -8,7 +8,7 @@ import type { PlanStatusView } from '../utils/planStatus';
 import styles from './PlanStatusBadge.module.css';
 
 export function PlanStatusBadge({ view }: { view: PlanStatusView }) {
-  const badge = <Badge tone={view.tone}>{view.label}</Badge>;
+  const badge = <Badge variant="dot" tone={view.tone}>{view.label}</Badge>;
   if (!view.help) return badge;
   return (
     // the "?" opens its hint on a line of its own; a click on it never opens the plan row

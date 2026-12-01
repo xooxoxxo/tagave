@@ -427,6 +427,31 @@
   .page:has([data-kiosk-page]) { flex: 1 1 auto; min-height: 0; }
   .page:has([data-kiosk-page]) > div { height: 100%; }
 }
+/* Library Care split-pane studio fills the full viewport height on desktop so
+   each pane scrolls independently above the persistent PlayerBar. */
+@media (min-width: 901px) {
+  .main:has([data-care-split]) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .page:has([data-care-split]) {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .page:has([data-care-split]) > div {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+  }
+}
+/* Align the whisper-faint top-center Search trigger vertically inside the 64px flush Care header. */
+.main:has([data-care-shell]) {
+  --page-top: 12px;
+}
 
 .skipLink {
   position: fixed;
