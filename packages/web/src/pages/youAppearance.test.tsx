@@ -20,7 +20,11 @@ describe('Your settings › Appearance', () => {
     const html = render();
     expect(html).not.toMatch(/<h2/);
     const sidebar = group(html, 'Sidebar');
-    for (const label of ['Sidebar', 'Search box', 'Wordmark']) expect(sidebar).toContain(`>${label}</span>`);
+    for (const label of ['Sidebar', 'Search bar']) expect(sidebar).toContain(`>${label}</span>`);
+    expect(sidebar).toContain('Expanded');
+    expect(sidebar).toContain('Icon rail');
+    expect(sidebar).not.toContain('Search box');
+    expect(sidebar).not.toContain('Wordmark');
     expect(group(html, 'Theme')).toContain('>Light and dark</span>');
     expect(group(html, 'Albums')).toContain('>Short albums</span>');
     expect(group(html, 'Albums')).toContain('>Genre</span>');
@@ -31,7 +35,7 @@ describe('Your settings › Appearance', () => {
   it('every control sits in a row', () => {
     const html = render();
     const controls = html.match(/role="radiogroup"|<select/g) ?? [];
-    expect(controls.length).toBeGreaterThan(8);
+    expect(controls.length).toBeGreaterThan(7);
     // each control's nearest row: the count of rows is at least the count of controls
     const rows = html.match(/class="_row_[^"]*"/g) ?? [];
     expect(rows.length).toBeGreaterThanOrEqual(controls.length);

@@ -32,8 +32,8 @@ describe('page titles (phone top bar)', () => {
   });
 
   it('is the one source of the sidebar labels and the back button names', () => {
-    // Layout renders what navModel lists (the sidebar) and IdentityRow the person menu
-    const layout = ['../components/Layout.tsx', '../components/navModel.ts', '../components/IdentityRow.tsx']
+    // Layout renders what navModel lists (the sidebar) and AccountFooter the account menu
+    const layout = ['../components/Layout.tsx', '../components/navModel.ts', '../components/AccountFooter.tsx']
       .map((rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')).join('\n');
     for (const label of Object.values(pageTitles)) {
       expect(layout).not.toMatch(new RegExp(`>${label}[<{]`));

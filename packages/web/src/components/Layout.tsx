@@ -4,8 +4,16 @@ import { useMe, useCurrentLibrary, useJobEvents, useLogout, useGapCounts, useCan
 import { SearchModal, type SearchScope } from './SearchModal';
 import { pageSearchScope } from '../utils/pageSearch';
 import { IconButton } from './ui';
-import { IdentityRow } from './IdentityRow';
-import { identityDot, sidebarNav } from './navModel';
+import { AccountFooter } from './AccountFooter';
+import { FloatingSearchTrigger, shouldShowFloatingSearch } from './FloatingSearchTrigger';
+import {
+  DESKTOP_SHELL_QUERY,
+  identityDot,
+  isSidebarToggleShortcut,
+  sidebarNav,
+  sidebarToggleLabel,
+} from './navModel';
+import { NavIcon, SidebarToggleIcon } from './navIcons';
 import { settingsNav } from '../pages/settingsSections';
 import { useMaintenance, isMaintenanceShortcut } from '../maintenance';
 import { useDisplayPrefs } from '../displayPrefs';
@@ -31,8 +39,6 @@ import { DiskSpaceNotice } from './DiskSpaceNotice';
 import { MusicFolderNotice } from './MusicFolderNotice';
 import { stop as stopPlayback } from '../player/engine';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { PEEK_QUERY, sidebarMode, useSidebarPeek } from './sidebarPeek';
-import { PeekMark, SidebarPin } from './SidebarPin';
 import styles from './Layout.module.css';
 
 
@@ -42,11 +48,9 @@ export function Layout() {
   const { pathname } = useLocation();
   const logout = useLogout();
   const [searchOpen, setSearchOpen] = useState(false);
-  // Phone only: the sidebar (identity row, Browse, Care) lives behind one menu button.
+  // Tablet & phone (<=900px): slide-over navigation drawer behind the 56px top bar.
   const [menuOpen, setMenuOpen] = useState(false);
-  // search: in the sidebar (beside the wordmark or below the identity row),
-  // and on a phone a key in the bar
-  const searchButton = useRef<HTMLButtonElement>(null);
+  const floatingSearchButton = useRef<HTMLButtonElement>(null);
   const barSearchButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
@@ -54,35 +58,35 @@ export function Layout() {
   const router = useRouter();
   const navigate = useNavigate();
   const [maintenance, setMaintenance] = useMaintenance();
-  // Your settings › Appearance: search beside the logo or below it, wordmark on or off
-  const [{ searchPlacement, showWordmark, sidebarAutoHide, sidebarPinned }, setPrefs] = useDisplayPrefs();
-  // Your settings › Appearance › Sidebar: Always, or Auto-hide on a desktop (sidebarPeek.ts)
-  const sidebar = sidebarMode({ sidebarAutoHide, sidebarPinned }, useMediaQuery(PEEK_QUERY));
-  const peekOn = sidebar !== 'always';
+  const [{ sidebarMode, showSearchBar }, setPrefs] = useDisplayPrefs();
+  const isDesktop = useMediaQuery(DESKTOP_SHELL_QUERY);
+  const isRail = isDesktop && sidebarMode === 'rail';
+  const toggleSidebar = useCallback(
+    () => setPrefs({ sidebarMode: sidebarMode === 'rail' ? 'expanded' : 'rail' }),
+    [setPrefs, sidebarMode],
+  );
   const focusPage = useCallback(() => main.current?.focus({ preventScroll: true }), []);
-  const peek = useSidebarPeek(navRef, peekOn, sidebar === 'pinned', focusPage);
-  const { hideNow } = peek;
-  const togglePin = useCallback(() => setPrefs({ sidebarPinned: !sidebarPinned }), [setPrefs, sidebarPinned]);
   const barTitle = useAppBarTitle();
-  // A page inside a page (a Settings section on a phone): back to its list.
+  // A page inside a page (a Settings section on <=900px): back to its list.
   const subpage = useSubpage();
-  // Detail pages trade the mark for a back button (phone); on wider screens
+  // Detail pages trade the menu button for a back button (<=900px); on desktop
   // the back button leads the page's title row and, once the title scrolls
   // away, a slim bar fades in over the page with both.
   const parent = parentPath(pathname);
   // What this person's role includes (Settings › People): a listener has no
   // library care, tag changes or install settings, so none of it is asked for.
+  const role = useRole();
   const canCare = useCan('library.edit');
   const canSystem = useCan('system.manage');
-  // the person menu lists Settings for anyone with a server section of theirs
-  const hasSettings = settingsNav(useRole()).length > 0;
+  // the account menu lists Settings for anyone with a server section of theirs
+  const hasSettings = settingsNav(role).length > 0;
   const playlistsOn = usePlaylistsOn();
   const booksOn = useBooksOn();
   const likesOn = useLikesOn();
   useJobEvents(user && libraryId && canCare ? libraryId : undefined);
   // open tasks (gaps the owner took on) show as a count on Library care
   const taskCount = useGapCounts(user && canCare ? libraryId : undefined).data?.tasks?.todo ?? 0;
-  // a newer release (not skipped) shows as a quiet dot on the monogram (the owner's)
+  // a newer release (not skipped) shows as a quiet dot on the owner's avatar & Settings item
   const updateAvailable = useUpdateAvailable(user && canSystem ? libraryId : undefined);
   const dot = identityDot({ owner: canSystem, updateAvailable });
   // While albums are selected, "Albums" leads back to that list, selection intact.
@@ -95,8 +99,7 @@ export function Layout() {
   useScrollPlace(mainEl, 'main', useEntry(router.history, pathname), { resetOnEnter: true });
   // a new history entry forgets the places it overwrites
   useEffect(() => trackPlaces(router.history), [router]);
-  // another page closes the phone's sheet; focus left in it (a link, or the
-  // monogram its menu refocused) would fall to <body>: it goes to the page
+  // another page closes the <=900px drawer; focus left inside goes to the page
   const sheetOpen = useRef(menuOpen);
   sheetOpen.current = menuOpen;
   useEffect(() => {
@@ -105,9 +108,8 @@ export function Layout() {
       if (active && document.getElementById('main-navigation')?.contains(active)) focusPage();
       setMenuOpen(false);
     }
-    hideNow();
-  }, [pathname, hideNow, focusPage]);
-  // the phone's menu opens under the bar, to the foot: it needs the bar's height
+  }, [pathname, focusPage]);
+  // the <=900px drawer opens under the 56px top bar, down to the player bar
   useLayoutEffect(() => {
     const nav = navRef.current;
     if (!menuOpen || !nav) return;
@@ -123,7 +125,6 @@ export function Layout() {
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      // the account menu inside the sheet closes first (it takes its own Escape)
       if (e.key === 'Escape' && !e.defaultPrevented) { setMenuOpen(false); menuButton.current?.focus(); }
     };
     window.addEventListener('keydown', onKey);
@@ -139,18 +140,23 @@ export function Layout() {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
         setSearchOpen((open) => !open);
+        return;
+      }
+      if (isDesktop && isSidebarToggleShortcut(e)) {
+        e.preventDefault();
+        toggleSidebar();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [maintenance, setMaintenance, canCare]);
+  }, [maintenance, setMaintenance, canCare, isDesktop, toggleSidebar]);
 
   if (!user) return <Outlet />;
   const linkClass = (active: boolean) => active ? styles.navLinkActive : styles.navLink;
-  // focus goes back to whichever search key is on screen
+  // focus goes back to whichever search trigger is visible on screen
   const closeSearch = () => {
     setSearchOpen(false);
-    [barSearchButton.current, searchButton.current].find((b) => b && b.offsetParent !== null)?.focus();
+    [barSearchButton.current, floatingSearchButton.current].find((b) => b && b.offsetParent !== null)?.focus();
   };
   // a list page (Albums, Artists): the search narrows its list first
   const listScope = pageSearchScope(pathname);
@@ -167,14 +173,13 @@ export function Layout() {
     if (back.kind === 'history') router.history.back();
     else void navigate({ to: back.to, ...(back.to === '/albums' && albumsReturnSearch ? { search: albumsReturnSearch as never } : {}) });
   };
-  const backChevron = <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>;
+  const backChevron = <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>;
   const backButton = back && (
     <IconButton label={backLabel} variant="quiet" className={styles.backButton} onClick={goBack}>
       {backChevron}
     </IconButton>
   );
   const shownTitle = back && barTitle.title ? barTitle.title : null;
-  // Phone: the bar names the page in place of the wordmark.
   const title = pageTitle(pathname);
   const upButton = !back && subpage && (
     <IconButton label={`Back to ${pageTitle(subpage.up) ?? 'the list'}`} variant="quiet" className={styles.backButton} onClick={() => void navigate({ to: subpage.up })}>
@@ -184,117 +189,158 @@ export function Layout() {
   // Maintenance changes the album and artist pages, so its key lives in
   // their own header; elsewhere a pill says it is on.
   const onAlbumPage = /^\/(albums|artists)\/[^/]+/.test(pathname);
-  // The sidebar: Browse for everyone, Care for those who look after the
-  // library (navModel.ts); the person's pages sit in the identity row's menu.
   const { browse, care } = sidebarNav({ pathname, canCare, taskCount, modules: { playlists: playlistsOn, likes: likesOn, books: booksOn } });
-  const searchKey = (ref: typeof searchButton, place: string) => (
-    <button ref={ref} type="button" className={`${styles.searchButton} ${place}`} onClick={() => setSearchOpen(true)} aria-haspopup="dialog" aria-label="Search your library">
-      <svg className={styles.searchIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-      <span className={styles.searchLabel}>Search</span> <kbd>⌘ K</kbd>
-    </button>
-  );
-  const sideSearch = searchKey(searchButton, styles.sideSearch ?? '');
-  const beside = searchPlacement === 'beside';
   const backAct = back ? { label: backLabel, go: goBack } : null;
   const renderInlineBack = () => back && (
     <IconButton label={backLabel} variant="quiet" className={styles.inlineBack} onClick={goBack}>
       {backChevron}
     </IconButton>
   );
+  const collapseLabel = sidebarToggleLabel(isRail);
+  const showFloating = shouldShowFloatingSearch(pathname, showSearchBar);
 
   const nav = (
     <aside ref={navRef} className={`${styles.nav} ${menuOpen ? styles.navOpen : ''} ${back || upButton ? styles.navDetail : ''}`}>
-      {back && (
-        <div className={styles.phoneBar}>
-          {backButton}
-          <span className={`${styles.barTitle} ${barTitle.shown ? styles.barTitleShown : ''}`} aria-hidden={!barTitle.shown}>{shownTitle}</span>
+      {/* <=900px unified 56px top bar: [☰] or [←] + page title + Search icon */}
+      {back || upButton ? (
+        <div className={styles.mobileBackSlot}>
+          {backButton ?? upButton}
         </div>
+      ) : (
+        <button
+          ref={menuButton}
+          type="button"
+          className={styles.menuButton}
+          aria-expanded={menuOpen}
+          aria-controls="main-navigation"
+          aria-label={menuOpen ? 'Close menu' : dot ? `Open menu (${dot})` : 'Open menu'}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            {menuOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+          </svg>
+          {dot && !menuOpen && <span className={styles.menuDot} aria-hidden="true" />}
+        </button>
       )}
-      {upButton && (
-        <div className={styles.phoneBar}>
-          {upButton}
-          <span className={`${styles.barTitle} ${styles.barTitleShown}`} aria-hidden="true">{subpage.title}</span>
-        </div>
+      {back ? (
+        <span className={`${styles.mobileBarTitle} ${barTitle.shown ? styles.mobileBarTitleShown : ''}`} aria-hidden={!barTitle.shown}>{shownTitle}</span>
+      ) : upButton ? (
+        <span className={`${styles.mobileBarTitle} ${styles.mobileBarTitleShown}`} aria-hidden="true">{subpage.title}</span>
+      ) : (
+        title && <span className={styles.pageTitle} aria-hidden="true">{title}</span>
       )}
-      {/* phone: the bar's mark (the sidebar's identity row is in the sheet) */}
-      <Link to="/" className={styles.brand} aria-label="tagave">
-        <BrandMark className={styles.brandMark} />
-      </Link>
-      {/* the page's own heading names it for a screen reader */}
-      {title && <span className={styles.pageTitle} aria-hidden="true">{title}</span>}
-      {searchKey(barSearchButton, styles.barSearch ?? '')}
-      {onAlbumPage ? null : <MaintenancePill className={styles.modePill} />}
       <button
-        ref={menuButton}
+        ref={barSearchButton}
         type="button"
-        className={styles.menuButton}
-        aria-expanded={menuOpen}
-        aria-controls="main-navigation"
-        aria-label={menuOpen ? 'Close menu' : dot ? `Open menu (${dot})` : 'Open menu'}
-        onClick={() => setMenuOpen((open) => !open)}
+        className={styles.barSearch}
+        onClick={() => setSearchOpen(true)}
+        aria-haspopup="dialog"
+        aria-label="Search your library"
       >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-          {menuOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+        <svg className={styles.searchIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
         </svg>
-        {dot && !menuOpen && <span className={styles.menuDot} aria-hidden="true" />}
       </button>
+
+      {menuOpen && <div className={styles.drawerScrim} aria-hidden="true" onClick={() => setMenuOpen(false)} />}
+
       <div id="main-navigation" className={styles.navSheet}>
-      <div className={styles.identity}>
-        <IdentityRow
+        {/* Top brand + collapse toggle row */}
+        <div className={styles.sidebarHeader}>
+          <Link to="/" className={styles.sidebarBrand} aria-label="tagave" title={isRail ? 'tagave' : undefined}>
+            <BrandMark className={styles.brandMark} />
+            <span className={styles.wordmark}>tagave</span>
+          </Link>
+          <button
+            type="button"
+            className={styles.collapseButton}
+            aria-label={collapseLabel}
+            title={collapseLabel}
+            aria-pressed={isRail}
+            onClick={toggleSidebar}
+          >
+            <SidebarToggleIcon />
+          </button>
+        </div>
+
+        <div className={styles.navScroll}>
+          <nav className={styles.navLinks} aria-label="Main navigation">
+            {browse.map((item) => (
+              <Link
+                key={item.key}
+                to={item.to as never}
+                {...(item.key === 'albums' && albumsReturnSearch ? { search: albumsReturnSearch as never } : {})}
+                className={item.key === 'playlists' ? `${linkClass(item.current)} ${styles.wideOnly}` : linkClass(item.current)}
+                title={isRail ? item.label : undefined}
+              >
+                <NavIcon name={item.key} className={styles.navIcon ?? ''} />
+                <span className={styles.navLabel}>{item.label}</span>
+              </Link>
+            ))}
+          </nav>
+
+          {care.length > 0 && (
+            <nav className={styles.navGroup} aria-labelledby="nav-care">
+              <h2 id="nav-care" className={styles.navGroupLabel}>Care</h2>
+              {care.map((item) => (
+                <Link
+                  key={item.key}
+                  to={item.to as never}
+                  {...(item.search ? { search: item.search as never } : {})}
+                  className={linkClass(item.current)}
+                  title={isRail ? (item.count ? `${item.label} (${item.count})` : item.label) : undefined}
+                >
+                  <NavIcon name={item.key} className={styles.navIcon ?? ''} />
+                  <span className={styles.navLabel}>{item.label}</span>
+                  {!!item.count && (
+                    <>
+                      <span className={styles.navCount}>
+                        <span className={styles.srOnly}>, </span>{item.count}<span className={styles.srOnly}> {item.countLabel}</span>
+                      </span>
+                      <span className={styles.navActivityDot} aria-hidden="true" />
+                    </>
+                  )}
+                </Link>
+              ))}
+            </nav>
+          )}
+
+          {/* <=900px drawer: the person's playlists under the links */}
+          <MenuPlaylists activeId={pathname.startsWith('/playlists/') ? pathname.split('/')[2] : null} />
+        </div>
+
+        {onAlbumPage ? null : <MaintenancePill className={styles.modePill} />}
+
+        <AccountFooter
           name={user.displayName}
           email={user.email}
-          showWordmark={showWordmark}
-          {...(beside ? { search: sideSearch } : {})}
+          role={role}
           hasSettings={hasSettings}
           dot={dot}
+          collapsed={isRail}
           onNavigate={(to) => void navigate({ to: to as never })}
           signingOut={logout.isPending}
           signOutFailed={logout.isError}
           onSignOut={() => { stopPlayback(); logout.mutate(); }}
         />
       </div>
-      {!beside && <div className={styles.tools}>{sideSearch}</div>}
-      <nav className={styles.navLinks} aria-label="Main navigation">
-        {browse.map((item) => (
-          <Link
-            key={item.key}
-            to={item.to as never}
-            // while albums are selected, Albums leads back to that list
-            {...(item.key === 'albums' && albumsReturnSearch ? { search: albumsReturnSearch as never } : {})}
-            // phone: the sheet lists the playlists themselves (MenuPlaylists)
-            className={item.key === 'playlists' ? `${linkClass(item.current)} ${styles.wideOnly}` : linkClass(item.current)}
-          >
-            {item.label}
-          </Link>
-        ))}
-      </nav>
-      {care.length > 0 && (
-        <nav className={styles.navGroup} aria-labelledby="nav-care">
-          <h2 id="nav-care" className={styles.navGroupLabel}>Care</h2>
-          {care.map((item) => (
-            <Link key={item.key} to={item.to as never} {...(item.search ? { search: item.search as never } : {})} className={linkClass(item.current)}>
-              <span className={styles.navLabel}>{item.label}</span>
-              {!!item.count && <span className={styles.navCount}><span className={styles.srOnly}>, </span>{item.count}<span className={styles.srOnly}> {item.countLabel}</span></span>}
-            </Link>
-          ))}
-        </nav>
-      )}
-      {/* Auto-hide on a desktop: keep it in place (or ⌘\) */}
-      {peekOn && <SidebarPin pinned={sidebar === 'pinned'} onToggle={togglePin} />}
-      {/* phone: the person's playlists under the links (wider screens: the Playlists link) */}
-      <MenuPlaylists activeId={pathname.startsWith('/playlists/') ? pathname.split('/')[2] : null} />
-      </div>
     </aside>
   );
+
   return (
-    <div className={styles.container} data-sidebar={peekOn ? sidebar : undefined} data-peek-shown={sidebar === 'peek' && peek.shown ? '' : undefined}>
+    <div className={styles.container} data-sidebar={isDesktop ? sidebarMode : undefined}>
       <a href="#main-content" className={styles.skipLink}>Skip to content</a>
       {nav}
-      {sidebar === 'peek' && <PeekMark />}
       <div className={styles.contentArea}>
-        {/* The footer scrolls with the page instead of holding a strip of
-            every screen; on a phone that strip cost a fifth of the height. */}
         <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main}>
+          {showFloating && (
+            <FloatingSearchTrigger
+              ref={floatingSearchButton}
+              open={searchOpen}
+              onOpen={() => setSearchOpen(true)}
+            />
+          )}
           {/* Detail pages: the back button leads the page's title row (the
               page shell renders it); once the title scrolls away this bar
               fades in over the page with the back button and the title. */}
