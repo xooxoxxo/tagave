@@ -75,7 +75,7 @@ export function TagWritingView({ enabled, writable, policy, separator, onWrites,
     <div className={styles.page}>
       <SettingsGroup title="Tag writes" status={status(writesStatus)}>
         <SettingsRow as="div" label="Tag writes" help="Nothing is written until you apply a tag plan">
-          <SegmentedControl label="Tag writes" value={enabled ? 'on' : 'off'} onChange={(v) => onWrites(v === 'on')} options={ON_OFF} />
+          <SegmentedControl size="sm" label="Tag writes" value={enabled ? 'on' : 'off'} onChange={(v) => onWrites(v === 'on')} options={ON_OFF} />
         </SettingsRow>
         <SettingsRow as="div" label="Writable folders">
           <span className={styles.inline}>

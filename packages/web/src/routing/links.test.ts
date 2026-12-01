@@ -70,9 +70,9 @@ describe('in-app settings links', () => {
   });
 
   it('no in-app link hits a redirect a non-owner gets', () => {
-    // Modules itself is the owner's page; its parts move to Your settings for everyone else.
+    // Modules itself is the owner's page; its parts move to personal Settings for everyone else.
     // Links shown only to the owner are listed here by file and address.
-    const ownerOnly = new Set(['pages/YouPage.tsx: /settings/modules/player']);
+    const ownerOnly = new Set(['pages/SettingsPage.tsx: /settings/modules/player']);
     const stale = links.filter(
       (l) =>
         l.path !== '/settings/modules' &&
@@ -82,15 +82,16 @@ describe('in-app settings links', () => {
     expect(show(stale)).toEqual([]);
   });
 
-  it('nothing links to /jobs', () => {
+  it('nothing links to /jobs or /you', () => {
     expect(show(links.filter((l) => l.path === '/jobs'))).toEqual([]);
+    expect(show(links.filter((l) => l.path === '/you' || l.path.startsWith('/you/')))).toEqual([]);
   });
 
-  it('each /settings/<x> is a real server section', () => {
-    const servers = new Set(SERVER_SECTIONS.map((s) => s.value));
+  it('each /settings/<x> is a real Personal or Server section', () => {
+    const valid = new Set([...YOU_SECTIONS.map((s) => s.value), ...SERVER_SECTIONS.map((s) => s.value)]);
     const bad = links.filter((l) => {
       const parts = l.path.split('/');
-      return parts[1] === 'settings' && parts.length >= 3 && !servers.has(parts[2]!);
+      return parts[1] === 'settings' && parts.length >= 3 && !valid.has(parts[2]!);
     });
     expect(show(bad)).toEqual([]);
   });
@@ -100,15 +101,6 @@ describe('in-app settings links', () => {
     const bad = links.filter((l) => {
       const parts = l.path.split('/');
       return parts[2] === 'modules' && parts.length >= 4 && !modules.has(parts[3]!);
-    });
-    expect(show(bad)).toEqual([]);
-  });
-
-  it('each /you/<x> is a real section of Your settings', () => {
-    const yours = new Set(YOU_SECTIONS.map((s) => s.value));
-    const bad = links.filter((l) => {
-      const parts = l.path.split('/');
-      return parts[1] === 'you' && parts.length >= 3 && !yours.has(parts[2]!);
     });
     expect(show(bad)).toEqual([]);
   });
@@ -136,10 +128,12 @@ describe('in-app settings links', () => {
       // the Getting tab shows only while Lidarr is on; it links Lidarr's page
       'pages/GettingPage.tsx: /settings/modules/lidarr',
       // PlayerServerRow sits in the Listening section, shown only while the player is on
-      'pages/YouPage.tsx: /settings/modules/player',
+      'pages/SettingsPage.tsx: /settings/modules/player',
+      // Settings cross-scope search surfaces Autotagger only while canCare && autotaggerOn
+      'pages/settingsIndex.ts: /work?tab=autotagger',
     ]);
     const exempt = (file: string) => file === join('pages', 'SettingsModulesPage.tsx') || file === join('pages', 'youSections.ts') || file.startsWith('routing/');
-    const modulePlace = /^\/you\/(listening|dj|listen-elsewhere|connections)$|^\/settings\/modules\/[^/]+$/;
+    const modulePlace = /^\/settings\/(listening|dj|listen-elsewhere|connections)$|^\/settings\/modules\/[^/]+$/;
     const places: string[] = links.filter((l) => !exempt(l.file) && modulePlace.test(l.path)).map((l) => `${l.file}: ${l.path}`);
     for (const file of files) {
       if (exempt(rel(file))) continue;

@@ -25,7 +25,6 @@ const props = {
   name: 'Robin',
   email: 'robin@example.com',
   role: 'owner' as const,
-  hasSettings: true,
   dot: null as string | null,
   onNavigate: noop,
   onSignOut: noop,
@@ -60,7 +59,7 @@ describe('AccountFooter', () => {
 
   it('shows Editor and Listener role labels', () => {
     expect(render({ role: 'editor' })).toContain('>Editor</span>');
-    expect(render({ role: 'listener', hasSettings: false })).toContain('>Listener</span>');
+    expect(render({ role: 'listener' })).toContain('>Listener</span>');
   });
 
   it('collapsed rail mode hides name/role text on desktop trigger', () => {
@@ -72,21 +71,22 @@ describe('AccountFooter', () => {
     expect(desktopPart).not.toContain('>Owner</span>');
   });
 
-  it('Settings item renders only with a server section; Sign out uses quiet-danger tone', () => {
-    const withSettings = render();
-    expect(withSettings).toContain('>Settings<');
-    expect(withSettings).toContain('data-tone="quiet-danger"');
-    const without = render({ hasSettings: false, role: 'listener' });
-    expect(without).not.toContain('>Settings<');
-    expect(without).toContain('>Your settings<');
-    expect(without).toContain('>Sign out<');
+  it('renders one unified Settings entry for every role and quiet-danger Sign out', () => {
+    const ownerHtml = render();
+    expect(ownerHtml).toContain('>Settings<');
+    expect(ownerHtml).not.toContain('>Your settings<');
+    expect(ownerHtml).toContain('data-tone="quiet-danger"');
+    const listenerHtml = render({ role: 'listener' });
+    expect(listenerHtml).toContain('>Settings<');
+    expect(listenerHtml).not.toContain('>Your settings<');
+    expect(listenerHtml).toContain('>Sign out<');
   });
 
   it('renders inline drawer actions for <=900px without a nested menu', () => {
     const html = render();
     const drawer = html.slice(html.indexOf('drawerOnly'));
     expect(drawer).toContain('robin@example.com');
-    expect(drawer).toContain('>Your settings<');
+    expect(drawer).not.toContain('>Your settings<');
     expect(drawer).toContain('>Settings<');
     expect(drawer).toContain('>Sign out<');
     expect(css).toMatch(/@media \(max-width: 900px\)\s*\{\s*\.desktopOnly\s*\{\s*display:\s*none;\s*\}\s*\.drawerOnly\s*\{\s*display:\s*flex;/);

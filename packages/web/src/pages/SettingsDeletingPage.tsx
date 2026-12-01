@@ -26,11 +26,12 @@ export function DeletingView({ mode, trashAvailable, onChange, state = null, det
     <SettingsGroup
       title="Deleting"
       help="Mark lists a file in Library care › Deleting; Trash moves it to the music folder's trash"
-      status={<SaveStatus state={state} detail={detail} />}
       after={<div className={styles.link}><LinkButton variant="secondary" size="sm" to="/work" search={{ tab: 'deleting' } as never}>Library care › Deleting</LinkButton></div>}
     >
-      <SettingsRow as="div" label="Deleting" value={!trashAvailable ? <span className={styles.value}>Music folders: read-only</span> : undefined}>
+      <SettingsRow as="div" label="Delete action" value={!trashAvailable ? <span className={styles.value}>Music folders: read-only</span> : undefined}>
+        <SaveStatus state={state} detail={detail} />
         <SegmentedControl<DeleteMode>
+          size="sm"
           label="Deleting"
           value={mode}
           onChange={onChange}

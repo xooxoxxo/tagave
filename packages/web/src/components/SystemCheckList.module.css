@@ -1,28 +1,29 @@
+/* Flat hairline-divided system check rows (zero nested check cards) */
 .list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
+  border-top: 1px solid var(--line);
 }
 
 .item {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: var(--space-md);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
 }
 
 .failed {
-  border-color: rgba(var(--error-rgb), 0.45);
+  padding-left: var(--space-sm);
+  border-left: 2px solid var(--danger);
 }
 
 .warned {
-  border-color: rgba(var(--warning-rgb), 0.45);
+  padding-left: var(--space-sm);
+  border-left: 2px solid var(--warn);
 }
 
 .head {

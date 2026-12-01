@@ -169,7 +169,7 @@ function QualitySetting() {
   return (
     <SettingsGroup title="Quality" help="What this device asks the player for, kept in this browser">
       <SettingsRow as="div" label="Format">
-        <SegmentedControl label="Format" value={quality.format} onChange={(format) => setQuality({ format })} options={FORMATS} />
+        <SegmentedControl size="sm" label="Format" value={quality.format} onChange={(format) => setQuality({ format })} options={FORMATS} />
       </SettingsRow>
       <SettingsRow label="Bitrate">
         <Select

@@ -1,24 +1,25 @@
 /**
- * Your settings (spec §2): the person's own settings, reached from their
- * name. The section list (SectionNav) beside the section on a desktop; on a
- * phone /you is the list and each section a page of its own. Built on the
- * pure views only: nothing here asks the server.
+ * Unified Settings — Personal sections (Account & security, Appearance,
+ * Listening) rendered inside the dedicated 240px Settings rail + spacious
+ * cardless editorial canvas. Built on pure views only: nothing asks the server.
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ListeningHistoryView, ListeningView, ThemeChoice } from '@tagave/shared';
-import { PageShell } from '../components/ui';
+import type { ListeningHistoryView, ListeningView, Role, ThemeChoice } from '@tagave/shared';
+import { AccountFooter } from '../components/AccountFooter';
+import { SettingsRail } from '../components/settings/SettingsRail';
 import { ThemeGallery } from '../themes/ThemePicker';
 import { ThemeGroup } from '../themes/ThemeSetting';
 import { AccountView } from '../pages/SettingsAccountPage';
 import { SecurityView } from '../pages/SettingsSecurityPage';
-import { OidcLinkPanel } from '../components/users/OidcLinkSection';
+import { OidcLinkRow } from '../components/users/OidcLinkSection';
 import type { SecurityStatus } from '../pages/securityModel';
 import { ListeningSettingsView } from '../pages/SettingsListeningPage';
-import { PlayerServerRow, YouLayout } from '../pages/YouPage';
+import { PlayerServerRow, SettingsShell } from '../pages/SettingsPage';
 import { YouAppearanceView } from '../pages/YouAppearance';
-import { youNav, type YouModules } from '../pages/youSections';
+import { searchSettings } from '../pages/settingsIndex';
+import { settingsNav, youNav, type YouModules } from '../pages/settingsSections';
 
 const noop = () => undefined;
 const at = (min: number) => new Date(Date.UTC(2026, 9, 16, 19, 30) - min * 60_000).toISOString();
@@ -61,10 +62,7 @@ function useStoryDark(): boolean {
 function Appearance() {
   const dark = useStoryDark();
   const [choice, setChoice] = useState<ThemeChoice>({ theme: 'classic', custom: null });
-  return <>
-    <h2>Appearance</h2>
-    <YouAppearanceView theme={<ThemeGroup><ThemeGallery choice={choice} dark={dark} onPick={(theme) => setChoice((c) => ({ ...c, theme }))} /></ThemeGroup>} />
-  </>;
+  return <YouAppearanceView theme={<ThemeGroup><ThemeGallery choice={choice} dark={dark} onPick={(theme) => setChoice((c) => ({ ...c, theme }))} /></ThemeGroup>} />;
 }
 
 const SAFARI = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
@@ -79,87 +77,123 @@ const security = (over: Partial<SecurityStatus> = {}): SecurityStatus => ({
 });
 const protectedAccount = security({
   twoFactor: { enabled: true, backupCodesLeft: 7 },
+  passkeys: [
+    { id: 'pk1', name: '1Password', aaguid: 'bada5566-a7aa-401f-bd96-45619a55120d', deviceType: 'multiDevice', backedUp: true, transports: ['internal'], createdAt: at(10000) },
+    { id: 'pk2', name: 'YubiKey 5C', aaguid: 'cb69481e-8ff7-4039-93ec-0a2729a154a8', deviceType: 'singleDevice', backedUp: false, transports: ['usb'], createdAt: at(30000) },
+  ],
   trustedDevices: [
-    { id: 'd1', userAgent: SAFARI, ipAddress: null, createdAt: at(20000), lastUsedAt: at(5), expiresAt: new Date(Date.UTC(2026, 11, 16)).toISOString(), current: true },
+    { id: 'd1', userAgent: SAFARI, ipAddress: '192.0.2.4', createdAt: at(20000), lastUsedAt: at(5), expiresAt: new Date(Date.UTC(2026, 11, 16)).toISOString(), current: true },
     { id: 'd2', userAgent: FIREFOX, ipAddress: null, createdAt: at(30000), lastUsedAt: at(2000), expiresAt: new Date(Date.UTC(2026, 11, 2)).toISOString(), current: false },
   ],
 });
 
-/** Account: the Account group (Name typed, its one Save), the login service, then Security's groups. */
+/** Account & security: merged Profile (+ Authentik) and Sign-in protection groups. */
 function Account({ draft = 'Robin', status = protectedAccount, securityOnly = false }: { draft?: string; status?: SecurityStatus; securityOnly?: boolean }) {
   const [client] = useState(() => new QueryClient());
   const [name, setName] = useState(draft);
   return <QueryClientProvider client={client}>
-    <h2>Account</h2>
-    {!securityOnly && <>
-      <AccountView name="Robin" email="robin@example.com" role="editor" draft={name} onDraft={setName} onSave={noop} pending={false} state={null} detail={null} />
-      <OidcLinkPanel view={{ name: 'Zitadel', linked: true, linkedAt: at(9000), canUnlink: true }} onLink={noop} onUnlink={noop} />
-    </>}
+    {!securityOnly && (
+      <AccountView
+        name="Robin"
+        email="robin@example.com"
+        role="owner"
+        draft={name}
+        onDraft={setName}
+        onSave={noop}
+        onReset={() => setName('Robin')}
+        pending={false}
+        state={null}
+        detail={null}
+        oidc={<OidcLinkRow view={{ name: 'Authentik', linked: true, linkedAt: at(9000), canUnlink: true }} onLink={noop} onUnlink={noop} />}
+      />
+    )}
     <SecurityView data={status} email="robin@example.com" />
   </QueryClientProvider>;
 }
 
 interface Args {
+  role?: Role;
   modules: YouModules;
   /** the section shown; null on the phone's list */
   section: string | null;
+  heading?: string;
   content?: ReactNode;
 }
 
-function YourSettings({ modules, section, content = null }: Args) {
+function PersonalSettings({ role = 'listener', modules, section, heading, content = null }: Args) {
+  const [query, setQuery] = useState('');
   const current = section === 'custom-theme' ? 'appearance' : section;
+  const personal = youNav(modules);
+  const server = settingsNav(role);
+  const hits = searchSettings(query, { personal, server, canCare: role !== 'listener', autotaggerOn: true });
+  const label = heading ?? personal.find((s) => s.value === section)?.label ?? null;
+  const railProps = {
+    query,
+    onQueryChange: setQuery,
+    hits,
+    current,
+    onBack: noop,
+    onNavigate: noop,
+  };
   return (
-    <PageShell title="Your settings" sticky>
-      <YouLayout view={section ? 'section' : 'list'} items={youNav(modules)} current={current}>{content}</YouLayout>
-    </PageShell>
+    <SettingsShell
+      view={section ? 'section' : 'list'}
+      heading={label}
+      rail={<SettingsRail variant="rail" {...railProps} />}
+      phoneList={<SettingsRail variant="list" {...railProps} />}
+      footer={<AccountFooter name="Robin" email="robin@example.com" role={role} dot={null} onNavigate={noop} onSignOut={noop} />}
+    >
+      {content}
+    </SettingsShell>
   );
 }
 
 const meta = {
   title: 'Settings/Your settings',
-  component: YourSettings,
+  component: PersonalSettings,
   tags: ['!autodocs'],
-  args: { modules: NONE, section: 'appearance' },
+  args: { role: 'listener', modules: NONE, section: 'appearance' },
   parameters: {
     layout: 'fullscreen',
     docs: {
       description: {
-        component: 'Your settings: Account (with Security) and Appearance for everyone; Listening, DJ, Listen elsewhere and Connections while their module is on. A link to a module section that is off opens Account. Each section is one heading, then groups of rows (SettingsGroup).',
+        component: 'Unified Settings: Personal sections inside the dedicated 240px Settings rail and spacious cardless editorial canvas. Listeners see Personal sections only (no Server heading).',
       },
     },
   },
-} satisfies Meta<typeof YourSettings>;
+} satisfies Meta<typeof PersonalSettings>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 
 /** tags inline on each story: the indexer reads them statically */
 const phone = { globals: { viewport: { value: 'phone' } } } satisfies Story;
 
-/** Account and Appearance only. */
-export const Listener: Story = { tags: ['viewport-1440'], args: { modules: NONE, section: 'appearance', content: <Appearance /> } };
-/** The owner's Listening, with the link to the player server. */
+/** Listener: Account & security and Appearance only (no Server heading). */
+export const Listener: Story = { tags: ['viewport-1440'], args: { role: 'listener', modules: NONE, section: 'appearance', content: <Appearance /> } };
+/** The owner's Listening, with every personal module on and the link to Player server. */
 export const EveryModuleOn: Story = {
   name: 'Every module on',
   tags: ['viewport-1440'],
   args: {
+    role: 'owner',
     modules: ALL,
     section: 'listening',
-    content: <><h2>Listening</h2><ListeningSettingsView data={listening} history={history} lastfmReturn={null} onConnectLastfm={noop} onConnectListenbrainz={noop} onDisconnect={noop} onSetPhonePassword={noop} onClearPhonePassword={noop} onSaveOwnAccount={noop} onRemoveOwnAccount={noop} /><PlayerServerRow /></>,
+    content: <><ListeningSettingsView data={listening} history={history} lastfmReturn={null} onConnectLastfm={noop} onConnectListenbrainz={noop} onDisconnect={noop} onSetPhonePassword={noop} onClearPhonePassword={noop} onSaveOwnAccount={noop} onRemoveOwnAccount={noop} /><PlayerServerRow /></>,
   },
 };
-/** Appearance: the same for everyone (Maintenance lives in Library care's header). */
-export const AppearanceSection: Story = { name: 'Appearance', tags: ['viewport-1440'], args: { modules: ALL, section: 'appearance', content: <Appearance /> } };
+/** Appearance: Theme, Sidebar, Search bar, Albums, Artists, Player. */
+export const AppearanceSection: Story = { name: 'Appearance', tags: ['viewport-1440'], args: { role: 'owner', modules: ALL, section: 'appearance', content: <Appearance /> } };
 
-/** Account: Name, Email, Role, the login service, then Security with the authenticator off. */
-export const AccountSection: Story = { name: 'Account', tags: ['viewport-1440'], args: { modules: NONE, section: 'account', content: <Account status={security()} /> } };
-/** A new name typed: Save is on. */
-export const AccountNameChanged: Story = { name: 'Account, name changed', tags: ['viewport-1440'], args: { modules: NONE, section: 'account', content: <Account draft="Robin Doe" status={security()} /> } };
-/** Security: the authenticator on, 7 backup codes left, two trusted devices. */
-export const SecuritySection: Story = { name: 'Security', tags: ['viewport-1440'], args: { modules: NONE, section: 'account', content: <Account securityOnly /> } };
+/** Account & security: Profile, Authentik, and Security with authenticator off. */
+export const AccountSection: Story = { name: 'Account', tags: ['viewport-1440'], args: { role: 'owner', modules: ALL, section: 'account', content: <Account status={security()} /> } };
+/** A new name typed: dirty-only 32px Save bar appears cleanly under Profile. */
+export const AccountNameChanged: Story = { name: 'Account, name changed', tags: ['viewport-1440'], args: { role: 'owner', modules: ALL, section: 'account', content: <Account draft="Robin Doe" status={security()} /> } };
+/** Security: authenticator on, 7 backup codes left, two trusted devices. */
+export const SecuritySection: Story = { name: 'Security', tags: ['viewport-1440'], args: { role: 'owner', modules: ALL, section: 'account', content: <Account securityOnly /> } };
 
-export const PhoneListener: Story = { ...phone, name: 'Phone, listener', tags: ['phone'], args: { modules: NONE, section: null } };
-export const PhoneEveryModuleOn: Story = { ...phone, name: 'Phone, every module on', tags: ['phone'], args: { modules: ALL, section: null } };
-export const PhoneAppearance: Story = { ...phone, name: 'Phone, Appearance', tags: ['phone'], args: { modules: ALL, section: 'appearance', content: <Appearance /> } };
-export const PhoneAccount: Story = { ...phone, name: 'Phone, Account', tags: ['phone'], args: { modules: NONE, section: 'account', content: <Account status={security()} /> } };
-export const PhoneAccountNameChanged: Story = { ...phone, name: 'Phone, Account, name changed', tags: ['phone'], args: { modules: NONE, section: 'account', content: <Account draft="Robin Doe" status={security()} /> } };
-export const PhoneSecurity: Story = { ...phone, name: 'Phone, Security', tags: ['phone'], args: { modules: NONE, section: 'account', content: <Account securityOnly /> } };
+export const PhoneListener: Story = { ...phone, name: 'Phone, listener', tags: ['phone'], args: { role: 'listener', modules: NONE, section: null } };
+export const PhoneEveryModuleOn: Story = { ...phone, name: 'Phone, every module on', tags: ['phone'], args: { role: 'owner', modules: ALL, section: null } };
+export const PhoneAppearance: Story = { ...phone, name: 'Phone, Appearance', tags: ['phone'], args: { role: 'owner', modules: ALL, section: 'appearance', content: <Appearance /> } };
+export const PhoneAccount: Story = { ...phone, name: 'Phone, Account', tags: ['phone'], args: { role: 'owner', modules: ALL, section: 'account', content: <Account status={security()} /> } };
+export const PhoneAccountNameChanged: Story = { ...phone, name: 'Phone, Account, name changed', tags: ['phone'], args: { role: 'owner', modules: ALL, section: 'account', content: <Account draft="Robin Doe" status={security()} /> } };
+export const PhoneSecurity: Story = { ...phone, name: 'Phone, Security', tags: ['phone'], args: { role: 'owner', modules: ALL, section: 'account', content: <Account securityOnly /> } };

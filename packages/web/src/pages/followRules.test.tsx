@@ -35,12 +35,14 @@ describe('Settings › Follow rules', () => {
     expect(group(render({ changed: 'exclude', status: { state: 'saved' } }), 'Exclude')).toContain('✓ Saved');
   });
 
-  it('Auto-follow has the one Save, disabled until changed', () => {
+  it('Auto-follow shows its Save only when edited', () => {
     const auto = group(render(), 'Auto-follow');
     expect(auto).toContain('>Auto-follow at</span>');
     expect(auto).toContain('>albums</span>');
-    expect(auto).toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
-    expect(group(render({ autoFollow: 3 }), 'Auto-follow')).not.toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
+    expect(auto).not.toMatch(/>Save</);
+    const dirty = group(render({ autoFollow: 3 }), 'Auto-follow');
+    expect(dirty).toMatch(/>Save</);
+    expect(dirty).not.toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
     expect(render()).not.toContain('Reset');
   });
 });

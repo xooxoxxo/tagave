@@ -16,20 +16,24 @@ const group = (html: string, title: string) => {
 };
 
 describe('Your settings › Appearance', () => {
-  it('groups, not a heading per setting', () => {
+  it('groups without self-echoing headings and uses compact size="sm" segmented controls', () => {
     const html = render();
     expect(html).not.toMatch(/<h2/);
-    const sidebar = group(html, 'Sidebar');
-    for (const label of ['Sidebar', 'Search bar']) expect(sidebar).toContain(`>${label}</span>`);
-    expect(sidebar).toContain('Expanded');
-    expect(sidebar).toContain('Icon rail');
-    expect(sidebar).not.toContain('Search box');
-    expect(sidebar).not.toContain('Wordmark');
+    const nav = group(html, 'Navigation');
+    for (const label of ['Sidebar', 'Search bar']) expect(nav).toContain(`>${label}</span>`);
+    expect(nav).toContain('Expanded');
+    expect(nav).toContain('Icon rail');
+    expect(nav).not.toContain('Search box');
+    expect(nav).not.toContain('Wordmark');
     expect(group(html, 'Theme')).toContain('>Light and dark</span>');
     expect(group(html, 'Albums')).toContain('>Short albums</span>');
     expect(group(html, 'Albums')).toContain('>Genre</span>');
     expect(group(html, 'Artists')).toContain('>Artist page</span>');
     expect(group(html, 'Player')).toContain('>Equalizer glow</span>');
+    // Every SegmentedControl on Appearance uses the compact sm track
+    const tracks = [...html.matchAll(/role="radiogroup"[^>]*class="([^"]*)"/g)].map((m) => m[1]!);
+    expect(tracks.length).toBeGreaterThanOrEqual(6);
+    for (const cls of tracks) expect(cls).toMatch(/_small_/);
   });
 
   it('every control sits in a row', () => {

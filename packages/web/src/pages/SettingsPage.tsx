@@ -1,11 +1,43 @@
-import { useState } from 'react';
-import { Navigate, useLocation } from '@tanstack/react-router';
+/**
+ * Unified Settings drilldown workspace (§4):
+ * Merges Personal (/settings/account, appearance, listening, dj,
+ * listen-elsewhere, connections) and role-gated Server (/settings/library,
+ * tag-writing, follow-rules, people, modules, backups, updates, status) into
+ * one calm destination.
+ *
+ * - Desktop (>=901px): portals a dedicated 240px SettingsRail into Layout's
+ *   sidebar slot (replacing main nav while keeping AccountFooter & PlayerBar
+ *   intact), and renders a single Level-1 section <h1> directly on --canvas
+ *   with crisp inline breadcrumbs on module/custom-theme sub-pages.
+ * - Tablet & Phone (<=900px): /settings renders ONLY the Settings index list
+ *   (no hidden-DOM mounting of section components); tapping a section opens
+ *   it with a back button in the 56px top bar.
+ */
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, Navigate, useLocation } from '@tanstack/react-router';
+import { can } from '@tagave/shared';
 import { useCurrentLibrary } from '../hooks';
 import { useUpdateAvailable } from '../hooks/useUpdates';
-import { PageShell } from '../components/ui';
-import { SectionNav } from '../components/settings/SectionNav';
-import { SettingsSearch } from '../components/settings/SettingsSearch';
+import { useRole } from '../hooks/usePermissions';
+import { useFacets } from '../hooks/useFacets';
+import { useYouModules } from '../hooks/useYouModules';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { DESKTOP_SHELL_QUERY } from '../components/navModel';
+import { DrilldownRailPortal, useDrilldownRailContext, type DrilldownReturn } from '../components/DrilldownRail';
 import { usePhoneSubpage } from '../components/appBarTitle';
+import { SettingsRail } from '../components/settings/SettingsRail';
+import { ChevronRightIcon } from '../components/ui';
+import { findSettingElement, highlightSettingElement } from '../components/settings/highlightSetting';
+import { NotAvailable } from '../components/access/NotAvailable';
+import { CustomThemeScreen } from '../themes/ThemeSetting';
+import { SettingsAccountPage } from './SettingsAccountPage';
+import { SettingsSecurityPage } from './SettingsSecurityPage';
+import { YouAppearance } from './YouAppearance';
+import { SettingsListeningContent } from './SettingsListeningPage';
+import { SettingsDjContent } from './SettingsDjPage';
+import { SettingsListenElsewhereContent } from './SettingsListenElsewherePage';
+import { SettingsConnectionsContent } from './SettingsConnectionsPage';
+import { SettingsLibraryTabs } from './SettingsLibraryPage';
 import { SettingsScanRootsContent } from './SettingsScanRootsPage';
 import { NamingSettings } from '../components/naming/NamingSettings';
 import { DropPoolSettings } from '../components/naming/DropPoolSettings';
@@ -22,96 +54,273 @@ import { SetupChecklistContent } from './SetupChecklistContent';
 import { SystemStatus } from './Settings/SystemStatus';
 import { SettingsUsersPage } from './SettingsUsersPage';
 import { SignInService } from '../components/users/SignInService';
-import { NotAvailable } from '../components/access/NotAvailable';
-import { useRole } from '../hooks/usePermissions';
-import { useFacets } from '../hooks/useFacets';
-import { can } from '@tagave/shared';
-import { serverSection, settingsNav } from './settingsSections';
-import { searchSettings } from './settingsIndex';
-import { settingsNavItems } from './settingsNavItems';
+import { findSettingsSection, settingsNav, YOU_SECTIONS, youNav } from './settingsSections';
+import { youGate } from './youSections';
+import { searchSettings, type SearchHit } from './settingsIndex';
 import { moduleRowOf, moduleStates, redirectFor } from '../routing/redirects';
 import styles from './SettingsPage.module.css';
 
-/**
- * Settings is the server's (spec §3): the sections and the permission each
- * needs come from settingsSections.ts. A listener has none (their own
- * settings are Your settings, /you); an editor has Tag writing and Follow
- * rules (Genre mapping and Background activity are Library care's tabs);
- * the owner everything. A search above the list filters it over a static
- * index of labels. A direct link to a section the role lacks shows "Not
- * available for your account" in place of the section. Once the role is
- * known, the addresses that move for this role (routing/redirects.ts: a
- * non-owner's Player page and Modules, /settings for someone with no server
- * section) go to their new home, replacing the old address, before any
- * section renders. A module switched in its Modules row (the Autotagger,
- * DJ, Listen elsewhere, Music Connections) has no page here: its old
- * address waits, rendering nothing, until the module's state is known, then
- * goes to the module's place while it is on and, while it is off, to
- * Settings › Modules for the owner and the nearest page for anyone else.
- * The section's one h2 is the frame's: its nav label, or the module's name
- * on a module page, shown only with the section it heads. The pages render
- * groups (SettingsGroup) under it, never a heading of their own.
- */
+export interface SettingsBreadcrumb {
+  parentLabel: string;
+  parentTo: string;
+  currentLabel: string;
+}
+
 export function SettingsPage() {
   const role = useRole();
+  const youMods = useYouModules();
   const moduleRows = useModuleRows();
-  const visible = settingsNav(role);
+  const isDesktop = useMediaQuery(DESKTOP_SHELL_QUERY);
+  const railCtx = useDrilldownRailContext();
   const location = useLocation();
   const parts = location.pathname.split('/');
-  const known = parts[2] ? serverSection(parts[2]) : undefined;
-  // an unknown section opens the first listed one
-  const current = known ?? visible[0];
-  const section = current?.value ?? null;
-  const allowed = !!current && can(role, current.permission);
-  // Settings › Modules › <module>: a page of its own under Modules
-  const moduleSlug = section === 'modules' ? parts[3] || null : null;
-  const moduleName = moduleSlug ? [...MODULE_PAGES, ...DEV_APP_PAGES].find((m) => m.slug === moduleSlug)?.name ?? moduleRows?.find((r) => r.slug === moduleSlug)?.name ?? null : null;
-  // On a phone /settings is the list of sections and each section its own
-  // page: the top bar shows a back key to the list and the section's name.
-  const view = parts[2] ? 'section' : 'list';
-  // a module row's address, its module still loading: nothing yet, not even its name
-  const waiting = moduleRowOf(location.pathname) !== null;
-  usePhoneSubpage(view === 'section' ? (waiting ? null : moduleName) ?? current?.label ?? null : null, moduleSlug && !waiting ? '/settings/modules' : '/settings');
+  const rawSection = parts[2] || null;
+  const personalList = youNav(youMods);
+  const serverList = settingsNav(role);
+  const resolved = rawSection ? findSettingsSection(rawSection) : undefined;
+  // Default section on desktop /settings (or unknown slug) is Account & security
+  const fallbackPersonal = personalList[0] ?? YOU_SECTIONS[0]!;
+  const scope = resolved ? resolved.scope : 'personal';
+  const current = resolved ? resolved.section : fallbackPersonal;
+  const section = current.value;
+  // On <=900px, /settings is the index list; on desktop it opens Account & security.
+  const view: 'list' | 'section' = rawSection ? 'section' : 'list';
+  const showPhoneList = !isDesktop && view === 'list';
+
+  // Module sub-pages: /settings/modules/<slug>
+  const moduleSlug = scope === 'server' && section === 'modules' ? parts[3] || null : null;
+  const moduleName = moduleSlug
+    ? [...MODULE_PAGES, ...DEV_APP_PAGES].find((m) => m.slug === moduleSlug)?.name
+      ?? moduleRows?.find((r) => r.slug === moduleSlug)?.name
+      ?? null
+    : null;
+
+  // Rail active highlight: custom-theme highlights Appearance; module sub-page highlights Modules.
+  const railCurrent = section === 'custom-theme' ? 'appearance' : section;
+
+  // Waiting for a legacy module-row redirect (/settings/modules/autotagger|dj|...) to resolve
+  const waitingRedirect = moduleRowOf(location.pathname) !== null;
+  const personalGate = scope === 'personal' ? youGate(section, youMods) : null;
+  const waiting = waitingRedirect || personalGate === 'wait';
+
+  const owner = can(role, 'system.manage');
+  const canCare = can(role, 'library.edit');
+  const allowed = scope === 'personal' ? true : (resolved?.scope === 'server' && can(role, resolved.section.permission));
+
+  // <=900px top bar title + back destination when inside a section or sub-page
+  const phoneBackTo = moduleSlug && !waitingRedirect
+    ? '/settings/modules'
+    : section === 'custom-theme'
+      ? '/settings/appearance'
+      : '/settings';
+  const phoneTitle = view === 'section'
+    ? (waitingRedirect ? null : moduleSlug ? moduleName : current.label)
+    : null;
+  usePhoneSubpage(phoneTitle, phoneBackTo);
+
   const { libraryId } = useCurrentLibrary();
-  // the release feed is the owner's: nobody else is asked about it
-  const updateAvailable = useUpdateAvailable(can(role, 'system.manage') ? libraryId : undefined);
-  const [query, setQuery] = useState('');
-  // one section needs no search
-  const searchable = visible.length > 1;
-  const hits = searchSettings(searchable ? query : '', visible);
+  const updateAvailable = useUpdateAvailable(owner ? libraryId : undefined);
   const facets = useFacets();
-  // GET /facets failed: every module counts as off, so a module row's address still goes somewhere
-  const modules = moduleStates(facets.data ? Object.fromEntries(facets.data.modules.map((m) => [m.id, m.enabled])) : facets.isError ? {} : null);
-  const moved = role && redirectFor(location.pathname, location.search as Record<string, unknown>, { owner: can(role, 'system.manage'), hasSettings: visible.length > 0, editor: can(role, 'library.edit'), modules });
+  const enabledMap = facets.data ? Object.fromEntries(facets.data.modules.map((m) => [m.id, m.enabled])) : facets.isError ? {} : null;
+  const modules = moduleStates(enabledMap);
+  const autotaggerOn = enabledMap ? enabledMap['autotagger'] === true : false;
+  const booksOn = !!(facets.data?.devApps?.includes('books'));
+
+  const [query, setQuery] = useState('');
+  const hits = searchSettings(query, {
+    personal: personalList,
+    server: serverList,
+    canCare,
+    autotaggerOn,
+    booksOn,
+  });
+
+  // Smooth scroll & 1.5s subtle highlight when picking a search match
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [pendingHighlight, setPendingHighlight] = useState<{ to: string; label: string } | null>(null);
+  useEffect(() => {
+    if (!pendingHighlight || showPhoneList || waiting || !allowed) return;
+    if (location.pathname !== pendingHighlight.to) return;
+    let cleanupHighlight: (() => void) | undefined;
+    let cancelled = false;
+    let attempts = 0;
+    const tryHighlight = () => {
+      if (cancelled) return;
+      const el = findSettingElement(canvasRef.current, pendingHighlight.label);
+      if (el) {
+        cleanupHighlight = highlightSettingElement(el);
+        setPendingHighlight(null);
+        return;
+      }
+      if (attempts < 10) {
+        attempts += 1;
+        window.setTimeout(tryHighlight, 60);
+      } else {
+        setPendingHighlight(null);
+      }
+    };
+    const raf = window.requestAnimationFrame(tryHighlight);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      cleanupHighlight?.();
+    };
+  }, [pendingHighlight, location.pathname, showPhoneList, waiting, allowed]);
+
+  const onPickMatch = (hit: SearchHit) => {
+    if (hit.scope === 'care') return;
+    const target = hit.matches[0] ?? hit.label;
+    setPendingHighlight({ to: hit.to, label: target });
+  };
+
+  // Role/module redirects (replace: true, preserving query strings & hash)
+  const moved = role && redirectFor(location.pathname, location.search as Record<string, unknown>, {
+    owner,
+    hasSettings: serverList.length > 0,
+    editor: canCare,
+    modules,
+  });
   if (moved) return <Navigate to={moved.to as never} search={moved.search as never} hash={location.hash} replace />;
-  // the heading only with the section it heads: none while the role or a
-  // module's state loads, over Not available, or for an unknown module
-  const shown = role !== null && !waiting && allowed;
-  const heading = shown ? (moduleSlug ? moduleName : current?.label ?? null) : null;
-  return <PageShell title="Settings" sticky>
-    <div className={styles.layout} data-view={view}>
-      <SectionNav
-        className={styles.sectionNav}
-        label="Settings sections"
-        items={settingsNavItems(hits, !!updateAvailable)}
-        current={section}
-        search={searchable ? <SettingsSearch value={query} onChange={setQuery} /> : undefined}
-        empty="No match"
-      />
-      <div className={styles.content}>
-        {heading && <h2>{heading}</h2>}
-        {role === null || waiting ? null : !allowed ? <NotAvailable inline /> : <>
-        {section === 'library' && <><SettingsScanRootsContent /><NamingSettings /><DropPoolSettings /><SettingsDeletingContent /></>}
-        {section === 'tag-writing' && <SettingsTagWritesContent />}
-        {section === 'following' && <SettingsFollowRulesContent />}
-        {section === 'people' && <><SettingsUsersPage /><SignInService /></>}
-        {section === 'modules' && (moduleSlug ? <SettingsModuleContent slug={moduleSlug} /> : <><SettingsModulesContent /><SettingsProvidersPage /></>)}
-        {section === 'backups' && <SettingsBackupsPage />}
-        {section === 'updates' && <SettingsUpdatesPage />}
-        {section === 'status' && <><SystemStatus /><SettingsStorageContent /></>}
-        {section === 'setup-checklist' && <SetupChecklistContent />}
-        </>}
+
+  // Personal module section that is off redirects to Account & security, preserving query strings
+  if (personalGate === '/settings/account') {
+    return <Navigate to="/settings/$section" params={{ section: 'account' }} search={location.search as never} hash={location.hash} replace />;
+  }
+
+  const returnTo: DrilldownReturn = railCtx?.returnTo ?? { pathname: '/' };
+  const railProps = {
+    returnTo,
+    query,
+    onQueryChange: setQuery,
+    hits,
+    current: showPhoneList ? null : railCurrent,
+    updateAvailable: !!updateAvailable,
+    onPickMatch,
+  };
+
+  // Heading & breadcrumb (shown only alongside an allowed, ready section)
+  const ready = role !== null && !waiting && allowed;
+  const heading = ready ? (moduleSlug ? moduleName : current.label) : null;
+  const breadcrumb: SettingsBreadcrumb | null = ready
+    ? moduleSlug && moduleName
+      ? { parentLabel: 'Modules', parentTo: '/settings/modules', currentLabel: moduleName }
+      : section === 'custom-theme'
+        ? { parentLabel: 'Appearance', parentTo: '/settings/appearance', currentLabel: 'Custom theme' }
+        : null
+    : null;
+
+  return (
+    <>
+      <DrilldownRailPortal kind="settings">
+        <SettingsRail variant="rail" {...railProps} />
+      </DrilldownRailPortal>
+
+      {showPhoneList ? (
+        <div className={styles.listWrap} data-view="list">
+          <SettingsRail variant="list" {...railProps} />
+        </div>
+      ) : (
+        <div ref={canvasRef} className={styles.canvas} data-view="section">
+          {(breadcrumb || heading) && (
+            <header className={styles.header}>
+              {breadcrumb && (
+                <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+                  <Link to={breadcrumb.parentTo as never} className={styles.breadcrumbLink}>{breadcrumb.parentLabel}</Link>
+                  <span className={styles.breadcrumbSep} aria-hidden="true">/</span>
+                  <span className={styles.breadcrumbCurrent}>{breadcrumb.currentLabel}</span>
+                </nav>
+              )}
+              {heading && <h1 className={styles.title}>{heading}</h1>}
+            </header>
+          )}
+          <div className={styles.body}>
+            {role === null || waiting ? null : !allowed ? <NotAvailable inline /> : (
+              <>
+                {section === 'account' && <><SettingsAccountPage /><SettingsSecurityPage /></>}
+                {section === 'appearance' && <YouAppearance />}
+                {section === 'custom-theme' && <CustomThemeScreen />}
+                {section === 'listening' && <><SettingsListeningContent />{owner && <PlayerServerRow />}</>}
+                {section === 'dj' && <SettingsDjContent />}
+                {section === 'listen-elsewhere' && <SettingsListenElsewhereContent />}
+                {section === 'connections' && <SettingsConnectionsContent />}
+                {section === 'library' && <SettingsLibraryTabs folders={<SettingsScanRootsContent />} naming={<NamingSettings />} dropPool={<><DropPoolSettings /><SettingsDeletingContent /></>} />}
+                {section === 'tag-writing' && <SettingsTagWritesContent />}
+                {section === 'follow-rules' && <SettingsFollowRulesContent />}
+                {section === 'people' && <><SettingsUsersPage /><SignInService /></>}
+                {section === 'modules' && (moduleSlug ? <SettingsModuleContent slug={moduleSlug} /> : <><SettingsModulesContent /><SettingsProvidersPage /></>)}
+                {section === 'backups' && <SettingsBackupsPage />}
+                {section === 'updates' && <SettingsUpdatesPage />}
+                {section === 'status' && <><SystemStatus /><SettingsStorageContent /></>}
+                {section === 'setup-checklist' && <SetupChecklistContent />}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Quiet inline cross-link from Personal › Listening to Server › Modules › Player. */
+export function PlayerServerRow() {
+  return (
+    <div className={styles.crossLink}>
+      <span className={styles.crossLinkNote}>Server connection, scan, and Last.fm app key</span>
+      <Link to={'/settings/modules/player' as never} className={styles.crossLinkAction}>
+        <span>Player server</span>
+        <span className={styles.crossLinkChevron} aria-hidden="true"><ChevronRightIcon /></span>
+      </Link>
+    </div>
+  );
+}
+
+/**
+ * Pure presentation frame for Storybook stories (reproduces the 240px Settings
+ * rail + optional docked footer + spacious --canvas content area, and collapses
+ * cleanly to the Settings index list or section view on phone widths).
+ */
+export interface SettingsShellProps {
+  /** 'list' on phone /settings index; 'section' everywhere else. */
+  view: 'list' | 'section';
+  rail: ReactNode;
+  phoneList?: ReactNode;
+  footer?: ReactNode;
+  heading?: string | null;
+  breadcrumb?: SettingsBreadcrumb | null;
+  children?: ReactNode;
+}
+
+export function SettingsShell({ view, rail, phoneList, footer, heading, breadcrumb, children }: SettingsShellProps) {
+  if (view === 'list') {
+    return (
+      <div className={styles.listWrap} data-view="list">
+        {phoneList ?? rail}
+      </div>
+    );
+  }
+  return (
+    <div className={styles.storyShell}>
+      <aside className={styles.storyRail}>
+        {rail}
+        {footer}
+      </aside>
+      <div className={styles.storyStage}>
+        <div className={styles.canvas} data-view="section">
+          {(breadcrumb || heading) && (
+            <header className={styles.header}>
+              {breadcrumb && (
+                <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+                  <Link to={breadcrumb.parentTo as never} className={styles.breadcrumbLink}>{breadcrumb.parentLabel}</Link>
+                  <span className={styles.breadcrumbSep} aria-hidden="true">/</span>
+                  <span className={styles.breadcrumbCurrent}>{breadcrumb.currentLabel}</span>
+                </nav>
+              )}
+              {heading && <h1 className={styles.title}>{heading}</h1>}
+            </header>
+          )}
+          <div className={styles.body}>{children}</div>
+        </div>
       </div>
     </div>
-  </PageShell>;
+  );
 }

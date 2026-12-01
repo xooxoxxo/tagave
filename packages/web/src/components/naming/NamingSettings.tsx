@@ -145,10 +145,14 @@ export function NamingSettingsView({ view, pending = false, onSave, onPreview, s
         title="Naming"
         help={variables}
         after={(
-          <div className={styles.buttons}>
-            <SettingsSave dirty={canSave} pending={pending} onSave={() => onSave(rules, reset)} state={state} detail={detail} />
-            <Button variant="quiet" size="sm" onClick={reset} disabled={!draft || pending}>Reset</Button>
-          </div>
+          <SettingsSave
+            dirty={canSave}
+            pending={pending}
+            onSave={() => onSave(rules, reset)}
+            {...(draft ? { onReset: reset } : {})}
+            state={state}
+            detail={detail}
+          />
         )}
       >
         {!view.saved && (
@@ -171,7 +175,7 @@ export function NamingSettingsView({ view, pending = false, onSave, onPreview, s
               </span>
             ))}
             <span className={styles.inline}>
-              <Input dense aria-label="Folder to leave alone" value={adding} spellCheck={false} autoComplete="off" className={`${styles.field} ${styles.mono}`} onChange={(e) => setAdding(e.currentTarget.value)} onKeyDown={onAddKey} />
+              <Input dense aria-label="Folder to leave alone" value={adding} spellCheck={false} autoComplete="off" className={`${styles.fieldShort} ${styles.mono}`} onChange={(e) => setAdding(e.currentTarget.value)} onKeyDown={onAddKey} />
               <Button variant="secondary" size="sm" disabled={!adding.trim()} onClick={addLeaveAlone}>Add</Button>
             </span>
           </span>

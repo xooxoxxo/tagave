@@ -216,10 +216,10 @@ export function SignInServiceForm({
           ) : null}
         >
           <SettingsRow as="div" label="Sign-in button" help={`Sign in with ${saved.name} on the sign-in page`}>
-            <SegmentedControl label="Sign-in button" value={enabled ? 'on' : 'off'} onChange={(v) => choose('enabled', v === 'on')} options={ON_OFF(!!join.pending)} />
+            <SegmentedControl size="sm" label="Sign-in button" value={enabled ? 'on' : 'off'} onChange={(v) => choose('enabled', v === 'on')} options={ON_OFF(!!join.pending)} />
           </SettingsRow>
           <SettingsRow as="div" label="Anyone can join" help="Someone new who signs in with the service joins as a listener">
-            <SegmentedControl label="Anyone can join" value={joinEnabled ? 'on' : 'off'} onChange={(v) => choose('joinEnabled', v === 'on')} options={ON_OFF(!!join.pending)} />
+            <SegmentedControl size="sm" label="Anyone can join" value={joinEnabled ? 'on' : 'off'} onChange={(v) => choose('joinEnabled', v === 'on')} options={ON_OFF(!!join.pending)} />
           </SettingsRow>
           {joinEnabled && (
             <SettingsRow label="Group" help="Only people in this group may join; empty for anyone">

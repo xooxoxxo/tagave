@@ -24,8 +24,8 @@ export const CUSTOM_THEME_SECTION = 'custom-theme';
  */
 export function ThemeGroup({ failed = false, children }: { failed?: boolean; children: ReactNode }) {
   return (
-    <SettingsGroup title="Theme" status={failed ? <SaveStatus state="failed" /> : null} after={children}>
-      <SettingsRow as="div" label="Light and dark"><ThemeSwitch /></SettingsRow>
+    <SettingsGroup title="Theme" meta="Light, dark, and colour" status={failed ? <SaveStatus state="failed" /> : null} after={children}>
+      <SettingsRow as="div" label="Light and dark"><ThemeSwitch size="sm" /></SettingsRow>
     </SettingsGroup>
   );
 }
@@ -42,7 +42,7 @@ export function ThemeSetting() {
     <ThemeGroup failed={failed}>
       <ThemeGallery
         choice={choice} dark={dark} onPick={pick}
-        onCustom={phone ? () => void navigate({ to: '/you/$section', params: { section: CUSTOM_THEME_SECTION } }) : undefined}
+        onCustom={phone ? () => void navigate({ to: '/settings/$section', params: { section: CUSTOM_THEME_SECTION } }) : undefined}
       />
       {!phone && choice.theme === 'custom' && <CustomEditor spec={choice.custom ?? CUSTOM_START} dark={dark} onChange={edit} />}
     </ThemeGroup>

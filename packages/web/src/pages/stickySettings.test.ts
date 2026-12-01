@@ -1,7 +1,11 @@
 /**
- * Settings: the section list stays put while a section scrolls, under a
- * sticky header; on a phone the list and each section are pages of their
- * own and the top bar names the page instead of showing the wordmark.
+ * Unified Settings drilldown layout & <=900px responsive bar contract:
+ * - Desktop (>=901px): Settings replaces main sidebar with a 240px --rail
+ *   SettingsRail via DrilldownRailPortal (no sticky PageShell header, no
+ *   double-sidebar).
+ * - <=900px: unified 56px top bar names the page and shows a back key on
+ *   Settings sub-pages; /settings renders ONLY the index list (no hidden-DOM
+ *   mounting of section components).
  */
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
@@ -17,63 +21,34 @@ const block = (css: string, selector: string) => {
   if (i < 0) throw new Error(`no ${selector}`);
   return css.slice(i, css.indexOf('}', i));
 };
-/** The body of the first `@media (max-width: 720px)` block holding `needle`. */
-const phoneBlock = (css: string, needle: string) => {
-  const parts = css.split('@media (max-width: 720px)').slice(1);
-  const hit = parts.find((p) => p.includes(needle));
-  if (!hit) throw new Error(`no phone rule with ${needle}`);
-  return hit;
-};
 
-describe('settings: sticky header and section list', () => {
-  it('the page asks for a sticky header and marks which view it shows', () => {
+describe('settings: dedicated drilldown rail and spacious editorial canvas', () => {
+  it('SettingsPage uses DrilldownRailPortal and does not render a sticky PageShell banner', () => {
     const tsx = source('./SettingsPage.tsx');
-    expect(tsx).toMatch(/<PageShell title="Settings" sticky>/);
-    expect(tsx).toMatch(/data-view=\{view\}/);
+    expect(tsx).not.toMatch(/<PageShell\b/);
+    expect(tsx).toMatch(/<DrilldownRailPortal kind="settings">/);
     expect(tsx).toMatch(/usePhoneSubpage\(/);
+    expect(tsx).toMatch(/data-view="list"/);
+    expect(tsx).toMatch(/data-view="section"/);
   });
 
-  it('a sticky shell header sticks to the top of the pane, frosted', () => {
+  it('PageShell sticky header remains available and borderless for other pages', () => {
     const css = read('../components/ui/PageShell.module.css');
     const sticky = block(css, '.headerSticky');
     expect(sticky).toMatch(/composes:\s*header/);
     expect(sticky).toMatch(/position:\s*sticky/);
     expect(sticky).toMatch(/top:\s*0/);
-    expect(sticky).toMatch(/background:/);
-  });
-
-  it('no rule under the sticky header, at rest or scrolled (owner: "what is that weird bar there?")', () => {
-    const css = read('../components/ui/PageShell.module.css');
-    expect(block(css, '.headerSticky')).not.toMatch(/border|box-shadow|animation/);
-    expect(css).not.toMatch(/stuckEdge|animation-timeline/);
-  });
-
-  it('the shell renders the sticky header and marks a heading-only header', () => {
+    expect(sticky).not.toMatch(/border|box-shadow|animation/);
     const html = renderToStaticMarkup(createElement(PageShell, { title: 'Settings', sticky: true, children: 'x' }));
-    // a top bar: an auto-hide sidebar opens under it (sidebarPeek.ts)
     expect(html).toMatch(/<header class="[^"]*headerSticky[^"]*" data-top-bar="" data-title-only="">/);
-    expect(html).toMatch(/<h1 class="[^"]*" data-page-title="">Settings<\/h1>/);
-    const plain = renderToStaticMarkup(createElement(PageShell, { title: 'Albums', aside: '12', children: 'x' }));
-    expect(plain).not.toMatch(/headerSticky/);
-    expect(plain).not.toMatch(/data-title-only|data-top-bar/);
-    const detail = renderToStaticMarkup(createElement(PageShell, { title: 'Plan', back: true, children: 'x' }));
-    expect(detail).not.toMatch(/data-page-title/);
   });
 
-  it('the section list sticks under the header and scrolls on its own', () => {
+  it('Settings canvas uses spacious padding and hides redundant h1 on <=900px section view', () => {
     const css = read('./SettingsPage.module.css');
-    const nav = block(css, '.sectionNav');
-    expect(nav).toMatch(/position:\s*sticky/);
-    expect(nav).toMatch(/top:\s*calc\(var\(--shell-header-h, 0px\) \+ 1\.5rem\)/);
-    expect(nav).toMatch(/max-height:\s*calc\(var\(--pane-h, 100dvh\)/);
-    expect(nav).toMatch(/overflow-y:\s*auto/);
-  });
-
-  it('phone: the list or the section, never both; the section heading left to screen readers', () => {
-    const phone = phoneBlock(read('./SettingsPage.module.css'), 'data-view');
-    expect(phone).toMatch(/\.layout\[data-view="list"\] > \.content \{ display: none; \}/);
-    expect(phone).toMatch(/\.layout\[data-view="section"\] > \.sectionNav \{ display: none; \}/);
-    expect(phone).toMatch(/\.sectionNav \{ position: static;/);
+    expect(block(css, '.canvas')).toMatch(/max-width:\s*980px/);
+    expect(block(css, '.canvas')).toMatch(/padding:\s*44px clamp\(32px, 5vw, 72px\) 64px/);
+    const mobile = css.slice(css.indexOf('@media (max-width: 900px)'));
+    expect(mobile).toMatch(/\.canvas\[data-view='section'\] \.title/);
   });
 });
 

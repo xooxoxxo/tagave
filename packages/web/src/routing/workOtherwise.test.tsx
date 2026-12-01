@@ -35,10 +35,10 @@ afterEach(() => setCurrentRole(null));
 
 describe('an old Library care link, for someone who may not open it', () => {
   for (const [path, search] of [['/jobs', { job: 'j1' }], ['/settings/genre-mapping', {}], ['/settings/genres', {}], ['/settings/activity', {}]] as const) {
-    it(`a listener on ${path} ends at Your settings, never Not available`, () => {
+    it(`a listener on ${path} ends at Settings, never Not available`, () => {
       expect(redirectFor(path, search)?.to).toBe('/work');
       const html = work('listener');
-      expect(html).toContain('data-navigate="/you"');
+      expect(html).toContain('data-navigate="/settings"');
       expect(html).toContain('data-replace="true"');
       expect(html).not.toContain('Not available');
       expect(html).not.toContain('Library care');

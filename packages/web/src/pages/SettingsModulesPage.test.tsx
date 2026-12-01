@@ -33,8 +33,8 @@ describe('the rows of Settings › Modules', () => {
     const control = (slug: string) => rows.find((r) => r.slug === slug)?.control;
     expect(['player', 'lidarr'].map(control)).toEqual(['page', 'page']);
     expect(['autotagger', 'playlists', 'dj'].map(control)).toEqual(['switch', 'switch', 'switch']);
-    // the rows carry their links: the Autotagger's setup while on, nothing for DJ while off
-    expect(rows.find((r) => r.slug === 'autotagger')?.link).toEqual({ label: 'Set up in Library care', to: '/work', search: { tab: 'autotagger' } });
+    // the rows carry their links: Library care for Autotagger while on, nothing for DJ while off
+    expect(rows.find((r) => r.slug === 'autotagger')?.link).toEqual({ label: 'Library care', to: '/work', search: { tab: 'autotagger' }, ariaLabel: 'Open Autotagger in Library care' });
     expect(rows.find((r) => r.slug === 'dj')?.link).toBeNull();
   });
 
@@ -61,14 +61,14 @@ describe('a row’s link', () => {
   const link = (id: string, on: boolean, hasPage = false, slug = id, name = id) => moduleLink({ id, slug, name, on, hasPage });
 
   it('the Autotagger row links its setup while on', () => {
-    expect(link('autotagger', true)).toEqual({ label: 'Set up in Library care', to: '/work', search: { tab: 'autotagger' } });
+    expect(link('autotagger', true)).toEqual({ label: 'Library care', to: '/work', search: { tab: 'autotagger' }, ariaLabel: 'Open Autotagger in Library care' });
     expect(link('autotagger', false)).toBeNull();
   });
 
-  it('DJ, Listen elsewhere and Music Connections link Your settings while on', () => {
-    expect(link('dj', true)).toEqual({ label: 'Your settings', to: '/you/dj' });
-    expect(link('listen-links', true, false, 'listen-elsewhere')).toEqual({ label: 'Your settings', to: '/you/listen-elsewhere' });
-    expect(link('mc', true, false, 'music-connections')).toEqual({ label: 'Your settings', to: '/you/connections' });
+  it('DJ, Listen elsewhere and Music Connections link personal Settings while on', () => {
+    expect(link('dj', true, false, 'dj', 'DJ')).toEqual({ label: 'Personal', to: '/settings/dj', ariaLabel: 'DJ personal settings' });
+    expect(link('listen-links', true, false, 'listen-elsewhere', 'Listen elsewhere')).toEqual({ label: 'Personal', to: '/settings/listen-elsewhere', ariaLabel: 'Listen elsewhere personal settings' });
+    expect(link('mc', true, false, 'music-connections', 'Music Connections')).toEqual({ label: 'Personal', to: '/settings/connections', ariaLabel: 'Music Connections personal settings' });
     for (const id of ['dj', 'listen-links', 'mc']) expect(link(id, false)).toBeNull();
   });
 
@@ -80,13 +80,13 @@ describe('a row’s link', () => {
   });
 
   it('a module with a page links it', () => {
-    expect(link('player', true, true, 'player', 'Player')).toEqual({ label: 'Settings', to: '/settings/modules/player', ariaLabel: 'Player settings' });
-    expect(link('lidarr', false, true, 'lidarr', 'Lidarr')).toEqual({ label: 'Settings', to: '/settings/modules/lidarr', ariaLabel: 'Lidarr settings' });
-    expect(link('lyrics', false, true, 'lyrics', 'Lyrics')).toEqual({ label: 'Settings', to: '/settings/modules/lyrics', ariaLabel: 'Lyrics settings' });
+    expect(link('player', true, true, 'player', 'Player')).toEqual({ label: 'Configure', to: '/settings/modules/player', ariaLabel: 'Player settings' });
+    expect(link('lidarr', false, true, 'lidarr', 'Lidarr')).toEqual({ label: 'Configure', to: '/settings/modules/lidarr', ariaLabel: 'Lidarr settings' });
+    expect(link('lyrics', false, true, 'lyrics', 'Lyrics')).toEqual({ label: 'Configure', to: '/settings/modules/lyrics', ariaLabel: 'Lyrics settings' });
     // the rows: a catalogue extra and Books have a page of their own
     const rows = moduleRows({ owner: true, enabled: ALL_ON, catalogue: { ...BASE_VIEW, modules: [PLAYER, DUMMY] }, devApps: { books: true } })!;
-    expect(rows.find((r) => r.slug === 'dummy')).toMatchObject({ control: 'page', link: { label: 'Settings', to: '/settings/modules/dummy' } });
-    expect(rows.find((r) => r.slug === 'books')).toMatchObject({ control: 'page', link: { label: 'Settings', to: '/settings/modules/books' } });
+    expect(rows.find((r) => r.slug === 'dummy')).toMatchObject({ control: 'page', link: { label: 'Configure', to: '/settings/modules/dummy' } });
+    expect(rows.find((r) => r.slug === 'books')).toMatchObject({ control: 'page', link: { label: 'Configure', to: '/settings/modules/books' } });
   });
 });
 
@@ -99,33 +99,42 @@ async function withAppRoutes(children: ReactNode): Promise<string> {
 }
 
 const ROWS: ModuleRowView[] = [
-  { slug: 'player', name: 'Player', state: 'On', on: true, control: 'page', link: { label: 'Settings', to: '/settings/modules/player', ariaLabel: 'Player settings' } },
-  { slug: 'autotagger', name: 'Autotagger', state: 'On', on: true, control: 'switch', link: { label: 'Set up in Library care', to: '/work', search: { tab: 'autotagger' } } },
+  { slug: 'player', name: 'Player', summary: '512 MB memory · 260 MB disk', state: 'On', on: true, control: 'page', link: { label: 'Configure', to: '/settings/modules/player', ariaLabel: 'Player settings' } },
+  { slug: 'autotagger', name: 'Autotagger', state: 'On', on: true, control: 'switch', link: { label: 'Library care', to: '/work', search: { tab: 'autotagger' }, ariaLabel: 'Open Autotagger in Library care' } },
   { slug: 'playlists', name: 'Playlists', state: 'Off', on: false, control: 'switch', link: null },
 ];
 /** one row's markup, by its name */
 const rowOf = (html: string, name: string) => [...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) => m[1]!).find((li) => li.includes(`>${name}<`)) ?? '';
 
 describe('the list', () => {
-  it('a row: name, its Off | On, its link', async () => {
+  it('a row: unified SettingsGroup with name, muted stat, compact switch or dot status, and link', async () => {
     const html = await withAppRoutes(<ModulesListView rows={ROWS} switchFor={(s) => <i data-switch={s} />} />);
+    expect(html).toMatch(/<section aria-label="Modules"/);
     const autotagger = rowOf(html, 'Autotagger');
     expect(autotagger).toContain('data-switch="autotagger"');
     expect(autotagger).toContain('href="/work?tab=autotagger"');
-    expect(autotagger).toContain('Set up in Library care');
+    expect(autotagger).toContain('Library care');
     const player = rowOf(html, 'Player');
+    expect(player).toContain('512 MB memory · 260 MB disk');
     expect(player).toContain('>On<');
+    expect(player).toMatch(/_dot_/);
     expect(player).toContain('href="/settings/modules/player"');
     expect(player).not.toContain('data-switch');
     // the link names the place, not the module a second time
     expect(player).toContain('aria-label="Player settings"');
     expect(player.match(/>Player</g)).toHaveLength(1);
-    expect(player).toContain('<span>Settings</span>');
+    expect(player).toContain('<span>Configure</span>');
     // a module that links nothing has no link; the whole row is never one
     expect(rowOf(html, 'Playlists')).not.toContain('href=');
     expect(rowOf(html, 'Playlists')).toContain('data-switch="playlists"');
     expect(html).not.toMatch(/<li[^>]*><a /);
     expect(html).not.toMatch(/\.\s*</);
+  });
+
+  it('regression: SettingsModulesPage.module.css uses var(--danger) for .error, never var(--danger-ink)', () => {
+    const css = readFileSync(new URL('./SettingsModulesPage.module.css', import.meta.url), 'utf8');
+    expect(css).not.toContain('color: var(--danger-ink)');
+    expect(css).toMatch(/\.error\s*\{[^}]*color:\s*var\(--danger\)/);
   });
 
   it('nothing is switched in two places', async () => {
@@ -143,13 +152,13 @@ describe('Settings › Modules › Autotagger', () => {
     const src = readFileSync(new URL('./SettingsModulesPage.tsx', import.meta.url), 'utf8');
     expect(src).not.toContain("case 'autotagger':");
     expect(src).not.toContain('SettingsAutotaggerContent');
-    expect(moduleLink({ id: 'autotagger', slug: 'autotagger', name: 'Autotagger', on: true, hasPage: false })).toEqual({ label: 'Set up in Library care', to: '/work', search: { tab: 'autotagger' } });
+    expect(moduleLink({ id: 'autotagger', slug: 'autotagger', name: 'Autotagger', on: true, hasPage: false })).toEqual({ label: 'Library care', to: '/work', search: { tab: 'autotagger' }, ariaLabel: 'Open Autotagger in Library care' });
   });
 });
 
 describe('where the old sections went', () => {
-  it('each old address has a home in Your settings', () => {
-    expect(MOVED_SECTIONS).toEqual({ connections: '/you/connections', 'listen-elsewhere': '/you/listen-elsewhere', playback: '/you/listening', listening: '/you/listening' });
+  it('each old address has a home in unified Settings', () => {
+    expect(MOVED_SECTIONS).toEqual({ playback: '/settings/listening' });
     expect(moduleSlug('mc')).toBe('music-connections');
     expect(moduleSlug('listen-links')).toBe('listen-elsewhere');
     expect(moduleSlug('lyrics')).toBe('lyrics');
@@ -300,18 +309,19 @@ describe('a module page on the settings layout', () => {
   });
 
   it("Lidarr's groups only while it is on", () => {
-    const form = (enabled: boolean) => renderToStaticMarkup(<LidarrSettingsForm view={{ ...LIDARR_VIEW, enabled }} draft={draftOf(LIDARR_VIEW)} tested={null} error={null} onChange={() => undefined} onTest={() => undefined} onSave={() => undefined} onDisconnect={() => undefined} />);
+    const form = (enabled: boolean, url = LIDARR_VIEW.connection!.url) => renderToStaticMarkup(<LidarrSettingsForm view={{ ...LIDARR_VIEW, enabled }} draft={{ ...draftOf(LIDARR_VIEW), url }} tested={null} error={null} onChange={() => undefined} onTest={() => undefined} onSave={() => undefined} onDisconnect={() => undefined} />);
     expect(form(false)).toBe('');
     const on = form(true);
     expect(on).toMatch(/<section aria-label="Connection"/);
     expect(on).toMatch(/<section aria-label="Library"/);
     expect(on.indexOf('aria-label="Connection"')).toBeLessThan(on.indexOf('aria-label="Library"'));
-    // one Save for the whole connection, its choices inside it
-    expect(on.match(/>Save</g)).toHaveLength(1);
+    // Save is hidden while clean and appears once edited
+    expect(on).not.toMatch(/>Save</);
+    expect(form(true, 'http://lidarr.local:8686').match(/>Save</g)).toHaveLength(1);
     expect(on).not.toMatch(/<h2/);
   });
 
   it('Your listening only while a player answers', () => {
-    expect(content).toMatch(/installed && <YourPart group="Listening" label="Your listening" to="\/you\/listening" \/>/);
+    expect(content).toMatch(/installed && <YourPart group="Listening" label="Your listening" to="\/settings\/listening" \/>/);
   });
 });

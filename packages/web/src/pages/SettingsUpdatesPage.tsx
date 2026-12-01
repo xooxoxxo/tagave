@@ -220,10 +220,10 @@ export function UpdateChecksView({ feed, url, onUrl, onEnabled, onSaveUrl, onChe
       status={<SaveStatus state={enabledStatus.state ?? null} detail={enabledStatus.detail ?? null} />}
     >
       {feed.lockedByServer ? (
-        <SettingsRow as="div" label="Update checks" help="Set on the server" value={<span className={styles.value}>{feed.enabled ? <><code>TAGAVE_UPDATE_FEED</code> · <code>{feed.url}</code></> : <>Off · <code>TAGAVE_UPDATE_FEED=off</code></>}</span>} />
+        <SettingsRow as="div" label="Automatic checks" help="Set on the server" value={<span className={styles.value}>{feed.enabled ? <><code>TAGAVE_UPDATE_FEED</code> · <code>{feed.url}</code></> : <>Off · <code>TAGAVE_UPDATE_FEED=off</code></>}</span>} />
       ) : (
-        <SettingsRow as="div" label="Update checks">
-          <SegmentedControl label="Update checks" value={feed.enabled ? 'on' : 'off'} onChange={(v) => { if (!enabledStatus.pending) onEnabled(v === 'on'); }} options={ON_OFF(!!enabledStatus.pending)} />
+        <SettingsRow as="div" label="Automatic checks">
+          <SegmentedControl size="sm" label="Update checks" value={feed.enabled ? 'on' : 'off'} onChange={(v) => { if (!enabledStatus.pending) onEnabled(v === 'on'); }} options={ON_OFF(!!enabledStatus.pending)} />
         </SettingsRow>
       )}
       {feed.enabled && (
@@ -244,7 +244,7 @@ export function UpdateChecksView({ feed, url, onUrl, onEnabled, onSaveUrl, onChe
               onChange={(e) => onUrl(e.currentTarget.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && dirty) { e.preventDefault(); onSaveUrl(typed || null); } }}
             />
-            <SettingsSave dirty={dirty} pending={!!urlStatus.pending} state={urlStatus.state ?? null} detail={urlStatus.detail ?? null} onSave={() => onSaveUrl(typed || null)} />
+            <SettingsSave inline dirty={dirty} pending={!!urlStatus.pending} state={urlStatus.state ?? null} detail={urlStatus.detail ?? null} onSave={() => onSaveUrl(typed || null)} />
           </span>
         </SettingsRow>
       )}

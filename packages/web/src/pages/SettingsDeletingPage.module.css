@@ -6,5 +6,5 @@
   text-align: right;
 }
 
-/* the way to Library care › Deleting, under the group */
-.link { display: flex; padding-inline: var(--space-md); }
+/* the way to Library care › Deleting, flush under the rows */
+.link { display: flex; }

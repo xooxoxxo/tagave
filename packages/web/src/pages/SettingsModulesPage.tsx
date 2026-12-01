@@ -20,7 +20,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { can, moduleCommand, type ModuleRun, type ModuleStatus, type ModulesView, type StepUpMethod } from '@tagave/shared';
-import { Banner, Button, ChevronRightIcon, SegmentedControl, SettingsGroup, SettingsRow, confirmDialog, updateConfirm } from '../components/ui';
+import { Badge, Banner, Button, ChevronRightIcon, SegmentedControl, SettingsGroup, SettingsRow, confirmDialog, updateConfirm, type BadgeTone } from '../components/ui';
 import { StepList, RunLog, clock, sentence, useNow } from '../components/InAppUpdate';
 import { StepUpDialog } from '../components/StepUpDialog';
 import { useStepUpAction } from '../components/users/useStepUpAction';
@@ -42,7 +42,6 @@ import { useAutotaggerModule, useRemoveAutotaggerData, useSetAutotaggerModule } 
 import { getStepUp } from '../services/stepUp';
 import { DEV_APP_PAGES, MODULE_PAGES, moduleSlug, type ModulePageEntry } from './moduleSettings';
 import { SettingsPlaybackContent } from './SettingsPlaybackPage';
-import { LinkRow } from '../components/settings/LinkRow';
 import runStyles from '../components/InAppUpdate.module.css';
 import styles from './SettingsModulesPage.module.css';
 
@@ -86,6 +85,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export interface ModuleRowView {
   slug: string;
   name: string;
+  /** Optional muted 1-line summary under the name (for page-switched modules). */
+  summary?: string | null;
   /** On, Off, Turning on, Failed, … */
   state: string;
   on: boolean;
@@ -102,28 +103,42 @@ export interface ModuleRowView {
 /** The modules whose Off/On is in their row: they have no page of their own. */
 const SWITCHED_IN_ROW: ReadonlySet<string> = new Set(['autotagger', 'dj', 'listen-links', 'mc', 'playlists', 'similar-artists']);
 
-/** Each person's part of a module, in Your settings. */
-const YOUR_PART: Readonly<Record<string, string>> = { dj: '/you/dj', 'listen-links': '/you/listen-elsewhere', mc: '/you/connections' };
+/** Each person's part of a module, in Personal Settings. */
+const YOUR_PART: Readonly<Record<string, string>> = { dj: '/settings/dj', 'listen-links': '/settings/listen-elsewhere', mc: '/settings/connections' };
 
 /**
- * A row's link: a module with a page of its own links it as Settings (its
- * name is the row's already); the Autotagger
- * its setup in Library care and DJ, Listen elsewhere and Music Connections
- * Your settings, while on (a module that is off shows nowhere else);
- * Playlists and Similar artists nothing.
+ * A row's link: a module with a page of its own links it as Configure (its
+ * name is the row's already); the Autotagger links Library care and DJ,
+ * Listen elsewhere and Music Connections link Personal while on (a module
+ * that is off shows nowhere else); Playlists and Similar artists link nothing.
  */
 export function moduleLink(o: { id: string; slug: string; name: string; on: boolean; hasPage: boolean }): ModuleRowView['link'] {
-  if (o.hasPage) return { label: 'Settings', to: `/settings/modules/${o.slug}`, ariaLabel: `${o.name} settings` };
+  if (o.hasPage) return { label: 'Configure', to: `/settings/modules/${o.slug}`, ariaLabel: `${o.name} settings` };
   if (!o.on) return null;
-  if (o.id === 'autotagger') return { label: 'Set up in Library care', to: '/work', search: { tab: 'autotagger' } };
+  if (o.id === 'autotagger') return { label: 'Library care', to: '/work', search: { tab: 'autotagger' }, ariaLabel: 'Open Autotagger in Library care' };
   const you = YOUR_PART[o.id];
-  return you ? { label: 'Your settings', to: you } : null;
+  return you ? { label: 'Personal', to: you, ariaLabel: `${o.name} personal settings` } : null;
 }
 
 /** One row of the list, its control and link from `moduleLink`. */
-function row(page: ModulePageEntry, name: string, state: string, on: boolean, switchable: boolean): ModuleRowView {
+function row(page: ModulePageEntry, name: string, state: string, on: boolean, switchable: boolean, summary: string | null = null): ModuleRowView {
   const hasPage = !switchable || !SWITCHED_IN_ROW.has(page.id);
-  return { slug: page.slug, name, state, on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id: page.id, slug: page.slug, name, on, hasPage }) };
+  return {
+    slug: page.slug,
+    name,
+    ...(summary ? { summary } : {}),
+    state,
+    on,
+    control: hasPage ? 'page' : 'switch',
+    link: moduleLink({ id: page.id, slug: page.slug, name, on, hasPage }),
+  };
+}
+
+function moduleStateTone(r: Pick<ModuleRowView, 'on' | 'state'>): BadgeTone {
+  if (r.on) return 'success';
+  if (r.state === 'Failed') return 'danger';
+  if (r.state === 'Turning on' || r.state === 'Turning off' || r.state === 'Update pending') return 'info';
+  return 'neutral';
 }
 
 export interface ModulesListViewProps {
@@ -133,28 +148,46 @@ export interface ModulesListViewProps {
   switchFor?: (slug: string) => ReactNode;
 }
 
-/** Settings › Modules: per module its name, its Off/On (or its state), and its link. */
+/**
+ * Settings › Modules: unified cardless editorial SettingsGroup matching
+ * Integrations directly beneath it. Every row shares one aligned hairline
+ * grid: `[Name + muted 1-line summary]` left, `[compact Off | On OR dot On]`
+ * middle, and `[Configure › / Library care › / Personal ›]` flush right.
+ */
 export function ModulesListView({ rows, notice = null, switchFor = () => null }: ModulesListViewProps) {
   return (
     <div className={styles.page}>
       {notice}
       {rows.length > 0 && (
-        <ul className={styles.rows} aria-label="Modules">
-          {rows.map((r) => (
-            <li key={r.slug} className={styles.row}>
-              <span className={styles.rowName}>{r.name}</span>
-              <div className={styles.rowControl}>
-                {r.control === 'switch' ? switchFor(r.slug) : <span className={styles.rowState} data-on={r.on || undefined}>{r.state}</span>}
-              </div>
-              {r.link && (
-                <Link to={r.link.to as never} {...(r.link.search ? { search: r.link.search as never } : {})} {...(r.link.ariaLabel ? { 'aria-label': r.link.ariaLabel } : {})} className={styles.rowLink}>
-                  <span>{r.link.label}</span>
-                  <span className={styles.chevron} aria-hidden="true"><ChevronRightIcon /></span>
-                </Link>
-              )}
-            </li>
-          ))}
-        </ul>
+        <SettingsGroup
+          title="Modules"
+          meta="Optional features"
+          after={(
+            <ul className={styles.rows} aria-label="Modules">
+              {rows.map((r) => (
+                <li key={r.slug} className={styles.row}>
+                  <span className={styles.rowName}>{r.name}</span>
+                  {r.control === 'page' && r.summary && (
+                    <span className={styles.rowSummary}>{r.summary}</span>
+                  )}
+                  {r.control === 'switch' ? (
+                    <div className={styles.rowSwitchSlot}>{switchFor(r.slug)}</div>
+                  ) : (
+                    <div className={styles.rowControl}>
+                      <Badge dot tone={moduleStateTone(r)}>{r.state}</Badge>
+                    </div>
+                  )}
+                  {r.link && (
+                    <Link to={r.link.to as never} {...(r.link.search ? { search: r.link.search as never } : {})} {...(r.link.ariaLabel ? { 'aria-label': r.link.ariaLabel } : {})} className={styles.rowLink}>
+                      <span>{r.link.label}</span>
+                      <span className={styles.chevron} aria-hidden="true"><ChevronRightIcon /></span>
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        />
       )}
     </div>
   );
@@ -250,7 +283,7 @@ export function OffOnField({ label, on, onChange }: { label: string; on: boolean
   return (
     <div className={styles.field}>
       <span className={styles.fieldLabel} aria-hidden="true">{label}</span>
-      <SegmentedControl label={label} value={on ? 'on' : 'off'} onChange={(v) => onChange(v === 'on')} options={ON_OFF(false)} />
+      <SegmentedControl size="sm" label={label} value={on ? 'on' : 'off'} onChange={(v) => onChange(v === 'on')} options={ON_OFF(false)} />
     </div>
   );
 }
@@ -272,7 +305,7 @@ export interface ModuleSwitchViewProps {
   label?: string | undefined;
   on: boolean;
   disabled?: boolean;
-  /** values under the control: memory and disk, what it holds */
+  /** muted 1-line summary/stat (sits under module Name inside ModulesListView) */
   meta?: ReactNode;
   error?: string | null;
   onSwitch: (on: boolean) => void;
@@ -291,16 +324,22 @@ export function ModuleSwitchView({ name, label, on, disabled = false, meta = nul
           {error && <span className={styles.rowError} role="alert">{error}</span>}
         </span> : null}
       >
-        <SegmentedControl label={name} value={on ? 'on' : 'off'} onChange={(v) => { if (!disabled) onSwitch(v === 'on'); }} options={ON_OFF(disabled)} />
+        <SegmentedControl size="sm" label={name} value={on ? 'on' : 'off'} onChange={(v) => { if (!disabled) onSwitch(v === 'on'); }} options={ON_OFF(disabled)} />
       </SettingsRow>
     );
   }
   return (
-    <div className={styles.switch}>
-      {label && <span className={styles.switchLabel} aria-hidden="true">{label}</span>}
-      <SegmentedControl label={label ?? name} value={on ? 'on' : 'off'} onChange={(v) => { if (!disabled) onSwitch(v === 'on'); }} options={ON_OFF(disabled)} />
-      {meta && <p className={styles.meta}>{meta}</p>}
-      {error && <p className={styles.error} role="alert">{error}</p>}
+    <div className={styles.switchGrid}>
+      {(meta || error) && (
+        <div className={styles.rowMeta}>
+          {meta && <p className={styles.meta}>{meta}</p>}
+          {error && <p className={styles.error} role="alert">{error}</p>}
+        </div>
+      )}
+      <div className={styles.rowControl}>
+        {label && <span className={styles.switchLabel} aria-hidden="true">{label}</span>}
+        <SegmentedControl size="sm" label={label ?? name} value={on ? 'on' : 'off'} onChange={(v) => { if (!disabled) onSwitch(v === 'on'); }} options={ON_OFF(disabled)} />
+      </div>
     </div>
   );
 }
@@ -594,7 +633,7 @@ interface SettingSwitchProps extends Pick<SettingOffChoicesProps, 'kept' | 'dele
   label?: string;
   layout?: 'stack' | 'row';
   on: boolean;
-  meta: string | null;
+  meta: ReactNode;
   pending: boolean;
   setOn: (on: boolean) => Promise<unknown>;
   removeData: (choice: OffChoice) => Promise<unknown>;
@@ -734,18 +773,15 @@ function SimilarSwitch() {
   if (!mod.data) return null;
   const v = mod.data;
   return (
-    <>
-      <SettingSwitch
-        name="Similar artists"
-        on={v.enabled}
-        meta={`${plural(v.artists, 'artist', 'artists')} · ${v.lastfm ? 'ListenBrainz, Last.fm' : 'ListenBrainz'}`}
-        pending={setOn.isPending || remove.isPending}
-        kept="similar-artist lists"
-        setOn={(on) => setOn.mutateAsync(on)}
-        removeData={() => remove.mutateAsync()}
-      />
-      <p className={styles.meta}><a href={docsUrl('install.md#similar-artists')} target="_blank" rel="noreferrer">What it sends</a></p>
-    </>
+    <SettingSwitch
+      name="Similar artists"
+      on={v.enabled}
+      meta={<>{plural(v.artists, 'artist', 'artists')} · {v.lastfm ? 'ListenBrainz, Last.fm' : 'ListenBrainz'} · <a href={docsUrl('install.md#similar-artists')} target="_blank" rel="noreferrer">What it sends</a></>}
+      pending={setOn.isPending || remove.isPending}
+      kept="similar-artist lists"
+      setOn={(on) => setOn.mutateAsync(on)}
+      removeData={() => remove.mutateAsync()}
+    />
   );
 }
 
@@ -822,9 +858,17 @@ function BooksSwitch() {
 
 /* ---------- Settings › Modules › <module> ---------- */
 
-/** The person's part of a module, in Your settings: a row that opens it. */
+/** Quiet inline cross-link from a Server module page to the user's Personal settings section. */
 export function YourPart({ group, label, to }: { group: string; label: string; to: string }) {
-  return <LinkRow group={group} label={label} to={to} />;
+  return (
+    <div className={styles.crossLink} data-cross-link={group}>
+      <span className={styles.crossLinkNote}>Personal playback and scrobbling</span>
+      <Link to={to as never} className={styles.rowLink}>
+        <span>{label}</span>
+        <span className={styles.chevron} aria-hidden="true"><ChevronRightIcon /></span>
+      </Link>
+    </div>
+  );
 }
 
 /**
@@ -867,7 +911,7 @@ export function SettingsModuleContent({ slug }: { slug: string }) {
           <CatalogueSwitch id="player" name="Player" />
           <SettingsPlaybackContent />
           {/* each person's own part, once a player server answers (Not set up says it already) */}
-          {installed && <YourPart group="Listening" label="Your listening" to="/you/listening" />}
+          {installed && <YourPart group="Listening" label="Your listening" to="/settings/listening" />}
         </>
       );
     }

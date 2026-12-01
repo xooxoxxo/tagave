@@ -182,4 +182,16 @@ describe('page shells', () => {
     expect(bar).toMatch(/border-top:\s*1px solid var\(--line\)/);
     expect(bar).toMatch(/background:\s*var\(--surface\)/);
   });
+
+  it('drilldown rail slot replaces main sidebar at 240px for Settings while keeping AccountFooter and PlayerBar intact', () => {
+    const layout = read('../components/Layout.module.css');
+    const tsx = source('../components/Layout.tsx');
+    expect(tsx).toMatch(/DrilldownRailContext\.Provider/);
+    expect(tsx).toMatch(/data-drilldown=/);
+    expect(tsx).toMatch(/className=\{styles\.drilldownSlot\}/);
+    expect(tsx).toMatch(/!drilldown && isSidebarToggleShortcut\(e\)/);
+    expect(rule(layout, ".container[data-drilldown='settings']")).toMatch(/--sidebar-w:\s*240px/);
+    expect(rule(layout, ".container[data-drilldown='care']")).toMatch(/--sidebar-w:\s*236px/);
+    expect(layout).toMatch(/\.container\[data-drilldown\] \.drilldownSlot\s*\{[^}]*display:\s*flex/);
+  });
 });

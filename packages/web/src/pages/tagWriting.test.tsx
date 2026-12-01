@@ -45,7 +45,7 @@ describe('Settings › Tag writing', () => {
     expect(html).not.toMatch(/>Save</);
     const v23 = render({ policy: { ...POLICY, id3Version: '2.3' } });
     expect(v23).toContain('>Separator</span>');
-    expect(v23).toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
+    expect(v23).not.toMatch(/>Save</);
     const typed = render({ policy: { ...POLICY, id3Version: '2.3' }, separator: ' / ' });
     expect(typed).toMatch(/>Save</);
     expect(typed).not.toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);

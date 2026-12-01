@@ -1,19 +1,15 @@
 /**
- * Every moved settings address redirects to its new home (spec §8), in one
- * hop and with its query (the Music Connections and Last.fm returns carry
- * ?linked=, ?error=, ?lastfm=, ?queued=; Library care › Background activity
- * ?job=). A row into Library care names its tab: the redirect sets `tab`
- * and keeps every other parameter. The router asks without a role, in
- * beforeLoad, before the role is known; SettingsPage asks again with it,
- * and with the modules' state, once they are. A plain module, not the lazy
- * SettingsPage chunk, so the router can read it.
+ * Every legacy /you/* and moved /settings/* address redirects to its canonical
+ * home under unified Settings (/settings/<section>) or Library care (/work),
+ * in one hop and preserving all query strings (?linked=, ?error=, ?lastfm=,
+ * ?queued=, ?oidc=, ?job=).
  *
- * The modules rule: an old address into a module's part never lands on a
- * blank page or an Off value. While the module is on it goes to the part;
- * while it is off, the owner goes to Settings › Modules (where it is turned
- * on) and anyone else to the nearest page they have.
+ * The router asks without a role in beforeLoad; SettingsPage asks again with
+ * the role and active module states once loaded. Plain module (not the lazy
+ * SettingsPage chunk) so the router can read it.
  */
 import { MOVED_SECTIONS } from '../pages/moduleSettings';
+import { YOU_SECTIONS } from '../pages/youSections';
 import type { WorkTab } from '../pages/workTabs';
 
 export type Redirect = { to: string; search: Record<string, unknown> };
@@ -31,23 +27,21 @@ export type Who = {
 
 /**
  * Where someone who may not open Library care goes when an address lands
- * there: Your settings, in place of the address. The role-free rows send
- * /jobs, /settings/activity and Genre mapping to /work for everyone, before
- * the role is known; /work then sends a listener on (router.tsx), so an
- * old link never ends on Not available.
+ * there: unified Settings (/settings), never Not available.
  */
-export const WORK_OTHERWISE = '/you';
+export const WORK_OTHERWISE = '/settings';
 
 /** A new home: an address, or a Library care tab. */
 type Target = string | { to: '/work'; tab: WorkTab };
 
+const YOU_SECTION_SLUGS = new Set(YOU_SECTIONS.map((s) => s.value));
+
 /** Rows that hold for anyone, whatever the role. */
 const MOVED: Readonly<Record<string, Target>> = {
-  '/settings/account': '/you/account',
-  // Account and Security are one section in Your settings
-  '/settings/security': '/you/account',
-  '/settings/appearance': '/you/appearance',
-  '/settings/custom-theme': '/you/custom-theme',
+  // Legacy /you root
+  '/you': '/settings',
+  // Account and Security are one section: Account & security
+  '/settings/security': '/settings/account',
   ...Object.fromEntries(Object.entries(MOVED_SECTIONS).map(([from, to]) => [`/settings/${from}`, to])),
   '/settings/system': '/settings/status',
   '/settings/storage': '/settings/status',
@@ -58,8 +52,8 @@ const MOVED: Readonly<Record<string, Target>> = {
   // older addresses, each one hop to today's section
   '/settings/tag-writes': '/settings/tag-writing',
   '/settings/scan-roots': '/settings/library',
-  '/settings/follow-rules': '/settings/following',
-  // Library care's tabs (spec §4)
+  '/settings/following': '/settings/follow-rules',
+  // Library care's tabs
   '/settings/genre-mapping': { to: '/work', tab: 'genres' },
   '/settings/genres': { to: '/work', tab: 'genres' },
   '/settings/activity': { to: '/work', tab: 'activity' },
@@ -71,7 +65,7 @@ const MOVED: Readonly<Record<string, Target>> = {
 
 /** A module page that holds a person's part, for anyone but the owner: where that part lives now. */
 const MODULE_PARTS: Readonly<Record<string, string>> = {
-  '/settings/modules/player': '/you/listening',
+  '/settings/modules/player': '/settings/listening',
 };
 
 /**
@@ -82,16 +76,16 @@ const MODULE_ROWS: Readonly<Record<string, { id: string; on: Target; off: (who: 
   '/settings/modules/autotagger': {
     id: 'autotagger',
     on: { to: '/work', tab: 'autotagger' },
-    // Library care without the tab (Review matches); someone who may not open it, Your settings
+    // Library care without the tab (Review matches); someone who may not open it, Settings
     off: (who) => (who.owner ? '/settings/modules' : who.editor ? '/work' : WORK_OTHERWISE),
   },
-  '/settings/modules/dj': { id: 'dj', on: '/you/dj', off: personalOff },
-  '/settings/modules/listen-elsewhere': { id: 'listen-links', on: '/you/listen-elsewhere', off: personalOff },
-  '/settings/modules/music-connections': { id: 'mc', on: '/you/connections', off: personalOff },
+  '/settings/modules/dj': { id: 'dj', on: '/settings/dj', off: personalOff },
+  '/settings/modules/listen-elsewhere': { id: 'listen-links', on: '/settings/listen-elsewhere', off: personalOff },
+  '/settings/modules/music-connections': { id: 'mc', on: '/settings/connections', off: personalOff },
 };
 
 function personalOff(who: Who): string {
-  return who.owner ? '/settings/modules' : '/you/account';
+  return who.owner ? '/settings/modules' : '/settings/account';
 }
 
 /**
@@ -109,23 +103,34 @@ export function moduleRowOf(pathname: string): string | null {
 
 const has = (search: Record<string, unknown>, key: string) => search[key] !== undefined && search[key] !== null && search[key] !== '';
 
+/** Legacy /you/<section> redirects in one hop to /settings/<section> (or /settings/account). */
+function legacyYou(path: string): Target | null {
+  if (!path.startsWith('/you/')) return null;
+  const rest = path.slice('/you/'.length);
+  if (!rest || rest.includes('/')) return '/settings';
+  if (YOU_SECTION_SLUGS.has(rest)) return `/settings/${rest}`;
+  // e.g. /you/security -> /settings/account, /you/playback -> /settings/listening
+  const moved = MOVED[`/settings/${rest}`];
+  if (moved) return moved;
+  return '/settings';
+}
+
 /** A return to a person's own page, whoever the person is. */
 function personalReturn(path: string, search: Record<string, unknown>): string | null {
-  if (path === '/settings/modules/music-connections' && (has(search, 'linked') || has(search, 'error'))) return '/you/connections';
-  if (path === '/settings/modules/player' && has(search, 'lastfm')) return '/you/listening';
+  if (path === '/settings/modules/music-connections' && (has(search, 'linked') || has(search, 'error'))) return '/settings/connections';
+  if (path === '/settings/modules/player' && has(search, 'lastfm')) return '/settings/listening';
   return null;
 }
 
 /**
  * Where a moved address goes, or null when it stays. Without `who` only the
  * role-free rows apply; with it, a module row goes by its module's state
- * (null until `who.modules` knows it), a non-owner's Player page and
- * Modules go to Your settings, and /settings goes there for someone with
- * no server section.
+ * (null until `who.modules` knows it), and a non-owner's Player page or
+ * Modules goes to their personal Settings.
  */
 export function redirectFor(pathname: string, search: Record<string, unknown>, who?: Who): Redirect | null {
   const path = trim(pathname);
-  const to = MOVED[path] ?? personalReturn(path, search) ?? (who ? moduleRow(path, who) ?? roleRow(path, who) : null);
+  const to = MOVED[path] ?? legacyYou(path) ?? personalReturn(path, search) ?? (who ? moduleRow(path, who) ?? roleRow(path, who) : null);
   if (!to) return null;
   if (typeof to !== 'string') return { to: to.to, search: { ...search, tab: to.tab } };
   if (to === '/work') {
@@ -152,9 +157,8 @@ function roleRow(path: string, who: Who): Target | null {
   if (!who.owner) {
     const part = MODULE_PARTS[path];
     if (part) return part;
-    // Modules is the owner's now; others found their module parts there before
-    if (path === '/settings/modules') return '/you';
+    // Modules is the owner's; others land on their personal settings
+    if (path === '/settings/modules') return '/settings/account';
   }
-  if (!who.hasSettings && path === '/settings') return '/you';
   return null;
 }

@@ -59,7 +59,7 @@ function CheckRows({ checks }: { checks: SystemCheck[] }) {
           <li key={check.id} className={[styles.item, check.status === 'fail' ? styles.failed : check.status === 'warn' ? styles.warned : ''].filter(Boolean).join(' ')}>
             <div className={styles.head}>
               <span className={styles.title}>{TITLES[check.id] ?? check.title}</span>
-              <Badge tone={status.tone}>{status.label}</Badge>
+              <Badge dot tone={status.tone}>{status.label}</Badge>
             </div>
             {check.detail && <p className={styles.detail}>{withCode(check.detail)}</p>}
             {check.remediation && (

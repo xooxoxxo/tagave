@@ -14,8 +14,6 @@ export interface AccountFooterProps {
   name: string;
   email: string;
   role: Role | null;
-  /** at least one Settings section is theirs (settingsNav) */
-  hasSettings: boolean;
   /** the owner's update dot as words (identityDot), or null for none */
   dot: string | null;
   /** true when the desktop sidebar is collapsed to the 60px icon rail */
@@ -31,7 +29,6 @@ export function AccountFooter({
   name,
   email,
   role,
-  hasSettings,
   dot,
   collapsed = false,
   onNavigate,
@@ -42,7 +39,7 @@ export function AccountFooter({
   const shown = name.trim() || email;
   const initial = accountInitial(name, email);
   const subtitle = roleLabel(role);
-  const menuItems = identityMenu({ hasSettings });
+  const menuItems = identityMenu();
 
   const items: MenuItem[] = menuItems.map((item) => {
     if (item.key === 'signout') {

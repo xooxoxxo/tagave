@@ -9,8 +9,9 @@
 
 .mono { font-family: var(--font-mono); font-size: 12px; }
 
-/* a typed field in a row */
-.field { width: 16rem; max-width: 100%; min-width: 0; }
+/* standardized field widths: patterns (--field-lg: 320px), folder names/selects (--field-md: 240px) */
+.field { width: var(--field-lg); max-width: 100%; min-width: 0; }
+.fieldShort { width: var(--field-md); max-width: 100%; min-width: 0; }
 
 /* a row's value: quiet, wraps rather than pushing the label out */
 .value,
@@ -48,9 +49,6 @@
 .from { color: var(--ink-3); }
 .to { color: var(--ink); }
 .to::before { content: '→ '; color: var(--ink-3); }
-
-/* the group's Save and Reset, under its rows */
-.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); padding-inline: var(--space-md); }
 
 /* a field and its button, together on the right of a row */
 .inline { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }

@@ -1,10 +1,10 @@
 /**
- * Your settings › Account: this person's link to the login service, a group
- * named after the service with one row, Linked or Not linked. Linking is
- * explicit (never by a matching email) and asks for a fresh confirmation
- * first; unlinking is refused while it is the only way in.
+ * Settings › Account & security › Profile: this person's link to the login
+ * service, rendered cleanly as a row inside Profile (`OidcLinkRow`) or standalone
+ * (`OidcLinkPanel`). Linking is explicit (never by a matching email) and asks for
+ * a fresh confirmation first; unlinking is refused while it is the only way in.
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { OidcLinkView } from '@tagave/shared';
 import { Button, SaveStatus, SettingsGroup, SettingsRow, confirmDialog } from '../ui';
@@ -28,7 +28,31 @@ export interface OidcLinkViewProps {
   onUnlink: () => void;
 }
 
-/** The group, without data fetching (Storybook renders it with fixtures). */
+/** Single hairline row inside Profile: `Authentik | Linked · 3 Nov 2026 | Unlink`. */
+export function OidcLinkRow({ view, busy = false, returned = null, error = null, onLink, onUnlink }: OidcLinkViewProps) {
+  const name = view.name ?? 'Login service';
+  const failed = error ?? (returned === 'failed' ? `Couldn’t link ${name}.` : null);
+  const statusText = view.linked
+    ? (view.linkedAt ? `Linked · ${shortDate(view.linkedAt, { time: false })}` : 'Linked')
+    : 'Not linked';
+  return (
+    <SettingsRow
+      as="div"
+      label={name}
+      value={
+        failed
+          ? <SaveStatus state="failed" detail={failed} />
+          : <span className={styles.value}>{statusText}</span>
+      }
+    >
+      {view.linked
+        ? <Button type="button" size="sm" variant="secondary" onClick={onUnlink} disabled={busy || !view.canUnlink}>Unlink</Button>
+        : view.name && <Button type="button" size="sm" onClick={onLink} loading={busy}>Link</Button>}
+    </SettingsRow>
+  );
+}
+
+/** Standalone group wrapper (kept for SignInService stories/tests). */
 export function OidcLinkPanel({ view, busy = false, returned = null, error = null, onLink, onUnlink }: OidcLinkViewProps) {
   const name = view.name ?? 'Login service';
   const failed = error ?? (returned === 'failed' ? `Couldn’t link ${name}.` : null);
@@ -40,14 +64,15 @@ export function OidcLinkPanel({ view, busy = false, returned = null, error = nul
         value={view.linked && view.linkedAt ? <span className={styles.value}>{shortDate(view.linkedAt, { time: false })}</span> : null}
       >
         {view.linked
-          ? <Button size="sm" variant="secondary" onClick={onUnlink} disabled={busy || !view.canUnlink}>Unlink</Button>
-          : view.name && <Button size="sm" onClick={onLink} loading={busy}>Link</Button>}
+          ? <Button type="button" size="sm" variant="secondary" onClick={onUnlink} disabled={busy || !view.canUnlink}>Unlink</Button>
+          : view.name && <Button type="button" size="sm" onClick={onLink} loading={busy}>Link</Button>}
       </SettingsRow>
     </SettingsGroup>
   );
 }
 
-export function OidcLinkSection() {
+/** Connected OIDC link state for embedding `OidcLinkRow` inside the Profile group. */
+export function useOidcLinkRow(): { row: ReactNode; dialog: ReactNode } {
   const link = useOidcLink();
   const queryClient = useQueryClient();
   const { run, dialog } = useStepUpAction();
@@ -56,7 +81,7 @@ export function OidcLinkSection() {
   const [returned] = useState(() => (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('oidc')));
 
   const view = link.data;
-  if (!view || (!view.name && !view.linked)) return null;
+  if (!view || (!view.name && !view.linked)) return { row: null, dialog };
 
   const onLink = async () => {
     setError(null);
@@ -89,9 +114,18 @@ export function OidcLinkSection() {
     setBusy(false);
   };
 
+  return {
+    row: <OidcLinkRow view={view} busy={busy} returned={returned} error={error} onLink={() => void onLink()} onUnlink={() => void onUnlink()} />,
+    dialog,
+  };
+}
+
+export function OidcLinkSection() {
+  const { row, dialog } = useOidcLinkRow();
+  if (!row) return null;
   return (
     <>
-      <OidcLinkPanel view={view} busy={busy} returned={returned} error={error} onLink={() => void onLink()} onUnlink={() => void onUnlink()} />
+      {row}
       {dialog}
     </>
   );

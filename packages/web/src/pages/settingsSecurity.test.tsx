@@ -24,27 +24,37 @@ const render = (status: SecurityStatus = data) =>
 const visible = (html: string) => html.replace(/<div[^>]*hidden=""[^>]*>[\s\S]*?<\/div>/g, '');
 
 describe('Your settings › Account › Security', () => {
-  it('the groups in order', () => {
+  it('merges passkeys, authenticator app, and backup codes under Sign-in protection with dot health meta', () => {
     const html = render();
     const at = (title: string) => html.indexOf(`<section aria-label="${title}"`);
-    expect(at('Sign-in')).toBeGreaterThan(-1);
-    expect(at('Sign-in')).toBeLessThan(at('Authenticator app'));
-    expect(at('Authenticator app')).toBeLessThan(at('Backup codes'));
-    expect(at('Backup codes')).toBeLessThan(at('Trusted devices'));
+    expect(at('Sign-in protection')).toBeGreaterThan(-1);
+    expect(at('Sign-in protection')).toBeLessThan(at('Trusted devices'));
     expect(at('Trusted devices')).toBeLessThan(at('Password'));
+    // Self-echoing single-row groups are gone
+    expect(at('Sign-in')).toBe(-1);
+    expect(at('Authenticator app')).toBe(-1);
+    expect(at('Backup codes')).toBe(-1);
+    // Health dot sits right in Sign-in protection's group meta
+    expect(html).toContain('1 factor, 7 backup codes');
+    expect(html).toMatch(/_dot_/);
+    // Rows appear in order inside Sign-in protection
+    expect(html.indexOf('>Authenticator app<')).toBeLessThan(html.indexOf('>Backup codes<'));
     expect(html).not.toMatch(/<h2/);
   });
 
-  it('values, not sentences', () => {
+  it('values, not sentences, and empty Trusted devices uses quiet meta without echoing its heading', () => {
     const html = render();
     expect(html).toContain('7 of 10 left');
     expect(html).toMatch(/>On</);
     expect(html).toContain('Turn off');
     const off = render({ ...data, twoFactor: { enabled: false, backupCodesLeft: null }, trustedDevices: [] });
+    expect(off).toContain('No second factor');
     expect(off).toContain('Not set');
     expect(off).toContain('Set up');
     expect(off).toMatch(/>None</);
-    expect(off).not.toContain('aria-label="Backup codes"');
+    expect(off).not.toContain('data-setting-label="Backup codes"');
+    // Trusted devices empty state shows None in meta, not a duplicate "Trusted devices" row
+    expect(off).not.toContain('data-setting-label="Trusted devices"');
   });
 
   it('help, not hints', () => {
@@ -55,10 +65,12 @@ describe('Your settings › Account › Security', () => {
     expect(html).toContain('At least 12 characters');
   });
 
-  it('Sign out other devices is Off and On', () => {
+  it('Sign out other devices is a crisp checkbox tied to Change password (never a fake instant-save switch), and Change password hides until ready', () => {
     const html = render();
-    expect(html).not.toContain('type="checkbox"');
-    expect(html).toMatch(/role="radiogroup" aria-label="Sign out other devices"/);
-    expect(html).toMatch(/<button[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*Change password/);
+    expect(html).toContain('type="checkbox"');
+    expect(html).not.toMatch(/role="radiogroup" aria-label="Sign out other devices"/);
+    expect(html).not.toContain('Change password');
+    // Password validation slots use fieldStack so errors stack beneath inputs without horizontal shift
+    expect(html).toMatch(/_fieldStack_/);
   });
 });

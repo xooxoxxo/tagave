@@ -6,9 +6,9 @@
   min-width: 0;
 }
 
-/* a typed field or a choice in a row */
-.field { width: 16rem; max-width: 100%; min-width: 0; }
-.select { max-width: 16rem; min-width: 0; }
+/* standardized medium field width (--field-md: 240px) */
+.field { width: var(--field-md); max-width: 100%; min-width: 0; }
+.select { width: var(--field-md); max-width: 100%; min-width: 0; }
 
 .status,
 .problem,
@@ -34,10 +34,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
-  padding-inline: var(--space-md);
 }
 
 @media (max-width: 720px) {
-  .field { width: 10rem; }
-  .select { max-width: 10rem; }
+  .field,
+  .select { width: 100%; }
 }

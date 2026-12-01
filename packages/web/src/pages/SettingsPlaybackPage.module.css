@@ -27,11 +27,11 @@
   min-width: 0;
 }
 
-/* under a group's rows */
-.footer { padding-inline: var(--space-md); }
+/* under a group's rows, flush with hairlines */
+.footer { padding-inline: 0; }
 
-/* a typed field in a row */
-.field { width: 16rem; max-width: 100%; min-width: 0; }
+/* standardized medium field width (--field-md: 240px) */
+.field { width: var(--field-md); max-width: 100%; min-width: 0; }
 
 /* the steps to get a Last.fm key, behind Scrobbling's ? */
 .steps {
@@ -45,5 +45,5 @@
 }
 
 @media (max-width: 720px) {
-  .field { width: 10rem; }
+  .field { width: 100%; }
 }

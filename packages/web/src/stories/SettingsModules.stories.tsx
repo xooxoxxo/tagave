@@ -5,14 +5,14 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { BASE_VIEW, DUMMY, PLAYER, playerRun } from './modulesFixtures';
 
 /** A row as moduleRows makes it: the control and link follow from the module. */
-const listRow = (slug: string, id: string, name: string, on: boolean, hasPage: boolean): ModuleRowView =>
-  ({ slug, name, state: on ? 'On' : 'Off', on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id, slug, name, on, hasPage }) });
+const listRow = (slug: string, id: string, name: string, on: boolean, hasPage: boolean, summary?: string): ModuleRowView =>
+  ({ slug, name, ...(summary ? { summary } : {}), state: on ? 'On' : 'Off', on, control: hasPage ? 'page' : 'switch', link: moduleLink({ id, slug, name, on, hasPage }) });
 
 const ROWS: ModuleRowView[] = [
-  listRow('player', 'player', 'Player', true, true),
+  listRow('player', 'player', 'Player', true, true, '512 MB memory · 260 MB disk'),
   listRow('autotagger', 'autotagger', 'Autotagger', true, false),
   listRow('dj', 'dj', 'DJ', true, false),
-  listRow('lidarr', 'lidarr', 'Lidarr', false, true),
+  listRow('lidarr', 'lidarr', 'Lidarr', false, true, 'Get missing albums'),
   listRow('playlists', 'playlists', 'Playlists', false, false),
 ];
 
@@ -59,9 +59,9 @@ export const PlayerWithoutUpdater: Story = { render: () => page({ view: { ...BAS
 export const PlayerNotAvailableHere: Story = { render: () => page({ view: { ...BASE_VIEW, mode: 'command', verified: false, problem: null, modules: [{ ...PLAYER, available: false, reason: 'Not available on this install.' }] } }) };
 export const NotSigned: Story = { render: () => page({ view: { ...BASE_VIEW, verified: false, problem: 'the release manifest does not match its signature: it was changed after tagave signed it (key 3f0c9a1e5b7d2c44)', modules: [] } }) };
 export const PlayerPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => page({ view: { ...BASE_VIEW, run: playerRun('running'), modules: [{ ...PLAYER, state: 'installing' }, DUMMY] } }) };
-/** The owner's Player page: the server's part here, each person's Listening a row away in Your settings. */
-export const OwnerPlayerPage: Story = { name: 'Owner Player page', render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/you/listening" /></> };
-export const OwnerPlayerPagePhone: Story = { name: 'Owner Player page, phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/you/listening" /></> };
+/** The owner's Player page: the server's part here, each person's Listening a row away in Personal Settings. */
+export const OwnerPlayerPage: Story = { name: 'Owner Player page', render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/settings/listening" /></> };
+export const OwnerPlayerPagePhone: Story = { name: 'Owner Player page, phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <>{page({ view: { ...BASE_VIEW, modules: [{ ...PLAYER, state: 'on' }, DUMMY] } })}<YourPart group="Listening" label="Your listening" to="/settings/listening" /></> };
 
 /** A module that is a setting (Lidarr): the same Off | On, with its label and what it holds. */
 export const SettingSwitch: Story = { render: () => <><h2>Lidarr</h2><ModuleSwitchView name="Lidarr" label="Get missing albums" on meta="2 getting" onSwitch={noop} /></> };

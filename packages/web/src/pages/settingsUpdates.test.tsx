@@ -48,10 +48,12 @@ describe('Settings › Updates', () => {
     expect(locked).toContain('TAGAVE_UPDATE_FEED');
   });
 
-  it('the feed URL has its one Save, disabled until changed', () => {
+  it('the feed URL shows its Save only when edited', () => {
     const save = (html: string) => /<button[^>]*>(?:(?!<\/button>)[\s\S])*>Save(<\/span>)?<\/button>/.exec(html)?.[0] ?? '';
-    expect(save(render())).toMatch(/disabled/);
-    expect(save(render({ url: 'https://api.github.com/repos/robin/tagave/releases' }))).not.toMatch(/disabled/);
+    expect(save(render())).toBe('');
+    const dirtySave = save(render({ url: 'https://api.github.com/repos/robin/tagave/releases' }));
+    expect(dirtySave).not.toBe('');
+    expect(dirtySave).not.toMatch(/disabled/);
     expect(render({ urlStatus: { state: 'failed', detail: 'Use a GitHub releases API URL' } })).toMatch(/role="alert">Use a GitHub releases API URL.</);
     // checks off: no feed to set
     expect(render({ feed: { ...FEED, enabled: false } })).not.toContain('>Feed<');

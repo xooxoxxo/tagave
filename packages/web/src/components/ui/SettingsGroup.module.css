@@ -1,73 +1,141 @@
-/* one group: its title, then its settings as a grouped list */
+/*
+ * Spacious cardless 2-column editorial hairline SettingsGroup (§4.3):
+ * - No <Surface> box, no drop shadow; sits directly on --canvas.
+ * - Left column (220px): sentence-case Figtree 600 14px title + optional ? help
+ *   + optional quiet subtitle/meta/status.
+ * - 48px horizontal gutter; right column (1fr, max 620px) holds hairline-divided
+ *   rows (min-height 48px, padding 10px 0) and footer/after content.
+ * - Collapses cleanly to 1 column at <=1080px.
+ */
 .group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
+  --h-control-sm: var(--h-setting);
+  display: grid;
+  grid-template-columns: 220px minmax(0, 620px);
+  column-gap: 48px;
+  row-gap: var(--space-md);
+  align-items: start;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
   min-width: 0;
 }
 
 .groupHead {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 10px;
+  min-width: 0;
+}
+
+.groupTitleRow {
+  display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-sm);
-  padding-inline: var(--space-md);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .groupTitle {
   margin: 0;
-  font: var(--type-label);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: var(--ink-3);
+  font-family: var(--font-body);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+  color: var(--ink);
 }
 
 .groupMeta {
-  margin-left: auto;
   color: var(--ink-3);
-  font-size: var(--font-size-sm);
+  font-size: 0.8125rem;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+}
+
+.groupBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
 }
 
 .list {
-  border-radius: var(--r-inner);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
-/* a setting: label left, one compact control right */
+/* Setting row: label left, [value, children] always grouped in one right-aligned slot. */
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-md);
-  min-height: 52px;
-  padding: 0 8px 0 var(--space-md);
+  min-height: 48px;
+  padding: 10px 0;
   color: var(--ink);
   font-size: 0.9375rem;
+  line-height: 1.4;
+  min-width: 0;
 }
 
-.row + .row { border-top: 1px solid var(--line); }
+.row + .row {
+  border-top: 1px solid var(--line);
+}
 
-.rowLabel { min-width: 0; }
+.rowLabel {
+  min-width: 0;
+  font-weight: 500;
+  color: var(--ink);
+}
 
-/* with help: label, `?`, then the control on the right; the hint wraps below */
+.rowControl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+/* With help: label + `?` on the left, rowControl on the right; disclosed help wraps cleanly below. */
 .withHelp {
   flex-wrap: wrap;
   justify-content: flex-start;
-  column-gap: var(--space-xs);
+  column-gap: 6px;
+  row-gap: 6px;
 }
 
-.rowField { display: contents; }
+.rowField {
+  display: contents;
+}
 
 .withHelp .rowControl {
   order: 1;
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-  margin-left: auto;
 }
 
-/* the save model: an instant choice's status in the head, a typed group's Save under its rows */
+/* Search jump highlight: 1.5s subtle accent wash on the matched row or group */
+.row[data-setting-highlight='true'],
+.group[data-setting-highlight='true'] {
+  border-radius: var(--r-control);
+  animation: settingHighlight 1500ms var(--ease-out);
+}
+
+@keyframes settingHighlight {
+  0% {
+    background-color: var(--dew-tint);
+  }
+  70% {
+    background-color: var(--dew-tint);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+/* Save model: quiet status & 32px dirty-only footer bar */
 .saved {
   color: var(--ink-3);
   font-size: var(--font-size-xs);
@@ -83,10 +151,54 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-md);
+  justify-content: flex-end;
+  gap: 10px;
+  min-height: var(--h-setting);
+}
+
+.saveAction {
+  min-height: var(--h-setting);
+}
+
+.unsaved {
+  margin-right: auto;
+  color: var(--ink-3);
+  font-size: var(--font-size-xs);
+}
+
+/* Inline SettingsSave inside a SettingsRow omits the leading "Unsaved changes" text. */
+.row .unsaved {
+  display: none;
 }
 
 .reason {
   color: var(--ink-2);
   font-size: var(--font-size-sm);
+}
+
+/* Collapse 2-column editorial layout cleanly to 1 column at <=1080px */
+@media (max-width: 1080px) {
+  .group {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 12px;
+  }
+
+  .groupHead {
+    padding-top: 0;
+  }
+}
+
+@media (max-width: 560px) {
+  .row {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row[data-setting-highlight='true'],
+  .group[data-setting-highlight='true'] {
+    animation: none;
+    background-color: var(--dew-tint);
+  }
 }

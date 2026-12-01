@@ -232,12 +232,12 @@ describe('a folder\'s Save: Folder link and Rescan every', () => {
     expect(rescan).toMatch(/min="60"/);
   });
 
-  it('one Save for the group, named Save', () => {
+  it('one Save for the group, hidden at rest until edited', () => {
     const html = group(view([root()]), 'Music');
-    expect(html.match(/>Save</g)).toHaveLength(1);
     expect(html).not.toContain('Save link');
     expect(html).not.toContain('Remove link');
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(<span[^>]*>)?Save</);
+    // dirty-only SettingsSave omits the disabled resting button
+    expect(html).not.toMatch(/>Save</);
   });
 
   it('sends what changed, both in one request', () => {

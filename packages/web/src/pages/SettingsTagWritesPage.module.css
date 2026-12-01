@@ -17,11 +17,11 @@
 .value { color: var(--ink-2); }
 .problem { color: var(--danger); }
 
-/* the separator, a few characters */
-.field { width: 6rem; font-family: var(--font-mono); }
+/* standardized small field width for separator (--field-sm: 112px) */
+.field { width: var(--field-sm); font-family: var(--font-mono); }
 
-/* the group's Save, under its rows */
-.save { padding-inline: var(--space-md); }
+/* the group's Save, flush under its rows */
+.save { display: flex; justify-content: flex-end; }
 
 /* a value and its link, together on the right of a row */
 .inline { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }

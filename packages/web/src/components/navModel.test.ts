@@ -27,7 +27,7 @@ describe('sidebarNav', () => {
     const { browse, care } = nav({ canCare: false });
     expect(care).toEqual([]);
     expect(browse.map((i) => i.key)).toEqual(['home', 'albums', 'artists', 'collection', 'playlists', 'liked', 'books']);
-    expect(identityMenu({ hasSettings: false }).map((i) => i.key)).toEqual(['you', 'signout']);
+    expect(identityMenu().map((i) => i.key)).toEqual(['settings', 'signout']);
   });
 
   it('editor gets Care in order', () => {
@@ -64,24 +64,18 @@ describe('sidebarNav', () => {
 });
 
 describe('identityMenu', () => {
-  it('menu order', () => {
-    const menu = identityMenu({ hasSettings: settingsNav('editor').length > 0 });
-    expect(menu.map((i) => i.key)).toEqual(['you', 'settings', 'signout']);
-    expect(menu.map((i) => i.label)).toEqual(['Your settings', 'Settings', 'Sign out']);
-    expect(menu.find((i) => i.key === 'you')?.to).toBe('/you');
+  it('unifies Your settings + Settings into one Settings entry plus Sign out for every role', () => {
+    const menu = identityMenu();
+    expect(menu.map((i) => i.key)).toEqual(['settings', 'signout']);
+    expect(menu.map((i) => i.label)).toEqual(['Settings', 'Sign out']);
     expect(menu.find((i) => i.key === 'settings')?.to).toBe('/settings');
     expect(menu.find((i) => i.key === 'signout')?.to).toBeUndefined();
   });
 
-  it('an editor with a server section gets Settings', () => {
-    expect(identityMenu({ hasSettings: settingsNav('editor').length > 0 }).map((i) => i.key)).toContain('settings');
-    expect(identityMenu({ hasSettings: settingsNav('owner').length > 0 }).map((i) => i.key)).toContain('settings');
-  });
-
-  it('a listener gets no Settings', () => {
-    const menu = identityMenu({ hasSettings: settingsNav('listener').length > 0 });
-    expect(menu.map((i) => i.key)).toEqual(['you', 'signout']);
-    expect(menu.find((i) => i.key === 'you')?.to).toBe('/you');
+  it('role gating lives inside unified Settings (settingsNav)', () => {
+    expect(settingsNav('owner').length).toBeGreaterThan(0);
+    expect(settingsNav('editor').length).toBeGreaterThan(0);
+    expect(settingsNav('listener')).toEqual([]);
   });
 });
 

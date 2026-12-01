@@ -105,6 +105,7 @@ describe('settings CSS', () => {
     'pages/SettingsDjPage.module.css',
     'pages/SettingsListenElsewherePage.module.css',
     'pages/SettingsConnectionsPage.module.css',
+    'pages/SettingsLibraryPage.module.css',
     'pages/SettingsScanRootsPage.module.css',
     'components/naming/Naming.module.css',
     'pages/SettingsDeletingPage.module.css',

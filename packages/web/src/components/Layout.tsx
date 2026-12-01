@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import { useMe, useCurrentLibrary, useJobEvents, useLogout, useGapCounts, useCan, useRole } from '../hooks';
 import { SearchModal, type SearchScope } from './SearchModal';
 import { pageSearchScope } from '../utils/pageSearch';
 import { IconButton } from './ui';
 import { AccountFooter } from './AccountFooter';
+import { DrilldownRailContext, isSettingsPath, type DrilldownKind, type DrilldownReturn } from './DrilldownRail';
 import { FloatingSearchTrigger, shouldShowFloatingSearch } from './FloatingSearchTrigger';
 import {
   DESKTOP_SHELL_QUERY,
@@ -14,7 +15,6 @@ import {
   sidebarToggleLabel,
 } from './navModel';
 import { NavIcon, SidebarToggleIcon } from './navIcons';
-import { settingsNav } from '../pages/settingsSections';
 import { useMaintenance, isMaintenanceShortcut } from '../maintenance';
 import { useDisplayPrefs } from '../displayPrefs';
 import { MaintenancePill } from './MaintenanceToggle';
@@ -45,11 +45,22 @@ import styles from './Layout.module.css';
 export function Layout() {
   const { data: user } = useMe();
   const { libraryId } = useCurrentLibrary();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const logout = useLogout();
   const [searchOpen, setSearchOpen] = useState(false);
   // Tablet & phone (<=900px): slide-over navigation drawer behind the 56px top bar.
   const [menuOpen, setMenuOpen] = useState(false);
+  const [drilldownEl, setDrilldownEl] = useState<HTMLDivElement | null>(null);
+  const [drilldownKind, setDrilldownKind] = useState<DrilldownKind | null>(() => (isSettingsPath(pathname) ? 'settings' : null));
+  const lastAppRouteRef = useRef<DrilldownReturn>({ pathname: '/' });
+  if (!isSettingsPath(pathname)) {
+    const searchObj = location.search as Record<string, unknown> | undefined;
+    lastAppRouteRef.current = {
+      pathname,
+      ...(searchObj && Object.keys(searchObj).length > 0 ? { search: searchObj } : {}),
+    };
+  }
   const floatingSearchButton = useRef<HTMLButtonElement>(null);
   const barSearchButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -60,10 +71,22 @@ export function Layout() {
   const [maintenance, setMaintenance] = useMaintenance();
   const [{ sidebarMode, showSearchBar }, setPrefs] = useDisplayPrefs();
   const isDesktop = useMediaQuery(DESKTOP_SHELL_QUERY);
-  const isRail = isDesktop && sidebarMode === 'rail';
+  const drilldown: DrilldownKind | null = drilldownKind ?? (isSettingsPath(pathname) ? 'settings' : null);
+  const isRail = isDesktop && !drilldown && sidebarMode === 'rail';
   const toggleSidebar = useCallback(
     () => setPrefs({ sidebarMode: sidebarMode === 'rail' ? 'expanded' : 'rail' }),
     [setPrefs, sidebarMode],
+  );
+  const drilldownCtx = useMemo(
+    () => ({
+      portalTarget: drilldownEl,
+      isDesktop,
+      returnTo: lastAppRouteRef.current,
+      setActive: setDrilldownKind,
+    }),
+    // Re-read lastAppRouteRef when entering/leaving drilldown or pathname changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [drilldownEl, isDesktop, pathname],
   );
   const focusPage = useCallback(() => main.current?.focus({ preventScroll: true }), []);
   const barTitle = useAppBarTitle();
@@ -78,8 +101,6 @@ export function Layout() {
   const role = useRole();
   const canCare = useCan('library.edit');
   const canSystem = useCan('system.manage');
-  // the account menu lists Settings for anyone with a server section of theirs
-  const hasSettings = settingsNav(role).length > 0;
   const playlistsOn = usePlaylistsOn();
   const booksOn = useBooksOn();
   const likesOn = useLikesOn();
@@ -142,14 +163,14 @@ export function Layout() {
         setSearchOpen((open) => !open);
         return;
       }
-      if (isDesktop && isSidebarToggleShortcut(e)) {
+      if (isDesktop && !drilldown && isSidebarToggleShortcut(e)) {
         e.preventDefault();
         toggleSidebar();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [maintenance, setMaintenance, canCare, isDesktop, toggleSidebar]);
+  }, [maintenance, setMaintenance, canCare, isDesktop, drilldown, toggleSidebar]);
 
   if (!user) return <Outlet />;
   const linkClass = (active: boolean) => active ? styles.navLinkActive : styles.navLink;
@@ -246,6 +267,9 @@ export function Layout() {
       {menuOpen && <div className={styles.drawerScrim} aria-hidden="true" onClick={() => setMenuOpen(false)} />}
 
       <div id="main-navigation" className={styles.navSheet}>
+        {/* Desktop drilldown rail slot (Settings in PR 3, Library care in PR 5) */}
+        <div ref={setDrilldownEl} className={styles.drilldownSlot} />
+
         {/* Top brand + collapse toggle row */}
         <div className={styles.sidebarHeader}>
           <Link to="/" className={styles.sidebarBrand} aria-label="tagave" title={isRail ? 'tagave' : undefined}>
@@ -316,7 +340,6 @@ export function Layout() {
           name={user.displayName}
           email={user.email}
           role={role}
-          hasSettings={hasSettings}
           dot={dot}
           collapsed={isRail}
           onNavigate={(to) => void navigate({ to: to as never })}
@@ -329,7 +352,12 @@ export function Layout() {
   );
 
   return (
-    <div className={styles.container} data-sidebar={isDesktop ? sidebarMode : undefined}>
+    <DrilldownRailContext.Provider value={drilldownCtx}>
+    <div
+      className={styles.container}
+      data-sidebar={isDesktop && !drilldown ? sidebarMode : undefined}
+      data-drilldown={isDesktop && drilldown ? drilldown : undefined}
+    >
       <a href="#main-content" className={styles.skipLink}>Skip to content</a>
       {nav}
       <div className={styles.contentArea}>
@@ -372,5 +400,6 @@ export function Layout() {
       {searchOpen && <SearchModal onClose={closeSearch} scope={searchScope} />}
       <AlbumSelectionGuard />
     </div>
+    </DrilldownRailContext.Provider>
   );
 }

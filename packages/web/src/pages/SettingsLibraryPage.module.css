@@ -1,0 +1,77 @@
+/* Settings › Library lightweight top editorial sub-tabs (§4.1). */
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 2px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 0.875rem / 1.2 var(--font-body);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-fast) ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tab:hover {
+  color: var(--ink);
+}
+
+.tab:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--r-tight);
+}
+
+.tabActive {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tabActive::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: var(--dew);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* First SettingsGroup under the sub-tab bar omits its redundant top rule */
+.panel > :first-child > :first-child > :global([data-setting-group]),
+.panel > :first-child > :global([data-setting-group]):first-child,
+.panel > :global([data-setting-group]):first-child {
+  border-top: 0;
+  padding-top: 4px;
+}

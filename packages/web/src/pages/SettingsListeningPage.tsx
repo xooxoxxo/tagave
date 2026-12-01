@@ -235,7 +235,7 @@ function OwnLoginGroup({ account, busy, error, saved, onSave, onRemove }: OwnLog
   const after = (
     <div className={styles.actions}>
       <SettingsSave type="submit" label={own ? 'Save' : 'Add login'} dirty={ready} pending={busy} onSave={() => undefined} state={error ? 'failed' : saved} detail={error} />
-      {own && <Button variant="quiet-danger" onClick={onRemove} disabled={busy}>Use shared</Button>}
+      {own && <Button size="sm" variant="quiet-danger" onClick={onRemove} disabled={busy}>Use shared</Button>}
     </div>
   );
   return (
@@ -249,7 +249,7 @@ function OwnLoginGroup({ account, busy, error, saved, onSave, onRemove }: OwnLog
           <Input dense className={styles.field} type="password" autoComplete="current-password" placeholder={own ? 'Saved' : undefined} value={d.password} onChange={(e) => set({ password: e.currentTarget.value })} />
         </SettingsRow>
         <SettingsRow as="div" label="Server scrobbles" help="On: your server sends your scrobbles itself, so tagave does not">
-          <SegmentedControl label="Server scrobbles" value={d.serverScrobbles ? 'on' : 'off'} onChange={(v) => set({ serverScrobbles: v === 'on' })} options={ON_OFF} />
+          <SegmentedControl size="sm" label="Server scrobbles" value={d.serverScrobbles ? 'on' : 'off'} onChange={(v) => set({ serverScrobbles: v === 'on' })} options={ON_OFF} />
         </SettingsRow>
       </SettingsGroup>
     </form>
@@ -449,7 +449,7 @@ export function SettingsListeningContent() {
       return { lastfmReturn: q.get('lastfm'), lastfmQueued: Number(q.get('queued')) || null };
     } catch { return { lastfmReturn: null, lastfmQueued: null }; }
   });
-  // the ?lastfm= note is read once; the address goes back to plain /you/listening
+  // the ?lastfm= note is read once; the address goes back to plain /settings/listening
   useEffect(() => {
     if (lastfmReturn) {
       try { globalThis.history?.replaceState(globalThis.history.state, '', globalThis.location.pathname); } catch { /* keep it */ }
