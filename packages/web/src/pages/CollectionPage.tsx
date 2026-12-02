@@ -145,15 +145,16 @@ export function CollectionPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [addError, setAddError] = useState<string | null>(null);
 
-  const sources = useCollectionSources(libraryId);
-  const collection = useCollection(libraryId, { view });
-  const sync = useSyncCollection(libraryId);
-  const remap = useRemapCollection(libraryId);
+  const [pushPolling, setPushPolling] = useState(false);
+  const sources = useCollectionSources(libraryId, { polling: pushPolling });
   const sourcesData = (sources.data as SourcesResponse) ?? { sources: [] };
   // tagave's own Discogs source; a linked app's (relayed) ones are listed beside it
   const source = sourcesData.sources.find((s) => s.provider !== RELAYED);
   const relayedSources = sourcesData.sources.filter((s) => s.provider === RELAYED);
   const hasCollection = !!source || relayedSources.length > 0;
+  const collection = useCollection(libraryId, { view }, { polling: source?.status === 'syncing' });
+  const sync = useSyncCollection(libraryId);
+  const remap = useRemapCollection(libraryId);
   // The options endpoint answers 400 until a Discogs source exists: ask only once one does.
   const options = useCollectionOptions(libraryId, !!source && showAddForm);
   const addItem = useAddCollectionItem(libraryId);
@@ -165,13 +166,12 @@ export function CollectionPage() {
   const groups = groupCopies(items, hidden);
   const duplicates = counts.duplicates ?? 0;
 
-  // Poll while syncing or while any record is on its way to or from Discogs
-  const busy = items.some((i) => i.pushState === 'pending' || i.pushState === 'removing');
+  // Keep sources polling via TanStack Query refetchInterval while any item is pushing/removing
+  // (pauses automatically in hidden background tabs).
+  const busy = !!source && items.some((i) => i.pushState === 'pending' || i.pushState === 'removing');
   useEffect(() => {
-    if (!source || (source.status !== 'syncing' && !busy)) return;
-    const interval = setInterval(() => { void sources.refetch(); void collection.refetch(); }, 3000);
-    return () => clearInterval(interval);
-  }, [source?.status, busy, sources, collection]);
+    setPushPolling(busy);
+  }, [busy]);
 
   // leave the Duplicates view once the last duplicate is gone
   useEffect(() => {

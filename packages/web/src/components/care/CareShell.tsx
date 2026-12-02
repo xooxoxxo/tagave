@@ -11,7 +11,7 @@
  * Also exports pure `CareShell` for Storybook stories (reproducing the 236px
  * rail + footer + flush header + stage cleanly without Layout/router).
  */
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { useCan, useCurrentLibrary, useGapCounts, useIdentifyStats } from '../../hooks';
@@ -22,9 +22,10 @@ import { identifyTodoCount } from '../../pages/identifyCounts';
 import { careNavGroups, careViewTitle, workModules, type CareNavGroup, type CareNavItem, type CareViewId, type WorkTabsInput } from '../../pages/workTabs';
 import { DrilldownRailPortal, useDrilldownRailContext, type DrilldownReturn } from '../DrilldownRail';
 import { MaintenanceControl } from '../MaintenanceControl';
-import { Sheet } from '../ui/Sheet';
 import { CareRail } from './CareRail';
 import styles from './CareShell.module.css';
+
+const LazySheet = lazy(() => import('../ui/Sheet').then((m) => ({ default: m.Sheet })));
 
 interface QueueCountResponse {
   items: unknown[];
@@ -37,8 +38,9 @@ export interface CareBreadcrumb {
 }
 
 /** Shared hook computing live Care navigation groups & counts for /work and /plans. */
-export function useCareNavData() {
+export function useCareNavData(enabled = true) {
   const { libraryId } = useCurrentLibrary();
+  const activeLib = enabled ? libraryId : undefined;
   const owner = useCan('system.manage');
   const editor = useCan('library.edit');
   const facets = useFacets();
@@ -49,11 +51,11 @@ export function useCareNavData() {
   const { data: queueData } = useQuery({
     queryKey: ['queue', libraryId],
     queryFn: () => api.get<QueueCountResponse>(`/libraries/${libraryId}/queue?limit=1`),
-    enabled: !!libraryId,
+    enabled: !!activeLib,
   });
-  const { data: stats } = useIdentifyStats(libraryId);
-  const { data: gapsData } = useGapCounts(libraryId);
-  const { data: inboxData } = useInbox(owner ? libraryId : undefined);
+  const { data: stats } = useIdentifyStats(activeLib);
+  const { data: gapsData } = useGapCounts(activeLib);
+  const { data: inboxData } = useInbox(owner ? activeLib : undefined);
 
   const counts = useMemo(() => {
     const c = gapsData?.counts;
@@ -117,18 +119,22 @@ export function CareViewSwitcher({
           <path d="m4 6 4 4 4-4" />
         </svg>
       </button>
-      <Sheet open={open} onOpenChange={setOpen} side="bottom" title="Library care views" returnFocus={triggerRef}>
-        <CareRail
-          variant="sheet"
-          groups={groups}
-          current={current}
-          preventNavigation={preventNavigation}
-          onSelect={(item) => {
-            setOpen(false);
-            onSelect?.(item);
-          }}
-        />
-      </Sheet>
+      {open && (
+        <Suspense fallback={null}>
+          <LazySheet open={open} onOpenChange={setOpen} side="bottom" title="Library care views" returnFocus={triggerRef}>
+            <CareRail
+              variant="sheet"
+              groups={groups}
+              current={current}
+              preventNavigation={preventNavigation}
+              onSelect={(item) => {
+                setOpen(false);
+                onSelect?.(item);
+              }}
+            />
+          </LazySheet>
+        </Suspense>
+      )}
     </>
   );
 }
@@ -164,7 +170,7 @@ export function CareWorkspace({
   groups: providedGroups,
   children,
 }: CareWorkspaceProps) {
-  const nav = useCareNavData();
+  const nav = useCareNavData(!providedGroups);
   const groups = providedGroups ?? nav.groups;
   const railCtx = useDrilldownRailContext();
   const returnTo: DrilldownReturn = railCtx?.returnTo ?? { pathname: '/' };

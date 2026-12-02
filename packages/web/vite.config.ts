@@ -81,7 +81,25 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    sourcemap: true,
+    sourcemap: 'hidden',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-tanstack',
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
   },
   // Material Color Utilities' ESM imports a few paths without an extension:
   // Vite resolves them, Node's loader does not, so Vitest bundles it in

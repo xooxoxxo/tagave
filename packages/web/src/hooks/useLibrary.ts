@@ -295,21 +295,25 @@ interface CollectionFilters {
   offset?: number;
 }
 
-export function useCollectionSources(libraryId: string | undefined) {
+export function useCollectionSources(libraryId: string | undefined, opts?: { polling?: boolean }) {
   return useQuery({
     queryKey: [...COLLECTION_QUERY_KEY, 'sources', libraryId],
     queryFn: () => api.get(`/libraries/${libraryId}/collection-sources`),
     enabled: !!libraryId,
     staleTime: 1000 * 5, // 5 seconds when syncing
     refetchInterval: (query) => {
-      const data = query.state.data as any;
-      const status = data?.sources?.[0]?.status;
-      return status === 'syncing' ? 5000 : false;
+      if (opts?.polling) return 3000;
+      const data = query.state.data as { sources?: Array<{ status?: string }> } | undefined;
+      return data?.sources?.some((s) => s.status === 'syncing') ? 3000 : false;
     },
   });
 }
 
-export function useCollection(libraryId: string | undefined, filters: CollectionFilters = {}) {
+export function useCollection(
+  libraryId: string | undefined,
+  filters: CollectionFilters = {},
+  opts?: { polling?: boolean },
+) {
   return useQuery({
     queryKey: [...COLLECTION_QUERY_KEY, 'items', libraryId, filters],
     queryFn: () => {
@@ -323,6 +327,11 @@ export function useCollection(libraryId: string | undefined, filters: Collection
     },
     enabled: !!libraryId,
     staleTime: 1000 * 30, // 30 seconds
+    refetchInterval: (query) => {
+      if (opts?.polling) return 3000;
+      const data = query.state.data as { items?: Array<{ pushState?: string | null }> } | undefined;
+      return data?.items?.some((i) => i.pushState === 'pending' || i.pushState === 'removing') ? 3000 : false;
+    },
   });
 }
 
@@ -504,11 +513,13 @@ export function useRemoveCollectionItem(libraryId: string | undefined) {
  */
 export function useCommitCollectionRemoval(libraryId: string | undefined) {
   const queryClient = useQueryClient();
-  const invalidate = useInvalidatePhysical(libraryId);
   return async (itemId: string, { keepalive }: { keepalive: boolean }) => {
     await api.delete(`/collection-items/${itemId}`, keepalive ? { keepalive } : undefined);
-    invalidate();
-    await queryClient.refetchQueries({ queryKey: COLLECTION_QUERY_KEY, type: 'active' });
+    void queryClient.invalidateQueries({ queryKey: ['album'] });
+    void queryClient.invalidateQueries({ queryKey: ['albums'] });
+    void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
+    // Single active refetch (avoid invalidate + refetchQueries double-fetch)
+    await queryClient.invalidateQueries({ queryKey: COLLECTION_QUERY_KEY });
   };
 }
 

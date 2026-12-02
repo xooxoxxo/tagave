@@ -6,28 +6,31 @@
  *
  * All ?tab=<slug> URLs and module gates (workTabs.ts) are preserved verbatim.
  */
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 import { Navigate, useSearch } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { useCan, useCurrentLibrary, useIdentifyStats, useGapCounts } from '../hooks';
-import { DeletingPanel } from './DeletingPage';
-import { MovedPanel } from './MovedPage';
-import { OrganizePanel } from './OrganizePage';
-import { InboxPanel } from './InboxPage';
 import { useInbox } from '../hooks/useNaming';
-import { GettingPanel } from './GettingPage';
 import { useFacets } from '../hooks/useFacets';
 import { api } from '../services/api';
-import { ReviewPanel } from './QueuePage';
-import { IdentifyPanel } from './IdentifyPage';
-import { AttentionPanel } from './AttentionPage';
-import { TasksPanel } from './TasksPage';
-import { AutotaggerPanel } from './review/AutotaggerPanel';
-import { SettingsGenresContent } from './SettingsGenresPage';
-import { JobsPage } from './JobsPage';
 import { CareWorkspace } from '../components/care/CareShell';
 import { identifyTodoCount } from './identifyCounts';
 import { allowedTab, careNavGroups, isSplitCareView, workModules, workTabGate, workTabs, type WorkTab } from './workTabs';
+
+// Lazy-load each Library Care view so owner-only and optional-module panels
+// stay out of the main WorkPage chunk.
+const DeletingPanel = lazy(() => import('./DeletingPage').then((m) => ({ default: m.DeletingPanel })));
+const MovedPanel = lazy(() => import('./MovedPage').then((m) => ({ default: m.MovedPanel })));
+const OrganizePanel = lazy(() => import('./OrganizePage').then((m) => ({ default: m.OrganizePanel })));
+const InboxPanel = lazy(() => import('./InboxPage').then((m) => ({ default: m.InboxPanel })));
+const GettingPanel = lazy(() => import('./GettingPage').then((m) => ({ default: m.GettingPanel })));
+const ReviewPanel = lazy(() => import('./QueuePage').then((m) => ({ default: m.ReviewPanel })));
+const IdentifyPanel = lazy(() => import('./IdentifyPage').then((m) => ({ default: m.IdentifyPanel })));
+const AttentionPanel = lazy(() => import('./AttentionPage').then((m) => ({ default: m.AttentionPanel })));
+const TasksPanel = lazy(() => import('./TasksPage').then((m) => ({ default: m.TasksPanel })));
+const AutotaggerPanel = lazy(() => import('./review/AutotaggerPanel').then((m) => ({ default: m.AutotaggerPanel })));
+const SettingsGenresContent = lazy(() => import('./SettingsGenresPage').then((m) => ({ default: m.SettingsGenresContent })));
+const JobsPage = lazy(() => import('./JobsPage').then((m) => ({ default: m.JobsPage })));
 
 interface QueueData {
   items: unknown[];
@@ -136,7 +139,9 @@ export function WorkPage() {
       layout={isSplitCareView(activeTab) ? 'split' : 'scroll'}
       groups={groups}
     >
-      {renderPanel()}
+      <Suspense fallback={null}>
+        {renderPanel()}
+      </Suspense>
     </CareWorkspace>
   );
 }

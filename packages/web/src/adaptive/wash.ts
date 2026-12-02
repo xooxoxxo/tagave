@@ -69,32 +69,66 @@ export function washOpacity(canvas: number, accent: number, e: Extremes, dark: b
 
 /** Side of the canvas a cover is drawn into before its pixels are read. */
 export const SAMPLE = 64;
+const MAX_SAMPLE_CACHE = 32;
 const samples = new Map<string, Promise<Uint8ClampedArray | null>>();
 
+function isCrossOriginUrl(url: string): boolean {
+  if (/^(data|blob):/i.test(url)) return false;
+  try {
+    const origin = globalThis.location?.origin;
+    if (!origin) return false;
+    return new URL(url, origin).origin !== origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * A cover's pixels at 64 × 64, or null (it did not load, or the canvas cannot
- * be read). Covers are same-origin (/api/v1/images/album/:id). Cached per URL.
+ * A cover's pixels at 64 × 64, or null (it did not load, was a 1×1 rebuild
+ * placeholder, or the canvas cannot be read). Same-origin covers keep browser
+ * credentials; cross-origin URLs opt into anonymous CORS so canvas reads
+ * succeed when allowed. Failed/null loads are evicted so covers can recover,
+ * and successful samples are LRU-capped to bound memory.
  */
 export function sampleCover(url: string): Promise<Uint8ClampedArray | null> {
-  let hit = samples.get(url);
-  if (!hit) {
-    hit = new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.decoding = 'async';
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('cover did not load'));
-      img.src = url;
-    }).then((img) => {
-      const canvas = document.createElement('canvas');
-      canvas.width = SAMPLE;
-      canvas.height = SAMPLE;
-      const g = canvas.getContext('2d', { willReadFrequently: true });
-      if (!g) return null;
-      g.drawImage(img, 0, 0, SAMPLE, SAMPLE);
-      return g.getImageData(0, 0, SAMPLE, SAMPLE).data;
-    }).catch(() => null);
-    samples.set(url, hit);
+  const existing = samples.get(url);
+  if (existing) {
+    samples.delete(url);
+    samples.set(url, existing);
+    return existing;
   }
+  const hit = new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    if (isCrossOriginUrl(url)) img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('cover did not load'));
+    img.src = url;
+  }).then((img) => {
+    // Reject 1×1 rebuild placeholders so AdaptiveColour doesn't lock onto a stand-in pixel.
+    if (img.naturalWidth <= 1 || img.naturalHeight <= 1) {
+      samples.delete(url);
+      return null;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = SAMPLE;
+    canvas.height = SAMPLE;
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    if (!g) {
+      samples.delete(url);
+      return null;
+    }
+    g.drawImage(img, 0, 0, SAMPLE, SAMPLE);
+    return g.getImageData(0, 0, SAMPLE, SAMPLE).data;
+  }).catch(() => {
+    samples.delete(url);
+    return null;
+  });
+  if (samples.size >= MAX_SAMPLE_CACHE) {
+    const oldest = samples.keys().next().value;
+    if (oldest !== undefined) samples.delete(oldest);
+  }
+  samples.set(url, hit);
   return hit;
 }
 

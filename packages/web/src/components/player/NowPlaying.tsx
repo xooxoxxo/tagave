@@ -102,12 +102,12 @@ function Credits({ track, onNavigate }: { track: QueueEntry; onNavigate?: (() =>
   );
 }
 
-function Seek({ t }: { t: NowPlayingTransport }) {
+export function NowPlayingSeek({ position, duration, onSeek }: Pick<NowPlayingTransport, 'position' | 'duration' | 'onSeek'>) {
   const [scrub, setScrub] = useState<number | null>(null);
-  const total = t.duration && Number.isFinite(t.duration) && t.duration > 0 ? t.duration : null;
-  const shown = Math.min(scrub ?? t.position, total ?? Number.POSITIVE_INFINITY);
+  const total = duration && Number.isFinite(duration) && duration > 0 ? duration : null;
+  const shown = Math.min(scrub ?? position, total ?? Number.POSITIVE_INFINITY);
   const fill = total ? Math.min(100, Math.max(0, (shown / total) * 100)) : 0;
-  const commit = () => { if (scrub != null) t.onSeek(scrub); setScrub(null); };
+  const commit = () => { if (scrub != null) onSeek(scrub); setScrub(null); };
   return (
     <div className={styles.seek}>
       <span className={bar.track} style={{ '--fill': `${fill}%` } as CSSProperties}>
@@ -130,6 +130,12 @@ function Seek({ t }: { t: NowPlayingTransport }) {
       <span className={styles.times} aria-hidden="true"><span>{clock(shown)}</span><span>{total ? `-${clock(Math.max(0, total - shown))}` : clock(null)}</span></span>
     </div>
   );
+}
+
+export function MiniProgress({ position, duration }: { position: number; duration: number | null }) {
+  const total = duration && duration > 0 ? duration : null;
+  const fill = total ? Math.min(100, Math.max(0, (position / total) * 100)) : 0;
+  return <span className={styles.miniProgress} style={{ '--fill': `${fill}%` } as CSSProperties} aria-hidden="true" />;
 }
 
 function Keys({ t, size = 'lg' }: { t: NowPlayingTransport; size?: 'lg' | 'md' }) {
@@ -214,6 +220,8 @@ export interface NowPlayingScreenProps extends NowPlayingViewProps, NowPlayingTr
   initialSegment?: 'playing' | 'queue';
   /** the cast key (CastKey), when a device is there; on a phone it lives here, not in the mini bar */
   cast?: ReactNode;
+  /** Optional isolated seek leaf so position ticks don't re-render NowPlayingScreen. */
+  seekSlot?: ReactNode;
 }
 
 /** Phone: the full screen, Playing | Queue. */
@@ -237,7 +245,7 @@ export function NowPlayingScreen(p: NowPlayingScreenProps) {
         <div className={styles.screenBody}>
           <CoverArt src={p.track.coverUrl} title={p.track.album} className={styles.screenCover} />
           <Names track={p.track} onNavigate={p.onNavigate} />
-          <Seek t={p} />
+          {p.seekSlot ?? <NowPlayingSeek position={p.position} duration={p.duration} onSeek={p.onSeek} />}
           <Keys t={p} />
           {(p.cast || p.castLine || p.dj) && (
             <div className={styles.devices}>
@@ -284,18 +292,18 @@ export interface MiniPlayerProps {
   castLine?: string | null | undefined;
   /** the DJ module's Mix chip during a fade (MixChip) */
   mix?: ReactNode;
+  /** Optional isolated progress leaf so position ticks don't re-render MiniPlayer. */
+  progressSlot?: ReactNode;
 }
 
 /** Phone: the mini bar at the foot of the screen. */
-export function MiniPlayer({ track, status, position, duration, canNext, message, onOpen, onToggle, onNext, onRetry, glow, castLine, mix }: MiniPlayerProps) {
-  const total = duration && duration > 0 ? duration : null;
-  const fill = total ? Math.min(100, Math.max(0, (position / total) * 100)) : 0;
+export function MiniPlayer({ track, status, position, duration, canNext, message, onOpen, onToggle, onNext, onRetry, glow, castLine, mix, progressSlot }: MiniPlayerProps) {
   const busy = status === 'loading' || status === 'buffering';
   const failed = status === 'error';
   return (
     <section className={styles.mini} aria-label="Player" data-status={status}>
       {status === 'error' ? null : glow}
-      <span className={styles.miniProgress} style={{ '--fill': `${fill}%` } as CSSProperties} aria-hidden="true" />
+      {progressSlot ?? <MiniProgress position={position} duration={duration} />}
       <button type="button" className={styles.miniOpen} data-mini-open="" onClick={onOpen} aria-label={`Now playing: ${track.title}, ${track.artist}. Open the player`}>
         <CoverArt src={track.coverUrl} title={track.album} compact className={styles.miniCover} />
         <span className={styles.miniNames}>

@@ -98,7 +98,7 @@ export function djViewAvailability(p: { moduleOn: boolean | null; availableHere:
  */
 export function useDjViewAvailability(): DjViewAvailability {
   const moduleOn = useModuleOn('dj');
-  const casting = isCasting(useCastStore());
+  const casting = useCastStore((c) => isCasting(c));
   const remoteDeviceId = usePlayerStore((s) => s.remoteDeviceId);
   return djViewAvailability({ moduleOn, availableHere: djAvailableHere(), casting, remoteDeviceId });
 }

@@ -17,28 +17,54 @@ type SchemeModule = typeof import('./scheme');
 let schemeModule: SchemeModule | null = null;
 let loading: Promise<SchemeModule> | null = null;
 function loadScheme(): Promise<SchemeModule> {
-  loading ??= import('./scheme').then((m) => (schemeModule = m));
+  if (!loading) {
+    loading = import('./scheme')
+      .then((m) => (schemeModule = m))
+      .catch((err) => {
+        loading = null;
+        throw err;
+      });
+  }
   return loading;
 }
 
+const MAX_SOURCE_CACHE = 64;
 const sources = new Map<string, Promise<number | null>>();
 
 /**
  * The source colour of a cover URL, or null (no usable colour, or the cover
- * did not load). Cached per URL for the page's life.
+ * did not load). Successful results are LRU-cached; transient failures and
+ * null loads are evicted so a cover can recover once available.
  */
 export function coverSource(url: string): Promise<number | null> {
-  let hit = sources.get(url);
-  if (!hit) {
-    hit = Promise.all([loadScheme(), sampleCover(url)]).then(([mod, px]) => {
-      if (!px) return null;
+  const existing = sources.get(url);
+  if (existing) {
+    // Refresh recency
+    sources.delete(url);
+    sources.set(url, existing);
+    return existing;
+  }
+  const hit = Promise.all([loadScheme(), sampleCover(url)])
+    .then(([mod, px]) => {
+      if (!px) {
+        sources.delete(url);
+        return null;
+      }
       performance.mark('adaptive-extract-start');
       const source = mod.sourceColour(px);
       performance.measure('adaptive-extract', 'adaptive-extract-start');
+      if (source === null) sources.delete(url);
       return source;
-    }).catch(() => null);
-    sources.set(url, hit);
+    })
+    .catch(() => {
+      sources.delete(url);
+      return null;
+    });
+  if (sources.size >= MAX_SOURCE_CACHE) {
+    const oldest = sources.keys().next().value;
+    if (oldest !== undefined) sources.delete(oldest);
   }
+  sources.set(url, hit);
   return hit;
 }
 

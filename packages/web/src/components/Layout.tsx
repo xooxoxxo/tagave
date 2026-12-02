@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import { useMe, useCurrentLibrary, useJobEvents, useLogout, useGapCounts, useCan, useRole } from '../hooks';
-import { SearchModal, type SearchScope } from './SearchModal';
+import type { SearchScope } from './SearchModal';
 import { pageSearchScope } from '../utils/pageSearch';
 import { IconButton } from './ui';
 import { AccountFooter } from './AccountFooter';
@@ -42,6 +42,8 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { isOverlayOpen } from '../utils/overlay';
 import styles from './Layout.module.css';
 
+
+const SearchModal = lazy(() => import('./SearchModal').then((m) => ({ default: m.SearchModal })));
 
 export function Layout() {
   const { data: user } = useMe();
@@ -409,7 +411,11 @@ export function Layout() {
       <div className={styles.playerRow}><PlayerBar /></div>
       {/* while the app is down for an update: a screen over the page, under the player */}
       <AppDownHost />
-      {searchOpen && <SearchModal onClose={closeSearch} scope={searchScope} />}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <SearchModal onClose={closeSearch} scope={searchScope} />
+        </Suspense>
+      )}
       <AlbumSelectionGuard />
     </div>
     </DrilldownRailContext.Provider>

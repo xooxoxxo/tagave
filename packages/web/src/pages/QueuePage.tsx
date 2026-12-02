@@ -183,7 +183,7 @@ export function ReviewPanel() {
         setCandId(null);
       }
       void refresh();
-      void invalidateAlbumCare(queryClient);
+      void invalidateAlbumCare(queryClient, { libraryId, albumId: vars.albumId, includeOrganize: false });
     },
     onError: (err: unknown) => {
       const detail = typeof err === 'object' && err !== null && 'detail' in err && typeof (err as { detail?: unknown }).detail === 'string'

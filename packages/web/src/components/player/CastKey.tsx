@@ -15,6 +15,7 @@
  * CastKeyView is driven by props (stories, tests); CastKey connects it to
  * player/cast.ts.
  */
+import { useShallow } from 'zustand/react/shallow';
 import { AirPlayIcon, CastIcon, EmbossIconButton, Menu, embossClassName, type EmbossPlace, type MenuItem } from '../ui';
 import { castLine, castProblem, chooseCastDevice, useCastStore, type CastState } from '../../player/cast';
 import styles from './CastKey.module.css';
@@ -52,6 +53,15 @@ export function CastKeyView({ kind, available, state, device, reach, host, onCho
 
 /** The key, connected. */
 export function CastKey({ place, className }: { place?: EmbossPlace; className?: string }) {
-  const s = useCastStore();
+  const s = useCastStore(
+    useShallow((c) => ({
+      kind: c.kind,
+      available: c.available,
+      state: c.state,
+      device: c.device,
+      reach: c.reach,
+      host: c.host,
+    })),
+  );
   return <CastKeyView {...s} onChoose={chooseCastDevice} {...(place ? { place } : {})} {...(className ? { className } : {})} />;
 }

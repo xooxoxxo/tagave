@@ -13,7 +13,7 @@
  *   (no hidden-DOM mounting of section components); tapping a section opens
  *   it with a back button in the 56px top bar.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation } from '@tanstack/react-router';
 import { can } from '@tagave/shared';
 import { useCurrentLibrary } from '../hooks';
@@ -21,6 +21,7 @@ import { useUpdateAvailable } from '../hooks/useUpdates';
 import { useRole } from '../hooks/usePermissions';
 import { useFacets } from '../hooks/useFacets';
 import { useYouModules } from '../hooks/useYouModules';
+import { useModules } from '../hooks/useModules';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { DESKTOP_SHELL_QUERY } from '../components/navModel';
 import { DrilldownRailPortal, useDrilldownRailContext, type DrilldownReturn } from '../components/DrilldownRail';
@@ -29,36 +30,40 @@ import { SettingsRail } from '../components/settings/SettingsRail';
 import { ChevronRightIcon } from '../components/ui';
 import { findSettingElement, highlightSettingElement } from '../components/settings/highlightSetting';
 import { NotAvailable } from '../components/access/NotAvailable';
-import { CustomThemeScreen } from '../themes/ThemeSetting';
-import { SettingsAccountPage } from './SettingsAccountPage';
-import { SettingsSecurityPage } from './SettingsSecurityPage';
-import { YouAppearance } from './YouAppearance';
-import { SettingsListeningContent } from './SettingsListeningPage';
-import { SettingsDjContent } from './SettingsDjPage';
-import { SettingsListenElsewhereContent } from './SettingsListenElsewherePage';
-import { SettingsConnectionsContent } from './SettingsConnectionsPage';
 import { SettingsLibraryTabs } from './SettingsLibraryPage';
-import { SettingsScanRootsContent } from './SettingsScanRootsPage';
-import { NamingSettings } from '../components/naming/NamingSettings';
-import { DropPoolSettings } from '../components/naming/DropPoolSettings';
-import { SettingsDeletingContent } from './SettingsDeletingPage';
-import { SettingsTagWritesContent } from './SettingsTagWritesPage';
-import { SettingsFollowRulesContent } from './SettingsFollowRulesPage';
-import { SettingsProvidersPage } from './SettingsProvidersPage';
-import { SettingsUpdatesPage } from './SettingsUpdatesPage';
-import { SettingsModuleContent, SettingsModulesContent, useModuleRows } from './SettingsModulesPage';
 import { DEV_APP_PAGES, MODULE_PAGES } from './moduleSettings';
-import { SettingsBackupsPage } from './SettingsBackupsPage';
-import { SettingsStorageContent } from './SettingsStoragePage';
-import { SetupChecklistContent } from './SetupChecklistContent';
-import { SystemStatus } from './Settings/SystemStatus';
-import { SettingsUsersPage } from './SettingsUsersPage';
-import { SignInService } from '../components/users/SignInService';
 import { findSettingsSection, settingsNav, YOU_SECTIONS, youNav } from './settingsSections';
 import { youGate } from './youSections';
 import { searchSettings, type SearchHit } from './settingsIndex';
 import { moduleRowOf, moduleStates, redirectFor } from '../routing/redirects';
 import styles from './SettingsPage.module.css';
+
+// Lazy-load each Settings section so heavy dependencies (react-markdown, qrcode,
+// SettingsModulesPage, etc.) stay out of /settings/account and the initial bundle.
+const CustomThemeScreen = lazy(() => import('../themes/ThemeSetting').then((m) => ({ default: m.CustomThemeScreen })));
+const SettingsAccountPage = lazy(() => import('./SettingsAccountPage').then((m) => ({ default: m.SettingsAccountPage })));
+const SettingsSecurityPage = lazy(() => import('./SettingsSecurityPage').then((m) => ({ default: m.SettingsSecurityPage })));
+const YouAppearance = lazy(() => import('./YouAppearance').then((m) => ({ default: m.YouAppearance })));
+const SettingsListeningContent = lazy(() => import('./SettingsListeningPage').then((m) => ({ default: m.SettingsListeningContent })));
+const SettingsDjContent = lazy(() => import('./SettingsDjPage').then((m) => ({ default: m.SettingsDjContent })));
+const SettingsListenElsewhereContent = lazy(() => import('./SettingsListenElsewherePage').then((m) => ({ default: m.SettingsListenElsewhereContent })));
+const SettingsConnectionsContent = lazy(() => import('./SettingsConnectionsPage').then((m) => ({ default: m.SettingsConnectionsContent })));
+const SettingsScanRootsContent = lazy(() => import('./SettingsScanRootsPage').then((m) => ({ default: m.SettingsScanRootsContent })));
+const NamingSettings = lazy(() => import('../components/naming/NamingSettings').then((m) => ({ default: m.NamingSettings })));
+const DropPoolSettings = lazy(() => import('../components/naming/DropPoolSettings').then((m) => ({ default: m.DropPoolSettings })));
+const SettingsDeletingContent = lazy(() => import('./SettingsDeletingPage').then((m) => ({ default: m.SettingsDeletingContent })));
+const SettingsTagWritesContent = lazy(() => import('./SettingsTagWritesPage').then((m) => ({ default: m.SettingsTagWritesContent })));
+const SettingsFollowRulesContent = lazy(() => import('./SettingsFollowRulesPage').then((m) => ({ default: m.SettingsFollowRulesContent })));
+const SettingsProvidersPage = lazy(() => import('./SettingsProvidersPage').then((m) => ({ default: m.SettingsProvidersPage })));
+const SettingsUpdatesPage = lazy(() => import('./SettingsUpdatesPage').then((m) => ({ default: m.SettingsUpdatesPage })));
+const SettingsModulesContent = lazy(() => import('./SettingsModulesPage').then((m) => ({ default: m.SettingsModulesContent })));
+const SettingsModuleContent = lazy(() => import('./SettingsModulesPage').then((m) => ({ default: m.SettingsModuleContent })));
+const SettingsBackupsPage = lazy(() => import('./SettingsBackupsPage').then((m) => ({ default: m.SettingsBackupsPage })));
+const SettingsStorageContent = lazy(() => import('./SettingsStoragePage').then((m) => ({ default: m.SettingsStorageContent })));
+const SetupChecklistContent = lazy(() => import('./SetupChecklistContent').then((m) => ({ default: m.SetupChecklistContent })));
+const SystemStatus = lazy(() => import('./Settings/SystemStatus').then((m) => ({ default: m.SystemStatus })));
+const SettingsUsersPage = lazy(() => import('./SettingsUsersPage').then((m) => ({ default: m.SettingsUsersPage })));
+const SignInService = lazy(() => import('../components/users/SignInService').then((m) => ({ default: m.SignInService })));
 
 export interface SettingsBreadcrumb {
   parentLabel: string;
@@ -69,7 +74,8 @@ export interface SettingsBreadcrumb {
 export function SettingsPage() {
   const role = useRole();
   const youMods = useYouModules();
-  const moduleRows = useModuleRows();
+  const owner = can(role, 'system.manage');
+  const canCare = can(role, 'library.edit');
   const isDesktop = useMediaQuery(DESKTOP_SHELL_QUERY);
   const railCtx = useDrilldownRailContext();
   const location = useLocation();
@@ -89,9 +95,13 @@ export function SettingsPage() {
 
   // Module sub-pages: /settings/modules/<slug>
   const moduleSlug = scope === 'server' && section === 'modules' ? parts[3] || null : null;
+  const staticModuleName = moduleSlug
+    ? [...MODULE_PAGES, ...DEV_APP_PAGES].find((m) => m.slug === moduleSlug)?.name ?? null
+    : null;
+  const catalogue = useModules(owner && moduleSlug !== null && staticModuleName === null);
   const moduleName = moduleSlug
-    ? [...MODULE_PAGES, ...DEV_APP_PAGES].find((m) => m.slug === moduleSlug)?.name
-      ?? moduleRows?.find((r) => r.slug === moduleSlug)?.name
+    ? staticModuleName
+      ?? catalogue.data?.modules.find((m) => m.id === moduleSlug)?.name
       ?? null
     : null;
 
@@ -103,8 +113,6 @@ export function SettingsPage() {
   const personalGate = scope === 'personal' ? youGate(section, youMods) : null;
   const waiting = waitingRedirect || personalGate === 'wait';
 
-  const owner = can(role, 'system.manage');
-  const canCare = can(role, 'library.edit');
   const allowed = scope === 'personal' ? true : (resolved?.scope === 'server' && can(role, resolved.section.permission));
 
   // <=900px top bar title + back destination when inside a section or sub-page
@@ -241,7 +249,7 @@ export function SettingsPage() {
           )}
           <div className={styles.body}>
             {role === null || waiting ? null : !allowed ? <NotAvailable inline /> : (
-              <>
+              <Suspense fallback={null}>
                 {section === 'account' && <><SettingsAccountPage /><SettingsSecurityPage /></>}
                 {section === 'appearance' && <YouAppearance />}
                 {section === 'custom-theme' && <CustomThemeScreen />}
@@ -258,7 +266,7 @@ export function SettingsPage() {
                 {section === 'updates' && <SettingsUpdatesPage />}
                 {section === 'status' && <><SystemStatus /><SettingsStorageContent /></>}
                 {section === 'setup-checklist' && <SetupChecklistContent />}
-              </>
+              </Suspense>
             )}
           </div>
         </div>
