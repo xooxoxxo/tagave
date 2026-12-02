@@ -36,6 +36,7 @@
  * reported to the app (an audit entry; a fixed reason code, never host
  * text). TAGAVE_MUSIC_SELF_HEAL=0 in .env turns it off.
  */
+import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { posix } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -129,8 +130,12 @@ export function healDecision(input: {
 }
 
 /** `docker run` of the helper: its own image, nsenter into PID 1's namespaces, one fixed command. */
-export function helperArgs(image: string, command: readonly string[]): string[] {
-  return ['run', '--rm', '--privileged', '--pid=host', '--name', HELPER_NAME, '--entrypoint', 'nsenter', image, '-t', '1', '-m', '-u', '-n', '-i', '--', ...command];
+export function helperArgs(
+  image: string,
+  command: readonly string[],
+  name = `${HELPER_NAME}-${randomBytes(4).toString('hex')}`,
+): string[] {
+  return ['run', '--rm', '--privileged', '--pid=host', '--name', name, '--entrypoint', 'nsenter', image, '-t', '1', '-m', '-u', '-n', '-i', '--', ...command];
 }
 
 /** The commands the helper runs on the host, each a fixed argv around MUSIC_DIR or its unit. */

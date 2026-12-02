@@ -16,7 +16,7 @@
  * "heal") and does nothing: that is "already running", never a failure.
  */
 import { randomUUID } from 'node:crypto';
-import { link, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mkdirKeepingOwner } from './safe-write.js';
 
@@ -154,7 +154,18 @@ export class RepairLock {
         return;
       }
       // r+ never makes a new lock: a lock released or taken over in between stays so.
-      await writeFile(this.path, JSON.stringify({ ...body, at: new Date(this.now()).toISOString() }), { flag: 'r+' }).catch(() => undefined);
+      // Truncate explicitly so trailing bytes from a longer prior body never corrupt JSON.
+      const payload = Buffer.from(JSON.stringify({ ...body, at: new Date(this.now()).toISOString() }), 'utf8');
+      let fh;
+      try {
+        fh = await open(this.path, 'r+');
+        await fh.write(payload, 0, payload.byteLength, 0);
+        await fh.truncate(payload.byteLength);
+      } catch {
+        /* lock released or taken over in between */
+      } finally {
+        await fh?.close().catch(() => undefined);
+      }
     };
     const timer = setInterval(() => void beat().catch(() => undefined), this.beatMs);
     timer.unref();

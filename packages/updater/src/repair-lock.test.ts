@@ -105,6 +105,22 @@ describe('repair.lock', () => {
     if (a.ok) await a.release();
   });
 
+  it('a heartbeat rewrite truncates trailing bytes from a longer lock file', async () => {
+    const a = await lockOf({ beatMs: 15, staleMs: 90_000 }).acquire('repair');
+    expect(a.ok).toBe(true);
+    const lockPath = join(dir, REPAIR_LOCK_FILE);
+    const original = await readFile(lockPath, 'utf8');
+    // Simulate trailing bytes left in the lock file (e.g. a longer prior payload)
+    await writeFile(lockPath, `${original}${' '.repeat(64)}`, { flag: 'r+' });
+    now += 10_000;
+    await new Promise((r) => setTimeout(r, 80));
+    const raw = await readFile(lockPath, 'utf8');
+    const parsed = JSON.parse(raw) as { token: string; holder: string; at: string };
+    expect(parsed.at).toBe(new Date(now).toISOString());
+    expect(raw).toBe(JSON.stringify(parsed));
+    if (a.ok) await a.release();
+  });
+
   it('a lock half written (no body yet) counts as held while the file is new', async () => {
     await mkdir(join(dir, '.updater'));
     await writeFile(join(dir, REPAIR_LOCK_FILE), '');

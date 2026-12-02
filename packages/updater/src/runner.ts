@@ -25,30 +25,72 @@ export interface RunOptions {
 export type Runner = (args: string[], opts?: RunOptions) => Promise<CommandResult>;
 
 const MAX_OUTPUT = 256 * 1024;
+const DEFAULT_KILL_GRACE_MS = 5_000;
+const DEFAULT_CLOSE_GRACE_MS = 2_000;
 
-export function dockerRunner(cwd: string): Runner {
+export interface DockerRunnerOptions {
+  /** Executable to spawn (defaults to `docker`; overridden in tests). */
+  binary?: string;
+  /** Time after SIGTERM before escalating to SIGKILL (default 5 s). */
+  killGraceMs?: number;
+  /** Time after SIGKILL before destroying hung stdio handles and resolving (default 2 s). */
+  closeGraceMs?: number;
+}
+
+export function dockerRunner(cwd: string, runnerOpts: DockerRunnerOptions = {}): Runner {
+  const binary = runnerOpts.binary ?? 'docker';
+  const killGraceMs = runnerOpts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const closeGraceMs = runnerOpts.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
   return (args, opts = {}) =>
     new Promise((resolve) => {
-      const child = spawn('docker', args, {
+      const child = spawn(binary, args, {
         cwd,
         env: { ...process.env, ...(opts.env ?? {}) },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let stdout = '';
       let stderr = '';
+      let settled = false;
+      let timedOut = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
+      let closeTimer: ReturnType<typeof setTimeout> | null = null;
       const seen = (d: Buffer) => { try { opts.onOutput?.(d.toString()); } catch { /* progress only */ } };
       child.stdout.on('data', (d: Buffer) => { seen(d); if (stdout.length < MAX_OUTPUT) stdout += d.toString(); });
       child.stderr.on('data', (d: Buffer) => { seen(d); if (stderr.length < MAX_OUTPUT) stderr += d.toString(); });
+      const clearTimers = () => {
+        if (timer) clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        if (closeTimer) clearTimeout(closeTimer);
+      };
+      const finish = (result: CommandResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        resolve(result);
+      };
       const timer = opts.timeoutMs
-        ? setTimeout(() => { stderr += `\ntimed out after ${Math.round(opts.timeoutMs! / 1000)} s`; child.kill('SIGTERM'); }, opts.timeoutMs)
+        ? setTimeout(() => {
+            timedOut = true;
+            stderr += `\ntimed out after ${Math.round(opts.timeoutMs! / 1000)} s`;
+            try { child.kill('SIGTERM'); } catch { /* already exited */ }
+            killTimer = setTimeout(() => {
+              try { child.kill('SIGKILL'); } catch { /* already exited */ }
+              closeTimer = setTimeout(() => {
+                child.stdout.destroy();
+                child.stderr.destroy();
+                child.unref();
+                finish({ code: 124, stdout, stderr });
+              }, closeGraceMs);
+              closeTimer.unref();
+            }, killGraceMs);
+            killTimer.unref();
+          }, opts.timeoutMs)
         : null;
       child.on('error', (err) => {
-        if (timer) clearTimeout(timer);
-        resolve({ code: 127, stdout, stderr: `${stderr}${err.message}` });
+        finish({ code: 127, stdout, stderr: `${stderr}${err.message}` });
       });
       child.on('close', (code) => {
-        if (timer) clearTimeout(timer);
-        resolve({ code: code ?? 1, stdout, stderr });
+        finish({ code: timedOut ? 124 : (code ?? 1), stdout, stderr });
       });
     });
 }
