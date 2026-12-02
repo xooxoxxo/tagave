@@ -369,9 +369,9 @@ describe.skipIf(!url)('0100 scale indexes, immutable_unaccent search, files trig
     try {
       await sql`insert into collection_sources (id, library_id, provider, username)
         values (${ids.source}, ${ids.lib}, 'discogs', 'tester')`;
-      // Typo title with no artist match: must hit trigram `%` similarity on local_albums.title_guess
+      // Punctuation mismatch with no artist: LIKE '%homogenic!%' is false, so only trigram `%` similarity finds album2
       await sql`insert into collection_items (id, library_id, collection_source_id, provider_item_id, basic_info)
-        values (${ids.collItem}, ${ids.lib}, ${ids.source}, 'p-1', ${sql.json({ title: 'Homogenik', artists: [] })})`;
+        values (${ids.collItem}, ${ids.lib}, ${ids.source}, 'p-1', ${sql.json({ title: 'Homogenic!', artists: [] })})`;
 
       const res = await app.inject({ method: 'GET', url: `/collection-items/${ids.collItem}/suggestions` });
       expect(res.statusCode, res.body).toBe(200);
