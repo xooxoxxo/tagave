@@ -57,14 +57,33 @@ export interface CreateAuthOptions {
   oidcDiscoveryTimeoutMs?: number;
 }
 
+function positiveIntEnv(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
 /**
  * Open the auth layer's own postgres.js pool. int8 columns (passkey counter,
  * rate-limit timestamps) come back as numbers, which is what Better Auth
  * compares them as.
  */
-export function openAuthSql(databaseUrl: string, max = 5): postgres.Sql {
+export function openAuthSql(databaseUrl: string, max?: number): postgres.Sql {
+  const poolMax = max ?? positiveIntEnv('PG_AUTH_POOL_MAX', 5);
+  const idle_timeout = positiveIntEnv('PG_IDLE_TIMEOUT_S', 30);
+  const connect_timeout = positiveIntEnv('PG_CONNECT_TIMEOUT_S', 10);
+  const statement_timeout = positiveIntEnv('PG_AUTH_STATEMENT_TIMEOUT_MS', 15_000);
+  const idle_in_transaction_session_timeout = positiveIntEnv('PG_AUTH_IDLE_IN_TX_TIMEOUT_MS', 30_000);
+  const lock_timeout = positiveIntEnv('PG_AUTH_LOCK_TIMEOUT_MS', 10_000);
+
   return postgres(databaseUrl, {
-    max,
+    max: poolMax,
+    idle_timeout,
+    connect_timeout,
+    connection: {
+      statement_timeout,
+      idle_in_transaction_session_timeout,
+      lock_timeout,
+    },
     onnotice: () => undefined,
     types: {
       bigint: {

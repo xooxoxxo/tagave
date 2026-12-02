@@ -130,7 +130,6 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/libraries/:libraryId/stats': 'catalog.read',
   'DELETE /api/v1/listens/:listenId': 'catalog.read',
   'DELETE /api/v1/saved-views/:viewId': 'catalog.read',
-  'GET /api/v1/search': 'catalog.read',
   // player.use: Listener and up: playing. Playback server settings are system.manage.
   'GET /api/v1/capabilities': 'player.use',
   'GET /api/v1/libraries/:libraryId/player': 'player.use',

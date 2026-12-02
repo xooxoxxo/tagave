@@ -13,14 +13,16 @@ import { createForwardedObserver, migrateOnBoot } from '@tagave/doctor';
 import { startUpdateChecks } from './routes/updates.js';
 import { startPlayerScanWorker } from './lib/player.js';
 import { startPlayerPeopleWorker } from './lib/playerSync.js';
-import { getSql } from './db.js';
+import { closeDb, getSql } from './db.js';
 import { BackupService, backupCron, startBackupScheduler } from './lib/backupService.js';
 import { startMaintenanceQueue } from './lib/maintenance.js';
-import { getBoss, setBossLogger } from './boss.js';
+import { getBoss, setBossLogger, stopBoss } from './boss.js';
 import { initAuth } from './middleware/auth.js';
-import { registerApiRoutes } from './app.js';
+import { apiDocsEnabled, registerApiRoutes } from './app.js';
 import { requestSerializer } from './lib/logRedact.js';
 import { registerWebApp } from './lib/appShell.js';
+import { registerCors } from './lib/cors.js';
+import { closeAllJobStreams } from './routes/jobs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,6 +121,7 @@ if (!databaseUrl) {
 }
 
 let db: Awaited<ReturnType<typeof makeDb>>;
+let authHandle: ReturnType<typeof createAuth>;
 try {
   // Advisory lock, newer-schema refusal, verified pg_dump, then migrations.
   // Any refusal exits here with a plain message before the app listens.
@@ -138,7 +141,7 @@ try {
   }
   const { initDb } = await import('./db.js');
   db = await initDb(databaseUrl);
-  const authHandle = createAuth({ env: authEnv, databaseUrl });
+  authHandle = createAuth({ env: authEnv, databaseUrl });
   initAuth(authHandle);
   // Sign in with your login service (Settings › Users): built from the database, bounded wait
   const oidc = await authHandle.reload();
@@ -184,26 +187,9 @@ const backupService = new BackupService({ databaseUrl });
 // Register plugins
 await app.register(fastifyCookie);
 
-// CORS configuration - relaxed for development, should be restricted in production
-app.register(async (fastify) => {
-  fastify.register(async (instance) => {
-    instance.addHook('onRequest', async (request, reply) => {
-      const origin = request.headers.origin;
-      const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:3001').split(',');
-
-      if (allowedOrigins.includes(origin || '') || allowedOrigins.includes('*')) {
-        reply.header('Access-Control-Allow-Origin', origin || '*');
-        reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token');
-        reply.header('Access-Control-Allow-Credentials', 'true');
-      }
-
-      if (request.method === 'OPTIONS') {
-        reply.code(200).send();
-      }
-    });
-  });
-});
+// Root-level CORS hook (B-26): explicit allowlist only for credentialed requests,
+// never '*' with Access-Control-Allow-Credentials: true.
+registerCors(app);
 
 // OpenAPI and its docs page are registered with the API routes (app.ts).
 
@@ -216,6 +202,53 @@ await registerWebApp(app, webDistPath, (err) => logger.warn({ err }, 'Web fronte
 // the same wiring the route-permission tests build.
 await registerApiRoutes(app, { backupService, cacheDir: process.env.CACHE_DIR || undefined });
 
+const stopHooks: Array<() => void> = [];
+let shuttingDown = false;
+
+async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'Shutting down API server gracefully');
+  const forceExit = setTimeout(() => {
+    logger.error('Graceful shutdown timed out; forcing exit');
+    process.exit(1);
+  }, 10_000);
+  forceExit.unref();
+
+  for (const stop of stopHooks) {
+    try { stop(); } catch { /* ignore */ }
+  }
+  closeAllJobStreams();
+
+  try {
+    await app.close();
+  } catch (err) {
+    logger.error({ err }, 'Error closing Fastify server');
+  }
+  try {
+    await stopBoss();
+  } catch (err) {
+    logger.error({ err }, 'Error stopping pg-boss');
+  }
+  try {
+    await authHandle?.close();
+  } catch (err) {
+    logger.error({ err }, 'Error closing auth DB pool');
+  }
+  try {
+    await closeDb(5);
+  } catch (err) {
+    logger.error({ err }, 'Error closing DB pool');
+  }
+
+  clearTimeout(forceExit);
+  logger.info('API shutdown complete');
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+process.on('SIGINT', () => { void shutdown('SIGINT'); });
+
 // Start server
 const start = async () => {
   try {
@@ -223,11 +256,13 @@ const start = async () => {
     const host = process.env.HOST || '0.0.0.0';
 
     await app.listen({ port, host });
-    startMaintenanceQueue(app.log);
+    stopHooks.push(startMaintenanceQueue(app.log));
     // Release feed: checked in the background at most every 12 hours.
-    startUpdateChecks(app.log);
+    stopHooks.push(startUpdateChecks(app.log));
     logger.info(`Server running at http://${host}:${port}`);
-    logger.info(`API docs at http://${host}:${port}/api/v1/docs`);
+    if (apiDocsEnabled()) {
+      logger.info(`API docs at http://${host}:${port}/api/v1/docs`);
+    }
 
     // After listen: a slow pg-boss start must not hold up the health check.
     try {
@@ -245,7 +280,7 @@ const start = async () => {
       logger.error({ err }, 'could not start the player scan worker');
     }
     // Plays → listens, accounts on the player server, scrobbles, ratings out.
-    startPlayerPeopleWorker({ sql: getSql(), log: logger });
+    stopHooks.push(startPlayerPeopleWorker({ sql: getSql(), log: logger }));
   } catch (err) {
     logger.error(err);
     process.exit(1);

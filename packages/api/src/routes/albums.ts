@@ -24,6 +24,7 @@ import { dispatchMaintenance, liveMaintenanceView } from '../lib/maintenance.js'
 import { albumsChanged } from '../lib/albumCare.js';
 import { containsPattern, textMatches } from '../lib/textMatch.js';
 import { filesOfflineFields } from '../lib/filesOffline.js';
+import { parsePagination } from '../lib/pagination.js';
 import { ApiError } from '../middleware/errorHandler.js';
 
 /** Containers whose files are lossless regardless of codec; m4a is decided per file (ALAC vs AAC). */
@@ -341,16 +342,14 @@ export async function createAlbumRoutes(fastify: FastifyInstance) {
     }
 
     const { conds, orderings } = albumQueryParts(libraryId, userId, request.query as Record<string, string>);
+    const { limit: limitN, offset: offsetN } = parsePagination({ limit, offset }, { defaultLimit: 50, maxLimit: 500 });
     const albums = await db
       .select()
       .from(localAlbums)
       .where(and(...conds))
       .orderBy(orderings[sort] ?? orderings['artist']!)
-      .limit(Math.min(parseInt(limit, 10), 500))
-      .offset(parseInt(offset, 10));
-
-    const limitN = parseInt(limit, 10);
-    const offsetN = parseInt(offset, 10);
+      .limit(limitN)
+      .offset(offsetN);
     // Shared contract (spec §13): cursor envelope { items, nextCursor }.
     // Cursor is the next offset until true keyset pagination lands.
     reply.status(200).send({
@@ -1598,60 +1597,6 @@ export async function createAlbumRoutes(fastify: FastifyInstance) {
       reply.status(201).send(lock);
     }
   );
-
-  // Search albums
-  fastify.get('/search', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!request.user) {
-      throw new ApiError(401, 'Unauthorized', 'Authentication required');
-    }
-
-    const { q, type = 'album', limit = '20' } = request.query as Record<string, string>;
-
-    if (!q) {
-      throw new ApiError(400, 'Bad Request', 'Search query required');
-    }
-
-    const db = getDb();
-
-    // Every library on the install (all of them are shared)
-    const userLibraries = await db
-      .select()
-      .from(libraries);
-
-    const libraryIds = userLibraries.map((l) => l.id);
-
-    // Search albums across libraries
-    const results: any[] = [];
-
-    if (type === 'album' || type === 'all') {
-      const albums = await db
-        .select()
-        .from(localAlbums)
-        .where(sql.raw(albumLiveSql('local_albums.id')))
-        .limit(parseInt(limit, 10));
-
-      const filtered = albums.filter(
-        (a) =>
-          libraryIds.includes(a.libraryId) &&
-          (a.titleGuess?.toLowerCase().includes(q.toLowerCase()) ||
-            a.artistGuess?.toLowerCase().includes(q.toLowerCase()))
-      );
-
-      const offlineOf = await filesOfflineFields(filtered.map((a) => a.id));
-      results.push(
-        ...filtered.map((a) => ({
-          type: 'album',
-          id: a.id,
-          title: a.titleGuess,
-          artist: a.artistGuess,
-          libraryId: a.libraryId,
-          ...offlineOf(a.id),
-        }))
-      );
-    }
-
-    reply.status(200).send({ results: results.slice(0, parseInt(limit, 10)) });
-  });
 
   // --- Folder maintenance (XO-364) ------------------------------------------
 
