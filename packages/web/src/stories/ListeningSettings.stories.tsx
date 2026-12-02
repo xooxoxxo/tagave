@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ListeningHistoryView, ListeningView } from '@tagave/shared';
-import { ListeningSettingsView } from '../pages/SettingsListeningPage';
+import { ListeningSettingsView } from '../features/settings/SettingsListeningPage';
 
 const at = (min: number) => new Date(Date.UTC(2026, 9, 16, 19, 30) - min * 60_000).toISOString();
 /** "Last sent 3 min ago" is counted from the real clock: a fixed date would read a day older each day. */

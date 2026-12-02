@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { BackupEntryView, BackupKindView, BackupsStatus } from '@tagave/shared';
-import { SettingsBackupsPage } from '../pages/SettingsBackupsPage';
+import { SettingsBackupsPage } from '../features/settings/SettingsBackupsPage';
 
 const MB = 1024 ** 2;
 const dump = (iso: string, kind: BackupKindView, mb: number, version: string | null, versionInferred = false, toVersion: string | null = null): BackupEntryView => ({

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ReviewsBundle } from '@tagave/shared';
-import { CriticScoresRow } from '../components/ReviewsSection';
+import { CriticScoresRow } from '../features/reviews/ReviewsSection';
 
 const bundle: ReviewsBundle = {
   releaseGroupId: '00000000-0000-4000-8000-000000000001', fetchedAt: null, gathering: false, external: [], links: [], clippings: [], own: null, listens: [],

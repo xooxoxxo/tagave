@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { setCurrentRole } from '../hooks/usePermissions';
-import { CollectionRow, type CollectionItem } from '../pages/CollectionPage';
-import { groupCopies } from '../pages/collectionGroups';
+import { setCurrentRole } from '../lib/auth/usePermissions';
+import { CollectionRow, type CollectionItem } from '../features/collection/CollectionPage';
+import { groupCopies } from '../features/collection/collectionGroups';
 import { COVER_SRC } from './fixtures';
-import styles from '../pages/CollectionPage.module.css';
+import styles from '../features/collection/CollectionPage.module.css';
 
 const base: CollectionItem = {
   id: 'c0000000-0000-4000-8000-000000000001',

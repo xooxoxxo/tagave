@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { CatalogueModuleView, ModuleSwitchView, ModulesListView, SettingOffChoices, TurnOffChoices, YourPart, mcDeleted, moduleLink, turnOffKey, type CatalogueModuleViewProps, type ModuleRowView, type OffChoice, type TurnOffChoice } from '../pages/SettingsModulesPage';
-import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { CatalogueModuleView, ModuleSwitchView, ModulesListView, SettingOffChoices, TurnOffChoices, YourPart, mcDeleted, moduleLink, turnOffKey, type CatalogueModuleViewProps, type ModuleRowView, type OffChoice, type TurnOffChoice } from '../features/settings/SettingsModulesPage';
+import { ConfirmDialog } from '../ui/primitives/ConfirmDialog';
 import { BASE_VIEW, DUMMY, PLAYER, playerRun } from './modulesFixtures';
 
 /** A row as moduleRows makes it: the control and link follow from the module. */

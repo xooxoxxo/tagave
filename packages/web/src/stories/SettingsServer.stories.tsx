@@ -8,30 +8,31 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import type { DropPoolView, InviteView, NamingView, OidcSettingsResponse, Role, ScanRoot, StorageOverview, UserView } from '@tagave/shared';
-import { LinkButton, SettingsGroup } from '../components/ui';
-import { AccountFooter } from '../components/AccountFooter';
-import { identityDot } from '../components/navModel';
-import { SettingsRail } from '../components/settings/SettingsRail';
-import { InviteGroup, OpenLinksGroup, PeopleGroup, PendingLinkRow, UserRow } from '../components/users/UsersList';
-import { SignInServiceForm, draftFrom } from '../components/users/SignInService';
-import { IntegrationsView } from '../pages/SettingsProvidersPage';
-import { LidarrSettingsForm, draftOf } from '../components/LidarrSettings';
-import { RunningNow, UpdateChecksView } from '../pages/SettingsUpdatesPage';
-import { SystemStatusView } from '../pages/Settings/SystemStatus';
-import { StorageView, TagChangeCleanupView } from '../pages/SettingsStoragePage';
+import { LinkButton, SettingsGroup } from '../ui/primitives';
+import { AccountFooter } from '../app/shell/AccountFooter';
+import { identityDot } from '../app/shell/navModel';
+import { SettingsRail } from '../features/settings/SettingsRail';
+import { InviteGroup, OpenLinksGroup, PeopleGroup, PendingLinkRow, UserRow } from '../features/settings/users/UsersList';
+import { SignInServiceForm, draftFrom } from '../features/settings/users/SignInService';
+import { IntegrationsView } from '../features/settings/SettingsProvidersPage';
+import { LidarrSettingsForm, draftOf } from '../features/settings/LidarrSettings';
+import { RunningNow, UpdateChecksView } from '../features/settings/SettingsUpdatesPage';
+import { SystemStatusView } from '../features/settings/SystemStatus';
+import { StorageView, TagChangeCleanupView } from '../features/settings/SettingsStoragePage';
 import { LIDARR_VIEW } from './lidarrFixtures';
 import { APP_BUILD, FEED, WORKER_OLD, WORKER_SAME } from './updatesFixtures';
-import { DropPoolSettingsView } from '../components/naming/DropPoolSettings';
-import { NamingSettingsView } from '../components/naming/NamingSettings';
-import { LibraryTabsView } from '../pages/SettingsLibraryPage';
-import { MusicFoldersView } from '../pages/SettingsScanRootsPage';
-import { DeletingView } from '../pages/SettingsDeletingPage';
-import { TagWritingView } from '../pages/SettingsTagWritesPage';
-import { FollowRulesView } from '../pages/SettingsFollowRulesPage';
-import { ModuleSwitchView, ModulesListView, moduleLink, type ModuleRowView } from '../pages/SettingsModulesPage';
-import { SettingsShell, type SettingsBreadcrumb } from '../pages/SettingsPage';
-import { searchSettings } from '../pages/settingsIndex';
-import { settingsNav, youNav } from '../pages/settingsSections';
+import { DropPoolSettingsView } from '../features/settings/naming/DropPoolSettings';
+import { NamingSettingsView } from '../features/settings/naming/NamingSettings';
+import { LibraryTabsView } from '../features/settings/SettingsLibraryPage';
+import { MusicFoldersView } from '../features/settings/SettingsScanRootsPage';
+import { DeletingView } from '../features/settings/SettingsDeletingPage';
+import { TagWritingView } from '../features/settings/SettingsTagWritesPage';
+import { FollowRulesView } from '../features/settings/SettingsFollowRulesPage';
+import { ModuleSwitchView, ModulesListView, moduleLink, type ModuleRowView } from '../features/settings/SettingsModulesPage';
+import type { SettingsBreadcrumb } from '../features/settings/SettingsPage';
+import { SettingsShell } from './SettingsShell';
+import { searchSettings } from '../features/settings/settingsIndex';
+import { settingsNav, personalNav } from '../features/settings/settingsSections';
 
 const ALL_MODS = { player: true, dj: true, listenElsewhere: true, connections: true };
 
@@ -50,7 +51,7 @@ interface Args {
 
 function UnifiedSettings({ role, section, query = '', updateAvailable = false, content = null, heading, breadcrumb = null }: Args) {
   const [q, setQ] = useState(query);
-  const personal = youNav(ALL_MODS);
+  const personal = personalNav(ALL_MODS);
   const server = settingsNav(role);
   const hits = searchSettings(q, {
     personal,

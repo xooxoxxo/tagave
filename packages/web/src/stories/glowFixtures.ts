@@ -4,7 +4,7 @@
  * the shape the analyser's bands have (adaptive/levels.ts: BANDS from 40 Hz
  * to 14 kHz, 0 to 1 each).
  */
-import { BANDS } from '../adaptive/levels';
+import { BANDS } from '../features/player/levels';
 
 const bump = (i: number, at: number, width: number) => Math.exp(-(((i - at) / width) ** 2));
 

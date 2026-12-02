@@ -8,9 +8,9 @@
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, within } from 'storybook/test';
-import { PlayerBarView } from '../components/PlayerBar';
-import { CoverArt, PageShell } from '../components/ui';
-import type { SidebarMode } from '../displayPrefs';
+import { PlayerBarView } from '../features/player/PlayerBar';
+import { CoverArt, PageShell } from '../ui/primitives';
+import type { SidebarMode } from '../lib/prefs/displayPrefs';
 import { COVERS, COVER_KEYS } from './adaptiveCovers';
 import { DesktopFrame, OWNER, type FramePerson } from './DesktopFrame';
 import s from './DesktopFrame.module.css';

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { AlbumOfflineLine, offlineLine } from '../pages/albumOffline';
+import { AlbumOfflineLine, offlineLine } from '../features/albums/detail/albumOffline';
 
 // pinned, so "since 14:02" reads the same on every run
 const NOW = new Date(2026, 10, 24, 18, 0);

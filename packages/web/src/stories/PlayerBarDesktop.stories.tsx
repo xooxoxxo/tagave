@@ -6,14 +6,14 @@
  * 1440 and 1000 wide (at 1000 the volume steps aside, as it always has).
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { PlayerBarView } from '../components/PlayerBar';
-import { BarGlow } from '../components/BarGlow';
-import { LikeKeyView } from '../components/LikeKey';
-import { CoverArt, PageShell } from '../components/ui';
+import { PlayerBarView } from '../features/player/PlayerBar';
+import { BarGlow } from '../features/player/BarGlow';
+import { LikeKeyView } from '../features/player/LikeKey';
+import { CoverArt, PageShell } from '../ui/primitives';
 import { COVERS, COVER_KEYS } from './adaptiveCovers';
 import { DesktopFrame } from './DesktopFrame';
-import { CastKeyView } from '../components/player/CastKey';
-import { DeviceStripView, DevicesKeyView } from '../components/player/DevicesKey';
+import { CastKeyView } from '../features/player/CastKey';
+import { DeviceStripView, DevicesKeyView } from '../features/player/DevicesKey';
 import { BEAT_LEVELS, demoBeat } from './glowFixtures';
 import s from './DesktopFrame.module.css';
 

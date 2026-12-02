@@ -2,10 +2,10 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReviewsBundle } from '@tagave/shared';
-import { ReviewsSection } from '../components/ReviewsSection';
-import { AlbumFacts, type AlbumFact } from '../pages/AlbumFacts';
-import { AlbumFolders } from '../pages/AlbumFolders';
-import menuStyles from '../pages/AlbumMenu.module.css';
+import { ReviewsSection } from '../features/reviews/ReviewsSection';
+import { AlbumFacts, type AlbumFact } from '../features/albums/detail/AlbumFacts';
+import { AlbumFolders } from '../features/albums/detail/AlbumFolders';
+import menuStyles from '../ui/primitives/ActionSheet.module.css';
 import styles from './AlbumInfoTabs.stories.module.css';
 
 /*

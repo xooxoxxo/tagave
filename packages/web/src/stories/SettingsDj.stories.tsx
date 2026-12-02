@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { DJ_DEFAULTS, type DjSimpleSettings } from '@tagave/shared';
-import type { SaveState } from '../components/ui';
-import { SettingsDjView } from '../pages/SettingsDjPage';
+import type { SaveState } from '../ui/primitives';
+import { SettingsDjView } from '../features/settings/SettingsDjPage';
 
 function Live({ initial, availableHere = true, state = null }: { initial: DjSimpleSettings; availableHere?: boolean; state?: SaveState }) {
   const [s, set] = useState(initial);

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ScanRoot } from '@tagave/shared';
-import { MusicFoldersView } from '../pages/SettingsScanRootsPage';
+import { MusicFoldersView } from '../features/settings/SettingsScanRootsPage';
 
 // Local times (no Z) for both, so "since" reads the same in every time zone.
 const NOW = new Date('2026-11-24T16:00:00');

@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type { ThemeChoice, ThemeId, ThemeSpec } from '@tagave/shared';
-import { CustomEditor, ThemeGallery } from '../themes/ThemePicker';
-import { CUSTOM_START, generate, generatedSpec, seedFromHue } from '../themes/engine';
+import { CustomEditor, ThemeGallery } from '../ui/themes/ThemePicker';
+import { CUSTOM_START, generate, generatedSpec, seedFromHue } from '../ui/themes/engine';
 
 /** The toolbar's mode (data-theme on <html>). */
 function useStoryDark(): boolean {

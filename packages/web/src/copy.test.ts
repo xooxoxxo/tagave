@@ -22,7 +22,7 @@ const app = all.filter((f) => !/\.(test|stories)\.tsx?$/.test(f) && !/^stories\/
 const stories = all.filter((f) => /\.stories\.tsx$/.test(f));
 
 /** A splitting regex, not copy. */
-const DASH_ALLOWED = new Set(['components/ui/CoverArt.tsx']);
+const DASH_ALLOWED = new Set(['ui/primitives/CoverArt.tsx']);
 /**
  * An en dash standing for "no value" (a string that is only `–`, or a JSX
  * text that is only `–`): the design rule is a word ("Unknown", "None",
@@ -32,22 +32,22 @@ const DASH_ALLOWED = new Set(['components/ui/CoverArt.tsx']);
  */
 const EMPTY_DASH_ALLOWED = new Set<string>([
   // a mark, not a value: a skipped step's, a verdict's (aria-hidden beside its word)
-  'components/InAppUpdate.tsx',
-  'pages/QueuePage.tsx',
+  'features/settings/InAppUpdate.tsx',
+  'features/care/QueuePage.tsx',
   // not settings pages yet: release, track and deck tables
-  'components/MoveSheet.tsx',
-  'components/StarRating.tsx',
-  'components/dj/Deck.tsx',
-  'pages/AlbumEditionsPanel.tsx',
-  'pages/AlbumMatchTable.tsx',
-  'pages/AlbumTracks.tsx',
-  'pages/AlbumsPage.tsx',
-  'pages/ArtistsPage.tsx',
+  'features/albums/MoveSheet.tsx',
+  'features/reviews/StarRating.tsx',
+  'features/player/dj/Deck.tsx',
+  'features/albums/detail/AlbumEditionsPanel.tsx',
+  'features/albums/detail/AlbumMatchTable.tsx',
+  'features/albums/detail/AlbumTracks.tsx',
+  'features/albums/AlbumsPage.tsx',
+  'features/artists/ArtistsPage.tsx',
 ]);
 const EMPTY_DASH = [/(['"`])\s*–\s*\1/, />\s*–\s*</];
 
 /** Matches the API's own detail for a missing key. */
-const OLD_COPY_ALLOWED = new Set(['pages/review/autotaggerDraft.ts']);
+const OLD_COPY_ALLOWED = new Set(['features/care/review/autotaggerDraft.ts']);
 const OLD_COPY = ['TypeSafe key', 'Maximum error rate', '* any', '· bytes'];
 
 /**
@@ -199,7 +199,7 @@ describe("the app's copy", () => {
 
   it('reads the whole app', () => {
     expect(app.length).toBeGreaterThan(100);
-    expect(app.some((f) => rel(f) === 'pages/SettingsBackupsPage.tsx')).toBe(true);
+    expect(app.some((f) => rel(f) === 'features/settings/SettingsBackupsPage.tsx')).toBe(true);
     expect(stories.length).toBeGreaterThan(10);
   });
 });

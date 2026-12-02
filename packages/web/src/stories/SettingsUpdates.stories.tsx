@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { RunningNow, UpdateChecksView } from '../pages/SettingsUpdatesPage';
-import { RepairRunView } from '../components/RepairRun';
+import { RunningNow, UpdateChecksView } from '../features/settings/SettingsUpdatesPage';
+import { RepairRunView } from '../features/settings/RepairRun';
 import { APP_BUILD, FEED, WORKER_OLD, WORKER_SAME } from './updatesFixtures';
 import { REPAIR_WAITING_NOW, nowAt, repairCrashLoopRun, repairDiskFullRun, repairWaitingRun, repairedRun } from './updateFixtures';
 

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { DiskSpaceView } from '@tagave/shared';
-import { DiskSpaceNoticeView } from '../components/DiskSpaceNotice';
-import { DiskSpace } from '../pages/SettingsStoragePage';
+import { DiskSpaceNoticeView } from '../app/shell/DiskSpaceNotice';
+import { DiskSpace } from '../features/settings/SettingsStoragePage';
 
 const GB = 1024 ** 3;
 const disk = (usedPct: number, status: DiskSpaceView['status']): DiskSpaceView => ({

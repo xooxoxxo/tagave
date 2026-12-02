@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { ListenPlatform } from '@tagave/shared';
-import { ListenElsewhereView } from '../pages/SettingsListenElsewherePage';
+import { ListenElsewhereView } from '../features/settings/SettingsListenElsewherePage';
 
 function Picker({ initial, withPrimary = false, saved = false, error = null }: { initial: ListenPlatform[]; withPrimary?: boolean; saved?: boolean; error?: string | null }) {
   const [platforms, setPlatforms] = useState(initial);

@@ -7,15 +7,15 @@
  */
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { Role } from '@tagave/shared';
-import { useMediaQuery } from '../hooks/useMediaQuery';
-import { BrandMark } from '../components/BrandMark';
-import { AccountFooter, type AccountDiskNotice } from '../components/AccountFooter';
-import { FloatingSearchTrigger, shouldShowFloatingSearch } from '../components/FloatingSearchTrigger';
-import { NavIcon, SidebarToggleIcon } from '../components/navIcons';
-import { DESKTOP_SHELL_QUERY, identityDot, sidebarNav, sidebarToggleLabel } from '../components/navModel';
-import type { SidebarMode } from '../displayPrefs';
-import layout from '../components/Layout.module.css';
-import bar from '../components/PlayerBar.module.css';
+import { useMediaQuery } from '../lib/hooks/useMediaQuery';
+import { BrandMark } from '../ui/primitives/BrandMark';
+import { AccountFooter, type AccountDiskNotice } from '../app/shell/AccountFooter';
+import { FloatingSearchTrigger, shouldShowFloatingSearch } from '../app/shell/FloatingSearchTrigger';
+import { NavIcon, SidebarToggleIcon } from '../app/shell/navIcons';
+import { DESKTOP_SHELL_QUERY, identityDot, sidebarNav, sidebarToggleLabel } from '../app/shell/navModel';
+import type { SidebarMode } from '../lib/prefs/displayPrefs';
+import layout from '../app/shell/Layout.module.css';
+import bar from '../features/player/PlayerBar.module.css';
 
 const noop = () => undefined;
 

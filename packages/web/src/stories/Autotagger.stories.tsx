@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { AutotaggerModuleView, BandId, PayloadPreview } from '@tagave/shared';
-import { AutotaggerView, type AutotaggerViewProps } from '../pages/review/AutotaggerPanel';
-import { AutotaggerSetupView } from '../pages/review/AutotaggerSetup';
-import { draftOf, type SetupDraft } from '../pages/review/autotaggerDraft';
-import { ProvenanceLine } from '../components/ProvenanceLine';
-import type { StartablePopulation, StepId } from '../pages/review/autotaggerSteps';
+import { AutotaggerView, type AutotaggerViewProps } from '../features/care/review/AutotaggerPanel';
+import { AutotaggerSetupView } from '../features/care/review/AutotaggerSetup';
+import { draftOf, type SetupDraft } from '../features/care/review/autotaggerDraft';
+import { ProvenanceLine } from '../features/reviews/ProvenanceLine';
+import type { StartablePopulation, StepId } from '../features/care/review/autotaggerSteps';
 import { COVER_SRC } from './fixtures';
 import {
   ACCEPT_PREVIEW, AGREEMENT, BANDS, BANDS_ACCEPTED, BANDS_CLOSED, BATCH_ACCEPTED, BATCH_DETAIL, BATCH_UNDONE, CHECK, CHECK_STALE, HAND_MATCH, LIBRARY_JEV,

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { UpdateDownScreen, downProgress } from '../components/update/UpdateDownScreen';
-import { PlayerBarView } from '../components/PlayerBar';
+import { UpdateDownScreen, downProgress } from '../features/settings/update/UpdateDownScreen';
+import { PlayerBarView } from '../features/player/PlayerBar';
 import { COVER_SRC } from './fixtures';
 
 /** The player's row as Layout holds it, above the screen. */

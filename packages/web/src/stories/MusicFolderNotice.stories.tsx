@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { MusicFolderView } from '@tagave/shared';
-import { MusicFolderNoticeView } from '../components/MusicFolderNotice';
+import { MusicFolderNoticeView } from '../app/shell/MusicFolderNotice';
 
 // Local times (no Z) for both, so the banner reads the same in every time zone.
 const NOW = new Date('2026-11-24T16:00:00');

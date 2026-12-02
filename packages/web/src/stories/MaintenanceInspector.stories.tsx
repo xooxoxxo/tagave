@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
-import { MaintenanceInspector, MaintenanceSummary, PickBar, type InspectorSelection, type InspectorStateModel, type InspectorTool, type MaintenanceInspectorProps } from '../pages/MaintenanceInspector';
-import { MaintenanceSheet } from '../pages/MaintenanceSheet';
-import { attentionItems, type AlbumTab, type AttentionAlbum, type AttentionItem } from '../utils/albumAttention';
-import { EMPTY_TICKS, inspectorRows, reconcileTicks, type TickState } from '../utils/maintenanceInspector';
-import album from '../pages/AlbumDetailPage.module.css';
+import { MaintenanceInspector, MaintenanceSummary, PickBar, type InspectorSelection, type InspectorStateModel, type InspectorTool, type MaintenanceInspectorProps } from '../features/care/MaintenanceInspector';
+import { MaintenanceSheet } from '../features/care/MaintenanceSheet';
+import { attentionItems, type AlbumTab, type AttentionAlbum, type AttentionItem } from '../features/albums/albumAttention';
+import { EMPTY_TICKS, inspectorRows, reconcileTicks, type TickState } from '../features/care/maintenanceInspectorModel';
+import album from '../features/albums/detail/AlbumDetailPage.module.css';
 
 const noop = () => undefined;
 

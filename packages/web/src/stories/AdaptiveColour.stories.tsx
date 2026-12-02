@@ -1,13 +1,13 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { waitFor } from 'storybook/test';
-import { PlayerBarView } from '../components/PlayerBar';
-import { MiniPlayer, NowPlayingScreen, NowPlayingView } from '../components/player/NowPlaying';
-import { BarGlow } from '../components/BarGlow';
+import { PlayerBarView } from '../features/player/PlayerBar';
+import { MiniPlayer, NowPlayingScreen, NowPlayingView } from '../features/player/NowPlaying';
+import { BarGlow } from '../features/player/BarGlow';
 import { BEAT_LEVELS } from './glowFixtures';
-import { Button, Chip } from '../components/ui';
-import { applyAdaptive, coverSource } from '../adaptive/AdaptiveColour';
-import { adaptiveTokens } from '../adaptive/scheme';
+import { Button, Chip } from '../ui/primitives';
+import { applyAdaptive, coverSource } from '../app/shell/AdaptiveColour';
+import { adaptiveTokens } from '../ui/adaptive/scheme';
 import { COVERS, COVER_KEYS, type CoverKey } from './adaptiveCovers';
 import { HISTORY, QUEUE } from './queueFixtures';
 

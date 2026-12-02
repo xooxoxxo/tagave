@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { MiniPlayer, NowPlayingScreen, NowPlayingView } from '../components/player/NowPlaying';
+import { MiniPlayer, NowPlayingScreen, NowPlayingView } from '../features/player/NowPlaying';
 import { HISTORY, QUEUE } from './queueFixtures';
-import { CastKeyView } from '../components/player/CastKey';
-import { MixChip } from '../components/player/MixChip';
-import { DeviceStripView, DevicesKeyView } from '../components/player/DevicesKey';
-import { DjIcon, EmbossIconButton } from '../components/ui';
+import { CastKeyView } from '../features/player/CastKey';
+import { MixChip } from '../features/player/MixChip';
+import { DeviceStripView, DevicesKeyView } from '../features/player/DevicesKey';
+import { DjIcon, EmbossIconButton } from '../ui/primitives';
 
 const noop = () => undefined;
 const queue = {

@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { OidcSettingsResponse } from '@tagave/shared';
-import { SignInServiceForm, draftFrom } from '../components/users/SignInService';
-import { OidcLinkPanel } from '../components/users/OidcLinkSection';
-import { InviteFormView } from '../pages/InvitePage';
+import { SignInServiceForm, draftFrom } from '../features/settings/users/SignInService';
+import { OidcLinkPanel } from '../features/settings/users/OidcLinkSection';
+import { InviteFormView } from '../features/onboarding/InvitePage';
 
 const noop = () => undefined;
 const configured: OidcSettingsResponse = {

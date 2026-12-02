@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, within } from 'storybook/test';
 import type { ArtistSimilarView, ListenLinkView } from '@tagave/shared';
-import { SimilarArtistsView } from '../pages/SimilarArtists';
+import { SimilarArtistsView } from '../features/artists/SimilarArtists';
 
 const search = (name: string): ListenLinkView[] => [
   { platform: 'qobuz', name: 'Qobuz', url: `https://www.qobuz.com/search?q=${encodeURIComponent(name)}`, kind: 'search' },

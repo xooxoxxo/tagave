@@ -1,16 +1,16 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { PlaylistsGrid } from '../pages/PlaylistsPage';
-import { PlaylistPageView } from '../pages/PlaylistPage';
-import { TrackActions } from '../components/player/TrackActions';
-import { CloseIcon } from '../components/ui';
-import { playlistsKey } from '../hooks/usePlaylists';
-import { likesKey } from '../hooks/useLikes';
-import { LikedSongsPageView } from '../pages/LikedSongsPage';
-import { LikeKeyView } from '../components/LikeKey';
+import { PlaylistsGrid } from '../features/playlists/PlaylistsPage';
+import { PlaylistPageView } from '../features/playlists/PlaylistPage';
+import { TrackActions } from '../features/player/TrackActions';
+import { CloseIcon } from '../ui/primitives';
+import { playlistsKey } from '../features/playlists/usePlaylists';
+import { likesKey } from '../features/player/useLikes';
+import { LikedSongsPageView } from '../features/playlists/LikedSongsPage';
+import { LikeKeyView } from '../features/player/LikeKey';
 import type { LikedSongsView } from '@tagave/shared';
-import { CollaboratorsList } from '../components/playlists/CollaboratorsSheet';
+import { CollaboratorsList } from '../features/playlists/CollaboratorsSheet';
 import { ANNA, BEN, COVERS, PLAYLIST, PLAYLISTS, PLAYLIST_SHARED, PLAYLIST_SHARED_OWNER } from './queueFixtures';
 
 const noop = () => undefined;

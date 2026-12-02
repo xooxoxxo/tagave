@@ -1,6 +1,6 @@
 /** Shared fixtures for the queue, Now Playing and playlists stories: a few albums, their tracks, some playlists. */
 import type { PlayHistoryEntry, PlaylistSummary, PlaylistView } from '@tagave/shared';
-import type { QueueEntry } from '../player/engine';
+import type { QueueEntry } from '../features/player/engine';
 
 function cover(a: string, b: string): string {
   return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/><circle cx="50" cy="50" r="18" fill="none" stroke="#fff" stroke-opacity=".5"/></svg>`)}`;

@@ -1,9 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { PageShell } from '../components/ui';
-import { DjHead, DjUnavailable, DjView } from '../components/dj/DjView';
-import { FX_DEFAULTS, cloneFx } from '../player/deckFx';
-import type { DeckView } from '../player/djDecks';
+import { PageShell } from '../ui/primitives';
+import { DjHead, DjUnavailable, DjView } from '../features/player/dj/DjView';
+import { FX_DEFAULTS, cloneFx } from '../features/player/deckFx';
+import type { DeckView } from '../features/player/djDecks';
 
 const peaks = (seed: number) => Array.from({ length: 900 }, (_, i) => {
   if (i < 15 || i > 870) return 0.02;

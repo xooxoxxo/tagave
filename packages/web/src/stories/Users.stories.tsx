@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { InviteView, UserView } from '@tagave/shared';
-import { InviteGroup, LinkPanel, OpenLinksGroup, PeopleGroup, PendingLinkRow, UserRow } from '../components/users/UsersList';
-import { SaveStatus } from '../components/ui';
+import { InviteGroup, LinkPanel, OpenLinksGroup, PeopleGroup, PendingLinkRow, UserRow } from '../features/settings/users/UsersList';
+import { SaveStatus } from '../ui/primitives';
 
 const noop = () => undefined;
 const actions = { onRole: noop, onToggleDisabled: noop, onResetSignIn: noop, onRemove: noop };
