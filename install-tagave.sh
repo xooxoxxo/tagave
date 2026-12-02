@@ -1502,7 +1502,7 @@ download() {
   if command -v curl >/dev/null 2>&1; then
     case "$1" in
       file://*) curl -fsSL "$1" -o "$2" ;;
-      *) curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 "$1" -o "$2" ;;
+      *) curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 15 --max-time 60 "$1" -o "$2" ;;
     esac
   elif command -v wget >/dev/null 2>&1; then
     wget --tries=5 --timeout=30 -qO "$2" "$1"

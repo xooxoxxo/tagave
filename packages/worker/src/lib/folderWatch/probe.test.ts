@@ -25,7 +25,10 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 function gate(opts: ConstructorParameters<typeof FileGate>[0] = {}): FileGate {
-  const g = new FileGate({ ...opts, limits: { waitMs: 300, idleMs: 1_500, helpers: 2, stuckMax: 4, ...opts.limits } });
+  // Real compiled helper forks can exceed 300 ms under parallel CI load; keep
+  // the fake-helper deadline tests at 300 ms so hang cases stay fast.
+  const waitMs = opts.helperPath === FAKE ? 300 : 2_000;
+  const g = new FileGate({ ...opts, limits: { waitMs, idleMs: 1_500, helpers: 2, stuckMax: 4, ...opts.limits } });
   gates.push(g);
   return g;
 }

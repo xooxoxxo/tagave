@@ -157,7 +157,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm --filter @tagave/worker... build
+      - run: pnpm --filter @tagave/worker... --filter @tagave/doctor... build
 
       - run: pnpm --filter @tagave/db migrate
 
