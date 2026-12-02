@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { sessionCookieNames, type Auth } from '@tagave/auth';
 import { forwardSetCookies, getAuthHandle } from '../middleware/auth.js';
 import { RateLimiter } from '../lib/rateLimit.js';
 
@@ -79,7 +81,12 @@ export function betterAuthAllowed(method: string, pathname: string): boolean {
 export const SIGN_IN_FAILURES_PER_ACCOUNT = 10;
 const SIGN_IN_WINDOW_MS = 15 * 60 * 1000;
 export const ACCOUNT_SIGN_IN_LIMITED = 'ACCOUNT_SIGN_IN_LIMITED';
-const accountTries = new RateLimiter(SIGN_IN_FAILURES_PER_ACCOUNT, SIGN_IN_WINDOW_MS);
+export const accountTries = new RateLimiter(SIGN_IN_FAILURES_PER_ACCOUNT, SIGN_IN_WINDOW_MS);
+
+/** Normalized per-account rate-limit key for an email address. */
+export function emailPasswordTryKey(email: string): string {
+  return `email:${email.trim().toLowerCase()}`;
+}
 
 /** Tests only. */
 export function resetAccountSignInLimits(): void {
@@ -87,18 +94,39 @@ export function resetAccountSignInLimits(): void {
   callbackHits.reset();
 }
 
-/** The account a password try is for: the email of a sign-in, the person changing their password. */
-function passwordTryKey(request: FastifyRequest, path: string, body: string | undefined): string | null {
+/** The account a password try is for: the email of a sign-in, the person changing their password (B-08). */
+async function resolvePasswordTryKey(
+  request: FastifyRequest,
+  path: string,
+  body: string | undefined,
+  auth: Auth,
+  headers: Headers,
+): Promise<string | null> {
   if (request.method !== 'POST') return null;
   if (path === '/sign-in/email') {
     try {
       const email = (JSON.parse(body ?? '') as { email?: unknown }).email;
-      return typeof email === 'string' && email.trim() ? `email:${email.trim().toLowerCase()}` : null;
+      return typeof email === 'string' && email.trim() ? emailPasswordTryKey(email) : null;
     } catch {
       return null;
     }
   }
-  if (path === '/change-password' && request.user) return `user:${request.user.id}`;
+  if (path === '/change-password') {
+    if (request.user) return `user:${request.user.id}`;
+    // middleware/auth.ts skips resolveSession on /api/auth/*, so resolve the session user here.
+    try {
+      const session = await auth.api.getSession({ headers });
+      if (session?.user?.id) return `user:${session.user.id}`;
+    } catch {
+      // fall through to hashed session cookie fallback below
+    }
+    const cookieVal = sessionCookieNames()
+      .map((name) => request.cookies?.[name])
+      .find((v): v is string => typeof v === 'string' && v.length > 0);
+    if (cookieVal) {
+      return `cookie:${createHash('sha256').update(cookieVal).digest('hex')}`;
+    }
+  }
   return null;
 }
 
@@ -134,7 +162,8 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       const body = request.method !== 'GET' && typeof request.body === 'string' && request.body.length > 0 ? request.body : undefined;
       headers.delete('content-length');
       // a hit is taken before the try (tries at once cannot all pass) and handed back when it succeeds
-      const tryKey = passwordTryKey(request, url.pathname.slice('/api/auth'.length).replace(/\/+$/, ''), body);
+      const subPath = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '');
+      const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);
       const tryAt = Date.now();
       if (tryKey && !accountTries.allow(tryKey, tryAt)) {
         reply.header('retry-after', String(accountTries.retryAfterS(tryKey, tryAt)));

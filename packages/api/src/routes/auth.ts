@@ -10,6 +10,8 @@ import { forwardSetCookies, getAuthHandle, toSessionUser, tryGetAuthHandle } fro
 import { createAuthSecurityRoutes } from './authSecurity.js';
 import { createStepUpRoutes } from './stepUp.js';
 import { createOidcAuthRoutes } from './oidc.js';
+import { ACCOUNT_SIGN_IN_LIMITED, accountTries, emailPasswordTryKey } from './betterAuth.js';
+import { resetHealthCache } from './health.js';
 
 /** Held (transaction-scoped) while setup checks for and creates the owner. */
 export const SETUP_LOCK_KEY = 7_302_026_101;
@@ -83,6 +85,7 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
       return res;
     });
 
+    resetHealthCache();
     forwardSetCookies(reply, created.headers);
     return reply.status(201).send({ user: toSessionUser(created.response.user) });
   });
@@ -91,6 +94,17 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
   // Better Auth's email sign-in (the SPA itself uses /api/auth/sign-in/email).
   fastify.post('/login', async (request: FastifyRequest, reply: FastifyReply) => {
     const body = loginRequestSchema.parse(request.body);
+    const tryKey = emailPasswordTryKey(body.email);
+    const tryAt = Date.now();
+    if (!accountTries.allow(tryKey, tryAt)) {
+      reply.header('retry-after', String(accountTries.retryAfterS(tryKey, tryAt)));
+      return reply.status(429).send({
+        status: 429,
+        title: 'Too Many Requests',
+        code: ACCOUNT_SIGN_IN_LIMITED,
+        detail: 'Too many wrong passwords for this account. Try again in 15 minutes.',
+      });
+    }
     const { auth } = getAuthHandle();
     let result;
     try {
@@ -105,6 +119,8 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
       }
       throw err;
     }
+    // Password verified — release the failure slot.
+    accountTries.release(tryKey, tryAt);
     forwardSetCookies(reply, result.headers);
     reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
     const response = result.response as { user?: Parameters<typeof toSessionUser>[0]; twoFactorRedirect?: boolean };

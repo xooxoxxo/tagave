@@ -22,6 +22,7 @@ import {
   FEED_USER_AGENT, buildStatus, checkDue, detectInstall, effectiveFeed, toReleaseNote,
   type UpdatesSettings,
 } from '../lib/updatesFeed.js';
+import { requireFreshStepUp } from './stepUp.js';
 
 /** Workers that reported within this window count as live (matches the doctor). */
 const LIVE_WINDOW_SECONDS = 120;
@@ -175,6 +176,7 @@ export async function createUpdateRoutes(fastify: FastifyInstance) {
   /** Turn checks on or off, or replace the feed URL (null: the official feed). */
   fastify.put('/libraries/:libraryId/updates/feed', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.user) throw new ApiError(401, 'Unauthorized', 'Authentication required');
+    await requireFreshStepUp(request);
     const { libraryId } = request.params as { libraryId: string };
     const lib = await loadLibrary(request.user.id, libraryId);
     const parsed = setUpdatesFeedSchema.safeParse(request.body ?? {});

@@ -26,7 +26,7 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sealSecret } from '@tagave/core';
-import { ping, streamUrl, SubsonicError } from '@tagave/core/player';
+import { baseUrl, ping, streamUrl, SubsonicError } from '@tagave/core/player';
 import {
   can,
   castUrlRequestSchema,
@@ -67,6 +67,8 @@ import { kickPlayerSync } from '../lib/playerSync.js';
 import { castBase, castLink, castReach, mintCastToken, verifyCastToken } from '../lib/castTokens.js';
 import { RateLimiter } from '../lib/rateLimit.js';
 import { NavidromeError } from '@tagave/core/player';
+import { sameSite } from './mcConnections.js';
+import { requireFreshStepUp } from './stepUp.js';
 
 function intEnv(name: string, fallback: number): number {
   const n = Number(process.env[name]);
@@ -80,6 +82,8 @@ export const allStreams = new StreamLimiter(intEnv('TAGAVE_PLAYER_MAX_STREAMS_TO
 const eventLimit = new WindowLimiter(120, 60_000);
 /** Cast links per person: one per track change, a few retries; a loop that asks for more is refused. */
 export const castMintLimit = new RateLimiter(60, 60_000);
+/** Server connection test/save mutations per user (SSRF/probing protection). */
+export const serverMutationLimit = new RateLimiter(10, 60_000);
 /** Headers from the player server must arrive within this. */
 const UPSTREAM_HEADERS_MS = 20_000;
 /** A stream that sends nothing for this long is cut (a stalled server or a stuck transcode). */
@@ -296,7 +300,10 @@ export async function createPlayerRoutes(fastify: FastifyInstance) {
   });
 
   fastify.put('/libraries/:libraryId/player/server', permission('system.manage'), async (request: FastifyRequest) => {
-    requireOwnerRole(request);
+    sameSite(request);
+    const user = requireOwnerRole(request);
+    await requireFreshStepUp(request);
+    serverMutationLimit.check(user.id, Date.now(), 'Too many player server changes. Wait a minute and try again.');
     const { libraryId } = request.params as { libraryId: string };
     const parsed = savePlayerServerSchema.safeParse(request.body ?? {});
     if (!parsed.success) throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid body');
@@ -306,38 +313,51 @@ export async function createPlayerRoutes(fastify: FastifyInstance) {
     if (backendFor({})?.managed === 'bundled') {
       throw new ApiError(409, 'Conflict', 'This install runs the bundled player; its address and password are set in .env');
     }
+    const url = baseUrl({ url: parsed.data.url });
     const saved = backendFor(lib.settings);
-    const password = parsed.data.password ?? (saved?.managed === 'external' ? saved.server.password : undefined);
+    // Reuse the saved password ONLY when the normalized target URL matches the saved server URL (B-07).
+    const sameSavedUrl = saved?.managed === 'external' && baseUrl({ url: saved.server.url }) === url;
+    const password = parsed.data.password ?? (sameSavedUrl ? saved.server.password : undefined);
     if (!password) throw new ApiError(400, 'Bad Request', 'Enter the password for this user');
-    const url = parsed.data.url.replace(/\/+$/, '');
     try {
       await ping({ url, username: parsed.data.username, password }, { timeoutMs: 8000 });
     } catch (err) {
-      throw new ApiError(400, 'Bad Request', `Could not connect: ${(err as Error).message}`);
+      request.log.warn({ err, libraryId }, 'player server ping failed');
+      const detail = err instanceof SubsonicError ? err.message : 'Could not connect to the player server';
+      throw new ApiError(400, 'Bad Request', detail);
     }
-    // a hint from before 0.13.2 (the password's last four characters) goes
-    const { playerPasswordHint: _legacyHint, ...kept } = lib.settings;
-    const next: PlayerLibrarySettings = {
-      ...kept,
+    // Atomic JSONB merge (B-27): update only the player server keys and drop any pre-0.13.2 hint.
+    const patch = {
       playerUrl: url,
       playerUser: parsed.data.username,
       playerPassword: sealSecret(password, appSecretValue()),
     };
-    await sql`update libraries set settings = ${JSON.stringify(next)}::text::jsonb where id = ${libraryId}`;
+    const [updated] = await sql<Array<{ settings: PlayerLibrarySettings }>>`
+      update libraries
+         set settings = (coalesce(settings, '{}'::jsonb) - 'playerPasswordHint')
+                        || ${JSON.stringify(patch)}::text::jsonb
+       where id = ${libraryId}
+      returning settings`;
     clearCapabilityCache();
-    return settingsView(next, true);
+    return settingsView(updated?.settings ?? { ...lib.settings, ...patch }, true);
   });
 
   fastify.delete('/libraries/:libraryId/player/server', permission('system.manage'), async (request: FastifyRequest) => {
-    requireOwnerRole(request);
+    sameSite(request);
+    const user = requireOwnerRole(request);
+    await requireFreshStepUp(request);
+    serverMutationLimit.check(user.id, Date.now(), 'Too many player server changes. Wait a minute and try again.');
     const { libraryId } = request.params as { libraryId: string };
     const sql = getSql();
     const lib = await libraryById(sql, libraryId);
     if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
-    const { playerUrl: _u, playerUser: _n, playerPassword: _p, playerPasswordHint: _h, ...rest } = lib.settings;
-    await sql`update libraries set settings = ${JSON.stringify(rest)}::text::jsonb where id = ${libraryId}`;
+    const [updated] = await sql<Array<{ settings: PlayerLibrarySettings }>>`
+      update libraries
+         set settings = coalesce(settings, '{}'::jsonb) - 'playerUrl' - 'playerUser' - 'playerPassword' - 'playerPasswordHint'
+       where id = ${libraryId}
+      returning settings`;
     clearCapabilityCache();
-    return settingsView(rest, true);
+    return settingsView(updated?.settings ?? {}, true);
   });
 
   fastify.post('/libraries/:libraryId/player/scan', permission('system.manage'), async (request: FastifyRequest, reply: FastifyReply) => {

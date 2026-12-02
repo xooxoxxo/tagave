@@ -73,10 +73,30 @@ export const SCAN_ROOT_EMPTY_MESSAGE = 'folder is empty';
 export const SCAN_OFFLINE_SKIP = 'the music folder went offline during the scan, so nothing was marked missing';
 
 /**
+ * Validate a scan root path (O-16): must be a non-empty absolute POSIX path
+ * up to 1024 chars, with no NUL bytes and no `..` traversal segments.
+ */
+export function scanRootPathProblem(raw: string): string | null {
+  if (raw.length === 0) return 'Path is required';
+  if (raw.length > 1024) return 'Path must be at most 1024 characters';
+  if (raw.includes('\0')) return 'Path must not contain NUL bytes';
+  if (!raw.startsWith('/')) return 'Path must be an absolute path starting with /';
+  const segments = raw.split('/');
+  if (segments.includes('..')) return 'Path must not contain .. traversal segments';
+  return null;
+}
+
+/**
  * Create scan root request
  */
 export const createScanRootSchema = z.object({
-  path: z.string().describe('Absolute path inside the container'),
+  path: z.string()
+    .min(1, 'Path is required')
+    .max(1024, 'Path must be at most 1024 characters')
+    .refine((v) => !v.includes('\0'), { message: 'Path must not contain NUL bytes' })
+    .refine((v) => v.startsWith('/'), { message: 'Path must be an absolute path starting with /' })
+    .refine((v) => !v.split('/').includes('..'), { message: 'Path must not contain .. traversal segments' })
+    .describe('Absolute path inside the container'),
   displayName: z.string().describe('Human-readable name for the scan root'),
   writable: z.boolean().default(true).describe('Whether tag writes are permitted on this root'),
   enabled: z.boolean().default(true).describe('Whether scans will visit this root'),

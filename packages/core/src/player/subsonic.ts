@@ -22,6 +22,8 @@ export const SUBSONIC_API_VERSION = '1.16.1';
 export const SUBSONIC_CLIENT = 'tagave';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** Cap Subsonic JSON responses at 2 MiB to prevent memory exhaustion from misconfigured/malicious servers. */
+export const MAX_SUBSONIC_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export class SubsonicError extends Error {
   /** Subsonic error code (40 wrong credentials, 70 not found, ...), when the server answered one */
@@ -85,35 +87,89 @@ interface SubsonicEnvelope {
 
 export type SubsonicResponse = NonNullable<SubsonicEnvelope['subsonic-response']>;
 
+async function readCappedText(res: Response, maxBytes: number): Promise<string> {
+  const clHeader = res.headers.get('content-length');
+  if (clHeader !== null) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new SubsonicError('The player server sent a response that was too large', { httpStatus: res.status });
+    }
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new SubsonicError('The player server sent a response that was too large', { httpStatus: res.status });
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new SubsonicError('The player server sent a response that was too large', { httpStatus: res.status });
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(combined);
+}
+
 /** Calls a Subsonic method and returns the `subsonic-response` object; throws SubsonicError on any failure. */
 export async function subsonicCall(
   server: SubsonicServer,
   method: string,
   params: Params = {},
-  opts: { timeoutMs?: number; signal?: AbortSignal; fetchImpl?: typeof fetch } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; fetchImpl?: typeof fetch; maxResponseBytes?: number } = {},
 ): Promise<SubsonicResponse> {
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)])
     : AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let res: Response;
   try {
-    res = await (opts.fetchImpl ?? fetch)(methodUrl(server, method, params), { signal, headers: { accept: 'application/json' } });
+    res = await (opts.fetchImpl ?? fetch)(methodUrl(server, method, params), {
+      signal,
+      redirect: 'manual',
+      headers: { accept: 'application/json' },
+    });
   } catch (err) {
     const e = err as Error;
-    const why = e.name === 'TimeoutError' ? 'did not answer in time' : `could not be reached (${(e as { cause?: { code?: string } }).cause?.code ?? e.message})`;
-    throw new SubsonicError(`The player server at ${baseUrl(server)} ${why}`);
+    const why = e.name === 'TimeoutError' ? 'did not answer in time' : 'could not be reached';
+    throw new SubsonicError(`The player server ${why}`);
   }
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new SubsonicError('The player server redirected the request; enter its final address instead', { httpStatus: res.status });
+  }
+  const rawText = await readCappedText(res, opts.maxResponseBytes ?? MAX_SUBSONIC_RESPONSE_BYTES);
   let body: SubsonicEnvelope;
   try {
-    body = (await res.json()) as SubsonicEnvelope;
+    body = JSON.parse(rawText) as SubsonicEnvelope;
   } catch {
-    throw new SubsonicError(`The player server at ${baseUrl(server)} answered ${res.status} without a Subsonic response; is this the right address?`, { httpStatus: res.status });
+    throw new SubsonicError(`The player server answered ${res.status} without a Subsonic response; is this the right address?`, { httpStatus: res.status });
   }
   const r = body['subsonic-response'];
-  if (!r) throw new SubsonicError(`The server at ${baseUrl(server)} is not a Subsonic-compatible server`, { httpStatus: res.status });
+  if (!r) throw new SubsonicError('The server is not a Subsonic-compatible server', { httpStatus: res.status });
   if (r.status !== 'ok') {
     const code = typeof r.error?.code === 'number' ? r.error.code : null;
-    throw new SubsonicError(describeSubsonicError(code, r.error?.message ?? 'The player server refused the request'), { code, httpStatus: res.status });
+    // Never echo raw upstream error strings back to clients (mask unknown messages).
+    throw new SubsonicError(describeSubsonicError(code, 'The player server refused the request'), { code, httpStatus: res.status });
   }
   return r;
 }
