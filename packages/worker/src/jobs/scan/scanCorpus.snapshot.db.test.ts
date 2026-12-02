@@ -27,7 +27,7 @@ import { changeCorpus, writeCorpus } from '../../testkit/scanCorpus.js';
 import { scanRootJob } from './scanRoot.js';
 
 const url = process.env.TEST_DATABASE_URL;
-const GOLDEN = path.join(path.dirname(fileURLToPath(import.meta.url)), '../testkit/scanCorpus.golden.json');
+const GOLDEN = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../testkit/scanCorpus.golden.json');
 
 const LIB = '5ca1ab1e-0058-4000-8000-000000000001';
 const USER = '5ca1ab1e-0058-4000-8000-000000000002';
