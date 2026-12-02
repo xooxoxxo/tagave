@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { AlbumFlowHeader } from '../pages/AlbumFlowHeader';
-import { EmbossIconButton, KebabIcon } from '../components/ui';
+import { AlbumFlowHeader } from '../features/albums/detail/AlbumFlowHeader';
+import { EmbossIconButton, KebabIcon } from '../ui/primitives';
 
 const noop = () => undefined;
 const more = <EmbossIconButton place="header" label="More for this album"><KebabIcon /></EmbossIconButton>;

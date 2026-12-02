@@ -7,27 +7,28 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ListeningHistoryView, ListeningView, Role, ThemeChoice } from '@tagave/shared';
-import { AccountFooter } from '../components/AccountFooter';
-import { SettingsRail } from '../components/settings/SettingsRail';
-import { ThemeGallery } from '../themes/ThemePicker';
-import { ThemeGroup } from '../themes/ThemeSetting';
-import { AccountView } from '../pages/SettingsAccountPage';
-import { SecurityView } from '../pages/SettingsSecurityPage';
-import { OidcLinkRow } from '../components/users/OidcLinkSection';
-import type { SecurityStatus } from '../pages/securityModel';
-import { ListeningSettingsView } from '../pages/SettingsListeningPage';
-import { PlayerServerRow, SettingsShell } from '../pages/SettingsPage';
-import { YouAppearanceView } from '../pages/YouAppearance';
-import { searchSettings } from '../pages/settingsIndex';
-import { settingsNav, youNav, type YouModules } from '../pages/settingsSections';
+import { AccountFooter } from '../app/shell/AccountFooter';
+import { SettingsRail } from '../features/settings/SettingsRail';
+import { ThemeGallery } from '../ui/themes/ThemePicker';
+import { ThemeGroup } from '../ui/themes/ThemeSetting';
+import { AccountView } from '../features/settings/SettingsAccountPage';
+import { SecurityView } from '../features/settings/SettingsSecurityPage';
+import { OidcLinkRow } from '../features/settings/users/OidcLinkSection';
+import type { SecurityStatus } from '../features/settings/securityModel';
+import { ListeningSettingsView } from '../features/settings/SettingsListeningPage';
+import { PlayerServerRow } from '../features/settings/SettingsPage';
+import { SettingsShell } from './SettingsShell';
+import { AppearanceSectionView } from '../features/settings/AppearanceSection';
+import { searchSettings } from '../features/settings/settingsIndex';
+import { settingsNav, personalNav, type PersonalModules } from '../features/settings/settingsSections';
 
 const noop = () => undefined;
 const at = (min: number) => new Date(Date.UTC(2026, 9, 16, 19, 30) - min * 60_000).toISOString();
 /** "Last sent 3 min ago" is counted from the real clock: a fixed date would read a day older each day. */
 const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
-const NONE: YouModules = { player: false, dj: false, listenElsewhere: false, connections: false };
-const ALL: YouModules = { player: true, dj: true, listenElsewhere: true, connections: true };
+const NONE: PersonalModules = { player: false, dj: false, listenElsewhere: false, connections: false };
+const ALL: PersonalModules = { player: true, dj: true, listenElsewhere: true, connections: true };
 
 const listening: ListeningView = {
   playerInstalled: true,
@@ -62,7 +63,7 @@ function useStoryDark(): boolean {
 function Appearance() {
   const dark = useStoryDark();
   const [choice, setChoice] = useState<ThemeChoice>({ theme: 'classic', custom: null });
-  return <YouAppearanceView theme={<ThemeGroup><ThemeGallery choice={choice} dark={dark} onPick={(theme) => setChoice((c) => ({ ...c, theme }))} /></ThemeGroup>} />;
+  return <AppearanceSectionView theme={<ThemeGroup><ThemeGallery choice={choice} dark={dark} onPick={(theme) => setChoice((c) => ({ ...c, theme }))} /></ThemeGroup>} />;
 }
 
 const SAFARI = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
@@ -113,7 +114,7 @@ function Account({ draft = 'Robin', status = protectedAccount, securityOnly = fa
 
 interface Args {
   role?: Role;
-  modules: YouModules;
+  modules: PersonalModules;
   /** the section shown; null on the phone's list */
   section: string | null;
   heading?: string;
@@ -123,7 +124,7 @@ interface Args {
 function PersonalSettings({ role = 'listener', modules, section, heading, content = null }: Args) {
   const [query, setQuery] = useState('');
   const current = section === 'custom-theme' ? 'appearance' : section;
-  const personal = youNav(modules);
+  const personal = personalNav(modules);
   const server = settingsNav(role);
   const hits = searchSettings(query, { personal, server, canCare: role !== 'listener', autotaggerOn: true });
   const label = heading ?? personal.find((s) => s.value === section)?.label ?? null;

@@ -11,10 +11,10 @@ import '@fontsource/figtree/500.css';
 import '@fontsource/figtree/600.css';
 import '@fontsource/figtree/700.css';
 import '@fontsource/jetbrains-mono/400.css';
-import '../src/styles/index.css';
+import '../src/ui/styles/index.css';
 import './preview.css';
-import { ConfirmHost } from '../src/components/ui/ConfirmDialog';
-import { ToastHost } from '../src/components/ui/Toast';
+import { ConfirmHost } from '../src/ui/primitives/ConfirmDialog';
+import { ToastHost } from '../src/ui/primitives/Toast';
 
 /** LinkButton and TableRow need a router: each story renders as the root route of a memory router. */
 const withRouter: Decorator = (Story, context) => {

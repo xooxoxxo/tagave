@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { NewBuildNoticeView } from '../components/NewBuildNotice';
+import { NewBuildNoticeView } from '../app/shell/NewBuildNotice';
 
 const meta = {
   title: 'Components/New build notice',

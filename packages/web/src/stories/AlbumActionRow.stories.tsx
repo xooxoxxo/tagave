@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { AlbumActionRow } from '../pages/AlbumActionRow';
-import { albumActionContext } from '../pages/albumActions';
-import { PLAY_OFFLINE_NOTE } from '../pages/albumOffline';
+import { AlbumActionRow } from '../features/albums/detail/AlbumActionRow';
+import { albumActionContext } from '../features/albums/detail/albumActions';
+import { PLAY_OFFLINE_NOTE } from '../features/albums/detail/albumOffline';
 
 const noop = () => undefined;
 const NOTE = 'On the player after its first scan';

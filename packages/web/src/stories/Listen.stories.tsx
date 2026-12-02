@@ -1,9 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, within } from 'storybook/test';
 import type { ListenLinkView } from '@tagave/shared';
-import { ListenControl, MissingListenLinks } from '../components/ListenControl';
-import { AlbumGrid } from '../pages/ArtistParts';
-import type { ArtistAlbum } from '../hooks';
+import { ListenControl, MissingListenLinks } from '../features/reviews/ListenControl';
+import { AlbumGrid } from '../features/artists/ArtistParts';
+import type { ArtistAlbum } from '../features/artists/useArtists';
 
 const qobuz: ListenLinkView = { platform: 'qobuz', name: 'Qobuz', url: 'https://play.qobuz.com/album/0634904078164', kind: 'exact' };
 const spotify: ListenLinkView = { platform: 'spotify', name: 'Spotify', url: 'https://open.spotify.com/artist/4Z8W4fKeB5YxbusRsdQVPb', kind: 'artist' };

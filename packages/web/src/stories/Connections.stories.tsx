@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { McLinkView } from '@tagave/shared';
-import { ConnectionsPanel } from '../pages/SettingsConnectionsPage';
+import { ConnectionsPanel } from '../features/settings/SettingsConnectionsPage';
 
 const now = Date.parse('2026-10-16T10:00:00Z');
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();

@@ -2,11 +2,11 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AlbumSplitView, SplitPlan } from '@tagave/shared';
-import { TagSheet, type TagRowId } from '../components/TagSheet';
-import { albumSplitKey } from '../hooks/useAlbumSplit';
-import { scanRootsKey } from '../hooks/useLibrary';
-import { namingKey } from '../hooks/useNaming';
-import { setCurrentRole } from '../hooks/usePermissions';
+import { TagSheet, type TagRowId } from '../features/albums/TagSheet';
+import { albumSplitKey } from '../features/albums/useAlbumSplit';
+import { scanRootsKey } from '../lib/hooks/useLibrary';
+import { namingKey } from '../features/settings/naming/useNaming';
+import { setCurrentRole } from '../lib/auth/usePermissions';
 
 const LIB = 'lib';
 const ID = '22222222-2222-4222-8222-222222222222';

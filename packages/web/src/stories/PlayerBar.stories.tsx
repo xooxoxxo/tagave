@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { PlayerBarView } from '../components/PlayerBar';
+import { PlayerBarView } from '../features/player/PlayerBar';
 import { COVER_SRC } from './fixtures';
-import { MixChip } from '../components/player/MixChip';
+import { MixChip } from '../features/player/MixChip';
 
 const meta = {
   title: 'Components/Player bar',

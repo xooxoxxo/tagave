@@ -7,21 +7,21 @@
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
-import { AccountFooter } from '../components/AccountFooter';
-import { CareShell } from '../components/care/CareShell';
-import { MaintenanceControlView } from '../components/MaintenanceControl';
-import { Badge, Banner, Button, Input, SegmentedControl, Select } from '../components/ui';
-import { AttentionView, type AttentionGapItem } from '../pages/AttentionPage';
-import { IdentifyView } from '../pages/IdentifyPage';
-import { GenreMappingView } from '../pages/SettingsGenresPage';
-import { AutotaggerView } from '../pages/review/AutotaggerPanel';
-import { AutotaggerSetupView } from '../pages/review/AutotaggerSetup';
-import { draftOf } from '../pages/review/autotaggerDraft';
-import { careNavGroups, isSplitCareView, type CareViewId, type WorkTabsInput } from '../pages/workTabs';
-import type { IdentifyStatsResponse, TriageItem } from '../hooks';
+import { AccountFooter } from '../app/shell/AccountFooter';
+import { CareShell } from '../features/care/CareShell';
+import { MaintenanceControlView } from '../features/care/MaintenanceControl';
+import { Badge, Banner, Button, Input, SegmentedControl, Select } from '../ui/primitives';
+import { AttentionView, type AttentionGapItem } from '../features/care/AttentionPage';
+import { IdentifyView } from '../features/care/IdentifyPage';
+import { GenreMappingView } from '../features/settings/SettingsGenresPage';
+import { AutotaggerView } from '../features/care/review/AutotaggerPanel';
+import { AutotaggerSetupView } from '../features/care/review/AutotaggerSetup';
+import { draftOf } from '../features/care/review/autotaggerDraft';
+import { careNavGroups, isSplitCareView, type CareViewId, type WorkTabsInput } from '../features/care/workTabs';
+import type { IdentifyStatsResponse, TriageItem } from '../features/care/useIdentify';
 import { COVER_SRC } from './fixtures';
 import { AGREEMENT, BANDS, CHECK, LIBRARY_JEV, LIBRARY_LOCAL, MODELS, MODULE, RUN_DONE } from './autotaggerFixtures';
-import planStyles from '../pages/PlanPage.module.css';
+import planStyles from '../features/plans/PlanPage.module.css';
 
 const noop = () => undefined;
 const counts = { queue: 42, identify: 98, attention: 12, tasks: 5, inbox: 3 };

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ScrobblingSettingsPanel } from '../pages/SettingsPlaybackPage';
+import { ScrobblingSettingsPanel } from '../features/settings/SettingsPlaybackPage';
 
 const meta = {
   title: 'Pages/Settings › Modules › Player › Scrobbling',

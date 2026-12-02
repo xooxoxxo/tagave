@@ -1,9 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, within } from 'storybook/test';
 import { useState } from 'react';
-import { AlbumMoreButton, type AlbumSummary } from '../pages/AlbumMenu';
-import { AlbumActionsSheet, AlbumInfoSheet } from '../pages/AlbumSheets';
-import { albumMenu, type AlbumMenuInput } from '../pages/albumActions';
+import { AlbumMoreButton, type AlbumSummary } from '../features/albums/detail/AlbumMenu';
+import { AlbumActionsSheet, AlbumInfoSheet } from '../features/albums/detail/AlbumSheets';
+import { albumMenu, type AlbumMenuInput } from '../features/albums/detail/albumActions';
 
 const noop = () => undefined;
 const summary: AlbumSummary = { coverUrl: null, title: 'Live at the Mystic', artist: 'Y&T', kicker: ['Hard Rock', '2012'], format: 'MP3 320 kbps' };

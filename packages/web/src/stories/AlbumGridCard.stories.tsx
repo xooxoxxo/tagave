@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { AlbumSummary } from '@tagave/shared';
-import { AlbumGridCard } from '../pages/AlbumGridCard';
+import { AlbumGridCard } from '../features/albums/AlbumGridCard';
 import { COVERS } from './adaptiveCovers';
 
 const album = (n: number, cover: keyof typeof COVERS, over: Partial<AlbumSummary> = {}): AlbumSummary => ({

@@ -4,8 +4,8 @@
  * - Editing: inline 240px (--field-md) password input + primary `Save` + quiet `Cancel`
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { SettingsGroup } from '../components/ui';
-import { SecretRow } from '../components/settings/SecretRow';
+import { SettingsGroup } from '../ui/primitives';
+import { SecretRow } from '../features/settings/SecretRow';
 import { Stack } from './fixtures';
 
 const noop = () => undefined;

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { WantlistView } from '@tagave/shared';
-import { WantlistPanel } from '../components/WantlistSection';
+import { WantlistPanel } from '../features/collection/WantlistSection';
 
 const view: WantlistView = {
   available: true,

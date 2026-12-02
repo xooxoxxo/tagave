@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { LidarrRootCheckView, LidarrSettingsView } from '@tagave/shared';
-import { LidarrSettingsForm, draftOf } from '../components/LidarrSettings';
+import { LidarrSettingsForm, draftOf } from '../features/settings/LidarrSettings';
 import { LIDARR_VIEW } from './lidarrFixtures';
 
 const view = LIDARR_VIEW;

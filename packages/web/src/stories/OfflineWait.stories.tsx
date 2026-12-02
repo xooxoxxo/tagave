@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { PAUSED_OFFLINE_STAGE, type MaintenanceTaskView } from '@tagave/shared';
-import { MaintenanceTaskStatusView } from '../components/MaintenanceTaskStatus';
-import { PlanStatusBadge } from '../components/PlanStatusBadge';
-import { MoveError } from '../pages/MovedPage';
-import { planStatusView } from '../utils/planStatus';
-import moved from '../pages/DeletingPage.module.css';
+import { MaintenanceTaskStatusView } from '../features/care/MaintenanceTaskStatus';
+import { PlanStatusBadge } from '../features/plans/PlanStatusBadge';
+import { MoveError } from '../features/care/MovedPage';
+import { planStatusView } from '../features/plans/planStatus';
+import moved from '../features/care/DeletingPage.module.css';
 
 const noop = () => undefined;
 

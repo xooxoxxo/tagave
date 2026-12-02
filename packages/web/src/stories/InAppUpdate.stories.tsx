@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { RunView } from '../components/InAppUpdate';
-import { PageShell } from '../components/ui';
+import { RunView } from '../features/settings/InAppUpdate';
+import { PageShell } from '../ui/primitives';
 import { RECOVERING, SIMULATED_END, didNotStartRun, heldRun, nowAt, rolledBackRun, simulatedRun, stalledRun, updateRun } from './updateFixtures';
 
 /** The lamp's clock for the still frames (s): shots repeat. */

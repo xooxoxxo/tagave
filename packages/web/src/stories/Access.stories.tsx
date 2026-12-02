@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { NotAvailable } from '../components/access/NotAvailable';
-import { InviteFormView, InviteGoneView } from '../pages/InvitePage';
+import { NotAvailable } from '../ui/primitives/NotAvailable';
+import { InviteFormView, InviteGoneView } from '../features/onboarding/InvitePage';
 
 const meta = {
   title: 'Components/Access',

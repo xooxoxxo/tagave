@@ -1,9 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Button, IconButton } from '../components/ui/Button';
-import { UndoIcon } from '../components/ui/icons';
-import { AlbumFlowHeader } from '../pages/AlbumFlowHeader';
-import { INDICATOR_EASE, INDICATOR_MS, INDICATOR_SETTLE_EASE } from '../components/ui/useSlidingIndicator';
+import { Button, IconButton } from '../ui/primitives/Button';
+import { UndoIcon } from '../ui/primitives/icons';
+import { AlbumFlowHeader } from '../features/albums/detail/AlbumFlowHeader';
+import { INDICATOR_EASE, INDICATOR_MS, INDICATOR_SETTLE_EASE } from '../ui/primitives/useSlidingIndicator';
 import { currentTokens, isColour, legacyTokens, resolved, type Token } from './tokens';
 import { EditIcon, PlayIcon, Row } from './fixtures';
 import styles from './Foundations.module.css';
