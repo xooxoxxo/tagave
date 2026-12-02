@@ -1,3 +1,4 @@
+import postgres from 'postgres';
 import {
   checkDatabase,
   checkMigrations,
@@ -91,6 +92,8 @@ export interface DoctorOptions {
   libraryId?: string;
   /** Look for each music folder on this host too (default true). */
   probeHost?: boolean;
+  /** Optional shared postgres.js pool to reuse across all checks instead of opening fresh connections. */
+  sql?: postgres.Sql;
 }
 
 export interface DoctorResult {
@@ -109,34 +112,44 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
     libraryId,
     probeHost,
     backupDir,
+    sql: sharedSql,
   } = opts;
 
-  const checks: Check[] = [];
+  const ownSql = sharedSql ? undefined : postgres(databaseUrl, { max: 1, connect_timeout: 5, onnotice: () => undefined });
+  const sql = sharedSql ?? ownSql!;
 
-  // Run all checks in sequence
-  checks.push(await checkDatabase(databaseUrl));
-  checks.push(await checkMigrations(databaseUrl));
-  checks.push(await checkContactString(databaseUrl));
-  checks.push(await checkWorkerHeartbeat(databaseUrl, expectWorkers));
-  checks.push(await checkWorkerVersions(databaseUrl));
-  checks.push(await checkScanRoots(databaseUrl, {
-    ...(libraryId ? { libraryId } : {}),
-    ...(probeHost !== undefined ? { probeHost } : {}),
-  }));
-  checks.push(await checkCacheDir(cacheDir));
-  checks.push(await checkBackups(databaseUrl, backupDir ? { backupDir } : {}));
-  checks.push(await checkDisk({
-    databaseUrl,
-    ...(cacheDir ? { cacheDir } : {}),
-    ...(backupDir ? { backupDir } : {}),
-  }));
-  checks.push(await checkProviders(databaseUrl, offline, timeoutMs, offlineDetail));
-  checks.push(await checkAppSecret(databaseUrl));
-  checks.push(await checkPublicUrl(databaseUrl));
-  checks.push(await checkForwardedHeaders(cacheDir));
+  try {
+    const checks: Check[] = [];
 
-  // Determine if all checks passed (warnings are not failures)
-  const ok = checks.every((c) => c.status !== 'fail');
+    // Run all checks in sequence, sharing one Postgres pool/connection
+    checks.push(await checkDatabase(databaseUrl, sql));
+    checks.push(await checkMigrations(databaseUrl, undefined, sql));
+    checks.push(await checkContactString(databaseUrl, sql));
+    checks.push(await checkWorkerHeartbeat(databaseUrl, expectWorkers, sql));
+    checks.push(await checkWorkerVersions(databaseUrl, sql));
+    checks.push(await checkScanRoots(databaseUrl, {
+      ...(libraryId ? { libraryId } : {}),
+      ...(probeHost !== undefined ? { probeHost } : {}),
+      sql,
+    }));
+    checks.push(await checkCacheDir(cacheDir));
+    checks.push(await checkBackups(databaseUrl, { ...(backupDir ? { backupDir } : {}), sql }));
+    checks.push(await checkDisk({
+      databaseUrl,
+      ...(cacheDir ? { cacheDir } : {}),
+      ...(backupDir ? { backupDir } : {}),
+      sql,
+    }));
+    checks.push(await checkProviders(databaseUrl, offline, timeoutMs, offlineDetail, sql));
+    checks.push(await checkAppSecret(databaseUrl, sql));
+    checks.push(await checkPublicUrl(databaseUrl, process.env, sql));
+    checks.push(await checkForwardedHeaders(cacheDir));
 
-  return { ok, checks };
+    // Determine if all checks passed (warnings are not failures)
+    const ok = checks.every((c) => c.status !== 'fail');
+
+    return { ok, checks };
+  } finally {
+    if (ownSql) await ownSql.end({ timeout: 2 }).catch(() => undefined);
+  }
 }

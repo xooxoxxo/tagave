@@ -5,9 +5,13 @@
  */
 import postgres from 'postgres';
 import { AuthConfigError, parsePublicUrl, passkeysCanWork } from '@tagave/auth';
-import { plural, type Check } from './checks.js';
+import { plural, withDoctorSql, type Check } from './checks.js';
 
-export async function checkPublicUrl(databaseUrl: string | undefined, env: NodeJS.ProcessEnv = process.env): Promise<Check> {
+export async function checkPublicUrl(
+  databaseUrl: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  sharedSql?: postgres.Sql,
+): Promise<Check> {
   const start = Date.now();
   const done = (status: Check['status'], detail: string): Check => ({
     id: 'publicUrl',
@@ -33,19 +37,18 @@ export async function checkPublicUrl(databaseUrl: string | undefined, env: NodeJ
   let others: Array<{ rp_id: string; n: number }> = [];
   let total = 0;
   if (databaseUrl) {
-    const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined });
     try {
-      const exists = await sql`select to_regclass('public.auth_passkeys') as t`;
-      if (exists[0]?.['t']) {
-        const rows = await sql<Array<{ rp_id: string | null; n: number }>>`
-          select rp_id, count(*)::int as n from auth_passkeys group by rp_id`;
-        total = rows.reduce((sum, r) => sum + r.n, 0);
-        others = rows.filter((r): r is { rp_id: string; n: number } => r.rp_id !== null && r.rp_id !== publicUrl.hostname);
-      }
+      await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
+        const exists = await sql`select to_regclass('public.auth_passkeys') as t`;
+        if (exists[0]?.['t']) {
+          const rows = await sql<Array<{ rp_id: string | null; n: number }>>`
+            select rp_id, count(*)::int as n from auth_passkeys group by rp_id`;
+          total = rows.reduce((sum, r) => sum + r.n, 0);
+          others = rows.filter((r): r is { rp_id: string; n: number } => r.rp_id !== null && r.rp_id !== publicUrl.hostname);
+        }
+      });
     } catch {
       // the database check reports connection problems
-    } finally {
-      await sql.end({ timeout: 2 });
     }
   }
 

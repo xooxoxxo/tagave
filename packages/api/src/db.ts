@@ -20,3 +20,15 @@ export function getSql(): Awaited<ReturnType<typeof makeDb>>['client'] {
   if (!instance) throw new Error('getSql() before initDb()');
   return instance.client;
 }
+
+/** The shared postgres.js client if initialized, else undefined. */
+export function tryGetSql(): Awaited<ReturnType<typeof makeDb>>['client'] | undefined {
+  return instance?.client;
+}
+
+/** Close the shared database pool cleanly on shutdown. */
+export async function closeDb(timeout = 5): Promise<void> {
+  const current = instance;
+  instance = undefined;
+  if (current) await current.client.end({ timeout });
+}

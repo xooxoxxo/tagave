@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import postgres from 'postgres';
-import type { Check } from './checks.js';
+import { withDoctorSql, type Check } from './checks.js';
 import { defaultBackupDir, isSeparateMount } from './backup.js';
 import { backupFolderProblem } from './premigrate.js';
 import { ensureDir } from './ensureDir.js';
@@ -31,6 +31,8 @@ export interface BackupCheckOptions {
   env?: NodeJS.ProcessEnv;
   /** Test seam: whether the backup folder is a mount (volume or host folder). */
   isMount?: (dir: string) => boolean | null;
+  /** Optional shared postgres.js pool to reuse instead of opening a fresh connection. */
+  sql?: postgres.Sql;
 }
 
 /** "pg_dump (PostgreSQL) 16.4 (Debian 16.4-1.pgdg120+2)" -> 16 */
@@ -94,8 +96,7 @@ export async function checkBackups(databaseUrl: string, opts: BackupCheckOptions
 
   let last = null as LastBackup | null;
   try {
-    const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined });
-    try {
+    await withDoctorSql(databaseUrl, opts.sql, async (sql) => {
       // 3. pg_dump refuses a server newer than itself.
       const v = await pgDumpVersion(bin);
       if (v.error) {
@@ -115,9 +116,7 @@ export async function checkBackups(databaseUrl: string, opts: BackupCheckOptions
           from _migration_backups order by id desc limit 1`;
         last = (rows[0] as unknown as LastBackup | undefined) ?? null;
       }
-    } finally {
-      await sql.end({ timeout: 2 });
-    }
+    });
   } catch (err) {
     problems.push(`could not read the backup record: ${(err as Error).message}`);
   }

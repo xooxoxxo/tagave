@@ -22,7 +22,7 @@ import postgres from 'postgres';
 import { defaultCacheDir } from '@tagave/core';
 import { tagaveEnv } from '@tagave/shared/env';
 import type { DiskFilesystemView, DiskPathKey, DiskPathView, DiskSpaceView, DiskUnmeasuredView } from '@tagave/shared';
-import type { Check } from './checks.js';
+import { withDoctorSql, type Check } from './checks.js';
 import { defaultBackupDir } from './backup.js';
 
 export const DEFAULT_DISK_WARN_PCT = 85;
@@ -251,20 +251,24 @@ export function databaseHost(databaseUrl: string): string | null {
 
 const dataDirCache = new Map<string, { at: number; value: Promise<string> }>();
 
-async function showDataDirectory(databaseUrl: string): Promise<string> {
-  const sql = postgres(databaseUrl, { max: 1, connect_timeout: 3, idle_timeout: 1, onnotice: () => undefined });
-  try {
-    const rows = await sql`show data_directory`;
-    const dir = rows[0]?.['data_directory'];
-    if (typeof dir !== 'string' || !dir) throw new Error('Postgres did not name its data folder');
-    return dir;
-  } finally {
-    await sql.end({ timeout: 1 });
-  }
+async function showDataDirectory(databaseUrl: string, sharedSql?: postgres.Sql): Promise<string> {
+  return withDoctorSql(
+    databaseUrl,
+    sharedSql,
+    async (sql) => {
+      const rows = await sql`show data_directory`;
+      const dir = rows[0]?.['data_directory'];
+      if (typeof dir !== 'string' || !dir) throw new Error('Postgres did not name its data folder');
+      return dir;
+    },
+    { connect_timeout: 3, idle_timeout: 1 },
+  );
 }
 
 export interface DiskSpaceOptions {
   databaseUrl?: string;
+  /** Optional shared postgres.js pool to reuse instead of opening a fresh connection. */
+  sql?: postgres.Sql;
   /** The cache folder; CACHE_DIR, then defaultCacheDir(home), as the cache check does. */
   cacheDir?: string;
   /** The backups folder; defaultBackupDir(env) when absent. */
@@ -296,7 +300,7 @@ export async function diskSpace(opts: DiskSpaceOptions = {}): Promise<DiskSpaceV
     if (host === null || !LOCAL_HOSTS.has(host)) {
       db(`Postgres runs on ${host ? `"${host}"` : 'another host'}, so its disk cannot be measured from here. Run df -h on the machine that holds its data (in Docker, the Docker host)`);
     } else {
-      const lookup = opts.dataDirectory ?? showDataDirectory;
+      const lookup = opts.dataDirectory ?? ((url: string) => showDataDirectory(url, opts.sql));
       const hit = dataDirCache.get(opts.databaseUrl);
       let pending: Promise<string>;
       if (hit && now - hit.at < DATA_DIR_CACHE_MS) pending = hit.value;
