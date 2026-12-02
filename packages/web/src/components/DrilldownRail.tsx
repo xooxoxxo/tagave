@@ -27,6 +27,8 @@ export interface DrilldownRailContextValue {
   returnTo: DrilldownReturn;
   /** Registers or clears the active drilldown rail on Layout. */
   setActive: (kind: DrilldownKind | null) => void;
+  /** Clears the active drilldown rail only if it still matches `kind`. */
+  clearActive?: (kind: DrilldownKind) => void;
 }
 
 export const DrilldownRailContext = createContext<DrilldownRailContextValue | null>(null);
@@ -41,6 +43,26 @@ export function isCarePath(pathname: string): boolean {
   return pathname === '/work' || pathname.startsWith('/work/') || pathname === '/plans' || pathname.startsWith('/plans/');
 }
 
+/** Which drilldown workspace `pathname` belongs to, or null on browse routes. */
+export function pathDrilldownKind(pathname: string): DrilldownKind | null {
+  return isSettingsPath(pathname) ? 'settings' : isCarePath(pathname) ? 'care' : null;
+}
+
+/**
+ * Effective drilldown kind for Layout's `data-drilldown` attribute.
+ * Strictly requires a mounted `DrilldownRailPortal` matching the current route's
+ * drilldown family so guarded routes (e.g., a Listener landing on `/plans` where
+ * `<NotAvailable />` mounts without a portal) or routes after leaving a drilldown
+ * never blank or trap the desktop sidebar.
+ */
+export function effectiveDrilldownKind(
+  pathDrilldown: DrilldownKind | null,
+  mountedKind: DrilldownKind | null,
+): DrilldownKind | null {
+  if (pathDrilldown === null || mountedKind === null) return null;
+  return mountedKind === pathDrilldown ? mountedKind : null;
+}
+
 /** Reads the Layout drilldown rail context (null outside Layout, e.g. standalone stories). */
 export function useDrilldownRailContext(): DrilldownRailContextValue | null {
   return useContext(DrilldownRailContext);
@@ -53,11 +75,15 @@ export function useDrilldownRailContext(): DrilldownRailContextValue | null {
 export function useDrilldownRail(kind: DrilldownKind): DrilldownRailContextValue | null {
   const ctx = useContext(DrilldownRailContext);
   const setActive = ctx?.setActive;
+  const clearActive = ctx?.clearActive;
   useLayoutEffect(() => {
     if (!setActive) return;
     setActive(kind);
-    return () => setActive(null);
-  }, [kind, setActive]);
+    return () => {
+      if (clearActive) clearActive(kind);
+      else setActive(null);
+    };
+  }, [kind, setActive, clearActive]);
   return ctx;
 }
 

@@ -24,9 +24,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.backLink:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .backLink:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .backLink:focus {
@@ -46,8 +48,10 @@
   transition: color var(--dur-fast) ease;
 }
 
-.backLink:hover .backIcon {
-  color: var(--ink);
+@media (hover: hover) {
+  .backLink:hover .backIcon {
+    color: var(--ink);
+  }
 }
 
 .search {
@@ -56,6 +60,7 @@
 }
 
 .scroll {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -98,9 +103,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.item:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .item:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .item:focus {
@@ -118,9 +125,11 @@
   color: var(--chip-on-ink);
 }
 
-.itemActive:hover {
-  background: var(--dew-tint);
-  color: var(--chip-on-ink);
+@media (hover: hover) {
+  .itemActive:hover {
+    background: var(--dew-tint);
+    color: var(--chip-on-ink);
+  }
 }
 
 .itemLabel {
@@ -157,9 +166,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.resultItem:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .resultItem:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .resultItem:focus {
@@ -177,9 +188,11 @@
   color: var(--chip-on-ink);
 }
 
-.resultItemActive:hover {
-  background: var(--dew-tint);
-  color: var(--chip-on-ink);
+@media (hover: hover) {
+  .resultItemActive:hover {
+    background: var(--dew-tint);
+    color: var(--chip-on-ink);
+  }
 }
 
 .resultRow {
@@ -258,8 +271,10 @@
   border-bottom: 1px solid var(--line);
 }
 
-.list .item:hover {
-  background: var(--mist);
+@media (hover: hover) {
+  .list .item:hover {
+    background: var(--mist);
+  }
 }
 
 .list .itemRight {

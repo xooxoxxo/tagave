@@ -15,7 +15,8 @@ import { compareEdition, matchPercent, statusTag, type AutoAcceptView, type Comp
 import { useCurrentLibrary } from '../hooks';
 import { api } from '../services/api';
 import { invalidateAlbumCare } from '../hooks/useGaps';
-import { Button, CoverArt, EmptyState, IconButton, Input } from '../components/ui';
+import { Button, CoverArt, EmptyState, IconButton, Input, showToast } from '../components/ui';
+import { isOverlayOpen } from '../utils/overlay';
 import { CareDetailPane, CareQueueRow, CareSplitPane } from '../components/care/CareSplitPane';
 import { MatchMeter, SourceIcon, StatusTag } from './review/reviewParts';
 import { ShortcutsSheet } from './review/ReviewDialog';
@@ -153,38 +154,64 @@ export function ReviewPanel() {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['queue', libraryId] });
 
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) => api.post(path, body),
-    onSuccess: () => {
+    mutationFn: ({ path, body }: {
+      path: string;
+      body?: unknown;
+      kind: 'match' | 'as-is' | 'ignore' | 'exclude';
+      albumId: string;
+      itemIdx: number;
+    }) => api.post(path, body),
+    onSuccess: (_data, vars) => {
+      if (vars.kind === 'exclude') {
+        setCandId(null);
+      } else {
+        queryClient.setQueryData<{ items: QueueItem[]; nextCursor: string | null; total?: number }>(
+          ['queue', libraryId, 'review'],
+          (prev) => {
+            if (!prev) return prev;
+            const nextItems = prev.items.filter((q) => q.id !== vars.albumId);
+            return {
+              ...prev,
+              items: nextItems,
+              ...(typeof prev.total === 'number' ? { total: Math.max(0, prev.total - 1) } : {}),
+            };
+          },
+        );
+        // The decided album left the queue; advance cleanly to the item taking its slot.
+        setAlbumId(null);
+        setFallbackIdx(vars.itemIdx);
+        setCandId(null);
+      }
       void refresh();
       void invalidateAlbumCare(queryClient);
+    },
+    onError: (err: unknown) => {
+      const detail = typeof err === 'object' && err !== null && 'detail' in err && typeof (err as { detail?: unknown }).detail === 'string'
+        ? (err as { detail: string }).detail
+        : null;
+      showToast({ message: detail ?? 'Could not save decision. Try again.', tone: 'danger' });
     },
   });
 
   const decide = useCallback(
     (kind: 'match' | 'as-is' | 'ignore' | 'exclude') => {
-      if (!item) return;
+      if (!item || act.isPending) return;
       if (kind === 'match') {
         if (!candidate) return;
-        act.mutate({ path: `/albums/${item.id}/match`, body: { candidateId: candidate.id } });
+        act.mutate({ path: `/albums/${item.id}/match`, body: { candidateId: candidate.id }, kind, albumId: item.id, itemIdx });
       } else if (kind === 'exclude') {
         if (!candidate) return;
-        act.mutate({ path: `/albums/${item.id}/exclude-candidate`, body: { candidateId: candidate.id } });
-        setCandId(null);
-        return;
+        act.mutate({ path: `/albums/${item.id}/exclude-candidate`, body: { candidateId: candidate.id }, kind, albumId: item.id, itemIdx });
       } else {
-        act.mutate({ path: `/albums/${item.id}/${kind}` });
+        act.mutate({ path: `/albums/${item.id}/${kind}`, kind, albumId: item.id, itemIdx });
       }
-      // The decided album leaves the queue; the next one takes its place.
-      setAlbumId(null);
-      setFallbackIdx(itemIdx);
-      setCandId(null);
     },
     [item, candidate, act, itemIdx],
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (showHelp || showRules) return; // the open sheet has the keyboard
+      if (e.defaultPrevented || showHelp || showRules || isOverlayOpen()) return; // the open overlay has the keyboard
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
       switch (e.key) {
         case 'n': case 'j': goAlbum(itemIdx + 1); break;
@@ -193,12 +220,12 @@ export function ReviewPanel() {
         case 'ArrowUp': e.preventDefault(); goCand(candIdx - 1); break;
         case 'Enter':
           // Enter on a focused button or link is that control's own click.
-          if (e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement) return;
+          if (e.repeat || e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement) return;
           decide('match');
           break;
-        case 'a': decide('as-is'); break;
-        case 'x': decide('ignore'); break;
-        case 'e': decide('exclude'); break;
+        case 'a': if (!e.repeat) decide('as-is'); break;
+        case 'x': if (!e.repeat) decide('ignore'); break;
+        case 'e': if (!e.repeat) decide('exclude'); break;
         case '/': e.preventDefault(); pasteRef.current?.focus(); break;
         case '?': setShowHelp(true); break;
       }
@@ -296,13 +323,13 @@ export function ReviewPanel() {
               actions={
                 <div className={styles.actionBarFlat}>
                   <div className={styles.actionButtons}>
-                    <Button type="button" size="sm" onClick={() => decide('match')} disabled={!activeCand}>
+                    <Button type="button" size="sm" onClick={() => decide('match')} disabled={!activeCand || act.isPending}>
                       Accept match
                     </Button>
-                    <Button variant="secondary" size="sm" type="button" onClick={() => decide('as-is')}>
+                    <Button variant="secondary" size="sm" type="button" onClick={() => decide('as-is')} disabled={act.isPending}>
                       Keep as-is
                     </Button>
-                    <Button variant="quiet" size="sm" type="button" onClick={() => decide('ignore')}>
+                    <Button variant="quiet" size="sm" type="button" onClick={() => decide('ignore')} disabled={act.isPending}>
                       Ignore album
                     </Button>
                   </div>

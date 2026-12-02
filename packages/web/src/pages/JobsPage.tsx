@@ -4,7 +4,7 @@
  * card) + flat hairline activity tables with 6px dot-only status labels.
  * `?job=<id>` highlights one task.
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { MAINTENANCE_LABELS, type JobView, type JobsSummary } from '@tagave/shared';
 import { useCurrentLibrary, useIdentifyStats, useKickSweep, useJobs, useRetryJob } from '../hooks';
@@ -55,9 +55,18 @@ export function JobsPage() {
   const retry = useRetryJob(libraryId);
   const [retryNote, setRetryNote] = useState<Record<string, string>>({});
 
+  const scrolledFocusRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!focusId || !jobs) return;
-    document.getElementById(`job-${focusId}`)?.scrollIntoView({ block: 'center' });
+    if (!focusId) {
+      scrolledFocusRef.current = null;
+      return;
+    }
+    if (!jobs || scrolledFocusRef.current === focusId) return;
+    const el = document.getElementById(`job-${focusId}`);
+    if (el) {
+      scrolledFocusRef.current = focusId;
+      el.scrollIntoView({ block: 'center' });
+    }
   }, [focusId, jobs]);
 
   if (!libraryId || isLoading) return <p className={styles.muted}>Loading activity…</p>;

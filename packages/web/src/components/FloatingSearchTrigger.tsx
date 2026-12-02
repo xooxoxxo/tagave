@@ -28,7 +28,7 @@ export const FloatingSearchTrigger = forwardRef<HTMLButtonElement, FloatingSearc
   function FloatingSearchTrigger({ onOpen, open = false, hovered = false }, ref) {
     const shortcut = isMacPlatform() ? '⌘K' : 'Ctrl K';
     return (
-      <div className={styles.wrap} data-open={open ? '' : undefined}>
+      <div className={styles.wrap} data-open={open ? '' : undefined} data-floating-search="">
         <button
           ref={ref}
           type="button"

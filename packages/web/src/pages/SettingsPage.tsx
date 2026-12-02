@@ -137,24 +137,30 @@ export function SettingsPage() {
 
   // Smooth scroll & 1.5s subtle highlight when picking a search match
   const canvasRef = useRef<HTMLDivElement>(null);
+  const highlightCleanupRef = useRef<(() => void) | undefined>(undefined);
   const [pendingHighlight, setPendingHighlight] = useState<{ to: string; label: string } | null>(null);
+  useEffect(() => () => {
+    highlightCleanupRef.current?.();
+    highlightCleanupRef.current = undefined;
+  }, []);
   useEffect(() => {
     if (!pendingHighlight || showPhoneList || waiting || !allowed) return;
     if (location.pathname !== pendingHighlight.to) return;
-    let cleanupHighlight: (() => void) | undefined;
     let cancelled = false;
     let attempts = 0;
+    let retryTimer: number | undefined;
     const tryHighlight = () => {
       if (cancelled) return;
       const el = findSettingElement(canvasRef.current, pendingHighlight.label);
       if (el) {
-        cleanupHighlight = highlightSettingElement(el);
+        highlightCleanupRef.current?.();
+        highlightCleanupRef.current = highlightSettingElement(el);
         setPendingHighlight(null);
         return;
       }
-      if (attempts < 10) {
+      if (attempts < 25) {
         attempts += 1;
-        window.setTimeout(tryHighlight, 60);
+        retryTimer = window.setTimeout(tryHighlight, 60);
       } else {
         setPendingHighlight(null);
       }
@@ -163,7 +169,7 @@ export function SettingsPage() {
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(raf);
-      cleanupHighlight?.();
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   }, [pendingHighlight, location.pathname, showPhoneList, waiting, allowed]);
 

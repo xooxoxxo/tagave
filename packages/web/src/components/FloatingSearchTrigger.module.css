@@ -46,13 +46,21 @@
     box-shadow var(--dur) var(--ease-out);
 }
 
-.pill:hover:not(:disabled),
 .pill:focus-visible,
 .pill[data-hovered] {
   background: color-mix(in srgb, var(--surface) 90%, transparent);
   border-color: color-mix(in srgb, var(--dew) 55%, transparent);
   color: var(--ink);
   box-shadow: 0 0 24px -4px color-mix(in srgb, var(--dew) 35%, transparent);
+}
+
+@media (hover: hover) {
+  .pill:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    border-color: color-mix(in srgb, var(--dew) 55%, transparent);
+    color: var(--ink);
+    box-shadow: 0 0 24px -4px color-mix(in srgb, var(--dew) 35%, transparent);
+  }
 }
 
 .pill:focus {
@@ -92,11 +100,17 @@
   white-space: nowrap;
 }
 
-.pill:hover:not(:disabled) .kbd,
 .pill:focus-visible .kbd,
 .pill[data-hovered] .kbd {
   color: var(--ink-2);
   border-color: var(--line-strong);
+}
+
+@media (hover: hover) {
+  .pill:hover:not(:disabled) .kbd {
+    color: var(--ink-2);
+    border-color: var(--line-strong);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
