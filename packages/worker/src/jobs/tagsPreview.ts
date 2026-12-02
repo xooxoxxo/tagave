@@ -199,7 +199,7 @@ async function manualLocksForBatch(
   const tracks = await ctx.db
     .select({ id: localTracks.id, audioFileId: localTracks.audioFileId, localAlbumId: localTracks.localAlbumId })
     .from(localTracks)
-    .where(sql`${localTracks.audioFileId} = any(${[...audioFileIds]}::uuid[])`);
+    .where(inArray(localTracks.audioFileId, [...audioFileIds]));
   const tracksByFile = new Map<string, Array<{ id: string; localAlbumId: string | null }>>();
   const scopeIds = new Set<string>(audioFileIds);
   for (const t of tracks) {
@@ -212,7 +212,7 @@ async function manualLocksForBatch(
   const rows = await ctx.db
     .select({ field: fieldLocks.field, scope: fieldLocks.scope, scopeId: fieldLocks.scopeId })
     .from(fieldLocks)
-    .where(and(eq(fieldLocks.libraryId, libraryId), sql`${fieldLocks.scopeId} = any(${[...scopeIds]}::uuid[])`));
+    .where(and(eq(fieldLocks.libraryId, libraryId), inArray(fieldLocks.scopeId, [...scopeIds])));
   const trackLockFields = new Map<string, string[]>();
   const albumLockFields = new Map<string, string[]>();
   for (const l of rows) {
@@ -398,7 +398,7 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
       : await db
           .select({ id: files.id, scanRootId: files.scanRootId, relPath: files.relPath, tagsRaw: files.tagsRaw })
           .from(files)
-          .where(sql`${files.id} = any(${nonSplitIds}::uuid[])`);
+          .where(inArray(files.id, nonSplitIds));
     const fileById = new Map(chunkFiles.map((f) => [f.id, f]));
 
     const writableIds = nonSplitIds.filter((id) => {

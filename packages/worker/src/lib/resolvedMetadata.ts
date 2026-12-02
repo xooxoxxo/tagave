@@ -8,7 +8,7 @@
  * it. Spec: §11.5 (line 547), XO-353.
  */
 
-import { and, eq, inArray, sql as dsql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   files,
   canonicalTracks,
@@ -302,7 +302,7 @@ export async function resolveMetadataForFilesBatch(
       origin: localTracks.origin,
     })
     .from(localTracks)
-    .where(dsql`${localTracks.audioFileId} = any(${uniqueFileIds}::uuid[])`)
+    .where(inArray(localTracks.audioFileId, uniqueFileIds))
     .orderBy(localTracks.origin);
 
   const trackByFile = new Map<string, typeof fileTracks[0]>();
@@ -322,7 +322,7 @@ export async function resolveMetadataForFilesBatch(
           tracksLinkedAt: localAlbums.tracksLinkedAt,
         })
         .from(localAlbums)
-        .where(and(eq(localAlbums.libraryId, libraryId), dsql`${localAlbums.id} = any(${albumIds}::uuid[])`));
+        .where(and(eq(localAlbums.libraryId, libraryId), inArray(localAlbums.id, albumIds)));
   const albumById = new Map(albumRows.map((a) => [a.id, a]));
 
   const matchedAlbumIds = albumRows.filter((a) => a.releaseId && a.state === 'matched').map((a) => a.id);
@@ -341,7 +341,7 @@ export async function resolveMetadataForFilesBatch(
           origin: localTracks.origin,
         })
         .from(localTracks)
-        .where(dsql`${localTracks.localAlbumId} = any(${matchedAlbumIds}::uuid[])`);
+        .where(inArray(localTracks.localAlbumId, matchedAlbumIds));
 
   const albumTracksByAlbum = new Map<string, typeof allAlbumTracks>();
   const albumsWithPlaced = new Set<string>();
@@ -362,19 +362,19 @@ export async function resolveMetadataForFilesBatch(
   // 3. Releases & release groups
   const releaseRows = releaseIds.length === 0
     ? []
-    : await ctx.db.select().from(releases).where(dsql`${releases.id} = any(${releaseIds}::uuid[])`);
+    : await ctx.db.select().from(releases).where(inArray(releases.id, releaseIds));
   const releaseById = new Map(releaseRows.map((r) => [r.id, r]));
 
   const rgIds = [...new Set(releaseRows.map((r) => r.releaseGroupId))];
   const rgRows = rgIds.length === 0
     ? []
-    : await ctx.db.select().from(releaseGroups).where(dsql`${releaseGroups.id} = any(${rgIds}::uuid[])`);
+    : await ctx.db.select().from(releaseGroups).where(inArray(releaseGroups.id, rgIds));
   const rgById = new Map(rgRows.map((rg) => [rg.id, rg]));
 
   // 4. Canonical tracks for all releases in batch (direct link + fallback + release medium counts)
   const canonRows = releaseIds.length === 0
     ? []
-    : await ctx.db.select().from(canonicalTracks).where(dsql`${canonicalTracks.releaseId} = any(${releaseIds}::uuid[])`);
+    : await ctx.db.select().from(canonicalTracks).where(inArray(canonicalTracks.releaseId, releaseIds));
   const canonById = new Map<string, CanonicalRow>();
   const canonByRelease = new Map<string, CanonicalRow[]>();
   const releaseMediumCounts = new Map<string, number>();
@@ -431,7 +431,7 @@ export async function resolveMetadataForFilesBatch(
     : await ctx.db
         .select()
         .from(fieldLocks)
-        .where(and(eq(fieldLocks.libraryId, libraryId), dsql`${fieldLocks.scopeId} = any(${lockScopeIds}::uuid[])`));
+        .where(and(eq(fieldLocks.libraryId, libraryId), inArray(fieldLocks.scopeId, lockScopeIds)));
   const trackLocksByScope = new Map<string, FieldLockRow[]>();
   const albumLocksByScope = new Map<string, FieldLockRow[]>();
   for (const l of lockRows) {

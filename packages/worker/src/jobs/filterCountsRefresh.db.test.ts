@@ -86,8 +86,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('refreshFilterCounts staleness (
     const albumA = randomUUID();
     const albumB = randomUUID();
     await client`insert into local_albums (id, library_id, cluster_key, state, year_guess) values
-      (${albumA}, ${libraryId}, ${`delta-a:${albumA}`}, 'unmatched', 1995),
-      (${albumB}, ${libraryId}, ${`delta-b:${albumB}`}, 'unmatched', 2005)`;
+      (${albumA}, ${libraryId}, ${`delta-a:${albumA}`}, 'pending', 1995),
+      (${albumB}, ${libraryId}, ${`delta-b:${albumB}`}, 'pending', 2005)`;
 
     const full = await refreshFilterCounts(ctx, libraryId, true);
     expect(full.skipped).toBe(false);
