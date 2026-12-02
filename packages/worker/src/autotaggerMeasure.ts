@@ -41,7 +41,7 @@ import { loadEvidence, loadEvidenceMany } from './lib/evidenceStore.js';
 import { MEASURE_LARGEST, MEASURE_SAMPLE, albumPopulation, populationAlbumIds } from './lib/deciderPopulation.js';
 import { jevDecider } from './lib/jevDecider.js';
 import { typesafeBaseUrl } from './lib/jevClient.js';
-import { RUN_MAX_RETRIES, deciderRunJob } from './jobs/deciderRun.js';
+import { RUN_MAX_RETRIES, deciderRunJob } from './jobs/extensions/deciderRun.js';
 
 export const DEFAULT_MODEL = 'jev-latest';
 /** The run every measurement is: its request options are this population's. */

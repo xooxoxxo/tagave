@@ -214,7 +214,7 @@ describe('SSE stream leak prevention & caps (B-24)', () => {
     const listenCalls: Array<(payload: string) => void> = [];
 
     vi.resetModules();
-    vi.doMock('../db.js', () => ({
+    vi.doMock('../../db.js', () => ({
       getDb: () => ({
         select: () => ({
           from: () => ({

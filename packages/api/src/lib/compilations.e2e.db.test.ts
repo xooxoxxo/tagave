@@ -60,8 +60,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('compilations: Hotel Costes end 
     db = made.db;
     client = made.client;
     ctx = { db: made.db, sql: made.client, boss: { send: async () => randomUUID() }, logger: silent };
-    ({ clusterDirJob } = await import(/* @vite-ignore */ workerJob('clusterDir.ts')));
-    ({ tagsPreviewJob } = await import(/* @vite-ignore */ workerJob('tagsPreview.ts')));
+    ({ clusterDirJob } = await import(/* @vite-ignore */ workerJob('cluster/clusterDir.ts')));
+    ({ tagsPreviewJob } = await import(/* @vite-ignore */ workerJob('tags/tagsPreview.ts')));
 
     await db.insert(users).values({ id: userId, email: `hc-${userId}@test.com`, passwordHash: 'x' });
     await db.insert(libraries).values({ id: libraryId, name: 'Compilations', ownerUserId: userId, settings: { tagWritesEnabled: true } });

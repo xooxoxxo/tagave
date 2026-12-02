@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isTransientNetworkError } from './netErrors.js';
-import { enrichErrorIsRetryable } from '../jobs/enrichRelease.js';
+import { enrichErrorIsRetryable } from '../jobs/enrich/enrichRelease.js';
 
 /** What undici's fetch throws when the connection times out (2026-10-08 outage logs). */
 function fetchFailed(code: string): Error {

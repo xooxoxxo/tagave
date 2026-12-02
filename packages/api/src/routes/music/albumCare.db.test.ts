@@ -78,7 +78,7 @@ describe.skipIf(!adminUrl)('Library care after an album changes (integration)', 
       ctx: { db: made.db, sql: made.client, boss: { send: async () => randomUUID() }, logger: silent },
       end: () => (made.client as unknown as { end: (o: object) => Promise<void> }).end({ timeout: 2 }),
     };
-    ({ gapsRecomputeJob } = await import(/* @vite-ignore */ workerJob('gapsRecompute.ts')));
+    ({ gapsRecomputeJob } = await import(/* @vite-ignore */ workerJob('files/gapsRecompute.ts')));
 
     const [lib] = await sql<Array<{ id: string }>>`insert into libraries (owner_user_id, name, settings) values (${owner.userId}, 'Music', '{}'::jsonb) returning id::text as id`;
     libraryId = lib!.id;

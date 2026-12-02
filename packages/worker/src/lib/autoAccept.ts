@@ -17,8 +17,8 @@ import { acceptInTx, createBatch, fetchAutoAcceptRulesRow, fetchRulesInputs, typ
 import { evaluateAutoAccept, rulesFromStored, stableJson } from '@tagave/core';
 import { AUTO_ACCEPT_REASON_PREFIX, type AutoAcceptRules } from '@tagave/shared';
 import type { WorkerContext } from './context.js';
-import { notifyQueueChanged } from '../jobs/progress.js';
-import { runAcceptBatch } from '../jobs/deciderAccept.js';
+import { notifyQueueChanged } from '../jobs/identify/progress.js';
+import { runAcceptBatch } from '../jobs/extensions/deciderAccept.js';
 import { currentEvidenceHashes } from './evidenceStore.js';
 import { linkAlbumTracks } from './trackLinks.js';
 import { albumsChanged } from './albumCare.js';

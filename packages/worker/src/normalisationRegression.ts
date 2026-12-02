@@ -29,7 +29,7 @@ import { and, asc, eq, gt, ne, sql } from 'drizzle-orm';
 import { localAlbums, localTracks, fetchAutoAcceptRulesRow, artistText } from '@tagave/db';
 import { scoreRelease, evaluateAutoAccept, rulesFromStored, mediumCountOf } from '@tagave/core';
 import type { WorkerContext } from './lib/context.js';
-import { embeddedSourceFileIds, localViewFrom, toScorable } from './jobs/identifyAlbum.js';
+import { embeddedSourceFileIds, localViewFrom, toScorable } from './jobs/identify/identifyAlbum.js';
 import { storedReleases, type StoredRelease } from './lib/storedRelease.js';
 import { identifyDecision } from './lib/identifyDecision.js';
 import { parseCliArgs, regressionContext, type Outcome } from './barcodeRegression.js';

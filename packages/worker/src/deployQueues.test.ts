@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { GATED_QUEUES, MAINTENANCE_QUEUES, MUSIC_FOLDER_QUEUES, QUEUES_RIDING_WITH, WORKER_QUEUES, unservedWork, workedWith } from '@tagave/core';
 import { maintenanceSender } from '@tagave/db';
 import { QUEUE_POLICIES } from './lib/queueSetup.js';
+import { allWorkerRegistrations } from './registrars/index.js';
 
 // Every compose file that splits the worker into TAGAVE_QUEUES roles must, taken
 // together, give each queue the worker can run to some worker. A queue left
@@ -13,11 +14,25 @@ import { QUEUE_POLICIES } from './lib/queueSetup.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../..');
 
-/** The names index.ts gates handlers on: wants('name'). */
+const REGISTRAR_FILES = ['registrars/core.ts', 'registrars/music.ts', 'registrars/extensions.ts'];
+
+function walkTs(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return walkTs(full);
+    return entry.name.endsWith('.ts') && !entry.name.includes('.test.') ? [full] : [];
+  });
+}
+
+const dummyDeps = {
+  ctx: { db: {} as never, sql: {} as never, boss: {} as never, logger: {} as never },
+  setFolderWatch: () => undefined,
+};
+const allRegistrations = allWorkerRegistrations(dummyDeps);
+
+/** The gated queue names across all declarative registrars (`gate ?? queue`). */
 function gatedQueues(): string[] {
-  const src = readFileSync(path.join(here, 'index.ts'), 'utf8');
-  const names = [...src.matchAll(/wants\('([^']+)'\)/g)].map((m) => m[1]!);
-  return [...new Set(names)].sort();
+  return [...new Set(allRegistrations.map((r) => r.gate ?? r.queue))].sort();
 }
 
 /** Each TAGAVE_QUEUES value in a compose file, as a list of queue names. */
@@ -95,66 +110,77 @@ describe.each(COMPOSE_FILES)('%s worker roles', (file) => {
 });
 
 describe('worker check queue list', () => {
-  it('names exactly the queues index.ts gates on', () => {
+  it('names exactly the queues the worker gates on', () => {
     expect([...GATED_QUEUES].sort()).toEqual(gatedQueues());
   });
 });
 
 describe('queues riding with another', () => {
-  const src = readFileSync(path.join(here, 'index.ts'), 'utf8');
+  const byQueue = new Map(allRegistrations.map((r) => [r.queue, r]));
 
   it.each(Object.entries(QUEUES_RIDING_WITH))('%s is worked by the worker that serves %s', (queue, host) => {
     expect(WORKER_QUEUES as readonly string[]).toContain(queue);
     expect(GATED_QUEUES).toContain(host);
-    expect(src).toMatch(new RegExp(`boss\\.work(<[^(]*>)?\\('${queue.replace('.', '\\.')}'`));
+    const reg = byQueue.get(queue);
+    expect(reg, `${queue} is registered`).toBeDefined();
+    expect(reg!.gate ?? reg!.queue).toBe(host);
   });
 
   it('Music Connections pulls ride with identify.album, the tick every 15 minutes', () => {
     expect(QUEUES_RIDING_WITH['connections.pull']).toBe('identify.album');
-    expect(src).toMatch(/boss\.schedule\('connections\.pull', '\*\/15 \* \* \* \*'/);
+    const reg = byQueue.get('connections.pull');
+    expect(reg?.schedules?.some((s) => s.cron === '*/15 * * * *')).toBe(true);
   });
 
   it('the Music Connections tombstone purge rides with facets.refresh, daily', () => {
     expect(QUEUES_RIDING_WITH['mc.purge']).toBe('facets.refresh');
-    expect(src).toMatch(/boss\.schedule\('mc\.purge', '\d+ \d+ \* \* \*'/);
+    const reg = byQueue.get('mc.purge');
+    expect(reg?.schedules?.some((s) => /^\d+ \d+ \* \* \*$/.test(s.cron))).toBe(true);
   });
 });
 
-/** Where each boss.work() sits in index.ts: the wants() guard just before it, and the job functions its handler calls. */
-function handlers(): Array<{ queue: string; guard: string | null; calls: string[] }> {
-  const src = readFileSync(path.join(here, 'index.ts'), 'utf8');
-  const fromFile = new Map<string, string>();
-  for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*'\.\/jobs\/([\w]+)\.js'/g)) {
-    for (const name of m[1]!.split(',').map((x) => x.replace(/^\s*type\s+/, '').trim()).filter(Boolean)) fromFile.set(name, m[2]!);
+/** Each registered queue in registrars/*.ts: its gate and the job/lib source files its handler calls. */
+function handlers(): Array<{ queue: string; guard: string; calls: string[] }> {
+  const out: Array<{ queue: string; guard: string; calls: string[] }> = [];
+  for (const relFile of REGISTRAR_FILES) {
+    const src = readFileSync(path.join(here, relFile), 'utf8');
+    const fromFile = new Map<string, string>();
+    for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*'\.\.\/((?:jobs|lib)\/[^']+)\.js'/g)) {
+      for (const name of m[1]!.split(',').map((x) => x.replace(/^\s*type\s+/, '').trim()).filter(Boolean)) {
+        fromFile.set(name, m[2]!);
+      }
+    }
+    const entries = [...src.matchAll(/queue:\s*'([^']+)'/g)];
+    for (let i = 0; i < entries.length; i++) {
+      const start = entries[i]!.index!;
+      const end = entries[i + 1]?.index ?? src.length;
+      const body = src.slice(start, end);
+      const gateMatch = /gate:\s*'([^']+)'/.exec(body);
+      const queue = entries[i]![1]!;
+      const guard = gateMatch ? gateMatch[1]! : queue;
+      const calls = [...fromFile.keys()].filter((fn) => new RegExp(`\\b${fn}\\(`).test(body)).map((fn) => fromFile.get(fn)!);
+      out.push({ queue, guard, calls: [...new Set(calls)] });
+    }
   }
-  const works = [...src.matchAll(/boss\.work(?:<[^(]*>)?\('([^']+)'/g)];
-  return works.map((w, i) => {
-    const start = w.index!;
-    const end = works[i + 1]?.index ?? src.length;
-    const before = src.slice(0, start);
-    const guards = [...before.matchAll(/wants\('([^']+)'\)/g)];
-    const body = src.slice(start, end);
-    const calls = [...fromFile.keys()].filter((fn) => new RegExp(`\\b${fn}\\(`).test(body)).map((fn) => fromFile.get(fn)!);
-    return { queue: w[1]!, guard: guards.at(-1)?.[1] ?? null, calls: [...new Set(calls)] };
-  });
+  return out;
 }
 
 /** A job file that opens, reads or writes files on disk itself. */
-const TOUCHES_FILES = /from 'node:fs(?:\/promises)?'|from 'music-metadata'|fpcalcFingerprint\(|filesUnder\(|from '\.\.\/lib\/(?:walk|safeFileWriter|tagWriter)\.js'/;
+const TOUCHES_FILES = /from 'node:fs(?:\/promises)?'|from 'music-metadata'|fpcalcFingerprint\(|filesUnder\(|from '(?:\.\.\/)+lib\/(?:walk|safeFileWriter|tagWriter)\.js'/;
 /** Queues whose files are tagave's own cache volume (mounted in both workers), not the music folder. */
 const CACHE_ONLY = ['art.thumb', 'art.thumbSweep', 'art.sweep'];
 
 describe('queues that touch the music folder', () => {
   const hs = handlers().filter((h) => (WORKER_QUEUES as readonly string[]).includes(h.queue));
 
-  it('each is registered under the wants() of the queue it rides with', () => {
+  it('each is registered under the gate of the queue it rides with', () => {
     expect(hs.length).toBeGreaterThan(30);
     expect(hs.filter((h) => h.guard !== workedWith(h.queue)).map((h) => `${h.queue} under ${h.guard}`)).toEqual([]);
   });
 
   it('every handler that touches files is listed in MUSIC_FOLDER_QUEUES', () => {
     const touching = hs
-      .filter((h) => h.calls.some((f) => TOUCHES_FILES.test(readFileSync(path.join(here, 'jobs', `${f}.ts`), 'utf8'))))
+      .filter((h) => h.calls.filter((f) => f.startsWith('jobs/')).some((f) => TOUCHES_FILES.test(readFileSync(path.join(here, `${f}.ts`), 'utf8'))))
       .map((h) => h.queue)
       .filter((q) => !CACHE_ONLY.includes(q));
     expect(touching).toContain('pool.scan');
@@ -170,16 +196,10 @@ describe('queues that touch the music folder', () => {
   // file actions stop for the owner's Continue instead (Decision 2).
   it('each parks its jobs while the music folder is offline, but the owner\'s file actions', () => {
     const OWNER_CONTINUE = ['files.split', 'files.move', 'files.upgrade', 'files.trash'];
-    const src = readFileSync(path.join(here, 'index.ts'), 'utf8');
-    const works = [...src.matchAll(/boss\.work(?:<[^(]*>)?\('([^']+)'/g)];
-    const body = (queue: string) => {
-      const i = works.findIndex((w) => w[1] === queue);
-      expect(i, queue).toBeGreaterThanOrEqual(0);
-      return src.slice(works[i]!.index!, works[i + 1]?.index ?? src.length);
-    };
+    const byQueue = new Map(allRegistrations.map((r) => [r.queue, r]));
     const parking = [...MUSIC_FOLDER_QUEUES, 'books.group'].filter((q) => !OWNER_CONTINUE.includes(q));
-    expect(parking.filter((q) => !new RegExp(`parkable(<[^(]*>)?\\(ctx, '${q.replace('.', '\\.')}'`).test(body(q)))).toEqual([]);
-    expect(OWNER_CONTINUE.filter((q) => /parkable/.test(body(q)))).toEqual([]);
+    expect(parking.filter((q) => !byQueue.get(q)?.park)).toEqual([]);
+    expect(OWNER_CONTINUE.filter((q) => Boolean(byQueue.get(q)?.park))).toEqual([]);
   });
 });
 
@@ -188,8 +208,8 @@ function appMaintenanceQueues(): string[] {
   const api = path.join(repo, 'packages/api/src');
   const out = new Set<string>();
   for (const dir of ['routes', 'lib']) {
-    for (const name of readdirSync(path.join(api, dir)).filter((f) => f.endsWith('.ts') && !f.includes('.test.'))) {
-      const text = readFileSync(path.join(api, dir, name), 'utf8');
+    for (const file of walkTs(path.join(api, dir))) {
+      const text = readFileSync(file, 'utf8');
       for (const m of text.matchAll(/saveMaintenanceTask\([^)]*?queue: '([^']+)'/gs)) out.add(m[1]!);
     }
   }
@@ -208,17 +228,12 @@ describe('maintenance tasks', () => {
   });
 
   it('each is worked on the file worker, which handles the task under its claim', () => {
-    const src = readFileSync(path.join(here, 'index.ts'), 'utf8');
-    const fromFile = new Map<string, string>();
-    for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*'\.\/((?:jobs|lib)\/[\w]+)\.js'/g)) {
-      for (const name of m[1]!.split(',').map((x) => x.replace(/^\s*type\s+/, '').trim()).filter(Boolean)) fromFile.set(name, m[2]!);
-    }
+    const hs = new Map(handlers().map((h) => [h.queue, h]));
     for (const queue of MAINTENANCE_QUEUES) {
       expect(MUSIC_FOLDER_QUEUES, queue).toContain(queue);
-      const at = src.search(new RegExp(`boss\\.work(<[^(]*>)?\\('${queue.replace('.', '\\.')}'`));
-      expect(at, queue).toBeGreaterThan(0);
-      const body = src.slice(at, src.indexOf('});', at));
-      const files = [...fromFile].filter(([fn]) => new RegExp(`\\b${fn}\\(`).test(body)).map(([, file]) => file);
+      const h = hs.get(queue);
+      expect(h, queue).toBeDefined();
+      const files = h!.calls;
       const claims = files.some((file) => /runMaintenance\(|withMaintenanceClaim\(/.test(readFileSync(path.join(here, `${file}.ts`), 'utf8')));
       expect(claims, `${queue} handler (${files.join(', ')}) runs a maintenance task under its claim`).toBe(true);
     }
@@ -242,6 +257,6 @@ describe('maintenance tasks', () => {
     const src = readFileSync(path.join(here, 'index.ts'), 'utf8');
     const recover = src.indexOf('recoverMaintenanceTasks(');
     expect(recover).toBeGreaterThan(0);
-    expect(recover).toBeLessThan(src.search(/boss\.work(<[^(]*>)?\(/));
+    expect(recover).toBeLessThan(src.indexOf('applyQueueRegistrations('));
   });
 });

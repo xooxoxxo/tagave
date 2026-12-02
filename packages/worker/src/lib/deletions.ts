@@ -22,7 +22,7 @@ import path from 'node:path';
 import { albumKeyLock, rootReach, updateMaintenanceTask, type MaintenanceWork } from '@tagave/db';
 import { TRASH_DAYS, TRASH_DIR } from '@tagave/shared';
 import type { WorkerContext } from './context.js';
-import { refreshAlbumCounters } from '../jobs/clusterDir.js';
+import { refreshAlbumCounters } from './albumClusterLifecycle.js';
 import { fileGate } from './fileGate.js';
 import { fileStat, insideRoot, mountIdentity } from './fileRecovery.js';
 import { FolderOfflineError, isAbsent, isGateFailure, isOfflineError } from './folderOffline.js';

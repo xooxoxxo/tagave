@@ -23,7 +23,7 @@ import pino from 'pino';
 import { makeDb } from '@tagave/db';
 import type { PgBoss } from 'pg-boss';
 import type { WorkerContext } from './lib/context.js';
-import { artistsEnrichJob } from './jobs/artistsEnrich.js';
+import { artistsEnrichJob } from './jobs/enrich/artistsEnrich.js';
 
 export interface ArtistMissingDates {
   id: string;

@@ -23,10 +23,10 @@ import { loadMatchFiles, runMerges } from './reconcile.js';
 import { walkRoot } from './walk.js';
 import { MUSIC_HANDLERS } from './musicFiles.js';
 import { groupingQueue, walkedHandlers } from './appFiles.js';
-import { clusterDirJob } from '../jobs/clusterDir.js';
-import { enumerateFilesForScope } from '../jobs/tagsPreview.js';
-import { scanParseJob } from '../jobs/scanParse.js';
-import { filesBackfillDigestJob } from '../jobs/filesBackfillDigest.js';
+import { clusterDirJob } from '../jobs/cluster/clusterDir.js';
+import { enumerateFilesForScope } from '../jobs/tags/tagsPreview.js';
+import { scanParseJob } from '../jobs/scan/scanParse.js';
+import { filesBackfillDigestJob } from '../jobs/scan/filesBackfillDigest.js';
 import { writeFlac } from '../testkit/flac.js';
 
 const DOC = 'test-doc';

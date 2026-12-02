@@ -8,8 +8,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { files, libraries, localAlbums, scanRoots, users, makeDb } from '@tagave/db';
-import { clusterDirJob } from '../jobs/clusterDir.js';
-import { gapsRecomputeJob } from '../jobs/gapsRecompute.js';
+import { clusterDirJob } from '../jobs/cluster/clusterDir.js';
+import { gapsRecomputeJob } from '../jobs/files/gapsRecompute.js';
 import { dropDeletedFiles } from './deletions.js';
 
 const silent = { info() {}, warn() {}, debug() {}, error() {}, trace() {}, fatal() {}, child() { return silent; } };

@@ -277,8 +277,19 @@ describe.skipIf(!adminUrl)('autotagger runs and payload preview (integration, sc
   });
 
   it('nothing schedules a run: there is no schedule for decider.run', async () => {
-    const src = await readFile(new URL('../../../../worker/src/index.ts', import.meta.url), 'utf8');
-    expect(src).not.toMatch(/schedule\('decider\.run'/);
+    const files = [
+      '../../../../worker/src/index.ts',
+      '../../../../worker/src/registrars/core.ts',
+      '../../../../worker/src/registrars/music.ts',
+      '../../../../worker/src/registrars/extensions.ts',
+    ];
+    for (const rel of files) {
+      const src = await readFile(new URL(rel, import.meta.url), 'utf8');
+      expect(src).not.toMatch(/schedule\('decider\.run'/);
+    }
+    const extSrc = await readFile(new URL('../../../../worker/src/registrars/extensions.ts', import.meta.url), 'utf8');
+    const runBlock = extSrc.slice(extSrc.indexOf("queue: 'decider.run'"), extSrc.indexOf("queue: 'decider.train'"));
+    expect(runBlock).not.toMatch(/schedules:/);
   });
 
   it('a measure run cannot be started from the API', async () => {

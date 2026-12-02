@@ -587,7 +587,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('tracksLinkJob sweep (db)', () =
 
   it('should link only albums with null tracks_linked_at and skip already-linked ones', async () => {
     // Import tracksLinkJob from the job module
-    const { tracksLinkJob } = await import('../jobs/tracksLink.js');
+    const { tracksLinkJob } = await import('../jobs/identify/tracksLink.js');
 
     // Create multiple releases
     const rel1Id = randomUUID();
@@ -672,7 +672,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('tracksLinkJob sweep (db)', () =
   });
 
   it('queues the next pass while a backlog remains', async () => {
-    const { tracksLinkJob } = await import('../jobs/tracksLink.js');
+    const { tracksLinkJob } = await import('../jobs/identify/tracksLink.js');
     const relId = randomUUID();
     await db.insert(releases).values({ id: relId, releaseGroupId, mbid: `sweep-rel-chain-${RUN}`, title: 'Chain' });
     await db.insert(canonicalTracks).values({ id: randomUUID(), releaseId: relId, mediumNo: 1, position: 1, number: '1', title: 'T', artistCredit: [], lengthMs: 1000, trackMbid: 'tm-c' });

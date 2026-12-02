@@ -7,17 +7,17 @@ const DB_TESTS = [
   // Legacy DB-backed suites that predate the *.db.test.ts naming convention.
   'src/lib/scanRootCounts.test.ts',
   'src/lib/splitByFormat.test.ts',
-  'src/routes/artists.test.ts',
-  'src/routes/collection.test.ts',
-  'src/routes/compilations.test.ts',
-  'src/routes/gaps.test.ts',
-  'src/routes/identifyRequest.test.ts',
-  'src/routes/jobs.test.ts',
-  'src/routes/jobsRetry.test.ts',
-  'src/routes/search.test.ts',
-  'src/routes/system.test.ts',
-  'src/routes/tagPlans.test.ts',
-  'src/routes/updates.test.ts',
+  'src/routes/music/artists.test.ts',
+  'src/routes/music/collection.test.ts',
+  'src/routes/music/compilations.test.ts',
+  'src/routes/music/gaps.test.ts',
+  'src/routes/music/identifyRequest.test.ts',
+  'src/routes/core/jobs.test.ts',
+  'src/routes/core/jobsRetry.test.ts',
+  'src/routes/core/search.test.ts',
+  'src/routes/core/system.test.ts',
+  'src/routes/music/tagPlans.test.ts',
+  'src/routes/core/updates.test.ts',
 ];
 
 export default defineConfig({
