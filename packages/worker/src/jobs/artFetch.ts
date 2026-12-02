@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { IAudioMetadata } from 'music-metadata';
-import { and, eq, inArray, isNotNull, isNull, sql as dsql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, like, or, sql as dsql } from 'drizzle-orm';
 import {
   files, images, imageSources, localAlbums, localTracks, releases, scanRoots, sidecarFiles, type MaintenanceWork,
 } from '@tagave/db';
@@ -45,6 +45,46 @@ export interface ArtSweepJobData {
  * job settings and be a good citizen with a real UA. */
 const CAA_UA = 'tagave/0.1 (+tagave-worker)';
 const DISCOGS_IMAGE_LICENSE = 'Discogs user-posted image (Restricted Data): cached for display in this library only; not redistributed';
+/** Cap remote cover image downloads at 25 MiB so a hostile/broken server cannot OOM the worker (O-09). */
+export const MAX_REMOTE_IMAGE_BYTES = 25 * 1024 * 1024;
+
+const likeEscape = (s: string) => s.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+
+/** Stream a Response body into a Buffer with a strict byte cap (O-09). */
+export async function readBoundedBuffer(resp: Response, maxBytes = MAX_REMOTE_IMAGE_BYTES): Promise<Buffer> {
+  const lenHeader = resp.headers.get('content-length');
+  if (lenHeader) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new Error(`Remote image exceeds ${maxBytes} bytes (${declared})`);
+    }
+  }
+  if (!resp.body) {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength > maxBytes) throw new Error(`Remote image exceeds ${maxBytes} bytes`);
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`Remote image exceeds ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
 
 /** images.origin='provider' requires an image_sources row (CHECK constraint). */
 async function upsertImageSource(ctx: WorkerContext, releaseId: string, provider: string, url: string, license: string): Promise<string> {
@@ -164,7 +204,7 @@ export async function artFetchJob(ctx: WorkerContext, data: ArtFetchJobData, che
       if (src?.url) {
         const resp = await fetch(src.url, { headers: { 'User-Agent': CAA_UA }, redirect: 'follow', signal: AbortSignal.timeout(20_000) });
         if (resp.ok) {
-          source = Buffer.from(await resp.arrayBuffer());
+          source = await readBoundedBuffer(resp);
           origin = 'provider';
           license = prior.licenseNote;
           imageSourceId = prior.imageSourceId;
@@ -208,15 +248,27 @@ export async function artFetchJob(ctx: WorkerContext, data: ArtFetchJobData, che
     }
   }
 
-  // 2. sidecar image in any of the album's directories
+  // 2. sidecar image in any of the album's directories (SQL prefix/depth filter avoids loading all root sidecars; O-09)
   if (!source && !localOffline) {
     const anyFile = fileRows[0];
     if (anyFile) {
       const dirs = [...new Set(fileRows.map((f) => relDirname(f.relPath)))];
+      const dirPredicates = dirs.map((d) => {
+        if (d === '') return dsql`strpos(${sidecarFiles.relPath}, '/') = 0`;
+        const prefix = d + '/';
+        return and(
+          like(sidecarFiles.relPath, `${likeEscape(prefix)}%`),
+          dsql`strpos(substring(${sidecarFiles.relPath} from length(${prefix}) + 1), '/') = 0`,
+        );
+      });
       const sidecars = await ctx.db
         .select()
         .from(sidecarFiles)
-        .where(and(eq(sidecarFiles.scanRootId, anyFile.scanRootId), eq(sidecarFiles.kind, 'image')));
+        .where(and(
+          eq(sidecarFiles.scanRootId, anyFile.scanRootId),
+          eq(sidecarFiles.kind, 'image'),
+          dirPredicates.length === 1 ? dirPredicates[0] : or(...dirPredicates),
+        ));
       const preferred = ['cover', 'front', 'folder', 'album'];
       const inDirs = sidecars
         .filter((s) => dirs.includes(relDirname(s.relPath)))
@@ -266,7 +318,7 @@ export async function artFetchJob(ctx: WorkerContext, data: ArtFetchJobData, che
           signal: AbortSignal.timeout(20_000),
         });
         if (resp.ok) {
-          source = Buffer.from(await resp.arrayBuffer());
+          source = await readBoundedBuffer(resp);
           origin = 'provider';
           license = 'Cover Art Archive — display only, do not redistribute';
           imageSourceId = await upsertImageSource(ctx, album.releaseId, 'caa',
@@ -298,7 +350,7 @@ export async function artFetchJob(ctx: WorkerContext, data: ArtFetchJobData, che
         for (let attempt = 1; attempt <= 2 && url && !source; attempt++) {
           const resp = await fetch(url, { headers: { 'User-Agent': CAA_UA }, signal: AbortSignal.timeout(20_000) });
           if (resp.ok) {
-            source = Buffer.from(await resp.arrayBuffer());
+            source = await readBoundedBuffer(resp);
             origin = 'provider';
             license = DISCOGS_IMAGE_LICENSE;
             imageSourceId = row.id;

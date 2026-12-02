@@ -81,4 +81,27 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('refreshFilterCounts staleness (
     const rows = await client`select decided from album_filter_counts where album_id = ${albumId}`;
     expect(rows[0]!['decided']).toEqual(['model']);
   });
+
+  it('uses incremental delta upsert when a single album changes after build (O-03)', async () => {
+    const albumA = randomUUID();
+    const albumB = randomUUID();
+    await client`insert into local_albums (id, library_id, cluster_key, state, year_guess) values
+      (${albumA}, ${libraryId}, ${`delta-a:${albumA}`}, 'unmatched', 1995),
+      (${albumB}, ${libraryId}, ${`delta-b:${albumB}`}, 'unmatched', 2005)`;
+
+    const full = await refreshFilterCounts(ctx, libraryId, true);
+    expect(full.skipped).toBe(false);
+    expect(full.mode).toBe('full');
+
+    // Update only albumA after computed_at (no dirty_at stamp)
+    await client`update local_albums set year_guess = 2021, updated_at = now() + interval '2 seconds' where id = ${albumA}`;
+    const delta = await refreshFilterCounts(ctx, libraryId, false);
+    expect(delta.skipped).toBe(false);
+    expect(delta.mode).toBe('delta');
+
+    const rows = await client`select album_id::text as id, decade from album_filter_counts where album_id in (${albumA}, ${albumB})`;
+    const byId = new Map(rows.map((r: any) => [r.id, r.decade]));
+    expect(byId.get(albumA)).toBe(2020);
+    expect(byId.get(albumB)).toBe(2000);
+  });
 });

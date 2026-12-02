@@ -79,103 +79,142 @@ export async function gapsRecomputeJob(ctx: WorkerContext, data: GapsRecomputeJo
     noEmbeddedArt: true,
   };
 
-  await ctx.sql`
-    update gaps set resolved_at = now()
-    where library_id = ${lib} and kind = 'quality' and state != 'resolved'
-      and (${!scoped} or subject_id = any(${albumScope}::uuid[]))`;
-
-  // Fetch all albums and their audio quality info for this library
+  // Fetch all live albums and their audio quality info in one aggregated CTE
+  // instead of 4 lateral joins + correlated EXISTS per album (O-02/O-03).
   const albumQualityRows = await ctx.sql`
-    select la.id,
+    with album_files as (
+      select lt.local_album_id,
+             count(*) filter (where af.status = 'error') as err_n,
+             count(distinct af.lossless) filter (where af.lossless is not null) as loss_kinds,
+             count(*) filter (where af.lossless = false and af.bitrate_kbps < 192) as lowbr_n,
+             count(*) as track_n,
+             count(*) filter (where lt.origin = 'cue'
+                                 or nullif(btrim(af.tags_raw->'common'->>'album'), '') is not null) as tagged_n,
+             bool_or(af.has_embedded_art) as has_embedded_art
+        from local_tracks lt
+        join files af on af.id = lt.audio_file_id
+        join local_albums la2 on la2.id = lt.local_album_id
+       where la2.library_id = ${lib}
+         and la2.state not in ('ignored')
+         and (${!scoped} or la2.id = any(${albumScope}::uuid[]))
+       group by lt.local_album_id
+    )
+    select la.id::text as id,
            jsonb_strip_nulls(jsonb_build_object(
-             'noCover', case when i.id is null then true else null end,
-             'parseErrors', nullif(err.n, 0),
-             'mixedLossless', case when losslessness.kinds = 2 then true else null end,
-             'lowBitrate', nullif(lowbr.n, 0),
+             'noCover', case when not exists (
+               select 1 from images i where i.local_album_id = la.id and i.kind = 'front'
+             ) then true else null end,
+             'parseErrors', nullif(coalesce(af.err_n, 0), 0),
+             'mixedLossless', case when coalesce(af.loss_kinds, 0) = 2 then true else null end,
+             'lowBitrate', nullif(coalesce(af.lowbr_n, 0), 0),
              -- a folder of files without album tags, titled after the folder
              -- (cluster.dir; QA 2026-10-26 Q-05)
-             'noAlbumTags', case when notags.n > 0 and notags.tagged = 0 then true else null end
+             'noAlbumTags', case when coalesce(af.track_n, 0) > 0 and coalesce(af.tagged_n, 0) = 0 then true else null end
            )) as audio_flags,
            -- the files' own pictures (scan.parse), not the stored front cover:
            -- an album with art in its files but no cover fetched yet is not
            -- "No embedded art" (QA 2026-10-26 Q-19)
-           exists (
-             select 1 from local_tracks lt join files af on af.id = lt.audio_file_id
-              where lt.local_album_id = la.id and af.has_embedded_art) as has_embedded_art
-    from local_albums la
-    left join images i on i.local_album_id = la.id and i.kind = 'front'
-    join lateral (
-      select count(*) filter (where af.status = 'error') as n
-      from local_tracks lt join files af on af.id = lt.audio_file_id
-      where lt.local_album_id = la.id) err on true
-    join lateral (
-      select count(distinct af.lossless) as kinds
-      from local_tracks lt join files af on af.id = lt.audio_file_id
-      where lt.local_album_id = la.id and af.lossless is not null) losslessness on true
-    join lateral (
-      select count(*) filter (where af.lossless = false and af.bitrate_kbps < 192) as n
-      from local_tracks lt join files af on af.id = lt.audio_file_id
-      where lt.local_album_id = la.id) lowbr on true
-    join lateral (
-      select count(*) as n,
-             count(*) filter (where lt.origin = 'cue'
-                                 or nullif(btrim(af.tags_raw->'common'->>'album'), '') is not null) as tagged
-      from local_tracks lt join files af on af.id = lt.audio_file_id
-      where lt.local_album_id = la.id) notags on true
-    where la.library_id = ${lib} and la.state not in ('ignored')
-      and (${!scoped} or la.id = any(${albumScope}::uuid[]))
-      and ${ctx.sql.unsafe(albumLiveSql('la.id'))}
+           coalesce(af.has_embedded_art, false) as has_embedded_art
+      from local_albums la
+      left join album_files af on af.local_album_id = la.id
+     where la.library_id = ${lib} and la.state not in ('ignored')
+       and (${!scoped} or la.id = any(${albumScope}::uuid[]))
+       and ${ctx.sql.unsafe(albumLiveSql('la.id'))}
   ` as unknown as Array<{ id: string; audio_flags: Record<string, unknown>; has_embedded_art: boolean }>;
 
-  // For each album, fetch tracks and compute lint flags
-  for (const row of albumQualityRows) {
-    const albumId = row.id;
-    const audioFlags = row.audio_flags || {};
+  // Process albums in chunks of 250: 1 bulk tags_raw fetch + 1 transactional bulk upsert & sweep per chunk.
+  // Never pre-stamps resolved_at across the whole library up front, so a mid-run crash leaves unvisited albums intact.
+  const GAPS_CHUNK_SIZE = 250;
+  const processedAlbumIds: string[] = [];
 
-    // Fetch tracks with their tags_raw for this album
+  for (let start = 0; start < albumQualityRows.length; start += GAPS_CHUNK_SIZE) {
+    const chunk = albumQualityRows.slice(start, start + GAPS_CHUNK_SIZE);
+    const chunkIds = chunk.map((r) => r.id);
+    processedAlbumIds.push(...chunkIds);
+
     const trackRows = await ctx.sql`
-      select af.tags_raw
-      from local_tracks lt
-      join files af on af.id = lt.audio_file_id
-      where lt.local_album_id = ${albumId}
-      order by coalesce(lt.disc_no, 1), coalesce(lt.track_no, 0)
-    ` as unknown as Array<{ tags_raw: Record<string, unknown> | null }>;
+      select lt.local_album_id::text as album_id, af.tags_raw
+        from local_tracks lt
+        join files af on af.id = lt.audio_file_id
+       where lt.local_album_id = any(${chunkIds}::uuid[])
+       order by lt.local_album_id, coalesce(lt.disc_no, 1), coalesce(lt.track_no, 0)
+    ` as unknown as Array<{ album_id: string; tags_raw: Record<string, unknown> | null }>;
 
-    // Compute lint flags if we have tracks
-    let tagFlagsObj: Record<string, unknown> = {};
-    if (trackRows.length > 0) {
-      const rawTracks = rawTracksForLint(trackRows.map((tr) => tr.tags_raw ?? {}))
-        .filter((t) => Object.keys(t).length > 0);
+    const tracksByAlbum = new Map<string, Array<Record<string, unknown> | null>>();
+    for (const tr of trackRows) {
+      let list = tracksByAlbum.get(tr.album_id);
+      if (!list) tracksByAlbum.set(tr.album_id, (list = []));
+      list.push(tr.tags_raw);
+    }
 
-      if (rawTracks.length > 0) {
-        const lintFlags = lintAlbum(rawTracks, lintRulesToggle, row.has_embedded_art);
-        // Convert lint flags to object: { ruleName: details || true }
-        for (const flag of lintFlags) {
-          tagFlagsObj[flag.rule] = flag.details ?? true;
+    const upsertSubjectIds: string[] = [];
+    const upsertFlags: string[] = [];
+    const upsertDetails: string[] = [];
+
+    for (const row of chunk) {
+      const albumId = row.id;
+      const audioFlags = row.audio_flags || {};
+      const albumTracks = tracksByAlbum.get(albumId) ?? [];
+
+      let tagFlagsObj: Record<string, unknown> = {};
+      if (albumTracks.length > 0) {
+        const rawTracks = rawTracksForLint(albumTracks.map((tr) => tr ?? {}))
+          .filter((t) => Object.keys(t).length > 0);
+        if (rawTracks.length > 0) {
+          const lintFlags = lintAlbum(rawTracks, lintRulesToggle, row.has_embedded_art);
+          for (const flag of lintFlags) {
+            tagFlagsObj[flag.rule] = flag.details ?? true;
+          }
         }
+      }
+
+      const allFlags = { ...audioFlags, ...tagFlagsObj };
+      for (const [flagKey, flagVal] of Object.entries(allFlags)) {
+        upsertSubjectIds.push(albumId);
+        upsertFlags.push(flagKey);
+        upsertDetails.push(JSON.stringify({ flags: { [flagKey]: flagVal } }));
       }
     }
 
-    // Merge audio flags and tag flags
-    const allFlags = { ...audioFlags, ...tagFlagsObj };
+    await ctx.sql.begin(async (tx) => {
+      await tx`
+        update gaps set resolved_at = now()
+         where library_id = ${lib} and kind = 'quality' and state != 'resolved'
+           and subject_id = any(${chunkIds}::uuid[])`;
 
-    // Only insert if there are flags
-    if (Object.keys(allFlags).length > 0) {
-      const flagsJson = JSON.stringify(allFlags);
-      await ctx.sql`
-        insert into gaps (library_id, kind, subject_type, subject_id, details, state, flag)
-        select ${lib}, 'quality', 'local_album', ${albumId},
-               jsonb_build_object('flags', jsonb_build_object(f.key, f.value)), 'open', f.key
-          from jsonb_each(${flagsJson}::jsonb) f
-        ${keepDecisionOnConflict(ctx.sql)}`;
-    }
+      if (upsertSubjectIds.length > 0) {
+        await tx`
+          insert into gaps (library_id, kind, subject_type, subject_id, details, state, flag)
+          select ${lib}, 'quality', 'local_album', u.subject_id, u.details, 'open', u.flag
+            from unnest(${upsertSubjectIds}::uuid[], ${upsertFlags}::text[], ${upsertDetails}::jsonb[])
+                 as u(subject_id, flag, details)
+          ${keepDecisionOnConflict(ctx.sql)}`;
+      }
+
+      await tx`
+        update gaps set state = 'resolved'
+         where library_id = ${lib} and kind = 'quality' and state != 'resolved'
+           and resolved_at is not null
+           and subject_id = any(${chunkIds}::uuid[])`;
+    });
   }
 
-  await ctx.sql`
-    update gaps set state = 'resolved'
-    where library_id = ${lib} and kind = 'quality' and state != 'resolved'
-      and resolved_at is not null
-      and (${!scoped} or subject_id = any(${albumScope}::uuid[]))`;
+  // Resolve any lingering live quality gaps for albums in scope that are no longer live/eligible (e.g. ignored or deleted)
+  if (scoped) {
+    const processedSet = new Set(processedAlbumIds);
+    const remaining = albumScope.filter((id) => !processedSet.has(id));
+    if (remaining.length > 0) {
+      await ctx.sql`
+        update gaps set state = 'resolved', resolved_at = coalesce(resolved_at, now())
+         where library_id = ${lib} and kind = 'quality' and state != 'resolved'
+           and subject_id = any(${remaining}::uuid[])`;
+    }
+  } else {
+    await ctx.sql`
+      update gaps set state = 'resolved', resolved_at = coalesce(resolved_at, now())
+       where library_id = ${lib} and kind = 'quality' and state != 'resolved'
+         and not (subject_id = any(${processedAlbumIds}::uuid[]))`;
+  }
 
   const counts = await ctx.sql`
     select kind, count(*) filter (where state = 'open') as open
