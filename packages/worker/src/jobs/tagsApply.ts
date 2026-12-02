@@ -4,7 +4,7 @@
  * pauses on audio-hash mismatch (P0 defect), continues on other errors.
  */
 
-import { eq, and, inArray, isNotNull, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import {
   tagPlans,
@@ -24,11 +24,10 @@ import type { TagDiffEntry } from '@tagave/shared';
 import { audioHandler, tagSnapshotOf } from '@tagave/core/files';
 import { currentFieldsFrom } from '@tagave/core';
 import { fileGate } from '../lib/fileGate.js';
-import type { GateStat } from '../lib/gatedPaths.js';
+import { gateOnDisk, type GateStat } from '../lib/gatedPaths.js';
 import { FolderOfflineError, isGateClosed } from '../lib/folderOffline.js';
 import { requireOnline, rootOfPlan } from '../lib/parking.js';
 import { valueKey } from './tagsPreview.js';
-import { localTracks } from '@tagave/db';
 import { clusterSingletonKey, relDirname, tagsDigest } from '../lib/helpers.js';
 import { requestPlayerRescan } from '../lib/playerScan.js';
 import { queueOrganizeAfterPlan } from './organize.js';
@@ -334,18 +333,14 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
   }
   await recordSplits(ctx, planId, splits);
 
-  // Get pending and applying items
-  const pendingItems = await db
-    .select()
-    .from(tagPlanItems)
-    .where(
-      and(
-        eq(tagPlanItems.tagPlanId, planId),
-        inArray(tagPlanItems.status, ['pending', 'applying'])
-      )
-    );
+  // Check whether any pending/applying items remain (without loading all rows into RAM; B-02)
+  const [pendingCheck] = (await ctx.sql`
+    select exists (
+      select 1 from tag_plan_items
+       where tag_plan_id = ${planId} and status in ('pending', 'applying')
+    ) as has_pending`) as unknown as Array<{ has_pending: boolean }>;
 
-  if (pendingItems.length === 0) {
+  if (!pendingCheck?.has_pending) {
     // All done (a plan that only split: its outcome is the split's)
     await db
       .update(tagPlans)
@@ -354,36 +349,16 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
     return;
   }
 
-  // Get file info for all items
-  const fileIds = pendingItems.map((item) => item.audioFileId);
-  const filesInPlan = await db
-    .select()
-    .from(files)
-    .where(inArray(files.id, fileIds));
-
-  // Create a map: audioFileId -> (audioFile, scanRoot)
-  const fileInfoMap = new Map<string, { audioFile: typeof filesInPlan[0]; scanRoot: typeof roots[0] }>();
-
-  // Get scan roots for all files
-  const scanRootIds = Array.from(new Set(filesInPlan.map((f) => f.scanRootId)));
-  const roots = await db
-    .select()
-    .from(scanRoots)
-    .where(inArray(scanRoots.id, scanRootIds));
-
-  const rootMap = new Map(roots.map((r) => [r.id, r]));
+  // Verify every scan root referenced by pending/applying items is online (1 SQL join, no 65,535-param IN list)
+  const roots = (await ctx.sql`
+    select distinct sr.id::text as id
+      from tag_plan_items i
+      join files f on f.id = i.audio_file_id
+      join scan_roots sr on sr.id = f.scan_root_id
+     where i.tag_plan_id = ${planId} and i.status in ('pending', 'applying')`) as unknown as Array<{ id: string }>;
   for (const r of roots) if (r.id !== planRoot) await requireOnline(ctx, r.id);
 
   // Note: Scan root writable flag will be checked per-item before writing (finding 3)
-
-  // Build file info map
-  for (const file of filesInPlan) {
-    const root = rootMap.get(file.scanRootId);
-    if (!root) {
-      throw new Error(`Scan root not found for file: ${file.id}`);
-    }
-    fileInfoMap.set(file.id, { audioFile: file, scanRoot: root });
-  }
 
   // Update plan status to 'applying'. The first run also records how many
   // albums the files sat in before anything was written, so the results can
@@ -391,7 +366,7 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
   // the first count: its folders may have been re-clustered since).
   // Only from the statuses this run may claim: a Pause or Cancel made since
   // the job started stays as the owner left it, and nothing is written.
-  const albumsBefore = await countAlbumsOf(ctx, fileIds);
+  const albumsBefore = await countAlbumsOfPlan(ctx, planId);
   const claimed = await db
     .update(tagPlans)
     .set({
@@ -406,18 +381,14 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
     return;
   }
 
-  // Mark every item we are about to write as 'applying'. Items already in
-  // 'applying' belong to a run that died mid-batch; nothing confirmed them
-  // written, and a rewrite of the same tags is idempotent, so retry them too.
-  const itemsToProcess = pendingItems;
-  await db
-    .update(tagPlanItems)
-    .set({ status: 'applying' })
-    .where(inArray(tagPlanItems.id, itemsToProcess.map((item) => item.id)));
+  // Mark every pending item as 'applying' in one query (avoids 65,535-parameter IN limit).
+  // Items already in 'applying' belong to a run that died mid-batch and are retried too.
+  await ctx.sql`
+    update tag_plan_items set status = 'applying'
+     where tag_plan_id = ${planId} and status = 'pending'`;
 
-  // Process items with concurrency 2. Every file call goes through the file
-  // gate, with one writer per music folder: a write that hangs counts stuck
-  // against the folder of its own file.
+  // Process items in keyset-paginated chunks of 500 with concurrency 2 so large
+  // libraries (100k–500k tracks) never load all items + files.tags_raw into RAM.
   const writers = new Map<string, SafeFileWriter>();
   const writerFor = (rootId: string) => {
     let w = writers.get(rootId);
@@ -425,22 +396,61 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
     return w;
   };
 
+  const APPLY_CHUNK_SIZE = 500;
   const concurrency = 2;
   let hashMismatchEncountered = false;
+  let cursorId: string | null = null;
 
-  for (let i = 0; i < itemsToProcess.length; i += concurrency) {
-    await deps.claim?.current();
-    const batch = itemsToProcess.slice(i, i + concurrency);
-    const results = await Promise.allSettled(
-      batch.map(async (item) => {
-        try {
-          const fileInfo = fileInfoMap.get(item.audioFileId);
-          if (!fileInfo) {
-            throw new Error('Audio file or scan root not found');
-          }
+  type ApplyChunkRow = {
+    id: string;
+    audioFileId: string;
+    before: unknown;
+    diff: unknown;
+    audioHashBefore: string | null;
+    audioHashAfter: string | null;
+    fileId: string | null;
+    relPath: string | null;
+    scanRootId: string | null;
+    scanRootPath: string | null;
+  };
 
-          const { audioFile, scanRoot } = fileInfo;
-          const fullPath = path.join(scanRoot.path, audioFile.relPath);
+  while (!hashMismatchEncountered) {
+    const chunk = (await ctx.sql`
+      select i.id::text as id,
+             i.audio_file_id::text as "audioFileId",
+             i.before,
+             i.diff,
+             i.audio_hash_before as "audioHashBefore",
+             i.audio_hash_after as "audioHashAfter",
+             f.id::text as "fileId",
+             f.rel_path as "relPath",
+             f.scan_root_id::text as "scanRootId",
+             sr.path as "scanRootPath"
+        from tag_plan_items i
+        left join files f on f.id = i.audio_file_id
+        left join scan_roots sr on sr.id = f.scan_root_id
+       where i.tag_plan_id = ${planId}
+         and i.status = 'applying'
+         and (${cursorId}::uuid is null or i.id > ${cursorId}::uuid)
+       order by i.id
+       limit ${APPLY_CHUNK_SIZE}`) as unknown as ApplyChunkRow[];
+    if (chunk.length === 0) break;
+    cursorId = chunk[chunk.length - 1]!.id;
+
+    for (let i = 0; i < chunk.length; i += concurrency) {
+      await deps.claim?.current();
+      const batch = chunk.slice(i, i + concurrency);
+      const results = await Promise.allSettled(
+        batch.map(async (item) => {
+          try {
+            if (!item.fileId || !item.scanRootId || item.relPath === null || item.scanRootPath === null) {
+              throw new Error('Audio file or scan root not found');
+            }
+
+            const audioFile = { id: item.fileId, relPath: item.relPath, scanRootId: item.scanRootId };
+            const scanRoot = { id: item.scanRootId, path: item.scanRootPath };
+            const fullPath = (await gateOnDisk(scanRoot.id, scanRoot.path, audioFile.relPath))
+              ?? path.join(scanRoot.path, audioFile.relPath);
 
           // Parse the before tags from the item
           const beforeTags = typeof item.before === 'string' ? JSON.parse(item.before) : item.before;
@@ -617,15 +627,16 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
     if (closed) throw closed.reason;
 
     // Check for hash mismatch and stop processing if found
-    for (const result of results) {
-      if (result.status === 'fulfilled' && result.value?.hashMismatch) {
-        hashMismatchEncountered = true;
+      for (const result of results) {
+        if (result.status === 'fulfilled' && result.value?.hashMismatch) {
+          hashMismatchEncountered = true;
+          break;
+        }
+      }
+
+      if (hashMismatchEncountered) {
         break;
       }
-    }
-
-    if (hashMismatchEncountered) {
-      break;
     }
   }
 
@@ -658,23 +669,17 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
       'Tag apply: hash mismatch detected, plan paused and alert raised'
     );
   } else {
-    // Check if all items are applied
-    const remainingPending = await db
-      .select()
-      .from(tagPlanItems)
-      .where(
-        and(
-          eq(tagPlanItems.tagPlanId, planId),
-          inArray(tagPlanItems.status, ['pending', 'applying'])
-        )
-      );
+    // Check if all items are applied (count in SQL rather than materializing rows)
+    const [counts] = (await ctx.sql`
+      select count(*) filter (where status in ('pending', 'applying'))::int as remaining,
+             count(*) filter (where status = 'failed')::int as failed
+        from tag_plan_items
+       where tag_plan_id = ${planId}`) as unknown as Array<{ remaining: number; failed: number }>;
+    const remainingCount = counts?.remaining ?? 0;
+    const failedCount = counts?.failed ?? 0;
 
-    if (remainingPending.length === 0) {
-      const failed = await db
-        .select({ id: tagPlanItems.id })
-        .from(tagPlanItems)
-        .where(and(eq(tagPlanItems.tagPlanId, planId), eq(tagPlanItems.status, 'failed')));
-      const status = failed.length > 0 || splits.failed > 0 ? 'partially_failed' : 'applied';
+    if (remainingCount === 0) {
+      const status = failedCount > 0 || splits.failed > 0 ? 'partially_failed' : 'applied';
       // Queued before the status flips, so the plan page never sees a
       // finished plan whose albums have not started updating yet.
       await reclusterWrittenDirs(ctx, planId);
@@ -705,18 +710,18 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
           .where(and(eq(tagPlans.id, revertOf.revertOf), inArray(tagPlans.status, ['applied', 'partially_failed', 'cancelled'])));
       }
 
-      logger.info({ planId, failed: failed.length }, `Tag apply: finished (${status})`);
+      logger.info({ planId, failed: failedCount }, `Tag apply: finished (${status})`);
     } else {
       // Still more to process (e.g., after restart)
       // Keep status as 'applying'
       logger.info(
-        { planId, remaining: remainingPending.length },
+        { planId, remaining: remainingCount },
         'Tag apply: more items to process'
       );
     }
   }
 
-  await relintTouchedAlbums(ctx, libraryId, fileIds);
+  await relintTouchedAlbums(ctx, libraryId, planId);
 }
 
 /**
@@ -833,14 +838,16 @@ export async function reclusterWrittenDirs(ctx: Pick<WorkerContext, 'db' | 'sql'
   return queued;
 }
 
-/** How many different albums hold these files now. */
-async function countAlbumsOf(ctx: Pick<WorkerContext, 'db'>, fileIds: string[]): Promise<number> {
-  if (fileIds.length === 0) return 0;
-  const rows = await ctx.db
-    .selectDistinct({ albumId: localTracks.localAlbumId })
-    .from(localTracks)
-    .where(and(inArray(localTracks.audioFileId, fileIds), isNotNull(localTracks.localAlbumId)));
-  return rows.length;
+/** How many different albums hold this plan's pending/applying files now. */
+async function countAlbumsOfPlan(ctx: Pick<WorkerContext, 'sql'>, planId: string): Promise<number> {
+  const [row] = (await ctx.sql`
+    select count(distinct lt.local_album_id)::int as n
+      from tag_plan_items i
+      join local_tracks lt on lt.audio_file_id = i.audio_file_id
+     where i.tag_plan_id = ${planId}
+       and i.status in ('pending', 'applying')
+       and lt.local_album_id is not null`) as unknown as Array<{ n: number }>;
+  return row?.n ?? 0;
 }
 
 /**
@@ -848,13 +855,14 @@ async function countAlbumsOf(ctx: Pick<WorkerContext, 'db'>, fileIds: string[]):
  * runs nightly; re-lint just the albums this plan wrote so the page reflects
  * the new tags right away.
  */
-async function relintTouchedAlbums(ctx: WorkerContext, libraryId: string, fileIds: string[]) {
-  if (fileIds.length === 0) return;
-  const rows = await ctx.db
-    .selectDistinct({ albumId: localTracks.localAlbumId })
-    .from(localTracks)
-    .where(inArray(localTracks.audioFileId, fileIds));
-  const albumIds = rows.map((r) => r.albumId).filter((id): id is string => !!id);
+async function relintTouchedAlbums(ctx: WorkerContext, libraryId: string, planId: string) {
+  const rows = (await ctx.sql`
+    select distinct lt.local_album_id::text as id
+      from tag_plan_items i
+      join local_tracks lt on lt.audio_file_id = i.audio_file_id
+     where i.tag_plan_id = ${planId}
+       and lt.local_album_id is not null`) as unknown as Array<{ id: string }>;
+  const albumIds = rows.map((r) => r.id);
   if (albumIds.length === 0) return;
   // identity and tags changed: the album-level gaps now, the re-lint queued
   await albumsChanged(ctx, libraryId, albumIds);

@@ -289,8 +289,18 @@ export async function walkTree(ctx: WorkerContext, root: WalkRoot, opts: WalkOpt
   const missingMediaType = (r: { relPath: string; handler: string; mediaType: string | null }) =>
     r.mediaType === null ? fileTypeHandler(r.handler)?.mediaType(extOf(r.relPath)) ?? null : null;
   let chain: Promise<void> = Promise.resolve();
+  let flushErr: Error | null = null;
   const enqueue = (work: () => Promise<void>) => {
-    chain = chain.then(work, work);
+    chain = chain.then(async () => {
+      if (flushErr) return;
+      try {
+        await work();
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        flushErr ??= error;
+        stop(error);
+      }
+    });
     return chain;
   };
   const flushInserts = () => {
@@ -499,9 +509,9 @@ export async function walkTree(ctx: WorkerContext, root: WalkRoot, opts: WalkOpt
     await walkDir(startAbs);
   }
   if (stopped && !(stopped instanceof FolderOfflineError)) {
-    // The gate failed: nothing is written, and the scan fails before anything could be marked.
+    // The gate failed or a DB batch flush rejected: abort before finishWalk can mark live files missing.
     await chain;
-    throw stopped;
+    throw flushErr ?? stopped;
   }
   const offline = stopped as FolderOfflineError | null;
   if (offline) {
@@ -511,6 +521,7 @@ export async function walkTree(ctx: WorkerContext, root: WalkRoot, opts: WalkOpt
     pendingChanged.length = 0;
     await flushUnchanged();
     await chain;
+    if (flushErr) throw flushErr;
     result.offline = true;
     throw new WalkOfflineError(offline, result.changedIds);
   }
@@ -518,6 +529,7 @@ export async function walkTree(ctx: WorkerContext, root: WalkRoot, opts: WalkOpt
   await flushChanged();
   await flushUnchanged();
   await chain;
+  if (flushErr) throw flushErr;
 
   // Only files the index expects to find count as evidence of a mount;
   // rows already missing or archived would trip the guard on a root that

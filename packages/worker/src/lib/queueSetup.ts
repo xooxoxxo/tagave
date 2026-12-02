@@ -103,6 +103,19 @@ export const LONG_JOB_QUEUES: Record<string, { expireInSeconds: number; retryLim
   'files.split': { expireInSeconds: 3 * 3600, retryLimit: 0 },
   // a move that stops has put back what it did; the owner presses Move again
   'files.move': { expireInSeconds: 3600, retryLimit: 0 },
+  // large tag plans and reverts write thousands of files over NFS; must not expire at 15 min & retry concurrently (B-13)
+  'tags.apply': { expireInSeconds: 6 * 3600, retryLimit: 0 },
+  'tags.revert': { expireInSeconds: 6 * 3600, retryLimit: 0 },
+  // FLAC upgrade copies, tags, verifies and swaps a whole album over NFS
+  'files.upgrade': { expireInSeconds: 3 * 3600, retryLimit: 0 },
+  // embeds covers across an album's files over NFS
+  'files.embedCover': { expireInSeconds: 2 * 3600, retryLimit: 0 },
+  // moves files to trash / empties trash across a whole library
+  'files.trash': { expireInSeconds: 2 * 3600, retryLimit: 0 },
+  // full Discogs collection sync pages and bridges thousands of items at 1 req/s
+  'collection.sync': { expireInSeconds: 3 * 3600, retryLimit: 2 },
+  // fingerprints every track (or cue slice) of a large multi-disc album over NFS
+  'fingerprint.album': { expireInSeconds: 2 * 3600, retryLimit: 1 },
   // 200 albums per pass, each pass sending the next; the next boot starts over
   'evidence.backfill': { expireInSeconds: 3600, retryLimit: 0 },
   // a batch of thousands of albums, one transaction each; a retry resumes at the first pending item

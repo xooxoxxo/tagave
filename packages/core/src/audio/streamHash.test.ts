@@ -16,9 +16,13 @@ import {
   hashAudioStream,
   hashFlacStream,
   hashMp3Stream,
+  hashMp4Stream,
   hashWavStream,
   hashAiffStream,
   hashOggStream,
+  hashDsfStream,
+  hashDffStream,
+  hashFileRange,
 } from './streamHash.js';
 
 describe('Audio stream hashing', () => {
@@ -376,6 +380,140 @@ describe('Audio stream hashing', () => {
 
       // Different audio should produce different hash
       expect(hash2).not.toBe(hash1);
+    });
+  });
+
+  describe('Streaming & container edge cases (B-11)', () => {
+    it('hashes MP4 mdat box with size===0 (to-EOF) and size===1 (64-bit largesize)', async () => {
+      const payload = Buffer.from('mp4-audio-payload-bytes-0123456789');
+      const expected = createHash('sha256').update(payload).digest('hex');
+
+      // ftyp (16 bytes) + mdat with size === 0 (extends to EOF)
+      const ftyp = Buffer.alloc(16);
+      ftyp.writeUInt32BE(16, 0);
+      ftyp.write('ftyp', 4, 'ascii');
+      const mdatEofHeader = Buffer.alloc(8);
+      mdatEofHeader.writeUInt32BE(0, 0);
+      mdatEofHeader.write('mdat', 4, 'ascii');
+      const mp4Eof = join(testDir, 'eof.m4a');
+      await writeFile(mp4Eof, Buffer.concat([ftyp, mdatEofHeader, payload]));
+      expect(await hashMp4Stream(mp4Eof)).toBe(expected);
+
+      // ftyp + mdat with size === 1 and 64-bit largesize
+      const mdat64Header = Buffer.alloc(16);
+      mdat64Header.writeUInt32BE(1, 0);
+      mdat64Header.write('mdat', 4, 'ascii');
+      mdat64Header.writeBigUInt64BE(BigInt(16 + payload.length), 8);
+      const mp4Ext = join(testDir, 'ext64.m4a');
+      await writeFile(mp4Ext, Buffer.concat([ftyp, mdat64Header, payload]));
+      expect(await hashMp4Stream(mp4Ext)).toBe(expected);
+    });
+
+    it('rejects corrupt MP4 boxes with size < 8', async () => {
+      const bad = Buffer.alloc(16);
+      bad.writeUInt32BE(4, 0);
+      bad.write('ftyp', 4, 'ascii');
+      const badPath = join(testDir, 'bad.m4a');
+      await writeFile(badPath, bad);
+      await expect(hashMp4Stream(badPath)).rejects.toThrow(/Invalid MP4 box size/);
+    });
+
+    it('handles WAV RIFF odd-byte chunk padding before data chunk', async () => {
+      const samples = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+      const expected = createHash('sha256').update(samples).digest('hex');
+
+      // Odd-sized JUNK chunk (size=3, plus 1 pad byte = 4 bytes payload)
+      const junk = Buffer.alloc(8 + 4);
+      junk.write('JUNK', 0, 'ascii');
+      junk.writeUInt32LE(3, 4);
+      junk.write('abc', 8, 'ascii');
+      junk[11] = 0;
+
+      const dataChunk = Buffer.alloc(8 + samples.length);
+      dataChunk.write('data', 0, 'ascii');
+      dataChunk.writeUInt32LE(samples.length, 4);
+      samples.copy(dataChunk, 8);
+
+      const riff = Buffer.alloc(12);
+      riff.write('RIFF', 0, 'ascii');
+      riff.writeUInt32LE(4 + junk.length + dataChunk.length, 4);
+      riff.write('WAVE', 8, 'ascii');
+
+      const wavPath = join(testDir, 'odd-pad.wav');
+      await writeFile(wavPath, Buffer.concat([riff, junk, dataChunk]));
+      expect(await hashWavStream(wavPath)).toBe(expected);
+    });
+
+    it('hashes valid DSF and rejects 0-byte chunkSize without infinite loop', async () => {
+      const payload = Buffer.from([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+      const expected = createHash('sha256').update(payload).digest('hex');
+
+      const dsdHdr = Buffer.alloc(28);
+      dsdHdr.write('DSD ', 0, 'ascii');
+      dsdHdr.writeBigUInt64LE(28n, 4);
+      const dataChunk = Buffer.alloc(12 + payload.length);
+      dataChunk.write('data', 0, 'ascii');
+      dataChunk.writeBigUInt64LE(BigInt(12 + payload.length), 4);
+      payload.copy(dataChunk, 12);
+
+      const validDsf = join(testDir, 'valid.dsf');
+      await writeFile(validDsf, Buffer.concat([dsdHdr, dataChunk]));
+      expect(await hashDsfStream(validDsf)).toBe(expected);
+
+      // chunkSize === 0n must throw immediately, never loop
+      const badDsf = Buffer.alloc(24);
+      badDsf.write('DSD ', 0, 'ascii');
+      badDsf.writeBigUInt64LE(0n, 4);
+      const badDsfPath = join(testDir, 'bad.dsf');
+      await writeFile(badDsfPath, badDsf);
+      await expect(hashDsfStream(badDsfPath)).rejects.toThrow(/Invalid DSF chunk size/);
+    });
+
+    it('hashes valid DSDIFF DFF and rejects 0-byte chunkSize without infinite loop', async () => {
+      const payload = Buffer.from([10, 20, 30, 40, 50, 60, 70, 80]);
+      const expected = createHash('sha256').update(payload).digest('hex');
+
+      const dsdChunk = Buffer.alloc(12 + payload.length);
+      dsdChunk.write('DSD ', 0, 'ascii');
+      dsdChunk.writeBigUInt64BE(BigInt(payload.length), 4);
+      payload.copy(dsdChunk, 12);
+
+      const frm8 = Buffer.alloc(16);
+      frm8.write('FRM8', 0, 'ascii');
+      frm8.writeBigUInt64BE(BigInt(4 + dsdChunk.length), 4);
+      frm8.write('DSD ', 12, 'ascii');
+
+      const validDff = join(testDir, 'valid.dff');
+      await writeFile(validDff, Buffer.concat([frm8, dsdChunk]));
+      expect(await hashDffStream(validDff)).toBe(expected);
+
+      const zeroDff = Buffer.alloc(32);
+      zeroDff.write('FRM8', 0, 'ascii');
+      zeroDff.writeBigUInt64BE(20n, 4);
+      zeroDff.write('DSD ', 12, 'ascii');
+      zeroDff.write('FVER', 16, 'ascii');
+      zeroDff.writeBigUInt64BE(0n, 20);
+      const badDffPath = join(testDir, 'bad.dff');
+      await writeFile(badDffPath, zeroDff);
+      await expect(hashDffStream(badDffPath)).rejects.toThrow(/Invalid DFF chunk size/);
+    });
+
+    it('hashFileRange handles short reads and throws on premature EOF', async () => {
+      const full = Buffer.from('abcdefghijklmnopqrstuvwxyz');
+      const expected = createHash('sha256').update(full.subarray(2, 22)).digest('hex');
+
+      // Fake FileHandle returning at most 3 bytes per read() call
+      const shortReader = {
+        async read(buf: Buffer, offset: number, length: number, position: number) {
+          const avail = Math.max(0, full.length - position);
+          const n = Math.min(3, length, avail);
+          if (n > 0) full.copy(buf, offset, position, position + n);
+          return { bytesRead: n, buffer: buf };
+        },
+      } as any;
+
+      expect(await hashFileRange(shortReader, 2, 20)).toBe(expected);
+      await expect(hashFileRange(shortReader, 2, 100)).rejects.toThrow(/Unexpected EOF/);
     });
   });
 });

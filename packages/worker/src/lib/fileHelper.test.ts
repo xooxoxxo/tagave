@@ -221,7 +221,13 @@ describe('fileHelper', () => {
     expect(g.stuckCount('r')).toBeLessThanOrEqual(1);
     expect(await until(() => g.stuckCount('r') === 0, 3_000)).toBe(true);
     expect(Buffer.compare(await readFile(abs), FLAC_FIXTURE)).toBe(0);
-    expect((await readdir(dir)).sort()).toEqual(['.fake-python', 'a.flac']);
+    // Cleanup is intentionally skipped on FolderOfflineError so a dead share cannot wedge the helper (B-33);
+    // only the original, the fake sidecar, and at most the untouched .tagave-tmp-* copy remain.
+    for (const name of await readdir(dir)) {
+      if (name !== '.fake-python' && name !== 'a.flac') {
+        expect(name).toMatch(/^\.tagave-tmp-[0-9a-f-]+\.flac$/);
+      }
+    }
     // The helper itself is fine and takes the next op.
     expect(await g.run('r', { op: 'stat', path: abs })).toMatchObject({ isFile: true });
   }, 20_000);

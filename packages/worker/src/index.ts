@@ -3,6 +3,7 @@ import pino from 'pino';
 import { DECIDER_ACCEPT_EXPIRE_SECONDS, DECIDER_RUN_EXPIRE_SECONDS, autotaggerEnabled, failStaleBatches, listMigrationChain, maintenanceSender, makeDb, pauseStaleRuns, recoverMaintenanceTasks } from '@tagave/db';
 import { readBuildInfo, WORKER_QUEUES, workedWith } from '@tagave/core';
 import { setCooldownObserver } from './lib/pacer.js';
+import { fileGate } from './lib/fileGate.js';
 import { startWatchdog, tracked, withTimeout, JobTimeoutError } from './lib/watchdog.js';
 import { LONG_JOB_QUEUES, prepareWorkerQueues } from './lib/queueSetup.js';
 import type { WorkerContext } from './lib/context.js';
@@ -774,6 +775,8 @@ async function main() {
     } catch (err) {
       logger.error({ err }, 'error stopping pg-boss');
     }
+    // Close FileGate helpers and their Mutagen Python sidecars cleanly on shutdown (B-33)
+    await fileGate().close().catch(() => undefined);
     // A stopped worker must not count as live for two more minutes: after a
     // deploy the system check would report old and new builds side by side.
     try {

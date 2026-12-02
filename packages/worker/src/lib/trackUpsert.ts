@@ -73,7 +73,7 @@ export async function upsertTracks(
     await tx`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
     const existing = (await tx`
       select id, audio_file_id, cue_start_ms, local_album_id, disc_no, track_no, title_guess, artist_guess, duration_ms
-        from local_tracks where audio_file_id = any(${fileIds}::uuid[]) for update`) as unknown as ExistingTrack[];
+        from local_tracks where audio_file_id = any(${fileIds}::uuid[]) order by id for update`) as unknown as ExistingTrack[];
     const byKey = new Map(existing.map((e) => [keyOf(e.audio_file_id, e.cue_start_ms), e]));
     const relink = new Set<string>();
     const inserts: TrackRowInput[] = [];

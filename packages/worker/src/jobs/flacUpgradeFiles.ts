@@ -11,6 +11,7 @@ import type { IAudioMetadata } from 'music-metadata';
 import { writableRootIds, type FlacUpgradeSource } from '@tagave/db';
 import { fileDigest, fileStat, insideRoot, mountIdentity, sameFile } from '../lib/fileRecovery.js';
 import { ensureTrashDir, makeDirs, markLibraryDirty } from '../lib/deletions.js';
+import { DestinationExistsError, linkOrCopyNew } from '../lib/placeNew.js';
 import { fileGate } from '../lib/fileGate.js';
 import { FlacTools } from '../lib/flacTools.js';
 import { MutagenTagWriter } from '../lib/tagWriter.js';
@@ -178,14 +179,14 @@ async function verifyPath(rootId: string, root: string, file: string, digest: st
   if (await fileDigest(rootId, file) !== digest) throw new Error(`A file changed during the upgrade: ${path.basename(file)}.`);
 }
 
-async function linkVerified(rootId: string, from: string, to: string): Promise<void> {
-  const existing = await fileStat(rootId, to);
-  if (!existing) {
-    await fileGate().run(rootId, { op: 'link', from, to });
-    return;
-  }
-  if (!sameFile(existing, await fileStat(rootId, from))) {
-    throw new Error(`A different file is already at ${path.basename(to)}.`);
+async function linkVerified(rootId: string, from: string, to: string, expectedDigest?: string): Promise<void> {
+  try {
+    await linkOrCopyNew(rootId, from, to, expectedDigest);
+  } catch (err) {
+    if (err instanceof DestinationExistsError) {
+      throw new Error(`A different file is already at ${path.basename(to)}.`);
+    }
+    throw err;
   }
 }
 
@@ -208,7 +209,7 @@ export async function continueSwap(ctx: WorkerContext, claim: MaintenanceRun, sw
       await claim.current();
       if (await fileStat(scanRootId, file.source)) {
         await verifyPath(scanRootId, root, file.source, file.originalHash);
-        await linkVerified(scanRootId, file.source, file.holding);
+        await linkVerified(scanRootId, file.source, file.holding, file.originalHash);
       }
       await verifyPath(scanRootId, root, file.holding, file.originalHash);
     }
@@ -217,7 +218,7 @@ export async function continueSwap(ctx: WorkerContext, claim: MaintenanceRun, sw
       await claim.current();
       const final = file.final;
       await insideRoot(scanRootId, root, final);
-      await linkVerified(scanRootId, file.staged, final);
+      await linkVerified(scanRootId, file.staged, final, file.replacementHash);
       await verifyPath(scanRootId, root, final, file.replacementHash);
     }
     await claim.current();
@@ -280,7 +281,7 @@ export async function continueSwap(ctx: WorkerContext, claim: MaintenanceRun, sw
       const dest = path.join(root, file.trash);
       await insideRoot(scanRootId, path.join(root, TRASH_DIR), dest);
       await makeDirs(scanRootId, path.dirname(dest));
-      await linkVerified(scanRootId, file.holding, dest);
+      await linkVerified(scanRootId, file.holding, dest, file.originalHash);
       await verifyPath(scanRootId, root, dest, file.originalHash);
     }
     await claim.current();
@@ -320,7 +321,7 @@ export async function restoreUpgrade(ctx: WorkerContext, claim: MaintenanceRun, 
     await insideRoot(scanRootId, root, file.source);
     if (!await fileStat(scanRootId, file.source)) {
       await verifyPath(scanRootId, root, file.holding, file.originalHash);
-      await linkVerified(scanRootId, file.holding, file.source);
+      await linkVerified(scanRootId, file.holding, file.source, file.originalHash);
     }
     await verifyPath(scanRootId, root, file.source, file.originalHash);
   }
@@ -329,7 +330,7 @@ export async function restoreUpgrade(ctx: WorkerContext, claim: MaintenanceRun, 
     const final = file.final;
     await insideRoot(scanRootId, root, final);
     const [published, staged] = await Promise.all([fileStat(scanRootId, final), fileStat(scanRootId, file.staged)]);
-    if (sameFile(published, staged)) {
+    if (published && (sameFile(published, staged) || (await fileDigest(scanRootId, final)) === file.replacementHash)) {
       await verifyPath(scanRootId, root, final, file.replacementHash);
       await gate.run(scanRootId, { op: 'unlink', path: final });
     }

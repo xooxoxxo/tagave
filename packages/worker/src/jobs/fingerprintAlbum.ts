@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { WorkerContext } from '../lib/context.js';
 import { FPCALC_LENGTH_S, fpcalcFingerprint, fpcalcSliceFingerprint } from '../lib/fingerprint.js';
 import { FolderOfflineError } from '../lib/folderOffline.js';
+import { gateOnDisk } from '../lib/gatedPaths.js';
 
 export interface FingerprintAlbumJobData {
   localAlbumId: string;
@@ -63,8 +64,9 @@ export async function fingerprintAlbumJob(ctx: WorkerContext, data: FingerprintA
   const queue = [...todo];
   const worker = async () => {
     for (let f = queue.shift(); f && !offline; f = queue.shift()) {
-      const full = path.join(f.root_path, f.rel_path);
+      let full = path.join(f.root_path, f.rel_path);
       try {
+        full = (await gateOnDisk(f.root_id, f.root_path, f.rel_path)) ?? full;
         const fp = await fpcalcFingerprint(full, { rootId: f.root_id });
         await ctx.sql`
           update files
@@ -100,9 +102,10 @@ export async function fingerprintAlbumJob(ctx: WorkerContext, data: FingerprintA
   const cueQueue = [...cueTodo];
   const cueWorker = async () => {
     for (let t = cueQueue.shift(); t && !offline; t = cueQueue.shift()) {
-      const full = path.join(t.root_path, t.rel_path);
+      let full = path.join(t.root_path, t.rel_path);
       const durationS = t.duration_ms ? Math.max(1, Math.round(t.duration_ms / 1000)) : FPCALC_LENGTH_S;
       try {
+        full = (await gateOnDisk(t.root_id, t.root_path, t.rel_path)) ?? full;
         const fp = await fpcalcSliceFingerprint(full, t.cue_start_ms / 1000, { rootId: t.root_id, lengthS: Math.min(FPCALC_LENGTH_S, durationS) });
         await ctx.sql`
           update local_tracks

@@ -4,24 +4,73 @@
  * Computes structural hashes of audio payloads excluding container-specific metadata and tags:
  * - FLAC: frames after the last metadata block
  * - MP3: bytes between ID3v2 tag end and ID3v1/APEv2 tag start
- * - MP4: mdat box payload
+ * - MP4: mdat box payload (supports 32-bit, 64-bit largesize, and size===0 to-EOF boxes)
  * - Ogg Vorbis/Opus: packet payloads reassembled from audio pages after comment header
  * - WAV/AIFF: data/SSND chunk payload
- * - DSF/DFF: data chunk payload
+ * - DSF/DFF: data/DSD chunk payload
  *
- * Hashes are computed as SHA-256 over the extracted stream.
+ * Hashes are computed as SHA-256 over the extracted stream in bounded 64 KiB chunks.
  */
 
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
+
+const STREAM_CHUNK_BYTES = 64 * 1024;
 
 /**
- * Computes SHA-256 hash of a byte stream
+ * Reads up to `length` bytes starting at `position`, looping over short reads
+ * (NFS/SMB/FUSE can return fewer bytes than requested in a single syscall).
  */
-async function hashStream(buffer: Buffer): Promise<string> {
+async function readAtMost(file: FileHandle, length: number, position: number): Promise<{ buffer: Buffer; bytesRead: number }> {
+  const buffer = Buffer.alloc(length);
+  let total = 0;
+  while (total < length) {
+    const { bytesRead } = await file.read(buffer, total, length - total, position + total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return { buffer, bytesRead: total };
+}
+
+/**
+ * Reads exactly `length` bytes starting at `position`, throwing on premature EOF.
+ */
+async function readExact(file: FileHandle, length: number, position: number, label: string): Promise<Buffer> {
+  const { buffer, bytesRead } = await readAtMost(file, length, position);
+  if (bytesRead !== length) {
+    throw new Error(`Unexpected EOF while reading ${label}`);
+  }
+  return buffer;
+}
+
+/**
+ * Streams `length` bytes starting at `startOffset` through SHA-256 in 64 KiB chunks.
+ * Loops on short reads and throws on premature EOF so tail bytes are never silently zeroed
+ * and multi-gigabyte lossless files never allocate full-file buffers (B-11).
+ */
+export async function hashFileRange(file: FileHandle, startOffset: number, length: number): Promise<string> {
+  if (!Number.isSafeInteger(startOffset) || startOffset < 0) {
+    throw new RangeError(`Invalid stream start offset: ${startOffset}`);
+  }
+  if (!Number.isSafeInteger(length) || length < 0) {
+    throw new RangeError(`Invalid stream length: ${length}`);
+  }
   const hash = createHash('sha256');
-  hash.update(buffer);
+  if (length === 0) return hash.digest('hex');
+
+  const chunk = Buffer.allocUnsafe(Math.min(STREAM_CHUNK_BYTES, length));
+  let pos = startOffset;
+  let remaining = length;
+  while (remaining > 0) {
+    const toRead = Math.min(chunk.length, remaining);
+    const { bytesRead } = await file.read(chunk, 0, toRead, pos);
+    if (bytesRead === 0) {
+      throw new Error('Unexpected EOF while hashing audio stream');
+    }
+    hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+    pos += bytesRead;
+    remaining -= bytesRead;
+  }
   return hash.digest('hex');
 }
 
@@ -37,9 +86,8 @@ export async function hashFlacStream(filePath: string): Promise<string> {
     // Some taggers prepend an ID3v2 tag to FLAC files; the stream marker
     // then follows it. Skip it so those files hash like any other.
     let start = 0;
-    const id3 = Buffer.alloc(10);
-    const id3Read = await file.read(id3, 0, 10, 0);
-    if (id3Read.bytesRead === 10 && id3.toString('ascii', 0, 3) === 'ID3') {
+    const { buffer: id3, bytesRead: id3Bytes } = await readAtMost(file, 10, 0);
+    if (id3Bytes === 10 && id3.toString('ascii', 0, 3) === 'ID3') {
       const size =
         ((id3[6]! & 0x7f) << 21) |
         ((id3[7]! & 0x7f) << 14) |
@@ -49,10 +97,8 @@ export async function hashFlacStream(filePath: string): Promise<string> {
     }
 
     // FLAC stream starts with 'fLaC' (4 bytes)
-    const header = Buffer.alloc(4);
-    await file.read(header, 0, 4, start);
-
-    if (header.toString('ascii') !== 'fLaC') {
+    const { buffer: header, bytesRead: headerBytes } = await readAtMost(file, 4, start);
+    if (headerBytes !== 4 || header.toString('ascii') !== 'fLaC') {
       throw new Error('Not a valid FLAC file');
     }
 
@@ -61,9 +107,8 @@ export async function hashFlacStream(filePath: string): Promise<string> {
 
     // Parse metadata blocks until we find the last one
     while (!isLastBlock) {
-      const metaBlockHeader = Buffer.alloc(4);
-      const bytesRead = await file.read(metaBlockHeader, 0, 4, offset);
-      if (bytesRead.bytesRead !== 4) {
+      const { buffer: metaBlockHeader, bytesRead } = await readAtMost(file, 4, offset);
+      if (bytesRead !== 4) {
         throw new Error('Truncated FLAC metadata block header');
       }
 
@@ -87,14 +132,7 @@ export async function hashFlacStream(filePath: string): Promise<string> {
 
     // Hash the remaining file (audio frames) as a stream: hi-res FLACs run
     // to hundreds of MB and must not be loaded whole.
-    if (offset === fileSize) {
-      return hashStream(Buffer.alloc(0));
-    }
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(filePath, { start: offset })) {
-      hash.update(chunk as Buffer);
-    }
-    return hash.digest('hex');
+    return await hashFileRange(file, offset, fileSize - offset);
   } finally {
     await file.close();
   }
@@ -112,10 +150,9 @@ export async function hashMp3Stream(filePath: string): Promise<string> {
     let endOffset = stats.size;
 
     // Check for ID3v2 tag at the beginning
-    const idv2Header = Buffer.alloc(10);
-    await file.read(idv2Header, 0, 10, 0);
+    const { buffer: idv2Header, bytesRead: idv2Bytes } = await readAtMost(file, 10, 0);
 
-    if (idv2Header.toString('ascii', 0, 3) === 'ID3') {
+    if (idv2Bytes === 10 && idv2Header.toString('ascii', 0, 3) === 'ID3') {
       const version = idv2Header[3];
       const flags = idv2Header[5];
       const byte6 = idv2Header[6];
@@ -141,19 +178,19 @@ export async function hashMp3Stream(filePath: string): Promise<string> {
     }
 
     // Check for ID3v1 tag at the end (128 bytes)
-    const idv1Header = Buffer.alloc(3);
-    const readPos = Math.max(0, stats.size - 128);
-    await file.read(idv1Header, 0, 3, readPos);
+    if (stats.size >= 128) {
+      const readPos = stats.size - 128;
+      const { buffer: idv1Header, bytesRead: idv1Bytes } = await readAtMost(file, 3, readPos);
+      if (idv1Bytes === 3 && idv1Header.toString('ascii') === 'TAG') {
+        endOffset = readPos;
+      }
+    }
 
-    if (idv1Header.toString('ascii') === 'TAG') {
-      endOffset = readPos;
-    } else {
-      // Check for APEv2 tag at the end
-      const apeHeader = Buffer.alloc(32);
-      const apePos = Math.max(0, stats.size - 32);
-      await file.read(apeHeader, 0, 32, apePos);
-
-      if (apeHeader.toString('ascii', 0, 8) === 'APETAGEX') {
+    // Check for APEv2 tag at the end (before ID3v1 if present, or at EOF)
+    if (endOffset === stats.size && stats.size >= 32) {
+      const apePos = stats.size - 32;
+      const { buffer: apeHeader, bytesRead: apeBytes } = await readAtMost(file, 32, apePos);
+      if (apeBytes === 32 && apeHeader.toString('ascii', 0, 8) === 'APETAGEX') {
         // APEv2 has tag size in bytes 12-15
         const tagSize = apeHeader.readUInt32LE(12);
         endOffset = Math.max(startOffset, stats.size - tagSize - 32);
@@ -164,11 +201,7 @@ export async function hashMp3Stream(filePath: string): Promise<string> {
       throw new Error('Invalid MP3 file: no audio data found');
     }
 
-    const streamSize = endOffset - startOffset;
-    const audioData = Buffer.alloc(streamSize);
-    await file.read(audioData, 0, streamSize, startOffset);
-
-    return hashStream(audioData);
+    return await hashFileRange(file, startOffset, endOffset - startOffset);
   } finally {
     await file.close();
   }
@@ -185,24 +218,46 @@ export async function hashMp4Stream(filePath: string): Promise<string> {
     let offset = 0;
 
     while (offset < stats.size) {
-      const boxHeader = Buffer.alloc(8);
-      const bytesRead = await file.read(boxHeader, 0, 8, offset);
-      if (bytesRead.bytesRead < 8) break;
+      const { buffer: boxHeader, bytesRead } = await readAtMost(file, 8, offset);
+      if (bytesRead < 8) break;
 
-      const size = boxHeader.readUInt32BE(0);
+      const size32 = boxHeader.readUInt32BE(0);
       const type = boxHeader.toString('ascii', 4, 8);
 
-      if (size === 0) break;
+      let headerSize = 8;
+      let boxSize: number;
 
-      if (type === 'mdat') {
-        // mdat box found; size includes the 8-byte header
-        const mdatPayloadSize = size - 8;
-        const mdatData = Buffer.alloc(mdatPayloadSize);
-        await file.read(mdatData, 0, mdatPayloadSize, offset + 8);
-        return hashStream(mdatData);
+      if (size32 === 0) {
+        // ISO BMFF: size === 0 means this box extends to the end of the file
+        boxSize = stats.size - offset;
+      } else if (size32 === 1) {
+        // ISO BMFF: size === 1 means a 64-bit big-endian largesize follows the 8-byte header
+        const { buffer: extBuf, bytesRead: extBytes } = await readAtMost(file, 8, offset + 8);
+        if (extBytes < 8) {
+          throw new Error('Truncated MP4 extended box size');
+        }
+        const largeSize = extBuf.readBigUInt64BE(0);
+        if (largeSize < 16n || largeSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+          throw new Error(`Invalid MP4 extended box size: ${largeSize}`);
+        }
+        headerSize = 16;
+        boxSize = Number(largeSize);
+      } else if (size32 < 8) {
+        throw new Error(`Invalid MP4 box size: ${size32}`);
+      } else {
+        boxSize = size32;
       }
 
-      offset += size;
+      if (offset + boxSize > stats.size) {
+        throw new Error(`Truncated MP4 ${type} box`);
+      }
+
+      if (type === 'mdat') {
+        const mdatPayloadSize = boxSize - headerSize;
+        return await hashFileRange(file, offset + headerSize, mdatPayloadSize);
+      }
+
+      offset += boxSize;
     }
 
     throw new Error('No mdat box found in MP4 file');
@@ -226,19 +281,18 @@ export async function hashOggStream(filePath: string): Promise<string> {
   const file = await open(filePath, 'r');
   try {
     const stats = await file.stat();
-    const audioData: Buffer[] = [];
+    const hash = createHash('sha256');
+    let hasAudioData = false;
     let offset = 0;
     let packetsSeen = 0; // Track logical packets across pages
-    let seenAllHeaders = false;
 
     // Detect codec from first page
     let isOpus = false;
     let isVorbis = false;
 
     while (offset < stats.size) {
-      const pageHeader = Buffer.alloc(27);
-      const bytesRead = await file.read(pageHeader, 0, 27, offset);
-      if (bytesRead.bytesRead < 27) break;
+      const { buffer: pageHeader, bytesRead } = await readAtMost(file, 27, offset);
+      if (bytesRead < 27) break;
 
       // Check OGG page signature
       if (pageHeader.toString('ascii', 0, 4) !== 'OggS') {
@@ -249,9 +303,7 @@ export async function hashOggStream(filePath: string): Promise<string> {
       if (numSegments === undefined) {
         throw new Error('Invalid OGG page header');
       }
-      const segmentSizes = Buffer.alloc(numSegments);
-
-      await file.read(segmentSizes, 0, numSegments, offset + 27);
+      const segmentSizes = await readExact(file, numSegments, offset + 27, 'Ogg segment table');
 
       let pageDataSize = 0;
       const segmentList: number[] = [];
@@ -263,15 +315,14 @@ export async function hashOggStream(filePath: string): Promise<string> {
         }
       }
 
-      const pageData = Buffer.alloc(pageDataSize);
-      await file.read(pageData, 0, pageDataSize, offset + 27 + numSegments);
+      const pageData = await readExact(file, pageDataSize, offset + 27 + numSegments, 'Ogg page payload');
 
       // Parse logical packets from segments
       // Each segment < 255 bytes marks a packet boundary
       let pageOffset = 0;
       for (let i = 0; i < segmentList.length; i++) {
         const segmentSize = segmentList[i]!;
-        const segmentData = pageData.slice(pageOffset, pageOffset + segmentSize);
+        const segmentData = pageData.subarray(pageOffset, pageOffset + segmentSize);
         pageOffset += segmentSize;
 
         // Check if this segment ends a logical packet (next segment < 255 or is last)
@@ -312,15 +363,10 @@ export async function hashOggStream(filePath: string): Promise<string> {
             }
           }
 
-          if (isHeader) {
-            // Mark that we've seen all expected headers once we pass them
-            if (packetsSeen > 2) {
-              seenAllHeaders = true;
-            }
-          } else {
-            // This is audio data
-            seenAllHeaders = true;
-            audioData.push(segmentData);
+          if (!isHeader) {
+            // Stream audio data incrementally without retaining full-file buffers in RAM
+            hash.update(segmentData);
+            hasAudioData = true;
           }
         }
       }
@@ -328,12 +374,11 @@ export async function hashOggStream(filePath: string): Promise<string> {
       offset += 27 + numSegments + pageDataSize;
     }
 
-    if (audioData.length === 0) {
+    if (!hasAudioData) {
       throw new Error('No audio pages found in Ogg file');
     }
 
-    const combined = Buffer.concat(audioData);
-    return hashStream(combined);
+    return hash.digest('hex');
   } finally {
     await file.close();
   }
@@ -346,15 +391,11 @@ export async function hashOggStream(filePath: string): Promise<string> {
 export async function hashWavStream(filePath: string): Promise<string> {
   const file = await open(filePath, 'r');
   try {
-    const header = Buffer.alloc(12);
-    await file.read(header, 0, 12, 0);
+    const stats = await file.stat();
+    const { buffer: header, bytesRead: headerBytes } = await readAtMost(file, 12, 0);
 
     // Check RIFF signature
-    if (header.toString('ascii', 0, 4) !== 'RIFF') {
-      throw new Error('Not a valid WAV file');
-    }
-
-    if (header.toString('ascii', 8, 12) !== 'WAVE') {
+    if (headerBytes < 12 || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') {
       throw new Error('Not a valid WAV file');
     }
 
@@ -362,11 +403,10 @@ export async function hashWavStream(filePath: string): Promise<string> {
     let dataChunkFound = false;
     let dataSize = 0;
 
-    // Parse chunks to find 'data' chunk
-    while (offset < 1000000000) { // safety limit
-      const chunkHeader = Buffer.alloc(8);
-      const bytesRead = await file.read(chunkHeader, 0, 8, offset);
-      if (bytesRead.bytesRead < 8) break;
+    // Parse chunks to find 'data' chunk (RIFF chunks are 2-byte aligned: odd sizes have 1 pad byte)
+    while (offset + 8 <= stats.size) {
+      const { buffer: chunkHeader, bytesRead } = await readAtMost(file, 8, offset);
+      if (bytesRead < 8) break;
 
       const chunkId = chunkHeader.toString('ascii', 0, 4);
       const chunkSize = chunkHeader.readUInt32LE(4);
@@ -378,17 +418,17 @@ export async function hashWavStream(filePath: string): Promise<string> {
         break;
       }
 
-      offset += 8 + chunkSize;
+      offset += 8 + chunkSize + (chunkSize & 1);
     }
 
     if (!dataChunkFound) {
       throw new Error('No data chunk found in WAV file');
     }
+    if (offset + dataSize > stats.size) {
+      throw new Error('Truncated WAV data chunk');
+    }
 
-    const audioData = Buffer.alloc(dataSize);
-    await file.read(audioData, 0, dataSize, offset);
-
-    return hashStream(audioData);
+    return await hashFileRange(file, offset, dataSize);
   } finally {
     await file.close();
   }
@@ -401,11 +441,11 @@ export async function hashWavStream(filePath: string): Promise<string> {
 export async function hashAiffStream(filePath: string): Promise<string> {
   const file = await open(filePath, 'r');
   try {
-    const header = Buffer.alloc(12);
-    await file.read(header, 0, 12, 0);
+    const stats = await file.stat();
+    const { buffer: header, bytesRead: headerBytes } = await readAtMost(file, 12, 0);
 
     // Check FORM signature for AIFF
-    if (header.toString('ascii', 0, 4) !== 'FORM') {
+    if (headerBytes < 12 || header.toString('ascii', 0, 4) !== 'FORM') {
       throw new Error('Not a valid AIFF file');
     }
 
@@ -418,16 +458,18 @@ export async function hashAiffStream(filePath: string): Promise<string> {
     let ssndChunkFound = false;
     let ssndSize = 0;
 
-    // Parse chunks to find 'SSND' chunk
-    while (offset < 1000000000) { // safety limit
-      const chunkHeader = Buffer.alloc(8);
-      const bytesRead = await file.read(chunkHeader, 0, 8, offset);
-      if (bytesRead.bytesRead < 8) break;
+    // Parse chunks to find 'SSND' chunk (IFF chunks are 2-byte aligned)
+    while (offset + 8 <= stats.size) {
+      const { buffer: chunkHeader, bytesRead } = await readAtMost(file, 8, offset);
+      if (bytesRead < 8) break;
 
       const chunkId = chunkHeader.toString('ascii', 0, 4);
       const chunkSize = chunkHeader.readUInt32BE(4);
 
       if (chunkId === 'SSND') {
+        if (chunkSize < 8) {
+          throw new Error('Invalid AIFF SSND chunk size');
+        }
         ssndChunkFound = true;
         // SSND has 8-byte header (offset and blockSize) before actual samples
         ssndSize = chunkSize - 8;
@@ -435,17 +477,17 @@ export async function hashAiffStream(filePath: string): Promise<string> {
         break;
       }
 
-      offset += 8 + chunkSize;
+      offset += 8 + chunkSize + (chunkSize & 1);
     }
 
     if (!ssndChunkFound) {
       throw new Error('No SSND chunk found in AIFF file');
     }
+    if (offset + ssndSize > stats.size) {
+      throw new Error('Truncated AIFF SSND chunk');
+    }
 
-    const audioData = Buffer.alloc(ssndSize);
-    await file.read(audioData, 0, ssndSize, offset);
-
-    return hashStream(audioData);
+    return await hashFileRange(file, offset, ssndSize);
   } finally {
     await file.close();
   }
@@ -458,10 +500,10 @@ export async function hashAiffStream(filePath: string): Promise<string> {
 export async function hashDsfStream(filePath: string): Promise<string> {
   const file = await open(filePath, 'r');
   try {
-    const header = Buffer.alloc(4);
-    await file.read(header, 0, 4, 0);
+    const stats = await file.stat();
+    const { buffer: header, bytesRead: headerBytes } = await readAtMost(file, 4, 0);
 
-    if (header.toString('ascii', 0, 4) !== 'DSD ') {
+    if (headerBytes < 4 || header.toString('ascii', 0, 4) !== 'DSD ') {
       throw new Error('Not a valid DSF file');
     }
 
@@ -469,18 +511,20 @@ export async function hashDsfStream(filePath: string): Promise<string> {
     let dataChunkFound = false;
     let dataSize = 0;
 
-    // Parse DSF chunks
-    while (offset < 1000000000) { // safety limit
-      const chunkHeader = Buffer.alloc(12);
-      const bytesRead = await file.read(chunkHeader, 0, 12, offset);
-      if (bytesRead.bytesRead < 12) break;
+    // Parse DSF chunks (each chunk's 64-bit LE size includes the 12-byte header)
+    while (offset + 12 <= stats.size) {
+      const { buffer: chunkHeader, bytesRead } = await readAtMost(file, 12, offset);
+      if (bytesRead < 12) break;
 
       const chunkId = chunkHeader.toString('ascii', 0, 4);
       const chunkSize = chunkHeader.readBigUInt64LE(4);
+      if (chunkSize < 12n || chunkSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`Invalid DSF chunk size: ${chunkSize}`);
+      }
 
       if (chunkId === 'data') {
         dataChunkFound = true;
-        dataSize = Number(chunkSize) - 12;
+        dataSize = Number(chunkSize - 12n);
         offset += 12;
         break;
       }
@@ -491,61 +535,89 @@ export async function hashDsfStream(filePath: string): Promise<string> {
     if (!dataChunkFound) {
       throw new Error('No data chunk found in DSF file');
     }
+    if (offset + dataSize > stats.size) {
+      throw new Error('Truncated DSF data chunk');
+    }
 
-    const audioData = Buffer.alloc(dataSize);
-    await file.read(audioData, 0, dataSize, offset);
-
-    return hashStream(audioData);
+    return await hashFileRange(file, offset, dataSize);
   } finally {
     await file.close();
   }
 }
 
 /**
- * Extracts and hashes the audio stream from a DFF file
- * Per spec §12.6: the data chunk
+ * Extracts and hashes the audio stream from a DFF (DSDIFF) file
+ * Per spec §12.6: the DSD data chunk
  */
 export async function hashDffStream(filePath: string): Promise<string> {
   const file = await open(filePath, 'r');
   try {
-    const header = Buffer.alloc(4);
-    await file.read(header, 0, 4, 0);
+    const stats = await file.stat();
+    const { buffer: header, bytesRead: headerBytes } = await readAtMost(file, 16, 0);
 
-    if (header.toString('ascii', 0, 4) !== 'FRM8') {
+    if (headerBytes < 12 || header.toString('ascii', 0, 4) !== 'FRM8') {
       throw new Error('Not a valid DFF file');
     }
 
-    let offset = 0;
+    // Standard DSDIFF container: FRM8 (4) + containerSize (8 BE) + 'DSD ' form type (4),
+    // followed by child chunks (4-byte ID + 8-byte BE payload size + payload [+ 1 pad byte if odd]).
+    let offset: number;
+    let sizeIncludesHeader = false;
+    if (headerBytes === 16 && header.toString('ascii', 12, 16) === 'DSD ') {
+      const containerSize = header.readBigUInt64BE(4);
+      if (containerSize <= 0n || containerSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`Invalid DFF container size: ${containerSize}`);
+      }
+      offset = 16;
+    } else {
+      // Fallback for non-container synthetic fixtures
+      offset = 0;
+      sizeIncludesHeader = true;
+    }
+
     let dataChunkFound = false;
     let dataSize = 0;
 
-    // Parse DFF chunks
-    while (offset < 1000000000) { // safety limit
-      const chunkHeader = Buffer.alloc(12);
-      const bytesRead = await file.read(chunkHeader, 0, 12, offset);
-      if (bytesRead.bytesRead < 12) break;
+    while (offset + 12 <= stats.size) {
+      const { buffer: chunkHeader, bytesRead } = await readAtMost(file, 12, offset);
+      if (bytesRead < 12) break;
 
       const chunkId = chunkHeader.toString('ascii', 0, 4);
       const chunkSize = chunkHeader.readBigUInt64BE(4);
-
-      if (chunkId === 'DSD ') {
-        dataChunkFound = true;
-        dataSize = Number(chunkSize) - 12;
-        offset += 12;
-        break;
+      if (sizeIncludesHeader) {
+        if (chunkSize < 12n || chunkSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+          throw new Error(`Invalid DFF chunk size: ${chunkSize}`);
+        }
+        if (chunkId === 'DSD ') {
+          dataChunkFound = true;
+          dataSize = Number(chunkSize - 12n);
+          offset += 12;
+          break;
+        }
+        offset += Number(chunkSize);
+      } else {
+        if (chunkSize === 0n || chunkSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+          throw new Error(`Invalid DFF chunk size: ${chunkSize}`);
+        }
+        if (chunkId === 'DSD ') {
+          dataChunkFound = true;
+          dataSize = Number(chunkSize);
+          offset += 12;
+          break;
+        }
+        const padded = chunkSize + (chunkSize & 1n);
+        offset += 12 + Number(padded);
       }
-
-      offset += Number(chunkSize);
     }
 
     if (!dataChunkFound) {
       throw new Error('No DSD data chunk found in DFF file');
     }
+    if (offset + dataSize > stats.size) {
+      throw new Error('Truncated DFF DSD chunk');
+    }
 
-    const audioData = Buffer.alloc(dataSize);
-    await file.read(audioData, 0, dataSize, offset);
-
-    return hashStream(audioData);
+    return await hashFileRange(file, offset, dataSize);
   } finally {
     await file.close();
   }
