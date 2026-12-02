@@ -69,6 +69,19 @@ import { errorHandler } from './middleware/errorHandler.js';
 export interface ApiRouteDeps {
   backupService: BackupService;
   cacheDir?: string | undefined;
+  /** Override whether /api/v1/openapi.json and /api/v1/docs are exposed (defaults to apiDocsEnabled()). */
+  enableApiDocs?: boolean | undefined;
+}
+
+/**
+ * OpenAPI / Swagger UI is off in production by default (O-16) unless
+ * explicitly enabled with TAGAVE_ENABLE_API_DOCS=true.
+ */
+export function apiDocsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = env['TAGAVE_ENABLE_API_DOCS']?.trim().toLowerCase();
+  if (explicit === 'true' || explicit === '1') return true;
+  if (explicit === 'false' || explicit === '0') return false;
+  return env['NODE_ENV'] !== 'production';
 }
 
 export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps): Promise<void> {
@@ -78,15 +91,17 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
   await errorHandler(app);
   await authMiddleware(app);
 
-  // OpenAPI: registered first so it sees every route below.
-  await app.register(fastifySwagger, {
-    openapi: {
-      info: { title: 'tagave API', version: '1.0.0', description: 'Music archive catalog API' },
-      servers: [{ url: '/api/v1', description: 'API v1' }],
-    },
-  });
-  await app.register(fastifySwaggerUI, { routePrefix: '/api/v1/docs' });
-  app.get('/api/v1/openapi.json', async () => app.swagger());
+  // OpenAPI: registered first so it sees every route below; gated off in production (O-16).
+  if (deps.enableApiDocs ?? apiDocsEnabled()) {
+    await app.register(fastifySwagger, {
+      openapi: {
+        info: { title: 'tagave API', version: '1.0.0', description: 'Music archive catalog API' },
+        servers: [{ url: '/api/v1', description: 'API v1' }],
+      },
+    });
+    await app.register(fastifySwaggerUI, { routePrefix: '/api/v1/docs' });
+    app.get('/api/v1/openapi.json', async () => app.swagger());
+  }
 
   // Health check endpoint (no auth required)
   app.register(createHealthRoutes, { prefix: '/api/v1' });

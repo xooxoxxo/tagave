@@ -10,6 +10,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { close, fakeListenbrainz, fakeNavidrome, listen } from '../testkit/playerFakes.js';
 
 vi.mock('../boss.js', () => ({ getBoss: async () => ({ send: async () => 'job' }) }));
+vi.mock('./stepUp.js', () => ({ requireFreshStepUp: async () => undefined }));
 
 const PASSWORD = 'own-admin-pw';
 

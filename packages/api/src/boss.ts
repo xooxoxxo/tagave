@@ -34,6 +34,19 @@ export function getBoss(): Promise<PgBoss> {
   return bossSingleton;
 }
 
+/** Stop the shared pg-boss instance if started (used during graceful shutdown). */
+export async function stopBoss(): Promise<void> {
+  const pending = bossSingleton;
+  bossSingleton = null;
+  if (!pending) return;
+  try {
+    const boss = await pending;
+    await boss.stop({ graceful: true, timeout: 5_000 });
+  } catch {
+    // Ignore errors during shutdown
+  }
+}
+
 async function startBoss(): Promise<PgBoss> {
   const boss = watchBossErrors(new PgBoss(process.env.DATABASE_URL!));
   await boss.start();

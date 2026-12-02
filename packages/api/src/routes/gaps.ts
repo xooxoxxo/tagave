@@ -12,6 +12,7 @@ import { gaps, libraries } from '@tagave/db';
 import { TASK_DONE_DAYS, TASK_NOTE_MAX, type GapTask, type GapTasksResponse } from '@tagave/shared';
 import { getDb } from '../db.js';
 import { getBoss } from '../boss.js';
+import { parsePagination } from '../lib/pagination.js';
 import { ApiError } from '../middleware/errorHandler.js';
 
 const STATES = new Set(['open', 'todo', 'dismissed', 'resolved']);
@@ -106,8 +107,7 @@ export async function createGapRoutes(fastify: FastifyInstance) {
     if (!STATES.has(state)) throw new ApiError(400, 'Bad Request', `Unknown gap state: ${state}`);
     await assertLibrary(request.user.id, libraryId);
     const db = getDb();
-    const limitN = Math.min(parseInt(limit, 10) || 100, 500);
-    const offsetN = parseInt(offset, 10) || 0;
+    const { limit: limitN, offset: offsetN } = parsePagination({ limit, offset }, { defaultLimit: 100, maxLimit: 500 });
 
     // Page the gaps first (idx_gaps_library_state_seen), then join the page:
     // joining all open gaps before the LIMIT read every one of them.

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { runDoctor, remediationFor } from '@tagave/doctor';
 import { and, eq } from 'drizzle-orm';
 import { libraries } from '@tagave/db';
-import { getDb } from '../db.js';
+import { getDb, tryGetSql } from '../db.js';
 import { ApiError } from '../middleware/errorHandler.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,8 +51,10 @@ export async function createSystemRoutes(fastify: FastifyInstance) {
       return reply.status(200).send({ ok: false, checkedAt, checks: [{ ...check, remediation: remediationFor(check) }] });
     }
 
+    const sharedSql = tryGetSql();
     const result = await runDoctor({
       databaseUrl,
+      ...(sharedSql ? { sql: sharedSql } : {}),
       ...(process.env.CACHE_DIR ? { cacheDir: process.env.CACHE_DIR } : {}),
       expectWorkers: expectedWorkers(process.env.EXPECT_WORKERS),
       offline: true,

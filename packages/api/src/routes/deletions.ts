@@ -23,6 +23,7 @@ import { albumsChanged } from '../lib/albumCare.js';
 import {
   createDeletions, deleteModeOf, deletingView, librarySettings, restoreFiles, requestEmptyTrash, trashRootIds, unmarkFiles,
 } from '../lib/deletions.js';
+import { requireFreshStepUp } from './stepUp.js';
 
 const OWNER = { config: { permission: 'system.manage' as const } };
 
@@ -73,6 +74,7 @@ export async function createDeletionRoutes(fastify: FastifyInstance) {
   });
 
   fastify.put('/libraries/:libraryId/deletions/mode', OWNER, async (request) => {
+    await requireFreshStepUp(request);
     const libraryId = libraryOf(request);
     const { mode } = parse(deleteModeUpdateSchema, request.body);
     await settingsOf(libraryId);
@@ -118,6 +120,7 @@ export async function createDeletionRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post('/libraries/:libraryId/deletions/empty-trash', { ...OWNER, bodyLimit: 4_000_050 }, async (request, reply) => {
+    await requireFreshStepUp(request);
     const libraryId = libraryOf(request);
     await settingsOf(libraryId);
     const { fileIds } = parse(emptyTrashSchema, request.body);

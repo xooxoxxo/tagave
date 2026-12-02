@@ -53,12 +53,26 @@ export async function getAppliedMigrations(sql: postgres.Sql): Promise<Set<strin
   }
 }
 
+export async function withDoctorSql<T>(
+  databaseUrl: string,
+  sharedSql: postgres.Sql | undefined,
+  fn: (sql: postgres.Sql) => Promise<T>,
+  connectOpts: postgres.Options<Record<string, postgres.PostgresType>> = {},
+): Promise<T> {
+  if (sharedSql) return fn(sharedSql);
+  const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined, ...connectOpts });
+  try {
+    return await fn(sql);
+  } finally {
+    await sql.end({ timeout: 2 });
+  }
+}
+
 // Check 1: Database connectivity and server version
-export async function checkDatabase(databaseUrl: string): Promise<Check> {
+export async function checkDatabase(databaseUrl: string, sharedSql?: postgres.Sql): Promise<Check> {
   const start = Date.now();
   try {
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
       const result = await sql`select version() as version`;
       const version = (result[0]?.['version'] as string) || 'unknown';
       // Extract Postgres version (e.g., "PostgreSQL 16.1 (Debian 16.1-1.pgdg120+1) on x86_64-pc-linux-gnu...")
@@ -68,13 +82,11 @@ export async function checkDatabase(databaseUrl: string): Promise<Check> {
       return {
         id: 'database',
         title: 'Database',
-        status: 'pass',
+        status: 'pass' as const,
         detail: `Postgres ${majorVersion}, ${Date.now() - start}ms`,
         durationMs: Date.now() - start,
       };
-    } finally {
-      await sql.end();
-    }
+    });
   } catch (err) {
     return {
       id: 'database',
@@ -87,11 +99,10 @@ export async function checkDatabase(databaseUrl: string): Promise<Check> {
 }
 
 // Check 2: Migrations status, and whether this build may run on this schema
-export async function checkMigrations(databaseUrl: string, ownVersion?: string): Promise<Check> {
+export async function checkMigrations(databaseUrl: string, ownVersion?: string, sharedSql?: postgres.Sql): Promise<Check> {
   const start = Date.now();
   try {
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
       const allFiles = await getMigrationFiles();
       const state = await readSchemaState(sql, allFiles);
       const version = ownVersion ?? (await import('@tagave/core')).readBuildInfo().version;
@@ -102,7 +113,7 @@ export async function checkMigrations(databaseUrl: string, ownVersion?: string):
         return {
           id: 'migrations',
           title: 'Migrations',
-          status: 'fail',
+          status: 'fail' as const,
           detail: `Database is newer than this build: ${skew.detail}`,
           durationMs: Date.now() - start,
         };
@@ -114,7 +125,7 @@ export async function checkMigrations(databaseUrl: string, ownVersion?: string):
         return {
           id: 'migrations',
           title: 'Migrations',
-          status: 'fail',
+          status: 'fail' as const,
           detail: `${pending.length} pending: ${pending.slice(0, 3).join(', ')}${pending.length > 3 ? '...' : ''}`,
           durationMs: Date.now() - start,
         };
@@ -126,7 +137,7 @@ export async function checkMigrations(databaseUrl: string, ownVersion?: string):
         return {
           id: 'migrations',
           title: 'Migrations',
-          status: 'warn',
+          status: 'warn' as const,
           detail: `${unknownRows.length} unknown in ledger (rolled back?): ${unknownRows.slice(0, 2).join(', ')}${unknownRows.length > 2 ? '...' : ''}`,
           durationMs: Date.now() - start,
         };
@@ -135,13 +146,11 @@ export async function checkMigrations(databaseUrl: string, ownVersion?: string):
       return {
         id: 'migrations',
         title: 'Migrations',
-        status: 'pass',
+        status: 'pass' as const,
         detail: `${allFiles.length} applied${state.schemaAppVersion ? `, schema from tagave ${state.schemaAppVersion}` : ''}`,
         durationMs: Date.now() - start,
       };
-    } finally {
-      await sql.end();
-    }
+    });
   } catch (err) {
     return {
       id: 'migrations',
@@ -154,11 +163,10 @@ export async function checkMigrations(databaseUrl: string, ownVersion?: string):
 }
 
 // Check 3: Contact string set in settings
-export async function checkContactString(databaseUrl: string): Promise<Check> {
+export async function checkContactString(databaseUrl: string, sharedSql?: postgres.Sql): Promise<Check> {
   const start = Date.now();
   try {
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
       const result = await sql`
         select settings->>'contactString' as contact_string
         from libraries
@@ -171,7 +179,7 @@ export async function checkContactString(databaseUrl: string): Promise<Check> {
         return {
           id: 'contactString',
           title: 'Contact String',
-          status: 'fail',
+          status: 'fail' as const,
           detail: 'Not set in library settings (providers require it)',
           durationMs: Date.now() - start,
         };
@@ -180,13 +188,11 @@ export async function checkContactString(databaseUrl: string): Promise<Check> {
       return {
         id: 'contactString',
         title: 'Contact String',
-        status: 'pass',
+        status: 'pass' as const,
         detail: `Set to: ${contactString.substring(0, 50)}${contactString.length > 50 ? '...' : ''}`,
         durationMs: Date.now() - start,
       };
-    } finally {
-      await sql.end();
-    }
+    });
   } catch (err) {
     return {
       id: 'contactString',
@@ -242,11 +248,11 @@ const joinWords = (items: string[]) =>
 export async function checkWorkerHeartbeat(
   databaseUrl: string,
   expectWorkers: number = 1,
+  sharedSql?: postgres.Sql,
 ): Promise<Check> {
   const start = Date.now();
   try {
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
       // Live workers (a heartbeat within the last 120 seconds) and the
       // queues each serves. A heartbeat without a queue list (an older
       // build) served every queue.
@@ -267,7 +273,7 @@ export async function checkWorkerHeartbeat(
         return {
           id: 'workerHeartbeat',
           title: 'Worker Heartbeat',
-          status: liveWorkers === 0 ? 'skip' : 'pass',
+          status: liveWorkers === 0 ? ('skip' as const) : ('pass' as const),
           detail: liveWorkers === 0 ? 'This install is set to run without workers' : `${plural(liveWorkers, 'worker')} running`,
           durationMs: Date.now() - start,
         };
@@ -275,9 +281,7 @@ export async function checkWorkerHeartbeat(
       // Enough workers means every kind of work has one: the same answer
       // for one worker that does everything and for a split install.
       return workerCoverageCheck(liveWorkers, served, Date.now() - start);
-    } finally {
-      await sql.end();
-    }
+    });
   } catch (err) {
     return {
       id: 'workerHeartbeat',
@@ -299,14 +303,15 @@ export interface ScanRootsCheckOptions {
    * music mounted (the workers read the folders, not the app).
    */
   probeHost?: boolean;
+  /** Optional shared postgres.js pool to reuse instead of opening a fresh connection. */
+  sql?: postgres.Sql;
 }
 
 export async function checkScanRoots(databaseUrl: string, opts: ScanRootsCheckOptions = {}): Promise<Check> {
   const start = Date.now();
   const probeHost = opts.probeHost ?? true;
   try {
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, opts.sql, async (sql) => {
       const result = await sql`
         select path, writable, validation_status, validation_message, validated_at, probe_writable
         from scan_roots
@@ -393,13 +398,11 @@ export async function checkScanRoots(databaseUrl: string, opts: ScanRootsCheckOp
       return {
         id: 'scanRoots',
         title: 'Scan Roots',
-        status: 'pass',
+        status: 'pass' as const,
         detail: `${plural(result.length, 'music folder')} OK`,
         durationMs: Date.now() - start,
       };
-    } finally {
-      await sql.end();
-    }
+    });
   } catch (err) {
     return {
       id: 'scanRoots',
@@ -495,6 +498,7 @@ export async function checkProviders(
   offline: boolean = false,
   timeoutMs: number = 10000,
   offlineDetail: string = 'Skipped (--offline)',
+  sharedSql?: postgres.Sql,
 ): Promise<Check> {
   const start = Date.now();
 
@@ -509,8 +513,7 @@ export async function checkProviders(
   }
 
   try {
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
       const result = await sql`
         select settings->>'contactString' as contact_string,
                settings->>'discogsToken' as discogs_token,
@@ -678,13 +681,11 @@ export async function checkProviders(
       return {
         id: 'providers',
         title: 'Providers',
-        status: 'pass',
+        status: 'pass' as const,
         detail: `${checkDetails} OK`,
         durationMs: Date.now() - start,
       };
-    } finally {
-      await sql.end();
-    }
+    });
   } catch (err) {
     return {
       id: 'providers',
@@ -697,7 +698,7 @@ export async function checkProviders(
 }
 
 // Check 8: App secret (only on app host where APP_SECRET is set)
-export async function checkAppSecret(databaseUrl?: string): Promise<Check> {
+export async function checkAppSecret(databaseUrl?: string, sharedSql?: postgres.Sql): Promise<Check> {
   const start = Date.now();
   const secret = process.env.APP_SECRET;
 
@@ -705,8 +706,7 @@ export async function checkAppSecret(databaseUrl?: string): Promise<Check> {
     // On a worker host without APP_SECRET, check if there are sealed credentials
     if (databaseUrl) {
       try {
-        const sql = postgres(databaseUrl, { max: 1 });
-        try {
+        const warnCheck = await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
           // libraries.settings, and the autotagger's TypeSafe key in its own
           // table when the module's tables were made; a library is counted once
           const [mod] = await sql<Array<{ ok: boolean }>>`select to_regclass('public.decider_library_settings') is not null as ok`;
@@ -726,14 +726,14 @@ export async function checkAppSecret(databaseUrl?: string): Promise<Check> {
             return {
               id: 'appSecret',
               title: 'App Secret',
-              status: 'warn',
+              status: 'warn' as const,
               detail: `${sealedCount === 1 ? 'A library keeps' : `${sealedCount} libraries keep`} an encrypted Discogs token, AcoustID key or TypeSafe key, but the secret that unlocks them is not set here`,
               durationMs: Date.now() - start,
             };
           }
-        } finally {
-          await sql.end();
-        }
+          return null;
+        });
+        if (warnCheck) return warnCheck;
       } catch (err) {
         // Ignore DB errors; just skip the check
       }
@@ -783,19 +783,18 @@ export async function checkAppSecret(databaseUrl?: string): Promise<Check> {
 // each worker's sha; this process's own sha comes from readBuildInfo(), so
 // run from the app container the check compares app vs workers, and run from
 // a dev checkout it simply reports what the workers are on.
-export async function checkWorkerVersions(databaseUrl: string): Promise<Check> {
+export async function checkWorkerVersions(databaseUrl: string, sharedSql?: postgres.Sql): Promise<Check> {
   const start = Date.now();
   try {
     const { readBuildInfo } = await import('@tagave/core');
     const me = readBuildInfo();
-    const sql = postgres(databaseUrl, { max: 1 });
-    try {
+    return await withDoctorSql(databaseUrl, sharedSql, async (sql) => {
       const rows = await sql`
         select worker_id, info->>'sha' as sha
         from worker_heartbeats
         where seen_at > now() - interval '120 seconds'`;
       if (rows.length === 0) {
-        return { id: 'versions', title: 'Build Versions', status: 'skip', detail: `No worker is running to compare with; the app runs ${me.version}${me.sha ? ` (${me.sha})` : ''}`, durationMs: Date.now() - start };
+        return { id: 'versions', title: 'Build Versions', status: 'skip' as const, detail: `No worker is running to compare with; the app runs ${me.version}${me.sha ? ` (${me.sha})` : ''}`, durationMs: Date.now() - start };
       }
       const shas = new Map<string, number>();
       for (const r of rows) {
@@ -808,15 +807,13 @@ export async function checkWorkerVersions(databaseUrl: string): Promise<Check> {
       return {
         id: 'versions',
         title: 'Build Versions',
-        status: allMatch ? 'pass' : 'warn',
+        status: allMatch ? ('pass' as const) : ('warn' as const),
         detail: allMatch
           ? `The app and ${plural(rows.length, 'worker')} run the same build (${mine})`
           : `The app runs ${mine} but the workers run ${summary}; deploy again so they match`,
         durationMs: Date.now() - start,
       };
-    } finally {
-      await sql.end({ timeout: 2 });
-    }
+    });
   } catch (err) {
     return { id: 'versions', title: 'Build Versions', status: 'fail', detail: `Failed to check: ${(err as Error).message}`, durationMs: Date.now() - start };
   }

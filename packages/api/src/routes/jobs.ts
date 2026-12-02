@@ -107,8 +107,38 @@ async function loadViews(db: Db, libraryId: string, jobId?: string): Promise<Job
   return [...parked, ...deriveJobViews(rows, libraryId).filter((v): v is JobView => v !== null)];
 }
 
-const subscribers = new Map<string, Set<FastifyReply>>();
+interface JobSseSubscriber {
+  readonly userId: string;
+  readonly libraryId: string;
+  write: (frame: string) => boolean;
+  cleanup: () => void;
+  close: () => void;
+}
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+export const MAX_JOB_SSE_PER_USER = positiveIntEnv('TAGAVE_JOB_SSE_MAX_PER_USER', 8);
+export const MAX_JOB_SSE_TOTAL = positiveIntEnv('TAGAVE_JOB_SSE_MAX_TOTAL', 100);
+
+const subscribers = new Map<string, Set<JobSseSubscriber>>();
+const userSubscribers = new Map<string, Set<JobSseSubscriber>>();
+const allSubscribers = new Set<JobSseSubscriber>();
 let listening: Promise<void> | undefined;
+
+/** Active SSE subscriber counts (for monitoring and tests). */
+export function jobStreamStats(): { total: number; libraries: number; users: number } {
+  return { total: allSubscribers.size, libraries: subscribers.size, users: userSubscribers.size };
+}
+
+/** Close all open job SSE streams (used on graceful shutdown and test teardown). */
+export function closeAllJobStreams(): void {
+  for (const sub of [...allSubscribers]) {
+    sub.close();
+  }
+}
 
 /** One LISTEN connection per process (postgres.js keeps it dedicated). */
 function ensureListener(fastify: FastifyInstance): Promise<void> {
@@ -120,8 +150,8 @@ function ensureListener(fastify: FastifyInstance): Promise<void> {
     const subs = subscribers.get(event.libraryId);
     if (!subs) return;
     const frame = `event: ${event.type ?? 'message'}\ndata: ${payload}\n\n`;
-    for (const r of subs) {
-      try { r.raw.write(frame); } catch { subs.delete(r); }
+    for (const sub of [...subs]) {
+      sub.write(frame);
     }
   };
   const client = getSql();
@@ -151,7 +181,16 @@ export async function queueCounts(db: ReturnType<typeof getDb>): Promise<JobsSum
   }
 }
 
-export async function createJobRoutes(fastify: FastifyInstance) {
+export interface JobRoutesOptions {
+  maxStreamsPerUser?: number;
+  maxStreamsTotal?: number;
+  heartbeatMs?: number;
+}
+
+export async function createJobRoutes(fastify: FastifyInstance, opts: JobRoutesOptions = {}) {
+  const maxPerUser = opts.maxStreamsPerUser ?? MAX_JOB_SSE_PER_USER;
+  const maxTotal = opts.maxStreamsTotal ?? MAX_JOB_SSE_TOTAL;
+  const heartbeatMs = opts.heartbeatMs ?? 25_000;
   // Background activity (Library care › Background activity): plain-words views
   // of the last 30 days, heartbeats never, routine checks only on request.
   //   ?include=routine  also list scheduled checks that finished normally
@@ -291,7 +330,22 @@ export async function createJobRoutes(fastify: FastifyInstance) {
         throw new ApiError(401, 'Unauthorized', 'Authentication required');
       }
 
+      const userId = request.user.id;
       const { libraryId } = request.params as { libraryId: string };
+
+      // Attach close listeners BEFORE any await so early disconnects never leak timers/subscribers (B-24).
+      let closed = false;
+      let cleanup = () => {};
+      const ended = new Promise<void>((resolve) => {
+        const onClose = () => {
+          if (closed) return;
+          closed = true;
+          cleanup();
+          resolve();
+        };
+        request.raw.once('close', onClose);
+        reply.raw.once('close', onClose);
+      });
 
       const db = getDb();
 
@@ -303,30 +357,114 @@ export async function createJobRoutes(fastify: FastifyInstance) {
           eq(libraries.id, libraryId)
         );
 
+      if (closed || request.raw.destroyed || reply.raw.destroyed) {
+        reply.hijack();
+        return;
+      }
+
       if (lib.length === 0) {
         throw new ApiError(404, 'Not Found', 'Library not found');
       }
 
-      await ensureListener(fastify);
-      reply.raw.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-      });
-      reply.raw.write('data: {"type":"connected"}\n\n');
+      const checkCaps = () => {
+        if ((userSubscribers.get(userId)?.size ?? 0) >= maxPerUser || allSubscribers.size >= maxTotal) {
+          reply.header('retry-after', '5');
+          throw new ApiError(429, 'Too Many Requests', 'Too many open job event streams');
+        }
+      };
+      checkCaps();
 
-      const subs = subscribers.get(libraryId) ?? new Set<FastifyReply>();
-      subs.add(reply);
-      subscribers.set(libraryId, subs);
-      const heartbeat = setInterval(() => reply.raw.write(': ping\n\n'), 25_000);
-      request.raw.on('close', () => {
-        clearInterval(heartbeat);
-        subs.delete(reply);
-        if (subs.size === 0) subscribers.delete(libraryId);
-      });
-      // keep the handler open; fastify must not end the raw response
-      await new Promise<void>((resolve) => request.raw.on('close', resolve));
+      await ensureListener(fastify);
+
+      if (closed || request.raw.destroyed || reply.raw.destroyed) {
+        reply.hijack();
+        return;
+      }
+
+      checkCaps();
+
+      reply.hijack();
+      try {
+        reply.raw.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+      } catch {
+        closed = true;
+        return;
+      }
+
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      let cleaned = false;
+
+      const sub: JobSseSubscriber = {
+        userId,
+        libraryId,
+        cleanup: () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (heartbeat) {
+            clearInterval(heartbeat);
+            heartbeat = undefined;
+          }
+          const libSet = subscribers.get(libraryId);
+          if (libSet) {
+            libSet.delete(sub);
+            if (libSet.size === 0) subscribers.delete(libraryId);
+          }
+          const userSet = userSubscribers.get(userId);
+          if (userSet) {
+            userSet.delete(sub);
+            if (userSet.size === 0) userSubscribers.delete(userId);
+          }
+          allSubscribers.delete(sub);
+        },
+        close: () => {
+          sub.cleanup();
+          try { reply.raw.end(); } catch { /* already gone */ }
+        },
+        write: (frame: string): boolean => {
+          if (cleaned || closed || reply.raw.destroyed || reply.raw.writableEnded) {
+            sub.cleanup();
+            return false;
+          }
+          try {
+            reply.raw.write(frame);
+            return true;
+          } catch {
+            sub.close();
+            return false;
+          }
+        },
+      };
+
+      cleanup = sub.cleanup;
+
+      const libSubs = subscribers.get(libraryId) ?? new Set<JobSseSubscriber>();
+      libSubs.add(sub);
+      subscribers.set(libraryId, libSubs);
+
+      const uSubs = userSubscribers.get(userId) ?? new Set<JobSseSubscriber>();
+      uSubs.add(sub);
+      userSubscribers.set(userId, uSubs);
+
+      allSubscribers.add(sub);
+
+      heartbeat = setInterval(() => {
+        sub.write(': ping\n\n');
+      }, heartbeatMs);
+      heartbeat.unref?.();
+
+      sub.write('data: {"type":"connected"}\n\n');
+
+      if (closed || request.raw.destroyed || reply.raw.destroyed) {
+        sub.cleanup();
+        return;
+      }
+
+      await ended;
     }
   );
 

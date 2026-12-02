@@ -10,6 +10,7 @@ import { getBoss as getSharedBoss } from '../boss.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import { mediaSummary } from '../lib/releaseSummary.js';
 import { albumsChanged } from '../lib/albumCare.js';
+import { parsePagination } from '../lib/pagination.js';
 
 /** Label, format and catalogue number of an edition, each null when the data has none. */
 export function editionDetails(labels: unknown, media: unknown): { labelName: string | null; format: string | null; catalogNumber: string | null } {
@@ -66,8 +67,7 @@ export async function createQueueRoutes(fastify: FastifyInstance) {
     await assertLibrary(request.user.id, libraryId);
     const db = getDb();
 
-    const limitN = Math.min(parseInt(limit, 10) || 30, 100);
-    const offsetN = parseInt(offset, 10) || 0;
+    const { limit: limitN, offset: offsetN } = parsePagination({ limit, offset }, { defaultLimit: 30, maxLimit: 100 });
 
     const albums = await db.execute(sql`
       select la.*, best.min_distance

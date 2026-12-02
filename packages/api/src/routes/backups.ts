@@ -30,6 +30,7 @@ const settingsInputSchema = backupSettingsSchema.partial({ keepPreUpdate: true, 
 import { ApiError } from '../middleware/errorHandler.js';
 import type { BackupService } from '../lib/backupService.js';
 import { detectInstall } from '../lib/updatesFeed.js';
+import { requireFreshStepUp } from './stepUp.js';
 
 const DOCTOR = 'node packages/doctor/dist/cli.js';
 
@@ -119,6 +120,7 @@ export async function createBackupRoutes(fastify: FastifyInstance, opts: BackupR
 
   fastify.get('/backups/:name/download', async (request, reply) => {
     requireOwner(request);
+    await requireFreshStepUp(request);
     const { name } = request.params as { name: string };
     await findBackup(service, name);
     const path = join(service.dir, name);
@@ -133,6 +135,7 @@ export async function createBackupRoutes(fastify: FastifyInstance, opts: BackupR
 
   fastify.delete('/backups/:name', async (request, reply) => {
     requireOwner(request);
+    await requireFreshStepUp(request);
     const { name } = request.params as { name: string };
     await findBackup(service, name);
     await deleteBackup(service.dir, name);
@@ -141,6 +144,7 @@ export async function createBackupRoutes(fastify: FastifyInstance, opts: BackupR
 
   fastify.put('/backups/settings', async (request) => {
     requireOwner(request);
+    await requireFreshStepUp(request);
     const parsed = settingsInputSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new ApiError(400, 'Bad Request', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));

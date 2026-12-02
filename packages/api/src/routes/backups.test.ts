@@ -11,8 +11,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PgBoss } from 'pg-boss';
 import type { SessionUser } from '@tagave/shared/auth';
 import type { BackupsStatus } from '@tagave/shared';
-import { errorHandler } from '../middleware/errorHandler.js';
+import { errorHandler, ApiError } from '../middleware/errorHandler.js';
 import { BackupService, applyBackupSchedule, backupCron } from '../lib/backupService.js';
+
+let stepUpFresh = true;
+vi.mock('./stepUp.js', () => ({
+  STEP_UP_REQUIRED: 'Step-up required',
+  requireFreshStepUp: async () => {
+    if (!stepUpFresh) throw new ApiError(403, 'Step-up required', 'Confirm it is you first');
+  },
+}));
+
 import { createBackupRoutes, restoreCommand } from './backups.js';
 
 const owner: SessionUser = { id: 'u1', email: 'o@example.com', displayName: 'Owner', role: 'owner', createdAt: new Date().toISOString() };
@@ -161,6 +170,29 @@ describe('backup routes', () => {
     // the next update writes one more and keeps 2: the three oldest go
     expect(block?.pendingDelete).toEqual({ count: 3, bytes: 30, names: pre.slice(0, 3) });
     for (const n of pre) await rm(join(dir, n));
+  });
+
+  it('requires fresh step-up for backup download, delete and settings (O-16)', async () => {
+    stepUpFresh = false;
+    try {
+      const dl = await app.inject({ method: 'GET', url: '/api/v1/backups/tagave-2026-09-29T03-00-00Z.pgdump/download' });
+      expect(dl.statusCode).toBe(403);
+      expect(dl.json().title).toBe('Step-up required');
+
+      const del = await app.inject({ method: 'DELETE', url: '/api/v1/backups/tagave-2026-09-29T03-00-00Z.pgdump' });
+      expect(del.statusCode).toBe(403);
+      expect(del.json().title).toBe('Step-up required');
+
+      const put = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/backups/settings',
+        payload: { enabled: false, hour: 1, keepDaily: 14, keepWeekly: 8 },
+      });
+      expect(put.statusCode).toBe(403);
+      expect(put.json().title).toBe('Step-up required');
+    } finally {
+      stepUpFresh = true;
+    }
   });
 
   it('deletes a backup and its record', async () => {

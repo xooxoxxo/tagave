@@ -17,9 +17,10 @@ import { callerCan, requirePermission } from '../permissions/guard.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import { tagSettingsOf } from '../lib/tagSettings.js';
 import { cachedScanRootCounts, invalidateScanRootCounts } from '../lib/scanRootCounts.js';
-import { folderLinksOf, settingsObject } from '../lib/folderLinks.js';
+import { folderLinksOf } from '../lib/folderLinks.js';
 import { sendWaitingPlayerScans } from '../lib/player.js';
 import { normalizeFolderLinkBase, type StartScanResponse } from '@tagave/shared';
+import { requireFreshStepUp } from './stepUp.js';
 
 /**
  * A music folder that held the player scans (enabled, offline or not
@@ -53,6 +54,70 @@ export function listedSettings(settings: Record<string, unknown>, manages: boole
   return Object.fromEntries(Object.entries(settings).filter(([k]) => !SECRET_SETTING.test(k)));
 }
 
+/**
+ * Build the library settings view. Owner-only hints and contact string are
+ * masked to null when the caller lacks system.manage (B-25).
+ */
+export function formatLibrarySettingsView(settings: Record<string, unknown>, system: boolean) {
+  const contactString = (settings['contactString'] as string | null | undefined) ?? null;
+  const discogsTokenHint = (settings['discogsTokenHint'] as string | null | undefined) ?? null;
+  const acoustidKeyHint = (settings['acoustidKeyHint'] as string | null | undefined) ?? null;
+  const fingerprintingEnabled = settings['fingerprintingEnabled'] === true;
+  const onboardingCompletedAt = (settings['onboardingCompletedAt'] as string | null | undefined) ?? null;
+  const setupChecklistDismissedAt = (settings['setupChecklistDismissedAt'] as string | null | undefined) ?? null;
+  const genreMap = normalizeGenreMap(settings['genreMap'] ?? null);
+  const lintRulesRaw = settings['lintRules'] ?? null;
+  const lintRules = lintRulesRaw ?? {
+    inconsistentAlbumFields: true,
+    missingMbIds: true,
+    trackNumberIssues: true,
+    titleCaseAnomalies: true,
+    emptyRequiredFields: true,
+    discNumberGaps: true,
+    noEmbeddedArt: true,
+  };
+  const discographyRefreshEnabled = (settings['discographyRefreshEnabled'] as boolean | undefined) ?? false;
+  const followRulesRaw = settings['followRules'] ?? null;
+  let followRules;
+  try {
+    followRules = normalizeFollowRules(followRulesRaw);
+  } catch {
+    throw new ApiError(400, 'Bad Request', 'Invalid follow rules configuration');
+  }
+
+  return librarySettingsViewSchema.parse({
+    contactString: system ? contactString : null,
+    discogsTokenSet: discogsTokenHint !== null,
+    discogsTokenHint: system ? discogsTokenHint : null,
+    acoustidKeySet: acoustidKeyHint !== null,
+    acoustidKeyHint: system ? acoustidKeyHint : null,
+    fingerprintingEnabled,
+    onboardingCompletedAt,
+    setupChecklistDismissedAt,
+    genreMap,
+    lintRules,
+    discographyRefreshEnabled,
+    followRules,
+    ...tagSettingsOf(settings),
+  });
+}
+
+/** Optional allowlist of allowed scan-root path prefixes (TAGAVE_ALLOWED_ROOT_PREFIXES, comma-separated). */
+export function checkAllowedScanRootPrefix(rootPath: string, env: NodeJS.ProcessEnv = process.env): void {
+  const raw = env['TAGAVE_ALLOWED_ROOT_PREFIXES']?.trim();
+  if (!raw) return;
+  const prefixes = raw
+    .split(',')
+    .map((p) => p.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (prefixes.length === 0) return;
+  const normalized = rootPath.replace(/\/+$/, '') || '/';
+  const ok = prefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`));
+  if (!ok) {
+    throw new ApiError(400, 'Bad Request', 'Scan root path is outside the allowed prefixes configured for this server');
+  }
+}
+
 export async function createLibraryRoutes(fastify: FastifyInstance) {
   // Adding, editing, removing or rescanning a music folder drops the cached
   // per-folder counts, so the owner sees the change on the next read.
@@ -84,57 +149,14 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
     }
 
     const libSettings = lib[0];
-    const settings = typeof libSettings?.settings === 'string'
+    const settings = (typeof libSettings?.settings === 'string'
       ? JSON.parse(libSettings.settings)
-      : (libSettings?.settings ?? {});
-
-    const contactString = (settings as Record<string, any>)['contactString'] ?? null;
-    const discogsTokenHint = (settings as Record<string, any>)['discogsTokenHint'] ?? null;
-    const acoustidKeyHint = (settings as Record<string, any>)['acoustidKeyHint'] ?? null;
-    const fingerprintingEnabled = (settings as Record<string, any>)['fingerprintingEnabled'] === true;
-    const onboardingCompletedAt = (settings as Record<string, any>)['onboardingCompletedAt'] ?? null;
-    const setupChecklistDismissedAt = (settings as Record<string, any>)['setupChecklistDismissedAt'] ?? null;
-    const genreMapRaw = (settings as Record<string, any>)['genreMap'] ?? null;
-    const genreMap = normalizeGenreMap(genreMapRaw);
-    const lintRulesRaw = (settings as Record<string, any>)['lintRules'] ?? null;
-    const lintRules = lintRulesRaw ?? {
-      inconsistentAlbumFields: true,
-      missingMbIds: true,
-      trackNumberIssues: true,
-      titleCaseAnomalies: true,
-      emptyRequiredFields: true,
-      discNumberGaps: true,
-      noEmbeddedArt: true,
-    };
-    const discographyRefreshEnabled = (settings as Record<string, any>)['discographyRefreshEnabled'] ?? false;
-    const followRulesRaw = (settings as Record<string, any>)['followRules'] ?? null;
-    let followRules;
-    try {
-      followRules = normalizeFollowRules(followRulesRaw);
-    } catch {
-      throw new ApiError(400, 'Bad Request', 'Invalid follow rules configuration');
-    }
+      : (libSettings?.settings ?? {})) as Record<string, unknown>;
 
     // The provider keys' hints and the contact address are for whoever
     // manages the install; everyone else reads the library's own settings.
     const system = callerCan(request, 'system.manage');
-    reply.status(200).send(
-      librarySettingsViewSchema.parse({
-        contactString: system ? contactString : null,
-        discogsTokenSet: discogsTokenHint !== null,
-        discogsTokenHint: system ? discogsTokenHint : null,
-        acoustidKeySet: acoustidKeyHint !== null,
-        acoustidKeyHint: system ? acoustidKeyHint : null,
-        fingerprintingEnabled,
-        onboardingCompletedAt,
-        setupChecklistDismissedAt,
-        genreMap,
-        lintRules,
-        discographyRefreshEnabled,
-        followRules,
-        ...tagSettingsOf(settings),
-      })
-    );
+    reply.status(200).send(formatLibrarySettingsView(settings, system));
   });
 
   // Update library settings (spec PLT-4)
@@ -151,90 +173,62 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
     if (SYSTEM_SETTING_KEYS.some((k) => body[k] !== undefined)) requirePermission(request, 'system.manage');
 
     const db = getDb();
+    const rawSql = getSql();
     const appSecret = process.env.APP_SECRET;
 
-    // Verify library ownership
-    const lib = await db
-      .select()
-      .from(libraries)
-      .where(
-        eq(libraries.id, libraryId)
-      );
-
-    if (lib.length === 0) {
-      throw new ApiError(404, 'Not Found', 'Library not found');
-    }
-
-    // Merge into existing settings
-    const libSettings = lib[0];
-    const currentSettings = typeof libSettings?.settings === 'string'
-      ? JSON.parse(libSettings.settings)
-      : (libSettings?.settings ?? {});
-
-    const mergedSettings: Record<string, unknown> = { ...currentSettings };
+    // Build atomic JSONB patch and key removals (B-27) so concurrent writers
+    // to unrelated settings keys (updates, player, folderLinks, naming) cannot clobber each other.
+    const patch: Record<string, unknown> = {};
+    const removeKeys: string[] = [];
 
     if (body.contactString !== undefined) {
-      mergedSettings.contactString = body.contactString;
+      patch.contactString = body.contactString;
     }
 
     // Seal credentials before storing (PLT-5)
     if (body.discogsToken !== undefined) {
       if (body.discogsToken === null) {
-        delete mergedSettings.discogsToken;
-        delete mergedSettings.discogsTokenHint;
+        removeKeys.push('discogsToken', 'discogsTokenHint');
       } else {
         // Compute hint from plaintext before sealing
-        const hint = computeHint(body.discogsToken);
-        mergedSettings.discogsTokenHint = hint;
-        if (appSecret) {
-          mergedSettings.discogsToken = sealSecret(body.discogsToken, appSecret);
-        } else {
-          // Fallback: store plaintext (migration will seal later)
-          mergedSettings.discogsToken = body.discogsToken;
-        }
+        patch.discogsTokenHint = computeHint(body.discogsToken);
+        patch.discogsToken = appSecret ? sealSecret(body.discogsToken, appSecret) : body.discogsToken;
       }
     }
 
     if (body.acoustidKey !== undefined) {
       if (body.acoustidKey === null) {
-        delete mergedSettings.acoustidKey;
-        delete mergedSettings.acoustidKeyHint;
+        removeKeys.push('acoustidKey', 'acoustidKeyHint');
       } else {
         // Compute hint from plaintext before sealing
-        const hint = computeHint(body.acoustidKey);
-        mergedSettings.acoustidKeyHint = hint;
-        if (appSecret) {
-          mergedSettings.acoustidKey = sealSecret(body.acoustidKey, appSecret);
-        } else {
-          // Fallback: store plaintext (migration will seal later)
-          mergedSettings.acoustidKey = body.acoustidKey;
-        }
+        patch.acoustidKeyHint = computeHint(body.acoustidKey);
+        patch.acoustidKey = appSecret ? sealSecret(body.acoustidKey, appSecret) : body.acoustidKey;
       }
     }
 
     if (body.onboardingCompletedAt !== undefined) {
-      mergedSettings.onboardingCompletedAt = body.onboardingCompletedAt;
+      patch.onboardingCompletedAt = body.onboardingCompletedAt;
     }
 
     if (body.setupChecklistDismissedAt !== undefined) {
-      mergedSettings.setupChecklistDismissedAt = body.setupChecklistDismissedAt;
+      patch.setupChecklistDismissedAt = body.setupChecklistDismissedAt;
     }
 
     if (body.genreMap !== undefined) {
-      mergedSettings.genreMap = normalizeGenreMap(body.genreMap);
+      patch.genreMap = normalizeGenreMap(body.genreMap);
     }
 
     if (body.lintRules !== undefined) {
-      mergedSettings.lintRules = body.lintRules;
+      patch.lintRules = body.lintRules;
     }
 
     if (body.discographyRefreshEnabled !== undefined) {
-      mergedSettings.discographyRefreshEnabled = body.discographyRefreshEnabled;
+      patch.discographyRefreshEnabled = body.discographyRefreshEnabled;
     }
 
     if (body.followRules !== undefined) {
       try {
-        mergedSettings.followRules = normalizeFollowRules(body.followRules);
+        patch.followRules = normalizeFollowRules(body.followRules);
       } catch (err) {
         throw new ApiError(400, 'Bad Request', (err as Error).message);
       }
@@ -243,19 +237,36 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
     // Tag writes (M2): master switch + default policy; the schema already
     // validated the policy shape. The worker re-reads the switch per file.
     if (body.tagWritesEnabled !== undefined) {
-      mergedSettings.tagWritesEnabled = body.tagWritesEnabled;
+      patch.tagWritesEnabled = body.tagWritesEnabled;
     }
     if (body.tagPolicy !== undefined) {
-      mergedSettings.tagPolicy = body.tagPolicy;
+      patch.tagPolicy = body.tagPolicy;
     }
     // IDN-5 opt-in; the fingerprint sweep on the worker re-reads it every run
     if (body.fingerprintingEnabled !== undefined) {
-      mergedSettings.fingerprintingEnabled = body.fingerprintingEnabled;
+      patch.fingerprintingEnabled = body.fingerprintingEnabled;
     }
 
-    await db.update(libraries)
-      .set({ settings: sql`${JSON.stringify(mergedSettings)}::text::jsonb` })
-      .where(eq(libraries.id, libraryId));
+    const rows = removeKeys.length > 0
+      ? await rawSql<Array<{ settings: Record<string, unknown> | string | null }>>`
+          update libraries
+             set settings = (coalesce(settings, '{}'::jsonb) - ${removeKeys}::text[])
+                            || ${JSON.stringify(patch)}::text::jsonb
+           where id = ${libraryId}
+          returning settings`
+      : await rawSql<Array<{ settings: Record<string, unknown> | string | null }>>`
+          update libraries
+             set settings = coalesce(settings, '{}'::jsonb)
+                            || ${JSON.stringify(patch)}::text::jsonb
+           where id = ${libraryId}
+          returning settings`;
+
+    if (rows.length === 0) {
+      throw new ApiError(404, 'Not Found', 'Library not found');
+    }
+
+    const updatedRaw = rows[0]?.settings;
+    const mergedSettings = (typeof updatedRaw === 'string' ? JSON.parse(updatedRaw) : (updatedRaw ?? {})) as Record<string, unknown>;
 
     // A new AcoustID key lifts the park the worker set when the old one was
     // rejected, and the albums it could not ask get their turn again.
@@ -268,50 +279,9 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
         where library_id = ${libraryId} and acoustid_result = 'bad_key'`);
     }
 
-    // Return the view
-    const contactString = (mergedSettings as Record<string, any>)['contactString'] ?? null;
-    const discogsTokenHint = (mergedSettings as Record<string, any>)['discogsTokenHint'] ?? null;
-    const acoustidKeyHint = (mergedSettings as Record<string, any>)['acoustidKeyHint'] ?? null;
-    const fingerprintingEnabled = (mergedSettings as Record<string, any>)['fingerprintingEnabled'] === true;
-    const onboardingCompletedAt = (mergedSettings as Record<string, any>)['onboardingCompletedAt'] ?? null;
-    const setupChecklistDismissedAt = (mergedSettings as Record<string, any>)['setupChecklistDismissedAt'] ?? null;
-    const genreMap = normalizeGenreMap((mergedSettings as Record<string, any>)['genreMap'] ?? null);
-    const lintRulesRaw = (mergedSettings as Record<string, any>)['lintRules'] ?? null;
-    const lintRules = lintRulesRaw ?? {
-      inconsistentAlbumFields: true,
-      missingMbIds: true,
-      trackNumberIssues: true,
-      titleCaseAnomalies: true,
-      emptyRequiredFields: true,
-      discNumberGaps: true,
-      noEmbeddedArt: true,
-    };
-    const discographyRefreshEnabled = (mergedSettings as Record<string, any>)['discographyRefreshEnabled'] ?? false;
-    const followRulesRaw = (mergedSettings as Record<string, any>)['followRules'] ?? null;
-    let followRules;
-    try {
-      followRules = normalizeFollowRules(followRulesRaw);
-    } catch {
-      throw new ApiError(400, 'Bad Request', 'Invalid follow rules configuration');
-    }
-
-    reply.status(200).send(
-      librarySettingsViewSchema.parse({
-        contactString,
-        discogsTokenSet: discogsTokenHint !== null,
-        discogsTokenHint,
-        acoustidKeySet: acoustidKeyHint !== null,
-        acoustidKeyHint,
-        fingerprintingEnabled,
-        onboardingCompletedAt,
-        setupChecklistDismissedAt,
-        genreMap,
-        lintRules,
-        discographyRefreshEnabled,
-        followRules,
-        ...tagSettingsOf(mergedSettings),
-      })
-    );
+    // Mask owner-only fields when caller lacks system.manage, matching GET (B-25).
+    const system = callerCan(request, 'system.manage');
+    reply.status(200).send(formatLibrarySettingsView(mergedSettings, system));
   });
 
   // Get genre preview for library (spec XO-310 §6)
@@ -607,9 +577,11 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
     if (!request.user) {
       throw new ApiError(401, 'Unauthorized', 'Authentication required');
     }
+    await requireFreshStepUp(request);
 
     const { libraryId } = request.params as { libraryId: string };
     const body = createScanRootSchema.parse(request.body);
+    checkAllowedScanRootPrefix(body.path);
 
     const db = getDb();
 
@@ -677,6 +649,7 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
       if (!request.user) {
         throw new ApiError(401, 'Unauthorized', 'Authentication required');
       }
+      await requireFreshStepUp(request);
 
       const { libraryId, scanRootId } = request.params as {
         libraryId: string;
@@ -718,15 +691,34 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
       if (body.pollIntervalS) updates.pollIntervalS = body.pollIntervalS;
 
       // The open-folder base lives in the library settings, keyed by root
-      // (no column of its own): the album page reads it to link folders.
+      // (no column of its own): atomic jsonb_set update (B-27).
       let links = folderLinksOf(lib[0]?.settings);
       if (body.folderLink !== undefined) {
-        const next = { ...links };
         const base = normalizeFolderLinkBase(body.folderLink);
-        if (base) next[scanRootId] = base; else delete next[scanRootId];
-        const current = settingsObject(lib[0]?.settings);
-        await db.update(libraries).set({ settings: sql`${JSON.stringify({ ...current, folderLinks: next })}::text::jsonb` }).where(eq(libraries.id, libraryId));
-        links = next;
+        const rawSql = getSql();
+        const rows = base
+          ? await rawSql<Array<{ folder_links: Record<string, string> | string | null }>>`
+              update libraries
+                 set settings = jsonb_set(
+                   coalesce(settings, '{}'::jsonb),
+                   '{folderLinks}',
+                   coalesce(settings->'folderLinks', '{}'::jsonb) || ${JSON.stringify({ [scanRootId]: base })}::text::jsonb,
+                   true
+                 )
+               where id = ${libraryId}
+              returning settings->'folderLinks' as folder_links`
+          : await rawSql<Array<{ folder_links: Record<string, string> | string | null }>>`
+              update libraries
+                 set settings = jsonb_set(
+                   coalesce(settings, '{}'::jsonb),
+                   '{folderLinks}',
+                   coalesce(settings->'folderLinks', '{}'::jsonb) - ${scanRootId}::text,
+                   true
+                 )
+               where id = ${libraryId}
+              returning settings->'folderLinks' as folder_links`;
+        const updatedLinks = rows[0]?.folder_links;
+        links = folderLinksOf({ folderLinks: typeof updatedLinks === 'string' ? JSON.parse(updatedLinks) : updatedLinks });
       }
 
       // drizzle throws "No values to set" on an empty set(); an empty patch is a no-op
@@ -775,6 +767,7 @@ export async function createLibraryRoutes(fastify: FastifyInstance) {
       if (!request.user) {
         throw new ApiError(401, 'Unauthorized', 'Authentication required');
       }
+      await requireFreshStepUp(request);
 
       const { libraryId, scanRootId } = request.params as {
         libraryId: string;

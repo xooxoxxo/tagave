@@ -45,6 +45,40 @@ describe('subsonic auth', () => {
     await expect(subsonicCall(server, 'ping', {}, { fetchImpl })).rejects.toBeInstanceOf(SubsonicError);
   });
 
+  it('uses redirect: manual and rejects HTTP 3xx redirects without following credentials (B-07)', async () => {
+    let seenInit: RequestInit | undefined;
+    const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+      seenInit = init;
+      return new Response(null, { status: 302, headers: { location: 'https://evil.example/steal' } });
+    }) as typeof fetch;
+    await expect(subsonicCall(server, 'ping', {}, { fetchImpl })).rejects.toMatchObject({
+      httpStatus: 302,
+      message: expect.stringMatching(/redirect/i),
+    });
+    expect(seenInit?.redirect).toBe('manual');
+  });
+
+  it('caps response body size at 2 MiB and masks unknown upstream error payloads (B-07)', async () => {
+    const tooBig = new Response(JSON.stringify({ 'subsonic-response': { status: 'ok', pad: 'x'.repeat(2048) } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    const fetchBig = (async () => tooBig) as typeof fetch;
+    await expect(subsonicCall(server, 'ping', {}, { fetchImpl: fetchBig, maxResponseBytes: 512 })).rejects.toMatchObject({
+      message: expect.stringMatching(/too large/i),
+    });
+
+    const leakFetch = (async () =>
+      new Response(
+        JSON.stringify({ 'subsonic-response': { status: 'failed', error: { code: 0, message: 'SQLSTATE 42P01 internal /etc/secret' } } }),
+        { status: 200 },
+      )) as typeof fetch;
+    await expect(subsonicCall(server, 'ping', {}, { fetchImpl: leakFetch })).rejects.toMatchObject({
+      code: 0,
+      message: 'The player server refused the request',
+    });
+  });
+
   it('searches by words', () => {
     expect(searchWords('Sgt. Pepper’s Lonely Hearts Club Band (Remastered)')).toBe('Sgt Pepper s Lonely Hearts Club Band Remastered');
   });

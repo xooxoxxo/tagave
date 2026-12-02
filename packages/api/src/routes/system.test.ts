@@ -14,7 +14,7 @@ import type { SessionUser } from '@tagave/shared/auth';
 import { initDb, getDb } from '../db.js';
 import { errorHandler } from '../middleware/errorHandler.js';
 import { createAuthRoutes } from './auth.js';
-import { createHealthRoutes } from './health.js';
+import { createHealthRoutes, resetHealthCache } from './health.js';
 import { createSystemRoutes, expectedWorkers } from './system.js';
 
 describe('expectedWorkers', () => {
@@ -154,8 +154,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('first-run and system check rout
     }
   });
 
-  it('public health says only how the disks are, never their paths or sizes, and a full disk never makes it 503', async () => {
+  it('unauthenticated health returns minimal { status } once set up; owner health keeps sanitized disk status and never 503s on full disk', async () => {
+    resetHealthCache();
     as = undefined;
+    const anon = await app.inject({ method: 'GET', url: '/api/v1/health' });
+    expect(anon.statusCode).toBe(200);
+    expect(anon.json()).toEqual({ status: 'ok' });
+
+    as = await addUser('owner');
     const res = await app.inject({ method: 'GET', url: '/api/v1/health' });
     expect(res.statusCode).toBe(200);
     type Body = { disk: string; checks: Array<Record<string, unknown> & { id: string; status: string }> };
@@ -172,6 +178,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('first-run and system check rout
 
     // past the warn level: the check warns with a fix, the probe still answers 200
     process.env.TAGAVE_DISK_WARN_PCT = '0.1';
+    resetHealthCache();
     try {
       const warned = await app.inject({ method: 'GET', url: '/api/v1/health' });
       expect(warned.statusCode).toBe(200);
@@ -183,6 +190,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('first-run and system check rout
       noHostDetails(disk);
     } finally {
       delete process.env.TAGAVE_DISK_WARN_PCT;
+      resetHealthCache();
     }
   });
 

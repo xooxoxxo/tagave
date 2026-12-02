@@ -39,6 +39,8 @@ import { ApiError } from '../middleware/errorHandler.js';
 import { getSql } from '../db.js';
 import { backendFor, capabilityOf, firstLibrary, libraryById, type PlayerLibrarySettings } from '../lib/player.js';
 import { permission, requirePlayer } from '../lib/playerAccess.js';
+import { sameSite } from './mcConnections.js';
+import { requireFreshStepUp } from './stepUp.js';
 import { PlayerAccountError, accountView, clearPhonePassword, removeOwnAccount, saveOwnAccount, setPhonePassword } from '../lib/playerPeople.js';
 import { pollStateOf } from '../lib/playerPlays.js';
 import {
@@ -86,7 +88,9 @@ export async function createPlayerListeningRoutes(fastify: FastifyInstance) {
   });
 
   fastify.put('/libraries/:libraryId/player/scrobbling', permission('system.manage'), async (request: FastifyRequest) => {
+    sameSite(request);
     requirePlayer(request, 'system.manage');
+    await requireFreshStepUp(request);
     const { libraryId } = request.params as { libraryId: string };
     const body = parse(saveLastfmAppSchema, request.body);
     const sql = getSql();
@@ -95,19 +99,27 @@ export async function createPlayerListeningRoutes(fastify: FastifyInstance) {
     const probe = lastfmAppFrom({}, { ...process.env, TAGAVE_LASTFM_API_KEY: body.apiKey, TAGAVE_LASTFM_SECRET: body.secret });
     const checked = await lastfmCheckApp(probe!.app);
     if (!checked.ok) throw new ApiError(400, 'Bad Request', checked.reason);
-    const next: PlayerLibrarySettings & LastfmAppSettings = { ...lib.settings, ...sealLastfmApp(body.apiKey, body.secret) };
-    await sql`update libraries set settings = ${JSON.stringify(next)}::text::jsonb where id = ${libraryId}`;
-    return scrobblingSettingsView(next);
+    const patch = sealLastfmApp(body.apiKey, body.secret);
+    const [updated] = await sql<Array<{ settings: PlayerLibrarySettings & LastfmAppSettings }>>`
+      update libraries
+         set settings = coalesce(settings, '{}'::jsonb) || ${JSON.stringify(patch)}::text::jsonb
+       where id = ${libraryId}
+      returning settings`;
+    return scrobblingSettingsView(updated?.settings ?? patch);
   });
 
   fastify.delete('/libraries/:libraryId/player/scrobbling', permission('system.manage'), async (request: FastifyRequest) => {
+    sameSite(request);
     requirePlayer(request, 'system.manage');
+    await requireFreshStepUp(request);
     const { libraryId } = request.params as { libraryId: string };
     const sql = getSql();
     const lib = await libraryById(sql, libraryId);
     if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
-    const { lastfmApiKey: _k, lastfmSecret: _s, lastfmApiKeyHint: _h, ...rest } = lib.settings as unknown as PlayerLibrarySettings & LastfmAppSettings;
-    await sql`update libraries set settings = ${JSON.stringify(rest)}::text::jsonb where id = ${libraryId}`;
+    await sql`
+      update libraries
+         set settings = coalesce(settings, '{}'::jsonb) - 'lastfmApiKey' - 'lastfmSecret' - 'lastfmApiKeyHint'
+       where id = ${libraryId}`;
     return scrobblingSettingsView({});
   });
 

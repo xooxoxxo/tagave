@@ -12,6 +12,7 @@ import { createScratchDb, migrateAll } from '../testkit/authApp.js';
 
 const boss = vi.hoisted(() => ({ send: vi.fn(async () => 'job') }));
 vi.mock('../boss.js', () => ({ getBoss: async () => ({ send: boss.send, createQueue: async () => undefined }) }));
+vi.mock('./stepUp.js', () => ({ requireFreshStepUp: async () => undefined }));
 
 const url = process.env.TEST_DATABASE_URL;
 

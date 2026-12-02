@@ -12,12 +12,57 @@ export * from './deciderBatches.js';
 export * from './drain.js';
 export * from './mcLinks.js';
 
+export interface MakeDbOptions {
+  /** Every pooled connection starts its transactions read-only. */
+  readOnly?: boolean;
+  /** Maximum pool size (defaults to PG_POOL_MAX or 15). */
+  max?: number;
+  /** Idle connection timeout in seconds (defaults to PG_IDLE_TIMEOUT_S or 30). */
+  idleTimeoutS?: number;
+  /** Connection establishment timeout in seconds (defaults to PG_CONNECT_TIMEOUT_S or 10). */
+  connectTimeoutS?: number;
+  /** Postgres statement_timeout in ms (defaults to PG_STATEMENT_TIMEOUT_MS or 60000). */
+  statementTimeoutMs?: number;
+  /** Postgres idle_in_transaction_session_timeout in ms (defaults to PG_IDLE_IN_TX_TIMEOUT_MS or 60000). */
+  idleInTransactionTimeoutMs?: number;
+  /** Postgres lock_timeout in ms (defaults to PG_LOCK_TIMEOUT_MS or 15000). */
+  lockTimeoutMs?: number;
+}
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/** Build postgres.js pool and session-timeout options for makeDb (O-05). */
+export function buildPoolOptions(opts: MakeDbOptions = {}): postgres.Options<Record<string, postgres.PostgresType>> {
+  const max = opts.max ?? positiveIntEnv('PG_POOL_MAX', 15);
+  const idle_timeout = opts.idleTimeoutS ?? positiveIntEnv('PG_IDLE_TIMEOUT_S', 30);
+  const connect_timeout = opts.connectTimeoutS ?? positiveIntEnv('PG_CONNECT_TIMEOUT_S', 10);
+  const statement_timeout = opts.statementTimeoutMs ?? positiveIntEnv('PG_STATEMENT_TIMEOUT_MS', 60_000);
+  const idle_in_transaction_session_timeout =
+    opts.idleInTransactionTimeoutMs ?? positiveIntEnv('PG_IDLE_IN_TX_TIMEOUT_MS', 60_000);
+  const lock_timeout = opts.lockTimeoutMs ?? positiveIntEnv('PG_LOCK_TIMEOUT_MS', 15_000);
+
+  return {
+    max,
+    idle_timeout,
+    connect_timeout,
+    connection: {
+      statement_timeout,
+      idle_in_transaction_session_timeout,
+      lock_timeout,
+      ...(opts.readOnly ? { default_transaction_read_only: true } : {}),
+    },
+  };
+}
+
 /**
  * `readOnly`: every pooled connection starts its transactions read-only, so
  * a report or audit tool cannot write even by mistake.
  */
-export async function makeDb(databaseUrl: string, opts: { readOnly?: boolean } = {}) {
-  const client = postgres(databaseUrl, opts.readOnly ? { connection: { default_transaction_read_only: true } } : {});
+export async function makeDb(databaseUrl: string, opts: MakeDbOptions = {}) {
+  const client = postgres(databaseUrl, buildPoolOptions(opts));
   // Implicitly-named columns must map to the snake_case identifiers the SQL
   // migrations created (users.displayName -> display_name, ...).
   const db = drizzle(client, { schema, casing: 'snake_case' });

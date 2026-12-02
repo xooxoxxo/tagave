@@ -14,6 +14,7 @@ const sent: Array<{ name: string; data: unknown; opts: unknown }> = [];
 vi.mock('../boss.js', () => ({
   getBoss: async () => ({ send: async (name: string, data: unknown, opts: unknown) => { sent.push({ name, data, opts }); return 'job'; } }),
 }));
+vi.mock('./stepUp.js', () => ({ requireFreshStepUp: async () => undefined }));
 
 const PASSWORD = 'nav-secret-pw';
 describe.skipIf(!process.env.TEST_DATABASE_URL)('player routes', () => {
