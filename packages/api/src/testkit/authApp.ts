@@ -15,8 +15,8 @@ import { MIGRATIONS_DIR, listMigrationChain, migrationFilePath, parseMigrationEn
 import { createAuth, readAuthEnv, type AuthHandle } from '@tagave/auth';
 import { errorHandler } from '../middleware/errorHandler.js';
 import { authMiddleware, initAuth } from '../middleware/auth.js';
-import { createBetterAuthRoutes } from '../routes/betterAuth.js';
-import { createAuthRoutes } from '../routes/auth.js';
+import { createBetterAuthRoutes } from '../routes/core/betterAuth.js';
+import { createAuthRoutes } from '../routes/core/auth.js';
 
 export const TEST_PUBLIC_URL = 'http://localhost:3100';
 export const TEST_APP_SECRET = 'f'.repeat(64);
