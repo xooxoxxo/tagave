@@ -26,9 +26,14 @@ export interface ArtistRow {
 
 type Db = { execute: (query: ReturnType<typeof sql>) => Promise<unknown> };
 
+/** Escape `%`, `_`, and `\` so user input is treated literally in a LIKE pattern. */
+export function escapeArtistLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => '\\' + c);
+}
+
 /** Every artist row of a library, optionally narrowed by a name search. */
 export async function fetchArtistRows(db: Db, libraryId: string, search: string): Promise<ArtistRow[]> {
-  const like = `%${search}%`;
+  const like = `%${escapeArtistLike(search)}%`;
   const rows = await db.execute(sql`
     with linked as (
       -- Albums of identified release groups, under each credited artist
@@ -63,7 +68,7 @@ export async function fetchArtistRows(db: Db, libraryId: string, search: string)
         from linked l
         join artists a on a.id = l.artist_id
        where true
-         ${search ? sql`and (a.name ilike ${like} or a.sort_name ilike ${like})` : sql``}
+         ${search ? sql`and (immutable_unaccent(lower(a.name)) like immutable_unaccent(lower(${like}::text)) or immutable_unaccent(lower(a.sort_name)) like immutable_unaccent(lower(${like}::text)))` : sql``}
        group by a.id, a.name, a.sort_name
     ),
     canon_names as (select distinct lower(name) as lname from canon),
@@ -93,7 +98,7 @@ export async function fetchArtistRows(db: Db, libraryId: string, search: string)
             where rga.release_group_id = la.release_group_id))
          and not exists (
            select 1 from canon_names cn where cn.lname = lower(tagave_display_artist(la.artist_guess)))
-         ${search ? sql`and la.artist_guess ilike ${like}` : sql``}
+         ${search ? sql`and immutable_unaccent(lower(la.artist_guess)) like immutable_unaccent(lower(${like}::text))` : sql``}
        group by tagave_display_artist(la.artist_guess)
     )
     select * from canon union all select * from guess

@@ -142,9 +142,9 @@ export async function createAlbumMoveRoutes(fastify: FastifyInstance) {
              coalesce(la.track_count, 0)::int as tracks, la.dir_paths as "dirPaths", (la.state = 'matched' and la.release_id is not null) as matched
         from local_albums la
        where la.library_id = ${libraryId}
-         and (la.title_guess ilike ${pattern} or unaccent(la.title_guess) ilike unaccent(${pattern}::text)
-              or la.artist_guess ilike ${pattern} or unaccent(la.artist_guess) ilike unaccent(${pattern}::text)
-              or unaccent(coalesce(la.artist_guess, '') || ' ' || coalesce(la.title_guess, '')) ilike unaccent(${pattern}::text))
+         and (immutable_unaccent(lower(la.title_guess)) like immutable_unaccent(lower(${pattern}::text))
+              or immutable_unaccent(lower(la.artist_guess)) like immutable_unaccent(lower(${pattern}::text))
+              or immutable_unaccent(lower(coalesce(la.artist_guess, '') || ' ' || coalesce(la.title_guess, ''))) like immutable_unaccent(lower(${pattern}::text)))
        order by (la.state = 'matched') desc, la.artist_guess nulls last, la.year_guess nulls last, la.title_guess
        limit 30`;
     return { items: rows.map(({ dirPaths, ...r }) => ({ ...r, folder: dirPaths?.[0] ?? null })) };
