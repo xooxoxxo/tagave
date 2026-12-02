@@ -153,6 +153,8 @@ services:
       - ${TAGAVE_BACKUP_DIR:-backups}:/backups
     ports:
       - "${TAGAVE_PORT:-3100}:3000"
+    init: true
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -161,7 +163,7 @@ services:
     healthcheck:
       # The image has node but no curl. /api/v1/health answers 503 only when
       # the database or the migration ledger is broken.
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health', { signal: AbortSignal.timeout(4000) }).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       # Long enough for the backup and migrations an update runs before the
@@ -182,6 +184,8 @@ services:
       TAGAVE_QUEUES: identify.album,identify.acoustid,identify.sweep,enrich.release,enrich.sweep,reviews.fetch,artists.resolve,artists.enrich,artists.refresh,artist.refresh,tracks.link,acoustid.lookup
     volumes:
       - cache:/cache
+    init: true
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -225,6 +229,8 @@ services:
       # the database computer of a split install does not need one.
       # No bind.recursive: Compose before 2.30 has no such option.
       - ${TAGAVE_MUSIC_BIND_SOURCE:-${MUSIC_DIR:-./music}}:${TAGAVE_MUSIC_BIND_TARGET:-/mnt/music}:${TAGAVE_MUSIC_MODE:-ro},${TAGAVE_MUSIC_PROPAGATION:-rprivate}
+    init: true
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -271,6 +277,8 @@ services:
         target: ${TAGAVE_INSTALL_DIR:-/TAGAVE_INSTALL_DIR-is-not-set}
     networks:
       - updater
+    init: true
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *logging
 

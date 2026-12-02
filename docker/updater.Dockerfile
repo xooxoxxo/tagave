@@ -12,9 +12,21 @@ WORKDIR /app
 RUN npm install -g pnpm@10.34.6
 
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json ./
-COPY packages ./packages
+COPY packages/api/package.json ./packages/api/
+COPY packages/auth/package.json ./packages/auth/
+COPY packages/core/package.json ./packages/core/
+COPY packages/db/package.json ./packages/db/
+COPY packages/doctor/package.json ./packages/doctor/
+COPY packages/music-connections/package.json ./packages/music-connections/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/updater/package.json ./packages/updater/
+COPY packages/web/package.json ./packages/web/
+COPY packages/worker/package.json ./packages/worker/
 
-RUN pnpm install --frozen-lockfile --filter @tagave/updater...
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+    pnpm install --frozen-lockfile --ignore-scripts --store-dir /pnpm/store --filter @tagave/updater...
+
+COPY packages ./packages
 RUN pnpm --filter @tagave/updater... build
 
 # The public release keys (deploy/release-keys/*.pem). A test build swaps
