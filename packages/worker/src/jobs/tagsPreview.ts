@@ -27,6 +27,7 @@ import {
   localTracks,
   releaseGroupArtists,
   scanRoots,
+  tagPlanItems,
   tagPlans,
 } from '@tagave/db';
 import {
@@ -521,34 +522,22 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
   // One row per (plan, file): replace pending rows atomically in a transaction (O-02).
   // Only now, after the paths (the one step that reads the music folder): a
   // preview that parks on an offline folder leaves the plan's items as they were.
-  const moved = pending.filter((p) => paths.has(p.audioFileId));
-  await ctx.sql.begin(async (tx) => {
-    await tx`delete from tag_plan_items where tag_plan_id = ${planId} and status in ('pending', 'applying')`;
-    for (let i = 0; i < rows.length; i += 500) {
-      const part = rows.slice(i, i + 500);
-      await tx`
-        insert into tag_plan_items (tag_plan_id, audio_file_id, before, after, diff, status, canonical_track_id, match_distance)
-        select ${planId}::uuid, u.audio_file_id, u.before, u.after, u.diff, 'pending', u.canonical_track_id, u.match_distance
-          from unnest(
-            ${part.map((r) => r.audioFileId)}::uuid[],
-            ${part.map((r) => JSON.stringify(r.before))}::jsonb[],
-            ${part.map((r) => JSON.stringify(r.after))}::jsonb[],
-            ${part.map((r) => JSON.stringify(r.diff))}::jsonb[],
-            ${part.map((r) => r.canonicalTrackId)}::uuid[],
-            ${part.map((r) => r.matchDistance)}::numeric[]
-          ) as u(audio_file_id, before, after, diff, canonical_track_id, match_distance)`;
-    }
-    for (let i = 0; i < moved.length; i += 1000) {
-      const part = moved.slice(i, i + 1000);
-      await tx`
-        update tag_plan_items i set path_before = m.before, path_after = m.after, path_state = nullif(m.state, '')
-          from unnest(${part.map((p) => p.audioFileId)}::uuid[], ${part.map((p) => p.relPath)}::text[],
-                      ${part.map((p) => paths.get(p.audioFileId)!.toPath)}::text[], ${part.map((p) => paths.get(p.audioFileId)!.state ?? '')}::text[])
-               as m(file_id, before, after, state)
-         where i.tag_plan_id = ${planId} and i.audio_file_id = m.file_id and i.status = 'pending'`;
-    }
-    await tx`update tag_plan_items set path_state = null where tag_plan_id = ${planId} and path_state = ''`;
+  await db.transaction(async (tx) => {
+    await tx.delete(tagPlanItems).where(and(eq(tagPlanItems.tagPlanId, planId), inArray(tagPlanItems.status, ['pending', 'applying'])));
+    for (let i = 0; i < rows.length; i += 500) await tx.insert(tagPlanItems).values(rows.slice(i, i + 500));
   });
+  // the paths (0081 columns, written with SQL: they are not in the drizzle schema)
+  const moved = pending.filter((p) => paths.has(p.audioFileId));
+  for (let i = 0; i < moved.length; i += 1000) {
+    const part = moved.slice(i, i + 1000);
+    await ctx.sql`
+      update tag_plan_items i set path_before = m.before, path_after = m.after, path_state = nullif(m.state, '')
+        from unnest(${part.map((p) => p.audioFileId)}::uuid[], ${part.map((p) => p.relPath)}::text[],
+                    ${part.map((p) => paths.get(p.audioFileId)!.toPath)}::text[], ${part.map((p) => paths.get(p.audioFileId)!.state ?? '')}::text[])
+             as m(file_id, before, after, state)
+       where i.tag_plan_id = ${planId} and i.audio_file_id = m.file_id and i.status = 'pending'`;
+  }
+  await ctx.sql`update tag_plan_items set path_state = null where tag_plan_id = ${planId} and path_state = ''`;
 
   const stats: TagPlanStats = {
     filesTouched, fieldsModified, lockedFieldsRespected, filesSkipped,

@@ -364,8 +364,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('tagsPreviewJob (db)', () => {
     });
     // Albums are added (as POST add-items does) the moment the job writes its first row.
     let added = false;
-    const racingDb = new Proxy(db, {
+    const wrapInsert = (obj: any): any => new Proxy(obj, {
       get(target, prop) {
+        if (prop === 'transaction') {
+          return (fn: (tx: any) => Promise<unknown>, ...rest: unknown[]) =>
+            target.transaction((tx: any) => fn(wrapInsert(tx)), ...rest);
+        }
         if (prop === 'insert') {
           return (table: unknown) => {
             const builder = target.insert(table);
@@ -373,7 +377,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('tagsPreviewJob (db)', () => {
             added = true;
             return {
               values: async (v: unknown) => {
-                await target.update(tagPlans).set({ scope: { type: 'albumIds', albumIds: [albumId, strayAlbum] }, status: 'draft', stats: {} }).where(eq(tagPlans.id, grown));
+                await db.update(tagPlans).set({ scope: { type: 'albumIds', albumIds: [albumId, strayAlbum] }, status: 'draft', stats: {} }).where(eq(tagPlans.id, grown));
                 return builder.values(v);
               },
             };
@@ -383,6 +387,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('tagsPreviewJob (db)', () => {
         return typeof v === 'function' ? v.bind(target) : v;
       },
     });
+    const racingDb = wrapInsert(db);
     await tagsPreviewJob({ ...ctx, db: racingDb }, grown);
     expect(added).toBe(true);
     const [stale] = await db.select().from(tagPlans).where(eq(tagPlans.id, grown));
