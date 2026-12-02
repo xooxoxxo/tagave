@@ -27,6 +27,7 @@ import { UpdaterService } from './server.js';
 import { IMAGE_KEYS_DIR, loadTrustedKeys } from './release.js';
 import { MusicHealer, httpMusicApp, selfImage } from './music-heal.js';
 import { cachedProber, musicProber } from './music-probe.js';
+import { createShutdownHandler } from './shutdown.js';
 
 function num(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -98,9 +99,9 @@ async function main(): Promise<void> {
   // After a hand-over to this version, the one move to the parent music layout, in the background (it never throws).
   void service.layoutAfterHandover();
   console.log(JSON.stringify({ msg: 'updater ready', port, installDir, releaseKeys: keys.map((k) => k.id) }));
-  const stop = () => { healer.stop(); service.stop(); server.close(() => process.exit(0)); };
-  process.on('SIGTERM', stop);
-  process.on('SIGINT', stop);
+  const stop = createShutdownHandler({ healer, service, server });
+  process.on('SIGTERM', () => { void stop(); });
+  process.on('SIGINT', () => { void stop(); });
 }
 
 main().catch((err: unknown) => {

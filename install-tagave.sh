@@ -501,6 +501,12 @@ RELEASE_DIR=""      # temp folder with the checked manifest and signature
 RELEASE_VERSION=""  # the version they are for
 RELEASE_WHY=""      # why they could not be checked
 
+cleanup_temps() {
+  [ -z "${MANIFEST_ERR_FILE:-}" ] || rm -f "$MANIFEST_ERR_FILE"
+  [ -z "${RELEASE_DIR:-}" ] || rm -rf "$RELEASE_DIR"
+}
+trap cleanup_temps EXIT
+
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
@@ -1494,9 +1500,12 @@ fetch_compose_files() {
 # download URL FILE
 download() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1" -o "$2"
+    case "$1" in
+      file://*) curl -fsSL "$1" -o "$2" ;;
+      *) curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 15 --max-time 60 "$1" -o "$2" ;;
+    esac
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$2" "$1"
+    wget --tries=5 --timeout=30 -qO "$2" "$1"
   else
     die "curl or wget is needed to download $1"
   fi
@@ -2018,7 +2027,7 @@ main() {
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
 
   MANIFEST_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/tagave-manifest.XXXXXX")"
-  trap 'rm -f "$MANIFEST_ERR_FILE"' EXIT
+  trap cleanup_temps EXIT
 
   check_prerequisites
   # An install is here: is it running? Before anything is written. Not with
@@ -2676,7 +2685,7 @@ run_update() {
   load_install
   check_docker
   MANIFEST_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/tagave-manifest.XXXXXX")"
-  trap 'rm -f "$MANIFEST_ERR_FILE"' EXIT
+  trap cleanup_temps EXIT
 
   if [ "$ROLE" = "files" ]; then
     update_files_computer

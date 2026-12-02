@@ -6,10 +6,10 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { makeDb } from '@tagave/db';
 import {
+  makeDb,
   DEFAULT_TOKENS_PER_BYTE, checkBudget, costOf, monthSpend, monthSpendByCurrency, priceFor, tokensPerByte, type Price,
-} from './deciderBudget.js';
+} from '@tagave/db';
 
 describe('costOf', () => {
   it('cost is tokens times the price per million', () => expect(costOf(812, { perMillionInput: 0.5, currency: 'USD' })).toBe(0.000406));

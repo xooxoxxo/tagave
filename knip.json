@@ -1,14 +1,45 @@
 {
-  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "exclude": [
+    "exports",
+    "types",
+    "nsExports",
+    "nsTypes",
+    "enumMembers",
+    "duplicates"
+  ],
+  "ignoreBinaries": [
+    "ffmpeg",
+    "ffprobe",
+    "flac",
+    "metaflac"
+  ],
   "workspaces": {
+    ".": {
+      "entry": [
+        "e2e/**/*.mjs",
+        "scripts/*.mjs",
+        "scripts/site/*.test.mjs",
+        "scripts/site/docs.js",
+        "scripts/site-shots/run.mjs"
+      ]
+    },
+    "packages/api": {
+      "ignoreDependencies": [
+        "pino-pretty"
+      ]
+    },
+    "packages/worker": {
+      "ignoreDependencies": [
+        "tsx"
+      ]
+    },
     "packages/web": {
       "entry": [
         "storybook-tests/*.pw.ts",
-        "storybook-tests/serve.mjs",
         "pwa-tests/*.pw.ts"
       ],
       "ignore": [
-        "storybook-static/**",
         "sw/sw.js"
       ]
     }

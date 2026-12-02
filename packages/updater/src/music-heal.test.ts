@@ -59,10 +59,24 @@ describe('when to try', () => {
 
 describe('the helper', () => {
   it('is its own image, privileged in the host PID namespace, nsenter into PID 1, one fixed command', () => {
-    expect(helperArgs(IMAGE, hostCommand.start('mnt-music.mount'))).toEqual([
-      'run', '--rm', '--privileged', '--pid=host', '--name', HELPER_NAME, '--entrypoint', 'nsenter', IMAGE,
+    const args = helperArgs(IMAGE, hostCommand.start('mnt-music.mount'));
+    const nameIdx = args.indexOf('--name');
+    expect(nameIdx).toBeGreaterThan(-1);
+    const name = args[nameIdx + 1];
+    expect(name).toMatch(new RegExp(`^${HELPER_NAME}-[0-9a-f]{8}$`));
+    expect(args).toEqual([
+      'run', '--rm', '--privileged', '--pid=host', '--name', name, '--entrypoint', 'nsenter', IMAGE,
       '-t', '1', '-m', '-u', '-n', '-i', '--', 'systemctl', 'start', 'mnt-music.mount',
     ]);
+  });
+  it('assigns a unique hex-suffixed container name per invocation so retries never collide', () => {
+    const a = helperArgs(IMAGE, hostCommand.start('mnt-music.mount'));
+    const b = helperArgs(IMAGE, hostCommand.start('mnt-music.mount'));
+    const nameA = a[a.indexOf('--name') + 1];
+    const nameB = b[b.indexOf('--name') + 1];
+    expect(nameA).toMatch(new RegExp(`^${HELPER_NAME}-[0-9a-f]{8}$`));
+    expect(nameB).toMatch(new RegExp(`^${HELPER_NAME}-[0-9a-f]{8}$`));
+    expect(nameA).not.toBe(nameB);
   });
   it('a path is one argument, whatever it holds', () => {
     expect(hostCommand.escape('/mnt/my music; rm x')).toEqual(['systemd-escape', '-p', '--suffix=mount', '/mnt/my music; rm x']);
@@ -128,7 +142,14 @@ describe('an attempt (fake Docker, fake app)', () => {
     const healer = new MusicHealer({ installDir, docker, app, busy: () => false, self: 'self-id', now: () => 1e9 });
     expect(await healer.tick()).toBe('mounted');
     const helpers = calls.filter((c) => c[0] === 'run');
-    for (const h of helpers) expect(h.slice(0, h.indexOf('--') + 1)).toEqual(['run', '--rm', '--privileged', '--pid=host', '--name', HELPER_NAME, '--entrypoint', 'nsenter', IMAGE, '-t', '1', '-m', '-u', '-n', '-i', '--']);
+    const names = new Set<string>();
+    for (const h of helpers) {
+      const name = h[h.indexOf('--name') + 1];
+      expect(name).toMatch(new RegExp(`^${HELPER_NAME}-[0-9a-f]{8}$`));
+      names.add(name!);
+      expect(h.slice(0, h.indexOf('--') + 1)).toEqual(['run', '--rm', '--privileged', '--pid=host', '--name', name, '--entrypoint', 'nsenter', IMAGE, '-t', '1', '-m', '-u', '-n', '-i', '--']);
+    }
+    expect(names.size).toBe(helpers.length);
     expect(helpers.map(helperCmd)).toEqual([
       ['systemd-escape', '-p', '--suffix=mount', '/mnt/music'],
       ['systemctl', 'show', '--property=SourcePath', '--value', 'mnt-music.mount'],

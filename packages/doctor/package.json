@@ -21,8 +21,7 @@
     "@tagave/db": "workspace:*",
     "@tagave/shared": "workspace:*",
     "pg-boss": "^12.37.1",
-    "postgres": "^3.4.9",
-    "zod": "^4.6.5"
+    "postgres": "^3.4.9"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

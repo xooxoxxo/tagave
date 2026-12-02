@@ -147,8 +147,9 @@ deploy_app() {
   # GIT_SHA/BUILT_AT/TAGAVE_BUILD_VERSION become build args → TAGAVE_GIT_SHA,
   # TAGAVE_BUILT_AT and TAGAVE_BUILD_VERSION in the image, which /version and
   # Settings › Updates report (XO-313).
-  ssh "$APP_HOST" "cd $APP_DIR && GIT_SHA=$COMMIT BUILT_AT=$(date -u +%FT%TZ) TAGAVE_BUILD_VERSION=$VERSION docker compose -f docker-compose.prod.yml build app 2>&1 | tail -3 && docker compose -f docker-compose.prod.yml up -d app && echo $COMMIT > DEPLOYED && sleep 6 && docker compose -f docker-compose.prod.yml logs --tail=20 app | grep -E 'applying|Database initialized|Server running|rror' || true"
-  echo "== health"; curl -sf "$APP_HEALTH_URL" && echo
+  ssh "$APP_HOST" "set -euo pipefail; cd $APP_DIR && GIT_SHA=$COMMIT BUILT_AT=$(date -u +%FT%TZ) TAGAVE_BUILD_VERSION=$VERSION docker compose -f docker-compose.prod.yml build app 2>&1 | tail -3 && docker compose -f docker-compose.prod.yml up -d app && echo $COMMIT > DEPLOYED"
+  ssh "$APP_HOST" "set -euo pipefail; cd $APP_DIR && docker compose -f docker-compose.prod.yml logs --tail=20 app | grep -E 'applying|Database initialized|Server running|rror' || true"
+  echo "== health"; curl -fsS --max-time 10 --retry 15 --retry-delay 2 --retry-all-errors "$APP_HEALTH_URL" && echo
   remote_unlock "$APP_HOST"
 }
 
@@ -164,12 +165,14 @@ deploy_workers() {
   # only for the worker-side packages to spare the host's disk
   # -R keeps the paths, creating a new package's folder on the host
   rsync -azR packages/*/package.json "$WORKER_HOST:$WORKER_DIR/"
-  ssh "$WORKER_HOST" "export PATH=$WORKER_NODE_BIN:\$PATH; cd $WORKER_DIR && pnpm install --frozen-lockfile --prefer-offline --filter @tagave/shared --filter @tagave/core --filter @tagave/db --filter @tagave/auth --filter @tagave/doctor --filter @tagave/worker 2>&1 | tail -2"
-  ssh "$WORKER_HOST" "export PATH=$WORKER_NODE_BIN:\$PATH; cd $WORKER_DIR && find packages -name '*.tsbuildinfo' -delete && pnpm --filter @tagave/shared --filter @tagave/core --filter @tagave/db --filter @tagave/auth --filter @tagave/doctor --filter @tagave/worker build 2>&1 | tail -4 && echo $COMMIT > DEPLOYED"
+  ssh "$WORKER_HOST" "set -euo pipefail; export PATH=$WORKER_NODE_BIN:\$PATH; cd $WORKER_DIR && pnpm install --frozen-lockfile --prefer-offline --filter @tagave/shared --filter @tagave/core --filter @tagave/db --filter @tagave/auth --filter @tagave/doctor --filter @tagave/worker 2>&1 | tail -2"
+  ssh "$WORKER_HOST" "set -euo pipefail; export PATH=$WORKER_NODE_BIN:\$PATH; cd $WORKER_DIR && find packages -name '*.tsbuildinfo' -delete && pnpm --filter @tagave/shared --filter @tagave/core --filter @tagave/db --filter @tagave/auth --filter @tagave/doctor --filter @tagave/worker build 2>&1 | tail -4 && echo $COMMIT > DEPLOYED"
   # migrations before the workers restart (the app applies them on boot too; this is idempotent)
-  ssh "$WORKER_HOST" "export PATH=$WORKER_NODE_BIN:\$PATH; cd $WORKER_DIR && DATABASE_URL='$WORKER_DATABASE_URL' node -e \"import('$WORKER_DIR/packages/db/dist/migrations-lib.js').then(m=>m.runMigrations(process.env.DATABASE_URL))\" 2>&1 | grep -E 'applying|rror' || true"
+  # Pass WORKER_DATABASE_URL via stdin into a 0600 temp file so it never appears in process argv.
+  printf '%s\n' "$WORKER_DATABASE_URL" | ssh "$WORKER_HOST" "set -euo pipefail; env_tmp=\$(mktemp /tmp/tagave-migrate-env.XXXXXX); trap 'rm -f \"\$env_tmp\"' EXIT; chmod 600 \"\$env_tmp\"; cat > \"\$env_tmp\"; export PATH=$WORKER_NODE_BIN:\$PATH; cd $WORKER_DIR && TAGAVE_DB_URL_FILE=\"\$env_tmp\" node --input-type=module -e 'import { readFileSync } from \"node:fs\"; import { runMigrations } from \"./packages/db/dist/migrations-lib.js\"; await runMigrations(readFileSync(process.env.TAGAVE_DB_URL_FILE, \"utf8\").trim());'"
   # exported for the relaunched workers, which report it in their heartbeat
-  ssh "$WORKER_HOST" "export TAGAVE_BUILD_VERSION=$VERSION; $WORKER_RESTART_CMD"
+  ssh "$WORKER_HOST" "set -euo pipefail; export TAGAVE_BUILD_VERSION=$VERSION; $WORKER_RESTART_CMD"
+  remote_unlock "$WORKER_HOST"
 }
 
 case "$WHAT" in

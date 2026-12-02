@@ -12,6 +12,8 @@
     "build": "tsc -b",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:db": "vitest run --project db",
     "test:watch": "vitest",
     "dev": "node --watch --loader tsx dist/index.js"
   },
@@ -24,7 +26,6 @@
     "music-metadata": "^12.1.0",
     "pg-boss": "^12.37.1",
     "pino": "^10.4.0",
-    "pino-pretty": "^13.2.0",
     "postgres": "^3.4.9",
     "sharp": "^0.35.5"
   },

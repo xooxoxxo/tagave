@@ -5,9 +5,39 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AlbumSummary } from '@tagave/shared';
 import { api } from '../services/api';
-import { LibraryState, LocalAlbum, ScanRootWithStatus, PaginatedResponse } from '../types/index';
 import { ScanRoot, Library, LibrarySettingsView, PatchLibrarySettings, CreateScanRootRequest, type StartScanResponse } from '@tagave/shared';
 import { dropPoolKey } from './useNaming';
+
+export interface LibraryState extends Library {
+  stats?: {
+    albumCount: number;
+    trackCount: number;
+    totalDurationMs: number;
+    losslessShare: number;
+    storageBytesUsed: number;
+  };
+}
+
+export interface LocalAlbum {
+  id: string;
+  libraryId: string;
+  rootId: string;
+  displayPath: string;
+  fileCount: number;
+  totalDuration: number;
+  files: unknown[];
+  observedAlbum?: string;
+  observedArtist?: string;
+  observedAlbumArtist?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScanRootWithStatus extends ScanRoot {
+  currentScanJobId?: string;
+  albumsFound: number;
+  tracksFound: number;
+}
 
 const LIBRARY_QUERY_KEY = ['library'];
 const LIBRARIES_QUERY_KEY = ['libraries'];

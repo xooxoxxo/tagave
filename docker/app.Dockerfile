@@ -6,12 +6,25 @@ WORKDIR /app
 # Install pnpm
 RUN npm install -g pnpm@10.34.6
 
-# Copy workspace files
+# Copy workspace manifests first so source-only edits reuse the dependency layer.
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json ./
-COPY packages ./packages
+COPY packages/api/package.json ./packages/api/
+COPY packages/auth/package.json ./packages/auth/
+COPY packages/core/package.json ./packages/core/
+COPY packages/db/package.json ./packages/db/
+COPY packages/doctor/package.json ./packages/doctor/
+COPY packages/music-connections/package.json ./packages/music-connections/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/updater/package.json ./packages/updater/
+COPY packages/web/package.json ./packages/web/
+COPY packages/worker/package.json ./packages/worker/
 
-# Install dependencies
-RUN pnpm install --frozen-lockfile
+# Install dependencies (--ignore-scripts skips workspace prepare scripts whose
+# sources are not copied yet; pnpm -r build compiles everything below).
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+    pnpm install --frozen-lockfile --ignore-scripts --store-dir /pnpm/store
+
+COPY packages ./packages
 
 # Build all packages. The web bundle bakes in the same GIT_SHA and
 # TAGAVE_BUILD_VERSION the server reports at /api/v1/version, so an open tab can tell
@@ -34,13 +47,16 @@ WORKDIR /app
 # `tagave-doctor backup`. They must match the server major (postgres:16):
 # Debian bookworm ships client 15,
 # and pg_dump refuses a newer server, so take 16 from the PGDG repository.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates curl \
     && install -d /usr/share/postgresql-common/pgdg \
-    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 \
+         https://www.postgresql.org/media/keys/ACCC4CF8.asc \
          -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
          > /etc/apt/sources.list.d/pgdg.list \
-    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends postgresql-client-16 \
     && apt-get purge -y --auto-remove curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -58,13 +74,9 @@ ARG BUILT_AT=unknown
 # Empty unless CI or deploy.sh passes it: readBuildInfo() then reads the
 # root package.json, so a plain build never reports a stale version.
 ARG TAGAVE_BUILD_VERSION=
-# LINER_VERSION: the pre-0.9 name, still set so an install-tagave.sh from
-# 0.8 or older (the copy in an install folder the in-app updater moved on)
-# can read which release this image is. Drop in 0.10.
 ENV TAGAVE_GIT_SHA=$GIT_SHA \
     TAGAVE_BUILT_AT=$BUILT_AT \
-    TAGAVE_BUILD_VERSION=$TAGAVE_BUILD_VERSION \
-    LINER_VERSION=$TAGAVE_BUILD_VERSION
+    TAGAVE_BUILD_VERSION=$TAGAVE_BUILD_VERSION
 
 # Nightly, manual and pre-migration backups (Settings › Backups). Mount a
 # volume or a host folder here; compose does. VOLUME gives
