@@ -10,6 +10,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { createScratchDb, migrateAll } from '../testkit/authApp.js';
 
 vi.mock('../boss.js', () => ({ getBoss: async () => ({ send: async () => 'job' }) }));
+vi.mock('./stepUp.js', () => ({ requireFreshStepUp: async () => undefined }));
 
 const url = process.env.TEST_DATABASE_URL;
 

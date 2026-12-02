@@ -12,6 +12,7 @@ import { DEFAULT_RELEASES_URL, type UpdatesStatus } from '@tagave/shared';
 import type { SessionUser } from '@tagave/shared/auth';
 import { initDb, getDb } from '../db.js';
 import { errorHandler } from '../middleware/errorHandler.js';
+vi.mock('./stepUp.js', () => ({ requireFreshStepUp: async () => undefined }));
 import { createUpdateRoutes } from './updates.js';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('update routes (integration)', () => {

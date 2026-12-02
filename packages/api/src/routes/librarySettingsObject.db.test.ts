@@ -23,6 +23,7 @@ import { createScratchDb, migrateAll, migrateUpTo } from '../testkit/authApp.js'
 import { close, fakeNavidrome } from '../testkit/playerFakes.js';
 
 vi.mock('../boss.js', () => ({ getBoss: async () => ({ send: async () => 'job' }) }));
+vi.mock('./stepUp.js', () => ({ requireFreshStepUp: async () => undefined }));
 vi.mock('@tagave/core/scrobble', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tagave/core/scrobble')>()),
   lastfmCheckApp: async () => ({ ok: true }),
