@@ -38,7 +38,6 @@
   --dew-press: #164556;
   --chip-on-ink: #1c556b;   /* active chip label on dew-tint, 7.05:1 */
   /* danger */
-  --danger-hi: #d0625c;
   --danger: #a83a36;        /* white 6.32:1 */
   --danger-lo: #7e2522;
   --danger-ink: #ffffff;
@@ -50,39 +49,21 @@
   --danger-tint: #f7e6e5;
   /* metallic rim for the drops */
   --rim-a: rgba(255, 255, 255, 0.9);
-  --rim-b: rgba(22, 52, 70, 0.28);
   /* glass: floating layers only */
   --glass: rgba(255, 255, 255, 0.62);
   --glass-edge: rgba(22, 32, 42, 0.1);
   --glass-blur: 18px;
-  --spec: rgba(255, 255, 255, 0.85);
   --highlight: rgba(255, 255, 255, 0.9);   /* top inner highlight on clear controls */
   --shadow-tint: 22, 52, 70;               /* rgb triplet for rgba() */
   --scrim: rgba(22, 32, 42, 0.32);         /* behind modals */
   --ring: #276a82;
-  /* drop and clear-bubble finish (theme-dependent parts of the button recipe) */
-  --drop-text-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
-  --clear-hi: rgba(255, 255, 255, 0.9);
-  --clear-sheen: 0.7;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%235e6975' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
-  --clear-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -3px 8px rgba(22, 52, 70, 0.08), 0 1px 1px rgba(22, 52, 70, 0.1), 0 10px 22px -14px rgba(22, 52, 70, 0.45);
   --wash: radial-gradient(1200px 600px at 80% -10%, color-mix(in srgb, var(--dew-tint) 38%, transparent), transparent 68%);
   /* legacy rgb triplets that follow the theme */
   --accent-rgb: 39, 106, 130;
-  --success-rgb: 56, 115, 82;
-  --warning-rgb: 138, 94, 14;
-  --error-rgb: 168, 58, 54;
   --info-rgb: 39, 106, 130;
   --accent-hover: #1c556b;
   --accent-active: #164556;
-  /* transport keys (the album header): faces, pressed face, shade, the cavity behind them */
-  --key-hi: #ffffff;
-  --key-lo: #e4eaef;
-  --key-press: #cfd8df;
-  --key-shade: 18, 38, 58;
-  --key-sheen: rgba(255, 255, 255, 0.75);
-  --key-sheen-docked: rgba(255, 255, 255, 0.6);
-  --key-cavity: rgba(8, 14, 20, 0.8);
   /* embossed icon buttons (EmbossIconButton): the glyph's highlight and shade, the niche on hover */
   --emboss-hi: rgba(255, 255, 255, 0.95);
   --emboss-lo: rgba(18, 38, 58, 0.32);
@@ -108,7 +89,6 @@
   --font-size-base: 1rem;
   --font-size-lg: 1.125rem;
   --font-size-xl: 1.375rem;
-  --font-size-2xl: clamp(1.75rem, 4vw, 2.5rem);
   --line-height-tight: 1.2;
   --line-height-normal: 1.55;
   --line-height-relaxed: 1.7;
@@ -149,10 +129,6 @@
   --dur-slow: 280ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-spring: cubic-bezier(0.3, 1.6, 0.5, 1);   /* hover lift only */
-  /* Button release: a quick squash on press, then a springy overshoot back to
-     size, like a bubble popping back. */
-  --dur-pop: 360ms;
-  --ease-pop: cubic-bezier(0.34, 1.9, 0.55, 1);
   /* The selected pill of a tab strip or segmented control flowing to a new
      choice, like a raindrop (useSlidingIndicator: INDICATOR_MS). The labels
      crossfade over the same time. */
@@ -184,7 +160,6 @@
   --bg-tertiary: var(--mist);
   --bg-nav: var(--canvas);
   --bg-hover: var(--mist);
-  --bg-active: var(--mist-2);
   --text-primary: var(--ink);
   --text-secondary: var(--ink-2);
   --text-tertiary: var(--ink-3);
@@ -197,7 +172,6 @@
   --error: var(--danger);
   --info: var(--dew);
   --surface-selected: var(--dew-tint);
-  --text-selected: var(--chip-on-ink);
   --surface-success: var(--ok-tint);
   --surface-warning: var(--warn-tint);
   --surface-danger: var(--danger-tint);
@@ -205,28 +179,15 @@
   --surface-accent: var(--dew-tint);
   --control-height: var(--h-control);
   --control-height-sm: var(--h-control-sm);
-  --control-padding-x: 1.125rem;
   --control-border: var(--line-strong);
   --focus-ring: 2px solid var(--ring);
   --focus-offset: 3px;
   --opacity-disabled: 0.5;
-  --space-control: 0.75rem;
-  --space-section: 1.5rem;
-  --font-family: var(--font-body);
-  --radius-sm: var(--r-kbd);
   --radius-md: var(--r-inner);
   --radius-lg: var(--r-card);
   --radius-full: var(--r-pill);
   --transition-fast: var(--dur-fast) ease-out;
   --transition-normal: var(--dur) var(--ease-out);
-  --transition-slow: var(--dur-slow) var(--ease-out);
-  --border-color: var(--border);
-  --border-color-hover: var(--border-secondary);
-  --accent-color: var(--accent);
-  --accent-color-hover: var(--accent-hover);
-  --success-color: var(--success);
-  --error-color: var(--error);
-  --font-size-md: var(--font-size-base);
 }
 
 /* A phone: 40px controls instead of 48 (owner, 2026-11-03: "let's make
@@ -265,7 +226,6 @@
     --dew-ink: #04202a;
     --dew-press: #7fc3da;
     --chip-on-ink: #9ad3e6;
-    --danger-hi: #f2a29d;
     --danger: #e0716b;
     --danger-lo: #b24a45;
     --danger-ink: #2a0706;
@@ -275,34 +235,18 @@
     --warn-tint: #2a2314;
     --danger-tint: #2e1817;
     --rim-a: rgba(255, 255, 255, 0.35);
-    --rim-b: rgba(0, 0, 0, 0.55);
     --glass: rgba(30, 40, 50, 0.55);
     --glass-edge: rgba(231, 237, 242, 0.1);
-    --spec: rgba(255, 255, 255, 0.55);
     --highlight: rgba(255, 255, 255, 0.08);
     --shadow-tint: 0, 0, 0;
     --scrim: rgba(0, 0, 0, 0.55);
     --ring: #8acbe0;
-    --drop-text-shadow: 0 1px 0 rgba(255, 255, 255, 0.18);
-    --clear-hi: rgba(255, 255, 255, 0.14);
-    --clear-sheen: 0.16;
     --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238795a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
-    --clear-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -3px 8px rgba(0, 0, 0, 0.35), 0 10px 22px -14px rgba(0, 0, 0, 0.8);
     --wash: radial-gradient(1200px 600px at 80% -10%, rgba(22, 48, 58, 0.3), transparent 68%);
     --accent-rgb: 95, 176, 204;
-    --success-rgb: 109, 190, 143;
-    --warning-rgb: 217, 169, 74;
-    --error-rgb: 224, 113, 107;
     --info-rgb: 95, 176, 204;
     --accent-hover: #9ad3e6;
     --accent-active: #7fc3da;
-    --key-hi: #29343e;
-    --key-lo: #151b21;
-    --key-press: #10151a;
-    --key-shade: 0, 0, 0;
-    --key-sheen: rgba(255, 255, 255, 0.75);
-    --key-sheen-docked: rgba(255, 255, 255, 0.6);
-    --key-cavity: rgba(8, 14, 20, 0.8);
     /* embossed icon buttons (EmbossIconButton): the glyph's highlight and shade, the niche on hover */
     --emboss-hi: rgba(255, 255, 255, 0.16);
     --emboss-lo: rgba(0, 0, 0, 0.75);
@@ -331,7 +275,6 @@
   --dew-ink: #04202a;
   --dew-press: #7fc3da;
   --chip-on-ink: #9ad3e6;
-  --danger-hi: #f2a29d;
   --danger: #e0716b;
   --danger-lo: #b24a45;
   --danger-ink: #2a0706;
@@ -341,34 +284,18 @@
   --warn-tint: #2a2314;
   --danger-tint: #2e1817;
   --rim-a: rgba(255, 255, 255, 0.35);
-  --rim-b: rgba(0, 0, 0, 0.55);
   --glass: rgba(30, 40, 50, 0.55);
   --glass-edge: rgba(231, 237, 242, 0.1);
-  --spec: rgba(255, 255, 255, 0.55);
   --highlight: rgba(255, 255, 255, 0.08);
   --shadow-tint: 0, 0, 0;
   --scrim: rgba(0, 0, 0, 0.55);
   --ring: #8acbe0;
-  --drop-text-shadow: 0 1px 0 rgba(255, 255, 255, 0.18);
-  --clear-hi: rgba(255, 255, 255, 0.14);
-  --clear-sheen: 0.16;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238795a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
-  --clear-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -3px 8px rgba(0, 0, 0, 0.35), 0 10px 22px -14px rgba(0, 0, 0, 0.8);
   --wash: radial-gradient(1200px 600px at 80% -10%, rgba(22, 48, 58, 0.3), transparent 68%);
   --accent-rgb: 95, 176, 204;
-  --success-rgb: 109, 190, 143;
-  --warning-rgb: 217, 169, 74;
-  --error-rgb: 224, 113, 107;
   --info-rgb: 95, 176, 204;
   --accent-hover: #9ad3e6;
   --accent-active: #7fc3da;
-  --key-hi: #29343e;
-  --key-lo: #151b21;
-  --key-press: #10151a;
-  --key-shade: 0, 0, 0;
-  --key-sheen: rgba(255, 255, 255, 0.75);
-  --key-sheen-docked: rgba(255, 255, 255, 0.6);
-  --key-cavity: rgba(8, 14, 20, 0.8);
   /* embossed icon buttons (EmbossIconButton): the glyph's highlight and shade, the niche on hover */
   --emboss-hi: rgba(255, 255, 255, 0.16);
   --emboss-lo: rgba(0, 0, 0, 0.75);

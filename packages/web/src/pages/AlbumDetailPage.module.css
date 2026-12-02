@@ -646,8 +646,7 @@
   gap: var(--space-sm) var(--space-md);
 }
 
-.sectionTools,
-.gapActions {
+.sectionTools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1142,37 +1141,6 @@ td.cellOff {
   .editionsTable tr.editionNoteRow { display: block; padding-top: 0.25rem; }
   .editionsTable .editionNoteRow td { display: block; text-align: left; }
 }
-
-/* "Physical · CD": the album is on the shelf too. Shown in both modes. */
-.physicalChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 12px;
-  border-radius: var(--r-pill);
-  background: var(--dew-tint);
-  color: var(--chip-on-ink, var(--dew-lo));
-  font: 600 13px / 1 var(--font-body);
-  text-decoration: none;
-}
-
-.physicalChip:hover {
-  text-decoration: underline;
-}
-
-.physicalChip:focus-visible {
-  outline: 2px solid var(--dew);
-  outline-offset: 2px;
-}
-
-.physicalDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
 
 /* Maintenance (phone and desktop): a section picked in the inspector shows
    in the tracks' place, under the album. */

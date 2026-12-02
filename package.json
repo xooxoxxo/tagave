@@ -14,6 +14,7 @@
     "dev": "pnpm --parallel --filter @tagave/api --filter @tagave/web --filter @tagave/worker dev",
     "db:migrate": "pnpm --filter @tagave/db migrate",
     "doctor": "node packages/doctor/dist/cli.js doctor",
+    "knip": "knip",
     "site:docs": "node scripts/site/build-docs.mjs"
   },
   "pnpm": {
@@ -22,6 +23,7 @@
     }
   },
   "devDependencies": {
+    "knip": "6.48.0",
     "marked": "18.1.1"
   }
 }

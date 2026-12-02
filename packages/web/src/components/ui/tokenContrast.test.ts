@@ -80,7 +80,7 @@ const textPairs: [ink: string, surface: string][] = [
   ['ink', 'ok-tint'], ['ink', 'warn-tint'], ['ink', 'danger-tint'], ['ink', 'dew-tint'],
   // legacy names still used by pages
   ['text-primary', 'bg-primary'], ['text-secondary', 'bg-tertiary'], ['text-tertiary', 'bg-secondary'],
-  ['text-selected', 'surface-selected'], ['success', 'surface-success'], ['warning', 'surface-warning'],
+  ['success', 'surface-success'], ['warning', 'surface-warning'],
   ['error', 'surface-danger'], ['info', 'surface-info'], ['accent', 'surface-accent'], ['on-accent', 'accent'],
 ];
 
