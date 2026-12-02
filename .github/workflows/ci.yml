@@ -23,29 +23,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  gates:
+  gates-unit:
     # Pinned: ubuntu-latest moved to 26.04, whose pg_dump writes dumps a
     # Postgres 16 server can't restore. Production runs Postgres 16.
     runs-on: ubuntu-24.04
-
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: tagave
-          POSTGRES_DB: tagave_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    env:
-      # The worker and api suites are meaningless without a real database, and
-      # migrating an empty one is also the stranger's exact first-boot path.
-      DATABASE_URL: postgres://postgres:tagave@127.0.0.1:5432/tagave_test
-      TEST_DATABASE_URL: postgres://postgres:tagave@127.0.0.1:5432/tagave_test
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -65,7 +46,7 @@ jobs:
 
       - run: pnpm -r typecheck
 
-      - run: pnpm --filter @tagave/db migrate
+      - run: pnpm knip
 
       # packages/music-connections is generated from a tag of its own
       # repository; core checks VENDORED.md's tag against its package.json.
@@ -73,13 +54,11 @@ jobs:
       - run: ./scripts/sync-music-connections.test.sh
       - run: ./scripts/worker-entrypoint.test.sh
       - run: pnpm --filter @tagave/core test
-      - run: pnpm --filter @tagave/worker test
-      - run: pnpm --filter @tagave/api test
-      - run: pnpm --filter @tagave/auth test
+      - run: pnpm --filter @tagave/worker test:unit
+      - run: pnpm --filter @tagave/api test:unit
       - run: pnpm --filter @tagave/updater test
-      - run: pnpm --filter @tagave/doctor test
       # Unit tests only (vitest). The Storybook story tests run in the
-      # storybook job below.
+      # storybook jobs below.
       - run: pnpm --filter @tagave/web test
 
       # scripts/release-notes.mjs (the notes draft, the version check,
@@ -104,6 +83,105 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
         run: node scripts/release-notes.mjs --check "release-notes/${GITHUB_REF_NAME}.md"
 
+  gates-db-api:
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: tagave
+          POSTGRES_DB: tagave_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      # The api, auth and doctor suites are meaningless without a real database,
+      # and migrating an empty one is also the stranger's exact first-boot path.
+      DATABASE_URL: postgres://postgres:tagave@127.0.0.1:5432/tagave_test
+      TEST_DATABASE_URL: postgres://postgres:tagave@127.0.0.1:5432/tagave_test
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @tagave/api... --filter @tagave/auth... --filter @tagave/doctor... build
+
+      - run: pnpm --filter @tagave/db migrate
+
+      - run: pnpm --filter @tagave/api test:db
+      - run: pnpm --filter @tagave/auth test
+      - run: pnpm --filter @tagave/doctor test
+
+  gates-db-worker:
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: tagave
+          POSTGRES_DB: tagave_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgres://postgres:tagave@127.0.0.1:5432/tagave_test
+      TEST_DATABASE_URL: postgres://postgres:tagave@127.0.0.1:5432/tagave_test
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @tagave/worker... build
+
+      - run: pnpm --filter @tagave/db migrate
+
+      - run: pnpm --filter @tagave/worker test:db
+
+  # Summary check preserving the required `gates` check name and gating
+  # downstream jobs (`offline-share`, `build-amd64`, `build-arm64`).
+  gates:
+    needs: [gates-unit, gates-db-api, gates-db-worker]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify gate shards succeeded
+        run: |
+          if [ "${{ needs.gates-unit.result }}" != "success" ] \
+            || [ "${{ needs.gates-db-api.result }}" != "success" ] \
+            || [ "${{ needs.gates-db-worker.result }}" != "success" ]; then
+            echo "One or more gate jobs failed (unit=${{ needs.gates-unit.result }}, db-api=${{ needs.gates-db-api.result }}, db-worker=${{ needs.gates-db-worker.result }})"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: startsWith(github.ref, 'refs/tags/v')
+
       # The release gate that already exists and nothing runs: boots the real
       # compose stack, creates the first owner, validates a scan root through
       # the file worker, checks both workers report the app's git sha, and
@@ -112,19 +190,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: ./scripts/smoke.sh
 
-  # The component library: build Storybook, then the story tests (axe on
-  # every story, the sliding-pill geometry, and a screenshot of every story in
-  # both themes against storybook-tests/__screenshots__). It runs inside the
-  # official Playwright image; the baselines are rendered here too (run this
-  # workflow by hand with update-storybook-baselines), so screenshots compare
-  # like for like. Until baselines are committed the screenshot comparison is
-  # skipped and only axe and geometry gate. The image tag follows
-  # @playwright/test in packages/web/package.json; bump both together.
-  storybook:
+  # The component library: build Storybook once, then run the story tests
+  # across 4 parallel Playwright shards (axe on every story, the sliding-pill
+  # geometry, and a screenshot of every story in both themes against
+  # storybook-tests/__screenshots__). The image tag follows @playwright/test in
+  # packages/web/package.json; bump both together.
+  storybook-build:
     runs-on: ubuntu-latest
-    container:
-      image: mcr.microsoft.com/playwright:v1.64.0-noble
-      options: --ipc=host
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -142,36 +214,112 @@ jobs:
       - run: pnpm --filter "@tagave/web^..." build
 
       - run: pnpm --filter @tagave/web build-storybook
+        env:
+          STORYBOOK_DISABLE_TELEMETRY: '1'
 
-      - name: Story tests
+      - name: Upload built Storybook
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: storybook-static
+          path: packages/web/storybook-static
+          retention-days: 1
+
+  storybook-test:
+    needs: storybook-build
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.0-noble
+      options: --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Download built Storybook
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: storybook-static
+          path: packages/web/storybook-static
+
+      - name: Story tests (shard ${{ matrix.shard }}/4)
         if: ${{ !inputs.update-storybook-baselines }}
-        run: pnpm --filter @tagave/web test-storybook
+        run: pnpm --filter @tagave/web test-storybook --shard=${{ matrix.shard }}/4
         env:
           STORYBOOK_VISUAL: '1'
 
-      - name: Render the screenshot baselines
+      # Clear checked-out baselines before updating so each shard uploads only
+      # the screenshots it rendered and merging shards never overwrites fresh
+      # outputs with stale checked-out files from another shard.
+      - name: Render the screenshot baselines (shard ${{ matrix.shard }}/4)
         if: ${{ inputs.update-storybook-baselines }}
-        run: pnpm --filter @tagave/web test-storybook --update-snapshots
+        run: |
+          rm -rf packages/web/storybook-tests/__screenshots__
+          pnpm --filter @tagave/web test-storybook --update-snapshots --shard=${{ matrix.shard }}/4
         env:
           STORYBOOK_VISUAL: '1'
+
+      - name: Upload shard baselines
+        if: ${{ inputs.update-storybook-baselines }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: storybook-baselines-shard-${{ matrix.shard }}
+          path: packages/web/storybook-tests/__screenshots__
+          retention-days: 1
+
+      - name: Upload story test results (shard ${{ matrix.shard }}/4)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: storybook-test-results-shard-${{ matrix.shard }}
+          path: |
+            packages/web/storybook-test-results
+            packages/web/storybook-test-report
+          retention-days: 7
+
+  storybook-baselines:
+    needs: storybook-test
+    if: ${{ inputs.update-storybook-baselines }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download shard baselines
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: storybook-baselines-shard-*
+          path: packages/web/storybook-tests/__screenshots__
+          merge-multiple: true
 
       - name: Upload the baselines (commit them to packages/web/storybook-tests/__screenshots__)
-        if: ${{ inputs.update-storybook-baselines }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: storybook-baselines
           path: packages/web/storybook-tests/__screenshots__
           retention-days: 7
 
-      - name: Upload story test results
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: storybook-test-results
-          path: |
-            packages/web/storybook-test-results
-            packages/web/storybook-test-report
-          retention-days: 7
+  # Summary check preserving the top-level `storybook` check name.
+  storybook:
+    needs: [storybook-build, storybook-test, storybook-baselines]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify storybook shards succeeded
+        run: |
+          if [ "${{ needs.storybook-build.result }}" != "success" ] \
+            || [ "${{ needs.storybook-test.result }}" != "success" ] \
+            || ( [ "${{ needs.storybook-baselines.result }}" != "success" ] && [ "${{ needs.storybook-baselines.result }}" != "skipped" ] ); then
+            echo "Storybook check failed (build=${{ needs.storybook-build.result }}, test=${{ needs.storybook-test.result }}, baselines=${{ needs.storybook-baselines.result }})"
+            exit 1
+          fi
 
   # The one-command installer: lint it, then run it unattended with --no-start
   # for every role against this checkout's deploy/ files and check what it
@@ -240,7 +388,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
             BUILT_AT=${{ steps.meta.outputs.built_at }}
             TAGAVE_BUILD_VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
+          cache-from: type=gha,scope=app-amd64
 
       - name: Build the worker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -255,7 +403,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
             BUILT_AT=${{ steps.meta.outputs.built_at }}
             TAGAVE_BUILD_VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
+          cache-from: type=gha,scope=worker-amd64
 
       # The script removes these two images by name when it ends.
       - name: The music share, NAS off and on
@@ -326,8 +474,8 @@ jobs:
             GIT_SHA=${{ github.sha }}
             BUILT_AT=${{ steps.meta.outputs.built_at }}
             TAGAVE_BUILD_VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}-amd64
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-amd64
 
       - name: Export digest
         if: steps.build.outcome == 'success'
@@ -401,8 +549,8 @@ jobs:
             GIT_SHA=${{ github.sha }}
             BUILT_AT=${{ steps.meta.outputs.built_at }}
             TAGAVE_BUILD_VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}-arm64
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-arm64
 
       - name: Export digest
         if: steps.build.outcome == 'success'
@@ -503,92 +651,42 @@ jobs:
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-,enable=${{ github.ref == 'refs/heads/main' }}
 
-      - name: Merge app manifests
+      - name: Merge multi-arch manifests
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          TAGS_APP: ${{ steps.tags_app.outputs.tags }}
+          TAGS_WORKER: ${{ steps.tags_worker.outputs.tags }}
+          TAGS_UPDATER: ${{ steps.tags_updater.outputs.tags }}
         run: |
           set -euo pipefail
-          refs=""
-          # Collect available digests from artifacts
-          if [ -f /tmp/digests/digest-app-linux-amd64/app-linux-amd64.txt ]; then
-            amd64_digest=$(cat /tmp/digests/digest-app-linux-amd64/app-linux-amd64.txt)
-            refs="${refs} ghcr.io/${{ github.repository_owner }}/tagave-app@${amd64_digest}"
-          fi
-          if [ -f /tmp/digests/digest-app-linux-arm64/app-linux-arm64.txt ]; then
-            arm64_digest=$(cat /tmp/digests/digest-app-linux-arm64/app-linux-arm64.txt)
-            refs="${refs} ghcr.io/${{ github.repository_owner }}/tagave-app@${arm64_digest}"
-          fi
+          for img in app worker updater; do
+            refs=()
+            for arch in amd64 arm64; do
+              digest_file="/tmp/digests/digest-${img}-linux-${arch}/${img}-linux-${arch}.txt"
+              if [ -f "$digest_file" ]; then
+                digest=$(cat "$digest_file")
+                refs+=("ghcr.io/${REPO_OWNER}/tagave-${img}@${digest}")
+              fi
+            done
 
-          if [ -z "$refs" ]; then
-            echo "No digests found for app image"
-            exit 1
-          fi
+            if [ "${#refs[@]}" -eq 0 ]; then
+              echo "No digests found for ${img} image"
+              exit 1
+            fi
 
-          # Build tag arguments for docker buildx imagetools create
-          tags="${{ steps.tags_app.outputs.tags }}"
-          tag_args=""
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && tag_args="${tag_args} -t ${tag}"
-          done <<< "$tags"
+            case "$img" in
+              app) tags="$TAGS_APP" ;;
+              worker) tags="$TAGS_WORKER" ;;
+              updater) tags="$TAGS_UPDATER" ;;
+            esac
 
-          # shellcheck disable=SC2086
-          docker buildx imagetools create ${tag_args} ${refs}
+            tag_args=()
+            while IFS= read -r tag; do
+              [ -n "$tag" ] && tag_args+=(-t "$tag")
+            done <<< "$tags"
 
-      - name: Merge worker manifests
-        run: |
-          set -euo pipefail
-          refs=""
-          # Collect available digests from artifacts
-          if [ -f /tmp/digests/digest-worker-linux-amd64/worker-linux-amd64.txt ]; then
-            amd64_digest=$(cat /tmp/digests/digest-worker-linux-amd64/worker-linux-amd64.txt)
-            refs="${refs} ghcr.io/${{ github.repository_owner }}/tagave-worker@${amd64_digest}"
-          fi
-          if [ -f /tmp/digests/digest-worker-linux-arm64/worker-linux-arm64.txt ]; then
-            arm64_digest=$(cat /tmp/digests/digest-worker-linux-arm64/worker-linux-arm64.txt)
-            refs="${refs} ghcr.io/${{ github.repository_owner }}/tagave-worker@${arm64_digest}"
-          fi
-
-          if [ -z "$refs" ]; then
-            echo "No digests found for worker image"
-            exit 1
-          fi
-
-          # Build tag arguments for docker buildx imagetools create
-          tags="${{ steps.tags_worker.outputs.tags }}"
-          tag_args=""
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && tag_args="${tag_args} -t ${tag}"
-          done <<< "$tags"
-
-          # shellcheck disable=SC2086
-          docker buildx imagetools create ${tag_args} ${refs}
-
-      - name: Merge updater manifests
-        run: |
-          set -euo pipefail
-          refs=""
-          # Collect available digests from artifacts
-          if [ -f /tmp/digests/digest-updater-linux-amd64/updater-linux-amd64.txt ]; then
-            amd64_digest=$(cat /tmp/digests/digest-updater-linux-amd64/updater-linux-amd64.txt)
-            refs="${refs} ghcr.io/${{ github.repository_owner }}/tagave-updater@${amd64_digest}"
-          fi
-          if [ -f /tmp/digests/digest-updater-linux-arm64/updater-linux-arm64.txt ]; then
-            arm64_digest=$(cat /tmp/digests/digest-updater-linux-arm64/updater-linux-arm64.txt)
-            refs="${refs} ghcr.io/${{ github.repository_owner }}/tagave-updater@${arm64_digest}"
-          fi
-
-          if [ -z "$refs" ]; then
-            echo "No digests found for updater image"
-            exit 1
-          fi
-
-          # Build tag arguments for docker buildx imagetools create
-          tags="${{ steps.tags_updater.outputs.tags }}"
-          tag_args=""
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && tag_args="${tag_args} -t ${tag}"
-          done <<< "$tags"
-
-          # shellcheck disable=SC2086
-          docker buildx imagetools create ${tag_args} ${refs}
+            docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+          done
 
       - name: Create the release
         if: startsWith(github.ref, 'refs/tags/v')

@@ -1,17 +1,50 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 
+// DB-backed suites share one TEST_DATABASE_URL and clean up their own rows:
+// running files in parallel lets one file's cleanup race another's fixtures.
+const DB_TESTS = [
+  'src/**/*.db.test.ts',
+  // Legacy DB-backed suites that predate the *.db.test.ts naming convention.
+  'src/jobs/artistRefresh.test.ts',
+  'src/jobs/gapsRecompute.test.ts',
+  'src/jobs/gapTasks.test.ts',
+  'src/jobs/tagsApply.test.ts',
+  'src/jobs/tagsPreview.test.ts',
+  'src/jobs/tagsRevert.test.ts',
+  'src/lib/playerScan.test.ts',
+  'src/lib/walk.test.ts',
+];
+
 export default defineConfig({
   test: {
-    // DB-backed suites share one TEST_DATABASE_URL and clean up their own rows:
-    // running files in parallel let one file's cleanup race another's fixtures.
-    fileParallelism: false,
-    environment: 'node',
-    globals: true,
     // Vitest 4+ no longer skips dist/ by default; tsc emits compiled tests there.
-    exclude: [...configDefaults.exclude, '**/dist/**'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
     },
+    projects: [
+      {
+        test: {
+          name: 'unit',
+          environment: 'node',
+          globals: true,
+          fileParallelism: true,
+          include: ['src/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, '**/dist/**', ...DB_TESTS],
+          sequence: { groupOrder: 0 },
+        },
+      },
+      {
+        test: {
+          name: 'db',
+          environment: 'node',
+          globals: true,
+          fileParallelism: false,
+          include: DB_TESTS,
+          exclude: [...configDefaults.exclude, '**/dist/**'],
+          sequence: { groupOrder: 1 },
+        },
+      },
+    ],
   },
 });
