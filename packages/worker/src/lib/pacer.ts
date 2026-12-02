@@ -4,6 +4,7 @@
  * local promise chain serialises calls inside one process; the DB row
  * serialises across processes (file worker, identify worker, api).
  */
+import { ProviderRateLimitError } from '@tagave/core';
 import type { Sql } from './context.js';
 
 /** provider_state rows. Discogs has ONE budget whether or not a token is
@@ -24,21 +25,47 @@ export const PROVIDER_INTERVALS = {
   lastfm: 1000,         // Last.fm asks for no more than 5 a second; one is plenty (Similar artists)
 } as const;
 
+/** Maximum cooldown duration (5 minutes) so a hostile/broken Retry-After never parks a provider for hours (O-11). */
+export const MAX_COOLDOWN_MS = 5 * 60_000;
+
+/** Default outer timeout for a single paced provider call so a hung socket cannot deadlock the serialized chain (B-06). */
+export const DEFAULT_PACED_CALL_TIMEOUT_MS = 90_000;
+
 /**
  * Escalating cooldown. MusicBrainz answers 503 the moment a per-IP window is
  * exceeded and recovers within seconds, so a minute-long freeze per 503 was
  * costing more throughput than the overrun itself: 5 s → 15 s → 45 s.
- * A provider's Retry-After (Discogs 429) always wins when longer.
+ * A provider's Retry-After (Discogs 429) wins when longer, capped at MAX_COOLDOWN_MS.
  */
 export function cooldownMsForAttempt(attempt: number, retryAfterMs?: number): number {
   const base = 5_000 * 3 ** Math.max(0, Math.min(attempt, 3) - 1);
-  return retryAfterMs ? Math.max(retryAfterMs, base) : base;
+  const validRetry = typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+    ? retryAfterMs
+    : 0;
+  return Math.min(MAX_COOLDOWN_MS, Math.max(validRetry, base));
 }
 
-/** 503 (MusicBrainz) and 429 (Discogs/Wikidata) both mean "back off". */
+/** Apply ±20% jitter to a cooldown duration, keeping it within [1_000, MAX_COOLDOWN_MS] (O-11). */
+export function jitterCooldownMs(baseMs: number, random: () => number = Math.random): number {
+  const factor = 0.8 + random() * 0.4;
+  return Math.min(MAX_COOLDOWN_MS, Math.max(1_000, Math.round(baseMs * factor)));
+}
+
+/**
+ * 503 (MusicBrainz) and 429 (Discogs/Wikidata) both mean "back off".
+ * Prefers typed rate-limit errors (`ProviderRateLimitError`, `isRateLimit: true`,
+ * or HTTP `status` 429/503) so 404 paths like `/releases/429` never trigger false cooldowns (O-11).
+ */
 export function isRateLimitError(err: unknown): boolean {
+  if (err instanceof ProviderRateLimitError) return true;
+  if (err && typeof err === 'object') {
+    const typed = err as { isRateLimit?: unknown; status?: unknown };
+    if (typed.isRateLimit === true) return true;
+    if (typed.status === 429 || typed.status === 503) return true;
+    if (typeof typed.status === 'number') return false;
+  }
   const msg = err instanceof Error ? err.message : String(err);
-  return /\b(503|429)\b|rate limit/i.test(msg);
+  return /^(?:429|503)\b|\bHTTP\s+(?:429|503)\b|\((?:429|503)\)|rate[- ]?limit/i.test(msg);
 }
 
 /**
@@ -95,6 +122,22 @@ interface PacedOptions {
   maxAttempts?: number;
   /** runs after every successful call (e.g. inspect rate-limit headers) */
   afterCall?: () => Promise<void> | void;
+  /** outer per-call timeout in ms (default DEFAULT_PACED_CALL_TIMEOUT_MS) */
+  timeoutMs?: number;
+}
+
+function withOuterTimeout<T>(fn: () => Promise<T>, timeoutMs: number, provider: ProviderName): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fn();
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${provider} request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref();
+    fn().then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
 }
 
 const chains = new Map<ProviderName, Promise<void>>();
@@ -116,12 +159,13 @@ export function paced<T>(
   opts: PacedOptions = {},
 ): Promise<T> {
   const maxAttempts = opts.maxAttempts ?? 3;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_PACED_CALL_TIMEOUT_MS;
   const prev = chains.get(provider) ?? Promise.resolve();
   const run = prev.then(async () => {
     for (let attempt = 1; ; attempt++) {
       await claimSlot(sql, provider, intervalMs);
       try {
-        const out = await fn();
+        const out = await withOuterTimeout(fn, timeoutMs, provider);
         await opts.afterCall?.();
         return out;
       } catch (err) {
@@ -133,7 +177,7 @@ export function paced<T>(
           continue;
         }
         const retryAfterMs = (err as { retryAfterMs?: number }).retryAfterMs;
-        const ms = cooldownMsForAttempt(attempt, retryAfterMs);
+        const ms = jitterCooldownMs(cooldownMsForAttempt(attempt, retryAfterMs));
         await openCooldown(sql, provider, ms, (err as Error).message);
         onCooldown?.(provider, ms, attempt, (err as Error).message);
         if (attempt >= maxAttempts) throw err;

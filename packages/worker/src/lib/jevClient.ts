@@ -15,7 +15,7 @@
  * Only the answer's shape is checked; whether the probabilities make sense
  * is the decider's call.
  */
-import type { JevRequest } from '@tagave/core';
+import { parseRetryAfterMs, type JevRequest } from '@tagave/core';
 
 export const TYPESAFE_DEFAULT_URL = 'https://api.typesafe.ai';
 /** The endpoint's base. The override exists so tests can point at a fake server. */
@@ -59,8 +59,8 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 function retryDelay(headers: Headers | null, attempt: number): number {
   const ms = Number(headers?.get('retry-after-ms') ?? NaN);
   if (Number.isFinite(ms) && ms > 0) return Math.min(ms, MAX_SERVER_WAIT_MS);
-  const s = Number(headers?.get('retry-after') ?? NaN);
-  if (Number.isFinite(s) && s > 0) return Math.min(s * 1000, MAX_SERVER_WAIT_MS);
+  const parsed = parseRetryAfterMs(headers?.get('retry-after'));
+  if (parsed !== undefined && parsed > 0) return Math.min(parsed, MAX_SERVER_WAIT_MS);
   return Math.min(1000 * 2 ** attempt, MAX_SERVER_WAIT_MS);
 }
 

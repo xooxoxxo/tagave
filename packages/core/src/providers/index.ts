@@ -27,7 +27,13 @@ export type {
   WeightedTag,
 } from './types.js';
 
-export { MusicBrainzProvider, MB_BROWSE_LIMIT, mbPartialDateToSql, extractUrlRelations, discogsIdsFromUrlRelations, wikidataQidFromUrlRelations } from './musicbrainz.js';
+export {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
+export { MusicBrainzProvider, MB_BROWSE_LIMIT, escapeLucenePhrase, mbPartialDateToSql, extractUrlRelations, discogsIdsFromUrlRelations, wikidataQidFromUrlRelations } from './musicbrainz.js';
 export type { Edition, EditionsPage, MbArtist } from './musicbrainz.js';
 export {
   DiscogsProvider,

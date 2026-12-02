@@ -18,6 +18,7 @@
  * Last.fm failing leaves it out.
  */
 import { z } from 'zod';
+import { ProviderRateLimitError, parseRetryAfterMs } from '../providers/http.js';
 
 export const LISTENBRAINZ_SIMILAR_URL = 'https://labs.api.listenbrainz.org/similar-artists/json';
 /**
@@ -122,6 +123,13 @@ export class SimilarArtistsClient {
       });
       // a dataset without this artist answers 400 or 404: no list, not a failure
       if (res.status === 400 || res.status === 404) return [];
+      if (res.status === 429 || res.status === 503) {
+        const retryAfterMs = parseRetryAfterMs(res.headers.get('Retry-After'));
+        throw new ProviderRateLimitError(`ListenBrainz similar artists: HTTP ${res.status}`, {
+          status: res.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        });
+      }
       if (!res.ok) throw new Error(`ListenBrainz similar artists: HTTP ${res.status}`);
       return res.json() as Promise<unknown>;
     });
@@ -139,21 +147,32 @@ export class SimilarArtistsClient {
     if (!MBID_RE.test(mbid)) return [];
     const q = new URLSearchParams({ method: 'artist.getsimilar', mbid, api_key: apiKey, format: 'json', limit: String(SIMILAR_KEEP), autocorrect: '0' });
     const url = `${this.deps.lastfmUrl ?? LASTFM_SIMILAR_URL}?${q.toString()}`;
-    const body = await this.pace('lastfm', async () => {
+    const parsedData = await this.pace('lastfm', async () => {
       const res = await this.fetchImpl(url, {
         headers: { 'user-agent': this.deps.userAgent, accept: 'application/json' },
         signal: AbortSignal.timeout(this.deps.timeoutMs ?? 15_000),
       });
-      if (res.status === 429 || res.status >= 500) throw new Error(`Last.fm similar artists: HTTP ${res.status}`);
-      return res.json().catch(() => null) as Promise<unknown>;
+      if (res.status === 429 || res.status === 503) {
+        const retryAfterMs = parseRetryAfterMs(res.headers.get('Retry-After'));
+        throw new ProviderRateLimitError(`Last.fm similar artists: HTTP ${res.status}`, {
+          status: res.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        });
+      }
+      if (res.status >= 500) throw new Error(`Last.fm similar artists: HTTP ${res.status}`);
+      const body = await res.json().catch(() => null) as unknown;
+      const parsed = LastfmAnswer.safeParse(body);
+      if (!parsed.success) throw new Error('Last.fm similar artists: unexpected answer');
+      // 29: rate limit — checked INSIDE pace() so pacer.ts opens a shared cooldown and retries (B-17)
+      if (parsed.data.error === 29) {
+        throw new ProviderRateLimitError('Last.fm similar artists: 429 rate limit', { status: 429 });
+      }
+      return parsed.data;
     });
-    const parsed = LastfmAnswer.safeParse(body);
-    if (!parsed.success) throw new Error('Last.fm similar artists: unexpected answer');
-    // 6: the artist is not known; 29: rate limit (the pacer's cooldown)
-    if (parsed.data.error === 6) return [];
-    if (parsed.data.error === 29) throw new Error('Last.fm similar artists: 429 rate limit');
-    if (parsed.data.error !== undefined) throw new Error(`Last.fm similar artists: error ${parsed.data.error}`);
-    const raw = parsed.data.similarartists?.artist;
+    // 6: the artist is not known
+    if (parsedData.error === 6) return [];
+    if (parsedData.error !== undefined) throw new Error(`Last.fm similar artists: error ${parsedData.error}`);
+    const raw = parsedData.similarartists?.artist;
     const list = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
     return list
       .map((a) => ({ mbid: a.mbid && MBID_RE.test(a.mbid) ? a.mbid : null, name: a.name.trim(), comment: null, score: Math.max(0, Math.min(1, Number(a.match ?? 0) || 0)) }))

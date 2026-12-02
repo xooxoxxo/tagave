@@ -3,6 +3,12 @@
  * Implements spec §10.2.1, IDN-1, ENR-1.
  */
 import { z } from 'zod';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
 import type {
   MetadataProvider,
   ReleaseQuery,
@@ -611,16 +617,19 @@ export class DiscogsProvider implements MetadataProvider {
   private fetchImpl: typeof fetch;
   private token: string | undefined;
   private userAgent: string;
+  private timeoutMs: number;
   lastRateLimit?: RateLimitInfo;
 
   constructor(options: {
     token?: string;
     userAgent: string;
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
   }) {
     this.token = options.token;
     this.userAgent = options.userAgent;
     this.fetchImpl = options.fetchImpl || fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   }
 
   get authenticated(): boolean {
@@ -642,7 +651,7 @@ export class DiscogsProvider implements MetadataProvider {
     // into logs and cache keys.
     if (this.token) headers['Authorization'] = `Discogs token=${this.token}`;
 
-    const fetchOptions: RequestInit = { method, headers };
+    const fetchOptions: RequestInit = { method, headers, signal: providerSignal(this.timeoutMs) };
     if (options?.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       fetchOptions.body = JSON.stringify(options.body);
@@ -662,12 +671,13 @@ export class DiscogsProvider implements MetadataProvider {
       };
     }
 
-    if (response.status === 429) {
+    if (response.status === 429 || response.status === 503) {
       const retryAfter = response.headers.get('Retry-After');
-      const retryAfterMs = retryAfter ? parseInt(retryAfter, 10) * 1000 : 60000;
-      const err = new Error(`Discogs rate limited (429): ${retryAfter ? `retry after ${retryAfter}s` : 'unknown'}`);
-      (err as any).retryAfterMs = retryAfterMs;
-      throw err;
+      const retryAfterMs = parseRetryAfterMs(retryAfter) ?? 60_000;
+      throw new ProviderRateLimitError(
+        `Discogs rate limited (${response.status}): ${retryAfter ? `retry after ${retryAfter}s` : 'unknown'}`,
+        { status: response.status, retryAfterMs },
+      );
     }
 
     if (response.status === 401 || response.status === 403) {

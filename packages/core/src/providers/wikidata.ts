@@ -6,6 +6,12 @@
  * P1729, Rate Your Music P8392). Wikidata is CC0.
  */
 import { z } from 'zod';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
 
 const WIKIDATA_SPARQL_URL = 'https://query.wikidata.org/sparql';
 
@@ -110,13 +116,44 @@ export function pickIdentityBinding(bindings: WikidataBinding[]): WikidataBindin
 export class WikidataClient {
   private fetchImpl: typeof fetch;
   private userAgent: string;
+  private timeoutMs: number;
 
   constructor(options: {
     userAgent: string;
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
   }) {
     this.userAgent = options.userAgent;
     this.fetchImpl = options.fetchImpl || fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+  }
+
+  private async runSparql(sparqlQuery: string): Promise<WikidataBinding[]> {
+    const url = new URL(WIKIDATA_SPARQL_URL);
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('query', sparqlQuery);
+
+    const response = await this.fetchImpl(url.toString(), {
+      headers: {
+        'User-Agent': this.userAgent,
+        Accept: 'application/sparql-results+json',
+      },
+      signal: providerSignal(this.timeoutMs),
+    });
+
+    if (response.status === 429 || response.status === 503) {
+      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      throw new ProviderRateLimitError(`Wikidata rate limited (${response.status})`, {
+        status: response.status,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
+    }
+    // Throw on any non-2xx HTTP error so callers never cache a 30-day null tombstone on transient failures (B-16)
+    if (!response.ok) {
+      throw new Error(`Wikidata request failed: ${response.status} ${response.statusText}`);
+    }
+
+    return parseWikidataBindings(await response.json());
   }
 
   /**
@@ -136,41 +173,18 @@ export class WikidataClient {
       LIMIT 10
     `;
 
-    const url = new URL(WIKIDATA_SPARQL_URL);
-    url.searchParams.set('format', 'json');
-    url.searchParams.set('query', sparqlQuery);
+    const bindings = await this.runSparql(sparqlQuery);
+    const best = pickIdentityBinding(bindings);
+    if (!best?.item) return null;
 
-    try {
-      const response = await this.fetchImpl(url.toString(), {
-        headers: {
-          'User-Agent': this.userAgent,
-          Accept: 'application/sparql-results+json',
-        },
-      });
-
-      if (response.status === 429 || response.status === 503) {
-        throw new Error(`Wikidata rate limited (${response.status})`);
-      }
-      if (!response.ok) {
-        return null;
-      }
-
-      const bindings = parseWikidataBindings(await response.json());
-      const best = pickIdentityBinding(bindings);
-      if (!best?.item) return null;
-
-      return {
-        qid: best.item,
-        ...(best.master ? { discogsMasterId: best.master } : {}),
-        ...(best.enwiki ? { enwikiTitle: best.enwiki } : {}),
-        ...(best.metacritic ? { metacriticId: best.metacritic } : {}),
-        ...(best.allmusic ? { allmusicId: best.allmusic } : {}),
-        ...(best.rym ? { rymId: best.rym } : {}),
-      };
-    } catch (err) {
-      if (err instanceof Error && /rate limited/.test(err.message)) throw err;
-      return null;
-    }
+    return {
+      qid: best.item,
+      ...(best.master ? { discogsMasterId: best.master } : {}),
+      ...(best.enwiki ? { enwikiTitle: best.enwiki } : {}),
+      ...(best.metacritic ? { metacriticId: best.metacritic } : {}),
+      ...(best.allmusic ? { allmusicId: best.allmusic } : {}),
+      ...(best.rym ? { rymId: best.rym } : {}),
+    };
   }
 
   /**
@@ -203,37 +217,14 @@ export class WikidataClient {
       LIMIT 10
     `;
 
-    const url = new URL(WIKIDATA_SPARQL_URL);
-    url.searchParams.set('format', 'json');
-    url.searchParams.set('query', sparqlQuery);
+    const bindings = await this.runSparql(sparqlQuery);
+    const best = pickIdentityBinding(bindings);
+    if (!best?.item) return null;
 
-    try {
-      const response = await this.fetchImpl(url.toString(), {
-        headers: {
-          'User-Agent': this.userAgent,
-          Accept: 'application/sparql-results+json',
-        },
-      });
-
-      if (response.status === 429 || response.status === 503) {
-        throw new Error(`Wikidata rate limited (${response.status})`);
-      }
-      if (!response.ok) {
-        return null;
-      }
-
-      const bindings = parseWikidataBindings(await response.json());
-      const best = pickIdentityBinding(bindings);
-      if (!best?.item) return null;
-
-      return {
-        qid: best.item,
-        ...(best.enwiki ? { enwikiTitle: best.enwiki } : {}),
-        ...(best.discogsArtist ? { discogsArtistId: best.discogsArtist } : {}),
-      };
-    } catch (err) {
-      if (err instanceof Error && /rate limited/.test(err.message)) throw err;
-      return null;
-    }
+    return {
+      qid: best.item,
+      ...(best.enwiki ? { enwikiTitle: best.enwiki } : {}),
+      ...(best.discogsArtist ? { discogsArtistId: best.discogsArtist } : {}),
+    };
   }
 }

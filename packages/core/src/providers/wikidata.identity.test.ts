@@ -128,12 +128,10 @@ describe('WikidataClient.findArtistIdentity', () => {
     await expect(client.findArtistIdentity('test-mbid')).rejects.toThrow(/rate limited/);
   });
 
-  it('returns null on other HTTP errors', async () => {
-    const fetchImpl = (async () => new Response('', { status: 500 })) as unknown as typeof fetch;
+  it('throws on other HTTP errors instead of caching null (B-16)', async () => {
+    const fetchImpl = (async () => new Response('', { status: 500, statusText: 'Internal Server Error' })) as unknown as typeof fetch;
     const client = new WikidataClient({ userAgent: 't', fetchImpl });
 
-    const identity = await client.findArtistIdentity('test-mbid');
-
-    expect(identity).toBeNull();
+    await expect(client.findArtistIdentity('test-mbid')).rejects.toThrow(/Wikidata request failed: 500/);
   });
 });
