@@ -10,7 +10,7 @@ import { turnOffDisallowedDevApps } from './lib/devApps.js';
 import { AuthConfigError, fastifyTrustProxy, parseTrustProxy, createAuth, ensureCredentialAccounts, passkeysCanWork, readAuthEnv } from '@tagave/auth';
 import { readBuildInfo } from '@tagave/core';
 import { createForwardedObserver, migrateOnBoot } from '@tagave/doctor';
-import { startUpdateChecks } from './routes/updates.js';
+import { startUpdateChecks } from './routes/core/updates.js';
 import { startPlayerScanWorker } from './lib/player.js';
 import { startPlayerPeopleWorker } from './lib/playerSync.js';
 import { closeDb, getSql } from './db.js';
@@ -22,7 +22,7 @@ import { apiDocsEnabled, registerApiRoutes } from './app.js';
 import { requestSerializer } from './lib/logRedact.js';
 import { registerWebApp } from './lib/appShell.js';
 import { registerCors } from './lib/cors.js';
-import { closeAllJobStreams } from './routes/jobs.js';
+import { closeAllJobStreams } from './routes/core/jobs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

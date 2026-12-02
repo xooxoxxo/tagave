@@ -14,9 +14,9 @@ import { makeDb } from '@tagave/db';
 import type { WorkerContext } from '../lib/context.js';
 import { sqlDirname } from '../lib/helpers.js';
 import { writeFlac } from './flac.js';
-import { scanRootJob, type ScanRootJobData } from '../jobs/scanRoot.js';
-import { scanParseJob } from '../jobs/scanParse.js';
-import { clusterDirJob } from '../jobs/clusterDir.js';
+import { scanRootJob, type ScanRootJobData } from '../jobs/scan/scanRoot.js';
+import { scanParseJob } from '../jobs/scan/scanParse.js';
+import { clusterDirJob } from '../jobs/cluster/clusterDir.js';
 
 export interface Sent { name: string; data: any; opts?: any }
 export interface Snapshot {

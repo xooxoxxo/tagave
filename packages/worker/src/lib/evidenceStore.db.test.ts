@@ -64,8 +64,8 @@ vi.mock('@tagave/core', async (importOriginal) => {
 });
 
 const { upsertAlbumEvidence, loadEvidence, currentEvidenceHash, remoteInputOf } = await import('./evidenceStore.js');
-const { identifyAlbumJob } = await import('../jobs/identifyAlbum.js');
-const { addEditionJob } = await import('../jobs/addEdition.js');
+const { identifyAlbumJob } = await import('../jobs/identify/identifyAlbum.js');
+const { addEditionJob } = await import('../jobs/identify/addEdition.js');
 
 const TITLES = ['Ilta', 'Aamu'];
 

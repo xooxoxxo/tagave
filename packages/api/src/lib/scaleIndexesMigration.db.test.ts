@@ -357,7 +357,7 @@ describe.skipIf(!url)('0100 scale indexes, immutable_unaccent search, files trig
     await closeDb(2);
     await initDb(upgradeDb.url);
     const { errorHandler } = await import('../middleware/errorHandler.js');
-    const { createCollectionRoutes } = await import('../routes/collection.js');
+    const { createCollectionRoutes } = await import('../routes/music/collection.js');
     const app: FastifyInstance = Fastify({ logger: false });
     await errorHandler(app);
     app.addHook('preHandler', async (request) => {

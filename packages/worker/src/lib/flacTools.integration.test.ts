@@ -15,7 +15,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { verifySplit } from '@tagave/core';
 import { FlacTools } from './flacTools.js';
-import { planFromFile } from '../jobs/filesSplit.js';
+import { planFromFile } from '../jobs/files/filesSplit.js';
 import { MutagenTagWriter, resolvePythonInterpreter } from './tagWriter.js';
 
 const hasFlac = spawnSync('flac', ['--version']).status === 0 && spawnSync('metaflac', ['--version']).status === 0;

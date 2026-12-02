@@ -5,7 +5,7 @@ import { makeDb } from '@tagave/db';
 import type { CanonicalRelease } from '@tagave/core';
 import { storedReleases } from './storedRelease.js';
 import { upsertCanonical } from './canonical.js';
-import { toScorable } from '../jobs/identifyAlbum.js';
+import { toScorable } from '../jobs/identify/identifyAlbum.js';
 import type { WorkerContext } from './context.js';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('storedReleases (db)', () => {

@@ -26,7 +26,7 @@ import type { PgBoss } from 'pg-boss';
 import { TrainingRefused, type BandMetrics, type LocalTrainMetrics, type TrainResult } from '@tagave/core';
 import { autotaggerEnabled, makeDb, storeModel } from '@tagave/db';
 import type { WorkerContext } from './lib/context.js';
-import { modelRow, trainLibrary } from './jobs/deciderTrain.js';
+import { modelRow, trainLibrary } from './jobs/extensions/deciderTrain.js';
 
 /** The live database's default name (deploy compose POSTGRES_DB): --copy never stores there. */
 export const LIVE_DATABASE_NAME = 'tagave';

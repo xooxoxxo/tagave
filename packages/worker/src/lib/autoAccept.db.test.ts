@@ -15,14 +15,14 @@ import {
 import { AUTO_ACCEPT_REASON_PREFIX } from '@tagave/shared';
 import type { WorkerContext } from './context.js';
 import { acceptByRules, buildRulesBatch, loadRules } from './autoAccept.js';
-import { runAcceptBatch } from '../jobs/deciderAccept.js';
-import { queueAutoAcceptJob } from '../jobs/queueAutoAccept.js';
-import { runUndoBatch } from '../jobs/deciderUndo.js';
+import { runAcceptBatch } from '../jobs/extensions/deciderAccept.js';
+import { queueAutoAcceptJob } from '../jobs/identify/queueAutoAccept.js';
+import { runUndoBatch } from '../jobs/extensions/deciderUndo.js';
 
 /** set to make the queue.autoaccept Activity write fail */
 const progressFault = vi.hoisted(() => ({ on: false }));
 vi.mock('../jobs/progress.js', async (importOriginal) => {
-  const real = await importOriginal<typeof import('../jobs/progress.js')>();
+  const real = await importOriginal<typeof import('../jobs/identify/progress.js')>();
   return {
     ...real,
     reportProgress: (async (...args: Parameters<typeof real.reportProgress>) => {

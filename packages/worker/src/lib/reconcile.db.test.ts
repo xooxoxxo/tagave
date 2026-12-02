@@ -17,8 +17,8 @@ import type { WorkerContext } from './context.js';
 import { walkRoot, walkTree } from './walk.js';
 import { withLibraryLock, describeMoves, rowsInDirs, sqlDirname } from './reconcile.js';
 import { finishNotes, finishWalk } from './scanFinish.js';
-import { scanDirMessage } from '../jobs/scanDir.js';
-import { scanRootJob } from '../jobs/scanRoot.js';
+import { scanDirMessage } from '../jobs/scan/scanDir.js';
+import { scanRootJob } from '../jobs/scan/scanRoot.js';
 import { writeFlac } from '../testkit/flac.js';
 import { drainJobs, type Sent } from '../testkit/moveLab.js';
 

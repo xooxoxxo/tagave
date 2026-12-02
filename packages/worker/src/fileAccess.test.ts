@@ -23,7 +23,7 @@ const ALLOWED: Record<string, string> = {
   'lib/folderWatch/mountTable.ts': 'reads /proc/self/mountinfo, never a music path',
   'lib/procIo.ts': 'reads /proc/<pid>/io, never a music path',
   'lib/localFiles.ts': 'the cache folder and /.dockerenv only, never a music path',
-  'jobs/artThumb.ts': 'cover originals in the cache folder only, never a music path',
+  'jobs/files/artThumb.ts': 'cover originals in the cache folder only, never a music path',
 };
 
 const src = fileURLToPath(new URL('./', import.meta.url));
@@ -170,7 +170,7 @@ describe('the file access rule reads code, not comments', () => {
 describe('no music path outside the file gate', () => {
   it('reads every file of jobs/ and lib/', () => {
     expect(code.length).toBeGreaterThan(100);
-    expect(code.some((f) => rel(f) === 'jobs/scanRoot.ts')).toBe(true);
+    expect(code.some((f) => rel(f) === 'jobs/scan/scanRoot.ts')).toBe(true);
     expect(code.some((f) => rel(f) === 'lib/folderWatch/watch.ts')).toBe(true);
     expect(code.some((f) => /\.test\.ts$/.test(f) || rel(f).includes('testkit/'))).toBe(false);
   });

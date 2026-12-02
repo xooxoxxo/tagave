@@ -15,7 +15,7 @@ import { PAUSED_OFFLINE_STAGE, maintenanceTaskSchema } from '@tagave/shared';
 import { createScratchDb, migrateAll } from '../testkit/authApp.js';
 import { maintenanceSender } from './maintenance.js';
 import { initDb } from '../db.js';
-import { createMaintenanceRoutes } from '../routes/maintenance.js';
+import { createMaintenanceRoutes } from '../routes/core/maintenance.js';
 import { artFetchState } from './artFetchState.js';
 
 const adminUrl = process.env.TEST_DATABASE_URL;

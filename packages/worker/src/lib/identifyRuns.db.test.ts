@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { libraries, localAlbums, users, makeDb } from '@tagave/db';
 import type { WorkerContext } from './context.js';
-import { identifyAlbumJob } from '../jobs/identifyAlbum.js';
+import { identifyAlbumJob } from '../jobs/identify/identifyAlbum.js';
 import { recordIdentifyOutcome } from './identifyRuns.js';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('identify outcome recording (db)', () => {

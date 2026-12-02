@@ -5,12 +5,12 @@ import { configDefaults, defineConfig } from 'vitest/config';
 const DB_TESTS = [
   'src/**/*.db.test.ts',
   // Legacy DB-backed suites that predate the *.db.test.ts naming convention.
-  'src/jobs/artistRefresh.test.ts',
-  'src/jobs/gapsRecompute.test.ts',
-  'src/jobs/gapTasks.test.ts',
-  'src/jobs/tagsApply.test.ts',
-  'src/jobs/tagsPreview.test.ts',
-  'src/jobs/tagsRevert.test.ts',
+  'src/jobs/enrich/artistRefresh.test.ts',
+  'src/jobs/files/gapsRecompute.test.ts',
+  'src/jobs/files/gapTasks.test.ts',
+  'src/jobs/tags/tagsApply.test.ts',
+  'src/jobs/tags/tagsPreview.test.ts',
+  'src/jobs/tags/tagsRevert.test.ts',
   'src/lib/playerScan.test.ts',
   'src/lib/walk.test.ts',
 ];

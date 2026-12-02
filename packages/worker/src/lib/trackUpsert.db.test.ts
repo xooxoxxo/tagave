@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import pino from 'pino';
 import { makeDb } from '@tagave/db';
 import type { WorkerContext } from './context.js';
-import { clusterDirJob } from '../jobs/clusterDir.js';
+import { clusterDirJob } from '../jobs/cluster/clusterDir.js';
 import { upsertTracks } from './trackUpsert.js';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('tracks update in place (db)', () => {

@@ -10,8 +10,8 @@ import { PgBoss } from 'pg-boss';
 import { makeDb } from '@tagave/db';
 import type { WorkerContext } from './context.js';
 import { placeHolds, scopeHoldState, releaseReadyHolds, releaseExpiredHolds, heldRows } from './clusterHold.js';
-import { clusterDirJob } from '../jobs/clusterDir.js';
-import { scanParseJob } from '../jobs/scanParse.js';
+import { clusterDirJob } from '../jobs/cluster/clusterDir.js';
+import { scanParseJob } from '../jobs/scan/scanParse.js';
 import { clusterSingletonKey } from './helpers.js';
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('cluster holds (db)', () => {

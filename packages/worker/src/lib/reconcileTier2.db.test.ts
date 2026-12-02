@@ -13,7 +13,7 @@ import { makeDb } from '@tagave/db';
 import type { WorkerContext } from './context.js';
 import { walkRoot } from './walk.js';
 import { writeFlac } from '../testkit/flac.js';
-import { scanParseJob } from '../jobs/scanParse.js';
+import { scanParseJob } from '../jobs/scan/scanParse.js';
 import { placeHolds, releaseReadyHolds, releaseExpiredHolds, releaseParsedHolds } from './clusterHold.js';
 import { RECONCILE_LOCK_PREFIX, reconcileTier2 } from './reconcile.js';
 
