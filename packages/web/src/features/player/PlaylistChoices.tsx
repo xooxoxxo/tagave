@@ -8,11 +8,11 @@ import { useState } from 'react';
 import { PlusIcon, showToast } from '../../ui/primitives';
 import type { QueueSource } from './engine';
 import { useAddToPlaylist, useCreatePlaylist, usePlaylists } from '../playlists/usePlaylists';
-import { PlaylistCover } from '../playlists/PlaylistCover';
 import { CollabMark } from '../playlists/People';
 import menu from '../../ui/primitives/Menu.module.css';
 import drawer from '../../ui/primitives/ActionSheet.module.css';
 import styles from './TrackActions.module.css';
+import { PlaylistCover } from '../playlists/PlaylistCover';
 
 export function PlaylistChoices({ source, onDone, variant }: { source: QueueSource; onDone: () => void; variant: 'menu' | 'drawer' }) {
   const lists = usePlaylists();

@@ -24,10 +24,10 @@ import { useCapabilities } from './usePlayer';
 import { usePlaylistsOn } from '../playlists/usePlaylists';
 import { useLiked, useLikesOn, useToggleLike } from './useLikes';
 import { useMediaQuery } from '../../lib/hooks/useMediaQuery';
-import { PlaylistChoices } from './PlaylistChoices';
 import type { DrawerRow } from './TrackDrawer';
 import menu from '../../ui/primitives/Menu.module.css';
 import styles from './TrackActions.module.css';
+import { PlaylistChoices } from './PlaylistChoices';
 
 const TrackDrawer = lazy(() => import('./TrackDrawer').then((m) => ({ default: m.TrackDrawer })));
 
