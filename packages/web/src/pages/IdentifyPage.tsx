@@ -6,7 +6,7 @@
  * directory path, closest candidate, error trace, retry, and inline manual
  * MusicBrainz/Discogs match).
  */
-import { useState, useMemo, useEffect, useId, type FormEvent } from 'react';
+import { useState, useMemo, useEffect, useId, useRef, type FormEvent } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -103,12 +103,12 @@ function ManualMatchForm({ albumId, onMatch }: { albumId: string; onMatch?: ((al
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const alive = useRef(true);
 
   useEffect(() => {
-    setInput('');
-    setNote(null);
-    setError(null);
-  }, [albumId]);
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -119,12 +119,13 @@ function ManualMatchForm({ albumId, onMatch }: { albumId: string; onMatch?: ((al
     setNote(null);
     try {
       await onMatch(albumId, trimmed);
+      if (!alive.current) return;
       setInput('');
       setNote('Manual match queued.');
     } catch (err) {
-      setError(actionProblem(err, 'Could not queue manual match.'));
+      if (alive.current) setError(actionProblem(err, 'Could not queue manual match.'));
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
   };
 
@@ -497,7 +498,7 @@ export function IdentifyView({
               </div>
             )}
 
-            <ManualMatchForm albumId={item.id} onMatch={onManualMatch} />
+            <ManualMatchForm key={item.id} albumId={item.id} onMatch={onManualMatch} />
           </CareDetailPane>
         )}
       />

@@ -13,6 +13,7 @@
  * PlayerBar connects it to the engine (player/engine.ts).
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import type { PlayHistoryEntry } from '@tagave/shared';
@@ -20,12 +21,12 @@ import { CoverArt, DjIcon, EmbossIconButton, IconButton, Button, PlayIcon, Pause
 import { clock, nextPlayable, offlineSkipText, spaceTogglesPlayback } from '../player/logic';
 import { useCapabilities } from '../hooks/usePlayer';
 import {
-  clearOfflineSkips, clearQueue, currentTrack, enqueue, moveInQueue, next, persistOnHide, persistOnLeave, playAt, previous, removeFromQueue, restoreQueue, retry, seek, setVolume, stop, syncQueue, toggle,
+  clearOfflineSkips, clearQueue, enqueue, moveInQueue, next, persistOnHide, persistOnLeave, playAt, previous, removeFromQueue, restoreQueue, retry, seek, setVolume, stop, syncQueue, toggle,
   usePlayerStore, type PlayerState, type PlayerStatus,
 } from '../player/engine';
 import { useMediaQuery, PHONE_QUERY } from '../hooks/useMediaQuery';
 import { playHistoryKey, useCreatePlaylist, usePlayHistory, usePlaylistsOn } from '../hooks/usePlaylists';
-import { MiniPlayer, NowPlayingScreen, NowPlayingView } from './player/NowPlaying';
+import { MiniPlayer, MiniProgress, NowPlayingScreen, NowPlayingSeek, NowPlayingView } from './player/NowPlaying';
 import { TrackActions } from './player/TrackActions';
 import { LikeKey } from './LikeKey';
 import { BarGlow } from './BarGlow';
@@ -80,14 +81,24 @@ export interface PlayerBarViewProps {
   like?: ReactNode;
   /** the DJ module's Mix chip while one track fades into the next (MixChip) */
   mix?: ReactNode;
+  /** Optional isolated seek leaf (used by connected PlayerBar so position ticks don't re-render the bar). */
+  seekSlot?: ReactNode;
 }
 
-/** The bar alone. */
-export function PlayerBarView({ title, artist, album, artists, albumId, coverUrl, status, message, position, duration, volume, canPrevious, canNext, onToggle, onPrevious, onNext, onSeek, onVolume, onRetry, empty = false, queueOpen = false, onQueue, glow, cast, castLine, like, mix }: PlayerBarViewProps) {
+/** Leaf seek bar so 4-10x/sec audio timeupdate ticks stay isolated from the rest of PlayerBar. */
+export function SeekBar({
+  position,
+  duration,
+  empty = false,
+  onSeek,
+}: {
+  position: number;
+  duration: number | null;
+  empty?: boolean;
+  onSeek: (sec: number) => void;
+}) {
   // while the thumb is dragged, the bar shows where it is, not the audio
   const [scrub, setScrub] = useState<number | null>(null);
-  const busy = status === 'loading' || status === 'buffering';
-  const playing = status === 'playing' || busy;
   const total = duration && Number.isFinite(duration) && duration > 0 ? duration : null;
   const shown = Math.min(scrub ?? position, total ?? Number.POSITIVE_INFINITY);
   const fill = total ? Math.min(100, Math.max(0, (shown / total) * 100)) : 0;
@@ -95,6 +106,56 @@ export function PlayerBarView({ title, artist, album, artists, albumId, coverUrl
     if (scrub != null) onSeek(scrub);
     setScrub(null);
   };
+  return (
+    <div className={styles.seek}>
+      <span className={styles.time} aria-hidden="true">{empty ? '-:--' : clock(shown)}</span>
+      <span className={styles.track} style={{ '--fill': `${fill}%` } as CSSProperties}>
+        <input
+          type="range"
+          className={styles.range}
+          min={0}
+          max={total ?? 0}
+          step={1}
+          value={Math.floor(total ? shown : 0)}
+          disabled={empty || !total}
+          aria-label="Seek"
+          aria-valuetext={`${clock(shown)} of ${clock(total)}`}
+          onChange={(e) => setScrub(Number(e.currentTarget.value))}
+          onPointerUp={commit}
+          onKeyUp={commit}
+          onBlur={() => setScrub(null)}
+        />
+      </span>
+      <span className={styles.time} aria-hidden="true">{empty ? '-:--' : clock(total)}</span>
+    </div>
+  );
+}
+
+function ConnectedSeekBar({ empty = false, onSeek }: { empty?: boolean; onSeek: (sec: number) => void }) {
+  const { position, duration } = usePlayerStore(
+    useShallow((p) => ({ position: p.position, duration: p.duration })),
+  );
+  return <SeekBar position={position} duration={duration} empty={empty} onSeek={onSeek} />;
+}
+
+function ConnectedMiniProgress() {
+  const { position, duration } = usePlayerStore(
+    useShallow((p) => ({ position: p.position, duration: p.duration })),
+  );
+  return <MiniProgress position={position} duration={duration} />;
+}
+
+function ConnectedNowPlayingSeek({ onSeek }: { onSeek: (sec: number) => void }) {
+  const { position, duration } = usePlayerStore(
+    useShallow((p) => ({ position: p.position, duration: p.duration })),
+  );
+  return <NowPlayingSeek position={position} duration={duration} onSeek={onSeek} />;
+}
+
+/** The bar alone. */
+export function PlayerBarView({ title, artist, album, artists, albumId, coverUrl, status, message, position, duration, volume, canPrevious, canNext, onToggle, onPrevious, onNext, onSeek, onVolume, onRetry, empty = false, queueOpen = false, onQueue, glow, cast, castLine, like, mix, seekSlot }: PlayerBarViewProps) {
+  const busy = status === 'loading' || status === 'buffering';
+  const playing = status === 'playing' || busy;
   const subtitle = artist && album ? `${artist} · ${album}` : artist || album;
 
   return (
@@ -139,27 +200,7 @@ export function PlayerBarView({ title, artist, album, artists, albumId, coverUrl
           <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
         </div>
       ) : (
-        <div className={styles.seek}>
-          <span className={styles.time} aria-hidden="true">{empty ? '-:--' : clock(shown)}</span>
-          <span className={styles.track} style={{ '--fill': `${fill}%` } as CSSProperties}>
-            <input
-              type="range"
-              className={styles.range}
-              min={0}
-              max={total ?? 0}
-              step={1}
-              value={Math.floor(total ? shown : 0)}
-              disabled={empty || !total}
-              aria-label="Seek"
-              aria-valuetext={`${clock(shown)} of ${clock(total)}`}
-              onChange={(e) => setScrub(Number(e.currentTarget.value))}
-              onPointerUp={commit}
-              onKeyUp={commit}
-              onBlur={() => setScrub(null)}
-            />
-          </span>
-          <span className={styles.time} aria-hidden="true">{empty ? '-:--' : clock(total)}</span>
-        </div>
+        seekSlot ?? <SeekBar position={position} duration={duration} empty={empty} onSeek={onSeek} />
       )}
 
       <div className={styles.volume}>
@@ -223,7 +264,20 @@ export function takeOfflineSkipToast(installed: boolean): string | null {
  * ("Playing on …" along its top) and its keys control it (player/devices.ts).
  */
 export function PlayerBar() {
-  const s = usePlayerStore();
+  // Position and duration stay out of this selector: ConnectedSeekBar / ConnectedMiniProgress /
+  // ConnectedNowPlayingSeek subscribe to them as leaf components so timeupdate never re-renders the bar.
+  const s = usePlayerStore(
+    useShallow((p) => ({
+      queue: p.queue,
+      index: p.index,
+      status: p.status,
+      message: p.message,
+      volume: p.volume,
+      remoteDeviceId: p.remoteDeviceId,
+      offlineSkipsId: p.offlineSkips?.id ?? null,
+      mix: p.mix,
+    })),
+  );
   const [prefs] = useDisplayPrefs();
   // the DJ module's switch and the person reach the engine
   useDjBridge();
@@ -239,7 +293,7 @@ export function PlayerBar() {
   useEffect(() => { if (uninstalled) { stop(); stopCastWatch(); } }, [uninstalled]);
   const installed = player?.installed === true;
   // one toast for a run of songs skipped because their music folder is offline (never with the module off)
-  const offlineRun = s.offlineSkips?.id ?? null;
+  const offlineRun = s.offlineSkipsId;
   useEffect(() => {
     if (offlineRun == null) return;
     const text = takeOfflineSkipToast(installed);
@@ -251,7 +305,16 @@ export function PlayerBar() {
   const lookForDevices = installed && hasQueue;
   useEffect(() => { if (lookForDevices) startCastWatch(); }, [lookForDevices]);
   useEffect(() => () => stopCastWatch(), []);
-  const castState = useCastStore();
+  const castState = useCastStore(
+    useShallow((c) => ({
+      kind: c.kind,
+      available: c.available,
+      state: c.state,
+      device: c.device,
+      reach: c.reach,
+      host: c.host,
+    })),
+  );
   const casting = isCasting(castState);
   const castShown = !!castState.kind && (castState.available || casting);
   const devicesShown = useDevicesShown();
@@ -332,7 +395,7 @@ export function PlayerBar() {
     );
   }
   const tracks = s.queue.tracks;
-  const track = currentTrack(s) ?? tracks[0]!;
+  const track = tracks[s.index] ?? tracks[0]!;
   const close = () => {
     setNowOpen(false);
     (ref.current?.querySelector('[data-queue-key], [data-mini-open]') as HTMLElement | null)?.focus();
@@ -389,8 +452,9 @@ export function PlayerBar() {
             track={track}
             status={s.status}
             message={s.message}
-            position={s.position}
-            duration={s.duration}
+            position={0}
+            duration={null}
+            progressSlot={<ConnectedMiniProgress />}
             canNext={canNext}
             onOpen={() => setNowOpen(true)}
             onToggle={toggle}
@@ -405,8 +469,9 @@ export function PlayerBar() {
               {...queueProps}
               track={track}
               status={s.status}
-              position={s.position}
-              duration={s.duration}
+              position={0}
+              duration={null}
+              seekSlot={<ConnectedNowPlayingSeek onSeek={seek} />}
               canPrevious={s.index >= 0}
               canNext={canNext}
               onToggle={toggle}
@@ -435,8 +500,9 @@ export function PlayerBar() {
             coverUrl={track.coverUrl}
             status={s.status}
             message={s.message}
-            position={s.position}
-            duration={s.duration}
+            position={0}
+            duration={null}
+            seekSlot={<ConnectedSeekBar onSeek={seek} />}
             volume={s.volume}
             // Previous always has somewhere to go once a track is loaded: it restarts the first one
             canPrevious={s.index >= 0}

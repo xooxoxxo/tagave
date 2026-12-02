@@ -57,7 +57,9 @@ export interface AttentionViewProps {
   loading?: boolean;
   canSplit?: boolean;
   decidingChoice?: 'task' | 'not_a_problem' | 'wrong' | null;
+  decidingId?: string | null;
   decideError?: boolean;
+  decideErrorId?: string | null;
   onSplit?: (item: AttentionGapItem) => void;
   onDecide?: (item: AttentionGapItem, choice: 'task' | 'not_a_problem' | 'wrong') => void;
   keyboard?: boolean;
@@ -157,7 +159,9 @@ export function AttentionView({
   loading = false,
   canSplit = false,
   decidingChoice = null,
+  decidingId,
   decideError = false,
+  decideErrorId,
   onSplit,
   onDecide,
   keyboard = true,
@@ -220,7 +224,9 @@ export function AttentionView({
           const oneFileTracks = g.kind === 'one_file_album' && typeof g.details['tracks'] === 'number' ? g.details['tracks'] : null;
           const showSplit = g.kind === 'one_file_album' && canSplit;
           const wrongLabel = wrongFix(g).action === 'editions' ? 'Wrong edition' : 'This is wrong';
-          const busy = decidingChoice !== null;
+          const itemDecidingChoice = decidingId === undefined || decidingId === g.id ? decidingChoice : null;
+          const itemDecideError = decideError && (decideErrorId === undefined || decideErrorId === g.id);
+          const busy = itemDecidingChoice !== null;
 
           return (
             <CareDetailPane
@@ -250,7 +256,7 @@ export function AttentionView({
                   <Button
                     variant={showSplit ? 'secondary' : 'primary'}
                     size="sm"
-                    loading={decidingChoice === 'task'}
+                    loading={itemDecidingChoice === 'task'}
                     disabled={busy}
                     title={CHOICE_HELP.task}
                     onClick={() => onDecide?.(g, 'task')}
@@ -260,7 +266,7 @@ export function AttentionView({
                   <Button
                     variant="quiet"
                     size="sm"
-                    loading={decidingChoice === 'not_a_problem'}
+                    loading={itemDecidingChoice === 'not_a_problem'}
                     disabled={busy}
                     title={CHOICE_HELP.notAProblem}
                     onClick={() => onDecide?.(g, 'not_a_problem')}
@@ -270,14 +276,14 @@ export function AttentionView({
                   <Button
                     variant="quiet"
                     size="sm"
-                    loading={decidingChoice === 'wrong'}
+                    loading={itemDecidingChoice === 'wrong'}
                     disabled={busy}
                     title={CHOICE_HELP.wrong}
                     onClick={() => onDecide?.(g, 'wrong')}
                   >
                     {wrongLabel}
                   </Button>
-                  {decideError && <span className={styles.error} role="alert">Couldn’t save that. Try again.</span>}
+                  {itemDecideError && <span className={styles.error} role="alert">Couldn’t save that. Try again.</span>}
                 </>
               }
             >
@@ -313,6 +319,8 @@ export function AttentionPanel() {
   const items = data?.items ?? [];
   const counts = data?.counts ?? {};
   const decidingChoice = decide.isPending ? (decide.variables?.choice as 'task' | 'not_a_problem' | 'wrong' | undefined) ?? null : null;
+  const decidingId = decide.isPending ? (decide.variables?.id ?? null) : null;
+  const decideErrorId = decide.isError ? (decide.variables?.id ?? null) : null;
 
   return (
     <>
@@ -326,7 +334,9 @@ export function AttentionPanel() {
         loading={isLoading}
         canSplit={canSplit}
         decidingChoice={decidingChoice}
+        decidingId={decidingId}
         decideError={decide.isError}
+        decideErrorId={decideErrorId}
         onSplit={setSplitting}
         onDecide={(g, choice) => decide.mutate({ id: g.id, choice })}
       />

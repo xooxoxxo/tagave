@@ -83,10 +83,12 @@
   text-decoration: none;
 }
 
-.breadcrumbLink:hover {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
+@media (hover: hover) {
+  .breadcrumbLink:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
 }
 
 .breadcrumbSep {
@@ -142,8 +144,10 @@
   transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
-.switcherTrigger:hover {
-  background: var(--mist);
+@media (hover: hover) {
+  .switcherTrigger:hover {
+    background: var(--mist);
+  }
 }
 
 .switcherTrigger:focus-visible {

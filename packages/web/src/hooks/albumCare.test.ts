@@ -14,6 +14,23 @@ describe('invalidateAlbumCare', () => {
     const keys = invalidateQueries.mock.calls.map((c) => (c as unknown as [{ queryKey: string[] }])[0].queryKey[0]);
     expect(keys).toEqual(expect.arrayContaining(['gaps', 'tasks', 'album', 'albums', 'album-facets']));
   });
+
+  it('narrows invalidation keys when libraryId, albumId, or includeOrganize are specified', async () => {
+    const invalidateQueries = vi.fn(async () => undefined);
+    await invalidateAlbumCare({ invalidateQueries } as never, {
+      libraryId: 'lib-1',
+      albumId: 'alb-42',
+      includeOrganize: false,
+    });
+    const keys = invalidateQueries.mock.calls.map((c) => (c as unknown as [{ queryKey: unknown[] }])[0].queryKey);
+    expect(keys).toEqual([
+      ['gaps', 'lib-1'],
+      ['tasks', 'lib-1'],
+      ['albums'],
+      ['album-facets', 'lib-1'],
+      ['album', 'alb-42'],
+    ]);
+  });
 });
 
 describe('isCareCheckDone', () => {

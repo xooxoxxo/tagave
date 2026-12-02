@@ -82,9 +82,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
-.filterChip:hover:not(:disabled) {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .filterChip:hover:not(:disabled) {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .filterChip:focus-visible,
@@ -93,12 +95,19 @@
   outline-offset: 2px;
 }
 
-.filterChipActive,
-.filterChipActive:hover:not(:disabled) {
+.filterChipActive {
   background: var(--dew-tint);
   border-color: color-mix(in srgb, var(--dew) 45%, var(--line-strong));
   color: var(--chip-on-ink);
   font-weight: 600;
+}
+
+@media (hover: hover) {
+  .filterChipActive:hover:not(:disabled) {
+    background: var(--dew-tint);
+    border-color: color-mix(in srgb, var(--dew) 45%, var(--line-strong));
+    color: var(--chip-on-ink);
+  }
 }
 
 .filterCount {
@@ -122,8 +131,10 @@
   transition: background-color var(--dur-fast) ease;
 }
 
-.queueRow:hover {
-  background: color-mix(in srgb, var(--mist) 65%, transparent);
+@media (hover: hover) {
+  .queueRow:hover {
+    background: color-mix(in srgb, var(--mist) 65%, transparent);
+  }
 }
 
 .queueRowSelected {
@@ -132,8 +143,10 @@
   box-shadow: inset 2px 0 0 var(--dew);
 }
 
-.queueRowSelected:hover {
-  background: var(--dew-tint);
+@media (hover: hover) {
+  .queueRowSelected:hover {
+    background: var(--dew-tint);
+  }
 }
 
 .queueLeading {
@@ -361,9 +374,11 @@
   cursor: pointer;
 }
 
-.mobileBackBtn:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .mobileBackBtn:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .mobileBackBtn:focus-visible {

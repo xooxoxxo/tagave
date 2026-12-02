@@ -4,6 +4,7 @@
   align-items: center;
   justify-content: center;
   height: 100vh;
+  height: 100dvh;
   background-color: var(--bg-primary);
   color: var(--text-secondary);
   gap: var(--space-lg);

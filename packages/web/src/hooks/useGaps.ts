@@ -20,9 +20,33 @@ export interface GapCountsResponse {
  * answers; the slower quality check ends with a gaps.recompute job event,
  * which useJobEvents turns into the same refresh.
  */
-export function invalidateAlbumCare(qc: Pick<QueryClient, 'invalidateQueries'>): Promise<unknown> {
-  return Promise.all(['gaps', 'tasks', 'album', 'albums', 'album-facets', 'organize']
-    .map((k) => qc.invalidateQueries({ queryKey: [k] })));
+export interface InvalidateAlbumCareOptions {
+  /** Narrow `['album']` invalidation to a single album when only one changed (or `false` to skip). */
+  albumId?: string | false | undefined;
+  /** Narrow library-scoped keys (`gaps`, `tasks`, `album-facets`) to one library. */
+  libraryId?: string | null | undefined;
+  /** Skip `'organize'` when the change cannot affect folder organization (default true). */
+  includeOrganize?: boolean | undefined;
+}
+
+export function invalidateAlbumCare(
+  qc: Pick<QueryClient, 'invalidateQueries'>,
+  opts: InvalidateAlbumCareOptions = {},
+): Promise<unknown> {
+  const { albumId, libraryId, includeOrganize = true } = opts;
+  const keys: Array<readonly unknown[]> = [
+    libraryId ? ['gaps', libraryId] : ['gaps'],
+    libraryId ? ['tasks', libraryId] : ['tasks'],
+    ['albums'],
+    libraryId ? ['album-facets', libraryId] : ['album-facets'],
+  ];
+  if (albumId !== false) {
+    keys.push(albumId ? ['album', albumId] : ['album']);
+  }
+  if (includeOrganize) {
+    keys.push(['organize']);
+  }
+  return Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })));
 }
 
 /** Open gaps per kind and the task counts; one cached request shared by the nav, Home and Library care. */

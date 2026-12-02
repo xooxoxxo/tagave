@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { useCan } from './hooks/usePermissions';
+import { isOverlayOpen } from './utils/overlay';
 
 /**
  * Maintenance: the app-wide mode that reveals curation UI (album state,
@@ -70,10 +71,14 @@ export function useMaintenance(): [boolean, (on: boolean) => void] {
   return [on, set];
 }
 
-/** The keyboard shortcut: Shift+M outside text fields. */
-export function isMaintenanceShortcut(e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>, target: EventTarget | null): boolean {
-  if (!e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
+/** The keyboard shortcut: Shift+M outside text fields and open overlays. */
+export function isMaintenanceShortcut(
+  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'> & { defaultPrevented?: boolean },
+  target: EventTarget | null,
+): boolean {
+  if (e.defaultPrevented || !e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
   if (e.key !== 'M' && e.key !== 'm') return false;
+  if (isOverlayOpen()) return false;
   const el = target as HTMLElement | null;
   const tag = el?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return false;

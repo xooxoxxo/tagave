@@ -208,7 +208,7 @@ export function TasksPanel() {
               )}
 
               {!isDone ? (
-                <TaskNoteEditor task={task} />
+                <TaskNoteEditor key={task.id} task={task} />
               ) : task.note ? (
                 <div className={styles.section}>
                   <h3 className={styles.sectionLabel}>Note</h3>

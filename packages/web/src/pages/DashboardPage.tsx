@@ -22,7 +22,7 @@ export function DashboardPage() {
   const stats = useIdentifyStats(careLibrary);
   const plans = useTagPlans(careLibrary, { limit: 5 });
   const queue = useQuery({
-    queryKey: ['queue-total', libraryId],
+    queryKey: ['queue', libraryId],
     queryFn: () => api.get<{ total?: number; items: unknown[] }>(`/libraries/${libraryId}/queue?limit=1`),
     enabled: !!careLibrary,
   });

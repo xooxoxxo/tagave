@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import { useMe, useCurrentLibrary, useJobEvents, useLogout, useGapCounts, useCan, useRole } from '../hooks';
-import { SearchModal, type SearchScope } from './SearchModal';
+import type { SearchScope } from './SearchModal';
 import { pageSearchScope } from '../utils/pageSearch';
 import { IconButton } from './ui';
 import { AccountFooter } from './AccountFooter';
-import { DrilldownRailContext, isCarePath, isSettingsPath, type DrilldownKind, type DrilldownReturn } from './DrilldownRail';
+import { DrilldownRailContext, effectiveDrilldownKind, isCarePath, isSettingsPath, type DrilldownKind, type DrilldownReturn } from './DrilldownRail';
 import { FloatingSearchTrigger, shouldShowFloatingSearch } from './FloatingSearchTrigger';
 import {
   DESKTOP_SHELL_QUERY,
@@ -39,8 +39,11 @@ import { DiskSpaceNotice } from './DiskSpaceNotice';
 import { MusicFolderNotice } from './MusicFolderNotice';
 import { stop as stopPlayback } from '../player/engine';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { isOverlayOpen } from '../utils/overlay';
 import styles from './Layout.module.css';
 
+
+const SearchModal = lazy(() => import('./SearchModal').then((m) => ({ default: m.SearchModal })));
 
 export function Layout() {
   const { data: user } = useMe();
@@ -53,7 +56,13 @@ export function Layout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [drilldownEl, setDrilldownEl] = useState<HTMLDivElement | null>(null);
   const pathDrilldown: DrilldownKind | null = isSettingsPath(pathname) ? 'settings' : isCarePath(pathname) ? 'care' : null;
-  const [drilldownKind, setDrilldownKind] = useState<DrilldownKind | null>(() => pathDrilldown);
+  const [drilldownKind, setDrilldownKind] = useState<DrilldownKind | null>(null);
+  useLayoutEffect(() => {
+    if (pathDrilldown === null) setDrilldownKind(null);
+  }, [pathDrilldown]);
+  const clearDrilldownKind = useCallback((kind: DrilldownKind) => {
+    setDrilldownKind((cur) => (cur === kind ? null : cur));
+  }, []);
   const lastAppRouteRef = useRef<DrilldownReturn>({ pathname: '/' });
   if (!isSettingsPath(pathname) && !isCarePath(pathname)) {
     const searchObj = location.search as Record<string, unknown> | undefined;
@@ -72,7 +81,7 @@ export function Layout() {
   const [maintenance, setMaintenance] = useMaintenance();
   const [{ sidebarMode, showSearchBar }, setPrefs] = useDisplayPrefs();
   const isDesktop = useMediaQuery(DESKTOP_SHELL_QUERY);
-  const drilldown: DrilldownKind | null = drilldownKind ?? pathDrilldown;
+  const drilldown: DrilldownKind | null = effectiveDrilldownKind(pathDrilldown, drilldownKind);
   const isRail = isDesktop && !drilldown && sidebarMode === 'rail';
   const toggleSidebar = useCallback(
     () => setPrefs({ sidebarMode: sidebarMode === 'rail' ? 'expanded' : 'rail' }),
@@ -84,10 +93,11 @@ export function Layout() {
       isDesktop,
       returnTo: lastAppRouteRef.current,
       setActive: setDrilldownKind,
+      clearActive: clearDrilldownKind,
     }),
     // Re-read lastAppRouteRef when entering/leaving drilldown or pathname changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [drilldownEl, isDesktop, pathname],
+    [drilldownEl, isDesktop, pathname, clearDrilldownKind],
   );
   const focusPage = useCallback(() => main.current?.focus({ preventScroll: true }), []);
   const barTitle = useAppBarTitle();
@@ -159,12 +169,13 @@ export function Layout() {
         setMaintenance(!maintenance);
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setMenuOpen(false);
         setSearchOpen((open) => !open);
         return;
       }
-      if (isDesktop && !drilldown && isSidebarToggleShortcut(e)) {
+      if (isDesktop && !e.defaultPrevented && !isOverlayOpen() && !drilldown && isSidebarToggleShortcut(e)) {
         e.preventDefault();
         toggleSidebar();
       }
@@ -255,7 +266,7 @@ export function Layout() {
         ref={barSearchButton}
         type="button"
         className={styles.barSearch}
-        onClick={() => setSearchOpen(true)}
+        onClick={() => { setMenuOpen(false); setSearchOpen(true); }}
         aria-haspopup="dialog"
         aria-label="Search your library"
       >
@@ -273,7 +284,7 @@ export function Layout() {
 
         {/* Top brand + collapse toggle row */}
         <div className={styles.sidebarHeader}>
-          <Link to="/" className={styles.sidebarBrand} aria-label="tagave" title={isRail ? 'tagave' : undefined}>
+          <Link to="/" className={styles.sidebarBrand} aria-label="tagave" title={isRail ? 'tagave' : undefined} onClick={() => setMenuOpen(false)}>
             <BrandMark className={styles.brandMark} />
             <span className={styles.wordmark}>tagave</span>
           </Link>
@@ -298,6 +309,7 @@ export function Layout() {
                 {...(item.key === 'albums' && albumsReturnSearch ? { search: albumsReturnSearch as never } : {})}
                 className={item.key === 'playlists' ? `${linkClass(item.current)} ${styles.wideOnly}` : linkClass(item.current)}
                 title={isRail ? item.label : undefined}
+                onClick={() => setMenuOpen(false)}
               >
                 <NavIcon name={item.key} className={styles.navIcon ?? ''} />
                 <span className={styles.navLabel}>{item.label}</span>
@@ -315,6 +327,7 @@ export function Layout() {
                   {...(item.search ? { search: item.search as never } : {})}
                   className={linkClass(item.current)}
                   title={isRail ? (item.count ? `${item.label} (${item.count})` : item.label) : undefined}
+                  onClick={() => setMenuOpen(false)}
                 >
                   <NavIcon name={item.key} className={styles.navIcon ?? ''} />
                   <span className={styles.navLabel}>{item.label}</span>
@@ -343,7 +356,7 @@ export function Layout() {
           role={role}
           dot={dot}
           collapsed={isRail}
-          onNavigate={(to) => void navigate({ to: to as never })}
+          onNavigate={(to) => { setMenuOpen(false); void navigate({ to: to as never }); }}
           signingOut={logout.isPending}
           signOutFailed={logout.isError}
           onSignOut={() => { stopPlayback(); logout.mutate(); }}
@@ -398,7 +411,11 @@ export function Layout() {
       <div className={styles.playerRow}><PlayerBar /></div>
       {/* while the app is down for an update: a screen over the page, under the player */}
       <AppDownHost />
-      {searchOpen && <SearchModal onClose={closeSearch} scope={searchScope} />}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <SearchModal onClose={closeSearch} scope={searchScope} />
+        </Suspense>
+      )}
       <AlbumSelectionGuard />
     </div>
     </DrilldownRailContext.Provider>

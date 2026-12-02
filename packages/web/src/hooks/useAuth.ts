@@ -6,7 +6,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
-import { authClient, type AuthClientError } from '../services/authClient';
+import type { AuthClientError } from '../services/authClient';
 import { SessionUser, SetupRequest, LoginRequest } from '@tagave/shared';
 import { setCurrentRole } from './usePermissions';
 
@@ -52,6 +52,7 @@ export type SignInOutcome = { status: 'signed-in' } | { status: 'two-factor' };
 
 /** Email + password through Better Auth (never the legacy /api/v1/auth/login). */
 export async function signInWithPassword({ email, password }: LoginRequest): Promise<SignInOutcome> {
+  const { authClient } = await import('../services/authClient');
   const { data, error } = await authClient().signIn.email({ email, password });
   if (error) throw error;
   if (data && 'twoFactorRedirect' in data && data.twoFactorRedirect) return { status: 'two-factor' };
@@ -70,6 +71,7 @@ export function useLogin() {
 }
 
 export async function signOut(): Promise<void> {
+  const { authClient } = await import('../services/authClient');
   await authClient().signOut();
   setCurrentRole(null);
 }

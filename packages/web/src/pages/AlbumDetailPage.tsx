@@ -224,7 +224,7 @@ export function AlbumDetailPage() {
   const refresh = (delayMs = 0) =>
     setTimeout(() => {
       // the album, the grid, and Library care (a match or Ignore changes what is incomplete or a duplicate)
-      void invalidateAlbumCare(queryClient);
+      void invalidateAlbumCare(queryClient, { libraryId, albumId });
     }, delayMs);
 
   const { data: album, isLoading, isError, error: albumError, refetch, dataUpdatedAt } = useQuery({

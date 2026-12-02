@@ -221,10 +221,31 @@ export function useJobEvents(libraryId: string | undefined) {
 
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let careTimer: ReturnType<typeof setTimeout> | null = null;
+    const changedAlbumIds = new Set<string>();
+    let fullCareRefresh = false;
     // debounced like the rest: an identify sweep sends one event per album
-    const careChanged = () => {
+    const careChanged = (albumId?: string | null, full = false) => {
+      if (full) fullCareRefresh = true;
+      else if (albumId) changedAlbumIds.add(albumId);
       if (careTimer) clearTimeout(careTimer);
-      careTimer = setTimeout(() => { void invalidateAlbumCare(queryClient); }, 1500);
+      careTimer = setTimeout(() => {
+        const isFull = fullCareRefresh;
+        const ids = [...changedAlbumIds];
+        fullCareRefresh = false;
+        changedAlbumIds.clear();
+        if (isFull) {
+          void invalidateAlbumCare(queryClient, { libraryId });
+        } else {
+          void invalidateAlbumCare(queryClient, {
+            libraryId,
+            albumId: ids.length === 1 ? ids[0] : false,
+            includeOrganize: false,
+          });
+          if (ids.length > 1) {
+            for (const id of ids) void queryClient.invalidateQueries({ queryKey: ['album', id] });
+          }
+        }
+      }, 1500);
     };
 
     const invalidate = () => {
@@ -258,14 +279,15 @@ export function useJobEvents(libraryId: string | undefined) {
         const event = JSON.parse(data) as QueueChangedEvent | JobProgressEvent;
         if (event.libraryId !== libraryId) return;
         // the album page shows its pending request; refresh just that album
-        if (type === 'queue.changed') {
-          const albumId = (event as QueueChangedEvent).localAlbumId;
-          if (albumId) queryClient.invalidateQueries({ queryKey: ['album', albumId] });
+        const changedAlbumId = type === 'queue.changed' ? (event as QueueChangedEvent).localAlbumId : null;
+        if (changedAlbumId) {
+          queryClient.invalidateQueries({ queryKey: ['album', changedAlbumId] });
         }
         // Library care (rr85): a match changes what is incomplete or a
         // duplicate, and every album-changing job ends with a scoped
         // gaps.recompute, whose completion carries the quality flags
-        if (type === 'queue.changed' || isCareCheckDone(type, event)) careChanged();
+        if (isCareCheckDone(type, event)) careChanged(null, true);
+        else if (type === 'queue.changed') careChanged(changedAlbumId, false);
         invalidate();
       } catch {
         // ignore parse errors

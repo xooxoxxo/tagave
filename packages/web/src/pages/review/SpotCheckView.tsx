@@ -11,6 +11,7 @@ import { useEffect, useRef } from 'react';
 import type { BandId, BandRow, SpotCheckItem } from '@tagave/shared';
 import { BAND_IDS } from '@tagave/shared';
 import { Badge, Button, CoverArt, SegmentedControl } from '../../components/ui';
+import { isOverlayOpen } from '../../utils/overlay';
 import { BAND_LABEL, count, verdictForKey } from './autotaggerSteps';
 import styles from './autotagger.module.css';
 
@@ -72,7 +73,7 @@ export function SpotCheckCardView({ band, bands, onBand, item, coverUrl = null, 
 
   useEffect(() => {
     if (!keys) return;
-    const onKey = (e: KeyboardEvent) => { handleVerdictKey(e, latest.current, !!document.querySelector('dialog[open]')); };
+    const onKey = (e: KeyboardEvent) => { handleVerdictKey(e, latest.current, isOverlayOpen()); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [keys]);

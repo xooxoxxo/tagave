@@ -69,8 +69,10 @@
   text-decoration: none;
 }
 
-.sidebarBrand:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .sidebarBrand:hover {
+    color: var(--ink);
+  }
 }
 
 .sidebarBrand:focus {
@@ -110,9 +112,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.collapseButton:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .collapseButton:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .collapseButton:focus {
@@ -161,9 +165,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.navLink:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .navLink:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .navLink:focus {
@@ -181,9 +187,11 @@
   color: var(--chip-on-ink);
 }
 
-.navLinkActive:hover {
-  background: var(--dew-tint);
-  color: var(--chip-on-ink);
+@media (hover: hover) {
+  .navLinkActive:hover {
+    background: var(--dew-tint);
+    color: var(--chip-on-ink);
+  }
 }
 
 .navIcon {
@@ -194,13 +202,17 @@
   transition: color var(--dur-fast) ease;
 }
 
-.navLink:hover .navIcon {
-  color: var(--ink-2);
+.navLinkActive .navIcon {
+  color: var(--chip-on-ink);
 }
 
-.navLinkActive .navIcon,
-.navLinkActive:hover .navIcon {
-  color: var(--chip-on-ink);
+@media (hover: hover) {
+  .navLink:hover .navIcon {
+    color: var(--ink-2);
+  }
+  .navLinkActive:hover .navIcon {
+    color: var(--chip-on-ink);
+  }
 }
 
 .navLabel {
@@ -452,6 +464,28 @@
 .main:has([data-care-shell]) {
   --page-top: 12px;
 }
+/* At 901-1150px desktop widths, the 236px Care rail and Care's flush header
+   (title, breadcrumb/badge, right actions) leave too little center clearance
+   for an absolutely positioned Search pill. Flow the pill cleanly above the
+   header so it never overlaps Care controls or long plan titles. */
+@media (min-width: 901px) and (max-width: 1150px) {
+  .main:has([data-care-shell]) [data-floating-search] {
+    position: static;
+    transform: none;
+    flex: none;
+    display: flex;
+    justify-content: center;
+    padding: 10px 28px 0;
+    background: var(--canvas);
+  }
+  .main:has([data-care-shell]) [data-floating-search][data-open] {
+    transform: translateY(8px) scale(1.04);
+  }
+  .main:has([data-care-split]) > .page:has([data-care-split]) {
+    flex: 1 1 0;
+    height: auto;
+  }
+}
 
 .skipLink {
   position: fixed;
@@ -583,9 +617,11 @@
     cursor: pointer;
   }
 
-  .menuButton:hover {
-    background: var(--mist);
-    color: var(--ink);
+  @media (hover: hover) {
+    .menuButton:hover {
+      background: var(--mist);
+      color: var(--ink);
+    }
   }
 
   .menuButton:focus-visible {
@@ -663,9 +699,11 @@
     cursor: pointer;
   }
 
-  .barSearch:hover {
-    background: var(--mist);
-    color: var(--ink);
+  @media (hover: hover) {
+    .barSearch:hover {
+      background: var(--mist);
+      color: var(--ink);
+    }
   }
 
   .barSearch:focus-visible {

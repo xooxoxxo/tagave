@@ -4,6 +4,7 @@
  * field focuses it; explicit "×" button clears when non-empty; Escape clears.
  */
 import { useEffect, useRef } from 'react';
+import { isOverlayOpen } from '../../utils/overlay';
 import styles from './SettingsSearch.module.css';
 
 export interface SettingsSearchProps {
@@ -25,7 +26,7 @@ export function SettingsSearch({ value, onChange, slashShortcut = true, classNam
   useEffect(() => {
     if (!slashShortcut) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
+      if (event.defaultPrevented || event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target) || isOverlayOpen()) return;
       event.preventDefault();
       inputRef.current?.focus();
     };

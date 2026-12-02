@@ -5,7 +5,6 @@
  * Security and the setup wizard's "Protect your account" step.
  */
 import { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import { Banner, Button, TextField } from './ui';
 import { BackupCodesPanel } from './BackupCodesPanel';
 import { authClient } from '../services/authClient';
@@ -33,7 +32,9 @@ export function AuthenticatorSetup({ email, onDone, onCancel, compact = false }:
   useEffect(() => {
     if (step.at !== 'scan') return;
     let live = true;
-    QRCode.toDataURL(step.uri, { margin: 1, width: 208 }).then((url) => live && setQr(url), () => live && setQr(null));
+    void import('qrcode')
+      .then((mod) => mod.default.toDataURL(step.uri, { margin: 1, width: 208 }))
+      .then((url) => live && setQr(url), () => live && setQr(null));
     return () => {
       live = false;
     };

@@ -249,12 +249,17 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
       e.preventDefault();
       accept(current);
     } else if (e.key === 'Tab') {
-      const focusable = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('input, button'));
+      const focusable = Array.from(
+        e.currentTarget.querySelectorAll<HTMLElement>(
+          'input:not(:disabled), button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"]):not(:disabled)',
+        ),
+      );
+      if (focusable.length === 0) return;
       const index = focusable.indexOf(document.activeElement as HTMLElement);
       e.preventDefault();
       focusable[(index + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length]?.focus();
     }
-    else if (e.key === 'Escape') onClose();
+    else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
     else if (e.target !== inputRef.current) return;
     else if (e.key === 'Backspace' && q === '' && (input.act || input.scope)) {
       e.preventDefault();

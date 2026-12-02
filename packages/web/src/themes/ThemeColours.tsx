@@ -18,7 +18,15 @@ export const userPrefsKey = ['me', 'prefs'] as const;
 
 type Engine = typeof import('./engine');
 let engine: Promise<Engine> | null = null;
-const loadEngine = () => (engine ??= import('./engine'));
+const loadEngine = () => {
+  if (!engine) {
+    engine = import('./engine').catch((err) => {
+      engine = null;
+      throw err;
+    });
+  }
+  return engine;
+};
 
 const SAVE_MS = 400;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;

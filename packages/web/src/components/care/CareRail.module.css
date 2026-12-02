@@ -24,9 +24,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.backLink:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .backLink:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .backLink:focus {
@@ -57,6 +59,7 @@
 }
 
 .scroll {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -100,9 +103,11 @@
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.item:hover {
-  background: var(--mist);
-  color: var(--ink);
+@media (hover: hover) {
+  .item:hover {
+    background: var(--mist);
+    color: var(--ink);
+  }
 }
 
 .item:focus {
@@ -121,9 +126,11 @@
   box-shadow: inset 2px 0 0 var(--dew);
 }
 
-.itemActive:hover {
-  background: var(--dew-tint);
-  color: var(--chip-on-ink);
+@media (hover: hover) {
+  .itemActive:hover {
+    background: var(--dew-tint);
+    color: var(--chip-on-ink);
+  }
 }
 
 .itemLabel {

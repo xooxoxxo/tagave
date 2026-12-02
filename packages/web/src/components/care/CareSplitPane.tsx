@@ -12,6 +12,7 @@
  *   stack with a 56px "← Back" bar on the detail view.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { isOverlayOpen } from '../../utils/overlay';
 import styles from './CareSplitPane.module.css';
 
 export interface CareFilterOption {
@@ -237,8 +238,8 @@ export function CareSplitPane<T>({
   useEffect(() => {
     if (!keyboard) return;
     const onKey = (e: KeyboardEvent) => {
-      const dialogOpen = !!document.querySelector('dialog[open]');
-      const next = handleCareListKey(e, ids, activeId, dialogOpen);
+      const overlayOpen = isOverlayOpen();
+      const next = handleCareListKey(e, ids, activeId, overlayOpen);
       if (next !== null) {
         onSelect(next);
         const row = listRef.current?.querySelector<HTMLElement>(`[data-care-row="${CSS.escape(next)}"]`);
@@ -251,7 +252,7 @@ export function CareSplitPane<T>({
         && !e.metaKey
         && !e.ctrlKey
         && !e.altKey
-        && !dialogOpen
+        && !overlayOpen
         && !isEditableTarget(e.target)
         && !(e.target instanceof HTMLButtonElement)
         && !(e.target instanceof HTMLAnchorElement)

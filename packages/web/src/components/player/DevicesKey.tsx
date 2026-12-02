@@ -19,15 +19,19 @@
  * device online. With none, the cast key (CastKey) stands alone as before.
  * DevicesKeyView and DeviceStripView are driven by props (stories, tests).
  */
-import { useRef, useState, type FormEvent } from 'react';
-import { AirPlayIcon, Button, CastIcon, DevicesIcon, Menu, TextField, embossClassName, type EmbossPlace, type MenuItem } from '../ui';
-import { Sheet } from '../ui/Sheet';
+import { lazy, Suspense, useRef, useState, type FormEvent } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { Button, DevicesIcon, Menu, TextField, embossClassName, type EmbossPlace, type MenuItem } from '../ui';
 import { castLine, castProblem, chooseCastDevice, useCastStore, type CastState } from '../../player/cast';
 import { choosableDevices, remoteDevice, renameDevice, transferTo, useDevicesStore } from '../../player/devices';
 import { defaultDeviceName } from '../../player/deviceIdentity';
 import { play, usePlayerStore } from '../../player/engine';
 import { PLAYER_DEVICE_NAME_MAX } from '@tagave/shared';
 import styles from './DevicesKey.module.css';
+
+// Lazy-load Sheet (@base-ui/react/drawer) only when the Rename sheet opens so the
+// drawer library stays out of the initial entry bundle.
+const LazySheet = lazy(() => import('../ui/Sheet').then((m) => ({ default: m.Sheet })));
 
 export interface DeviceChoice {
   id: string;
@@ -113,15 +117,26 @@ export function DeviceStripView({ playingOn, needsTap = false, onTap, menu }: De
 
 /** Whether the key belongs in the bar: another device to play on, or one plays now. */
 export function useDevicesShown(): boolean {
-  const s = useDevicesStore();
+  const hasOther = useDevicesStore((d) => choosableDevices(d).some((x) => x.deviceId !== d.me));
   const remoteId = usePlayerStore((p) => p.remoteDeviceId);
-  return !!remoteId || choosableDevices(s).some((d) => d.deviceId !== s.me);
+  return !!remoteId || hasOther;
 }
 
 /** The key, connected (with the rename sheet). */
 export function DevicesKey({ place, className, strip }: { place?: EmbossPlace; className?: string; strip?: string | null }) {
-  const s = useDevicesStore();
-  const castState = useCastStore();
+  const s = useDevicesStore(
+    useShallow((d) => ({ me: d.me, name: d.name, devices: d.devices, active: d.active, receivedAt: d.receivedAt })),
+  );
+  const castState = useCastStore(
+    useShallow((c) => ({
+      kind: c.kind,
+      available: c.available,
+      state: c.state,
+      device: c.device,
+      reach: c.reach,
+      host: c.host,
+    })),
+  );
   const remoteId = usePlayerStore((p) => p.remoteDeviceId);
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState('');
@@ -158,12 +173,16 @@ export function DevicesKey({ place, className, strip }: { place?: EmbossPlace; c
         {...(place ? { place } : {})}
         {...(className ? { className } : {})}
       />
-      <Sheet open={renaming} onOpenChange={setRenaming} title="Rename" returnFocus={back}>
-        <form className={styles.rename} onSubmit={save}>
-          <TextField label="Name" value={draft} maxLength={PLAYER_DEVICE_NAME_MAX} placeholder={defaultDeviceName()} autoFocus onChange={(e) => setDraft(e.currentTarget.value)} />
-          <Button type="submit" variant="primary">Save</Button>
-        </form>
-      </Sheet>
+      {renaming && (
+        <Suspense fallback={null}>
+          <LazySheet open={renaming} onOpenChange={setRenaming} title="Rename" returnFocus={back}>
+            <form className={styles.rename} onSubmit={save}>
+              <TextField label="Name" value={draft} maxLength={PLAYER_DEVICE_NAME_MAX} placeholder={defaultDeviceName()} autoFocus onChange={(e) => setDraft(e.currentTarget.value)} />
+              <Button type="submit" variant="primary">Save</Button>
+            </form>
+          </LazySheet>
+        </Suspense>
+      )}
     </>
   );
 }

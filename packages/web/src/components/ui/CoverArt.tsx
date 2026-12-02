@@ -114,6 +114,7 @@ export function CoverArt({ src, title, alt = '', dimmed, compact = false, fill =
           src={coverRetrySrc(src!, current.attempt)}
           alt={alt}
           loading={loading}
+          decoding="async"
           onError={() => setLoad((s) => (s.src === src ? { ...s, failed: true } : s))}
           onLoad={(e) => {
             if (isRebuildPlaceholder(e.currentTarget)) setLoad((s) => (s.src === src ? { ...s, waiting: true } : s));
