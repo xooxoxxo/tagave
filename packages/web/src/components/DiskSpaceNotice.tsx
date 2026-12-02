@@ -1,24 +1,116 @@
 /**
- * "Disk 90% full · 10.6 GB free · Storage": a one-line Banner across the top
- * of every page for the owner while the doctor's disk check warns or fails,
- * in the same form as the music folder notice, with a link to
- * Settings › Status (which says the rest). 2026-10-15 a full disk stopped Postgres during an
- * update and nothing in the app had said so.
+ * Disk space health surfacing for the owner:
+ * - `warn` (85 to 94%): never pushes page content down. Surfaces persistently
+ *   as a subtle amber dot + compact status row in AccountFooter (and the mobile
+ *   menu dot), plus a quiet, dismissible warning toast fired once per 24 hours
+ *   (snoozed in localStorage).
+ * - `error` (>= 95%, Postgres stop risk): bypasses the warn snooze immediately
+ *   and renders a slim, dismissible per-session danger bar above <main> (clear
+ *   of FloatingSearchTrigger), alongside the red danger dot + row in AccountFooter.
+ * - Settings › Status keeps the full explanation (diskNoticeText) untouched.
  *
- * It reads the status from the public /health (ok, warn or error, nothing
- * about the host) every five minutes and when the tab comes back. Only when
- * a disk warns or fails does it ask the owner-only /system/checks for the
- * numbers. Only people who can manage the system ever ask.
+ * Reads status from public /health every five minutes and when the tab comes
+ * back. Only when a disk warns or fails does it ask owner-only /system/checks
+ * for the numbers. Only people who can manage the system ever ask.
  */
-import type { ReactNode } from 'react';
-import { Link, useLocation } from '@tanstack/react-router';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { can, type DiskSpaceView, type SessionUser } from '@tagave/shared';
-import { Banner } from './ui';
+import { CloseIcon, IconButton, dismissToast, showToast } from './ui';
 import { useMe } from '../hooks';
 import { api } from '../services/api';
 import { formatBytes } from '../utils/format';
 import styles from './DiskSpaceNotice.module.css';
+
+export const DISK_WARN_SNOOZE_KEY = 'tagave:disk-notice-snoozed-until';
+export const DISK_WARN_SNOOZE_MS = 24 * 60 * 60 * 1000;
+export const DISK_ERROR_DISMISSED_KEY = 'tagave:disk-error-dismissed';
+
+let memoryWarnSnoozedUntil = 0;
+let memoryErrorDismissed = false;
+
+function defaultLocalStorage(): Storage | null {
+  try {
+    return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultSessionStorage(): Storage | null {
+  try {
+    return typeof globalThis.sessionStorage !== 'undefined' ? globalThis.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True while a prior warn toast is still within its 24h snooze window. */
+export function isDiskWarnSnoozed(
+  now = Date.now(),
+  storage?: Pick<Storage, 'getItem'> | null,
+): boolean {
+  const store = storage === undefined ? defaultLocalStorage() : storage;
+  if (store) {
+    try {
+      const raw = store.getItem(DISK_WARN_SNOOZE_KEY);
+      if (raw !== null) {
+        const until = Number(raw);
+        return Number.isFinite(until) && until > now;
+      }
+      return false;
+    } catch {
+      // Private mode or blocked storage: fall back to in-memory snooze below.
+    }
+  }
+  return storage === undefined && memoryWarnSnoozedUntil > now;
+}
+
+/** Persists a 24h snooze timestamp for the warn toast (safe under SSR/private mode). */
+export function snoozeDiskWarn(
+  now = Date.now(),
+  storage?: Pick<Storage, 'setItem'> | null,
+): number {
+  const until = now + DISK_WARN_SNOOZE_MS;
+  const store = storage === undefined ? defaultLocalStorage() : storage;
+  if (store) {
+    try {
+      store.setItem(DISK_WARN_SNOOZE_KEY, String(until));
+      return until;
+    } catch {
+      // Private mode or blocked storage: fall back to in-memory snooze.
+    }
+  }
+  if (storage === undefined) memoryWarnSnoozedUntil = until;
+  return until;
+}
+
+function readDiskErrorDismissed(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  const store = storage === undefined ? defaultSessionStorage() : storage;
+  if (store) {
+    try {
+      return store.getItem(DISK_ERROR_DISMISSED_KEY) === '1';
+    } catch {
+      // Fall back to in-memory flag.
+    }
+  }
+  return storage === undefined && memoryErrorDismissed;
+}
+
+function writeDiskErrorDismissed(dismissed: boolean, storage?: Pick<Storage, 'setItem' | 'removeItem'> | null): void {
+  const store = storage === undefined ? defaultSessionStorage() : storage;
+  if (store) {
+    try {
+      if (dismissed) store.setItem(DISK_ERROR_DISMISSED_KEY, '1');
+      else store.removeItem(DISK_ERROR_DISMISSED_KEY);
+      return;
+    } catch {
+      // Fall back to in-memory flag.
+    }
+  }
+  if (storage === undefined) memoryErrorDismissed = dismissed;
+}
 
 /** The disk status from a /health body (200 or 503): ok, warn or error. */
 export function diskStatusFromHealth(body: unknown): 'ok' | 'warn' | 'error' | null {
@@ -72,7 +164,7 @@ export function diskNoticeLine(disk: DiskSpaceView | null | undefined, status?: 
   return { tone: notice.tone, text: notice.tone === 'danger' ? 'Disk almost full' : 'Disk filling up' };
 }
 
-/** Whether this person sees the notice on this page: the owner, not on Storage itself. */
+/** Whether this person sees a disk notice on this page: the owner, not on Status itself. */
 export function showDiskNotice(
   user: Pick<SessionUser, 'role'> | null | undefined,
   disk: DiskSpaceView | null | undefined,
@@ -82,12 +174,96 @@ export function showDiskNotice(
   return can(user?.role, 'system.manage') && !pathname.startsWith('/settings/status') && diskNoticeText(disk, status) !== null;
 }
 
-export function DiskSpaceNoticeView({ disk, status, action }: { disk: DiskSpaceView | null | undefined; status?: 'ok' | 'warn' | 'error' | null; action: ReactNode }) {
+/** True when a quiet 24h-snoozed warn toast should fire on this page. */
+export function shouldShowDiskWarnToast(o: {
+  user: Pick<SessionUser, 'role'> | null | undefined;
+  disk: DiskSpaceView | null | undefined;
+  status?: 'ok' | 'warn' | 'error' | null;
+  pathname: string;
+  now?: number;
+  storage?: Pick<Storage, 'getItem'> | null;
+}): boolean {
+  if (!showDiskNotice(o.user, o.disk, o.pathname, o.status)) return false;
+  const notice = diskNoticeLine(o.disk, o.status);
+  if (notice?.tone !== 'warning') return false;
+  return !isDiskWarnSnoozed(o.now, o.storage);
+}
+
+/**
+ * True when the critical (>=95%) danger bar should render above the page.
+ * Never returns true for `warn` (85 to 94%) and always bypasses the warn snooze.
+ */
+export function shouldShowDiskErrorBanner(o: {
+  user: Pick<SessionUser, 'role'> | null | undefined;
+  disk: DiskSpaceView | null | undefined;
+  status?: 'ok' | 'warn' | 'error' | null;
+  pathname: string;
+  dismissed?: boolean;
+}): boolean {
+  if (o.dismissed) return false;
+  if (!showDiskNotice(o.user, o.disk, o.pathname, o.status)) return false;
+  return diskNoticeLine(o.disk, o.status)?.tone === 'danger';
+}
+
+/** Fires the one-time 24h-snoozed warning toast if eligible; returns its toast id or null. */
+export function maybeToastDiskWarn(o: {
+  user: Pick<SessionUser, 'role'> | null | undefined;
+  disk: DiskSpaceView | null | undefined;
+  status?: 'ok' | 'warn' | 'error' | null;
+  pathname: string;
+  onOpenStatus: () => void;
+  now?: number;
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+}): number | null {
+  if (!shouldShowDiskWarnToast(o)) return null;
+  const notice = diskNoticeLine(o.disk, o.status);
+  if (!notice || notice.tone !== 'warning') return null;
+  snoozeDiskWarn(o.now, o.storage);
+  return showToast({
+    tone: 'warning',
+    message: notice.text,
+    action: { label: 'Status', onClick: o.onOpenStatus },
+    durationMs: 10_000,
+  });
+}
+
+/**
+ * Top-of-shell critical danger alert for `error` (>=95%) only.
+ * Returns null for `ok` and `warn` so page headers are never pushed down on warning.
+ */
+export function DiskSpaceNoticeView({
+  disk,
+  status,
+  action,
+  onDismiss,
+}: {
+  disk: DiskSpaceView | null | undefined;
+  status?: 'ok' | 'warn' | 'error' | null;
+  action: ReactNode;
+  onDismiss?: () => void;
+}) {
   const notice = diskNoticeLine(disk, status);
-  if (!notice) return null;
+  if (!notice || notice.tone !== 'danger') return null;
   return (
-    <div className={styles.region} role="status">
-      <Banner tone={notice.tone}>{notice.text} · {action}</Banner>
+    <div className={styles.criticalBar} role="alert">
+      <div className={styles.criticalInner}>
+        <span className={styles.criticalDot} aria-hidden="true" />
+        <span className={styles.criticalText}>
+          {notice.text}
+          {action ? <> · {action}</> : null}
+        </span>
+      </div>
+      {onDismiss && (
+        <IconButton
+          variant="quiet"
+          size="sm"
+          label="Dismiss disk space alert"
+          className={styles.criticalClose ?? ''}
+          onClick={onDismiss}
+        >
+          <CloseIcon />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -125,18 +301,59 @@ export function useDiskSpace(enabled: boolean) {
   return { status, disk: status === 'warn' || status === 'error' ? detail.data ?? null : null, loading: detail.isLoading };
 }
 
-/** Mounted once in the app shell, above the page. */
+/** Mounted once in the app shell, above <main>. */
 export function DiskSpaceNotice() {
   const { data: user } = useMe();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const { status, disk, loading } = useDiskSpace(can(user?.role, 'system.manage'));
+  const [errorDismissed, setErrorDismissed] = useState<boolean>(() => readDiskErrorDismissed());
+  const toastIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (loading) return;
+    const notice = diskNoticeLine(disk, status);
+    const active = showDiskNotice(user, disk, pathname, status);
+
+    if (!notice) {
+      writeDiskErrorDismissed(false);
+      setErrorDismissed(false);
+      if (toastIdRef.current !== null) {
+        dismissToast(toastIdRef.current);
+        toastIdRef.current = null;
+      }
+      return;
+    }
+
+    if (!active || notice.tone === 'danger') {
+      if (toastIdRef.current !== null) {
+        dismissToast(toastIdRef.current);
+        toastIdRef.current = null;
+      }
+      return;
+    }
+
+    const id = maybeToastDiskWarn({
+      user,
+      disk,
+      status,
+      pathname,
+      onOpenStatus: () => void navigate({ to: '/settings/$section', params: { section: 'status' } }),
+    });
+    if (id !== null) toastIdRef.current = id;
+  }, [loading, user, disk, status, pathname, navigate]);
+
   // wait for the numbers rather than flash the short text first
-  if (loading || !showDiskNotice(user, disk, pathname, status)) return null;
+  if (loading || !shouldShowDiskErrorBanner({ user, disk, status, pathname, dismissed: errorDismissed })) return null;
   return (
     <DiskSpaceNoticeView
       disk={disk}
       status={status}
       action={<Link to="/settings/$section" params={{ section: 'status' }}>Status</Link>}
+      onDismiss={() => {
+        writeDiskErrorDismissed(true);
+        setErrorDismissed(true);
+      }}
     />
   );
 }

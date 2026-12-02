@@ -1,11 +1,32 @@
 /**
- * The disk-space notice: only the owner sees it, only while a disk warns or
- * fails, and never on Settings › Status, which shows the same numbers.
+ * Disk space surfacing (Direction A):
+ * - warn (85 to 94%): never pushes page content down; fires a 24h-snoozed toast
+ *   and stays visible quietly in AccountFooter.
+ * - error (>= 95%): bypasses the warn snooze and renders a slim, dismissible
+ *   danger alert above <main>.
+ * - Settings › Status keeps the full explanation (diskNoticeText) untouched.
  */
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DiskSpaceView } from '@tagave/shared';
-import { DiskSpaceNoticeView, diskFromChecks, diskNoticeLine, diskNoticeText, diskStatusFromHealth, pathsLabel, showDiskNotice } from './DiskSpaceNotice';
+import {
+  DISK_WARN_SNOOZE_KEY,
+  DISK_WARN_SNOOZE_MS,
+  DiskSpaceNoticeView,
+  diskFromChecks,
+  diskNoticeLine,
+  diskNoticeText,
+  diskStatusFromHealth,
+  isDiskWarnSnoozed,
+  maybeToastDiskWarn,
+  pathsLabel,
+  shouldShowDiskErrorBanner,
+  shouldShowDiskWarnToast,
+  showDiskNotice,
+  snoozeDiskWarn,
+} from './DiskSpaceNotice';
+import * as toastMod from './ui/Toast';
 
 const GB = 1024 ** 3;
 const diskOf = (usedPct: number, status: DiskSpaceView['status']): DiskSpaceView => ({
@@ -24,9 +45,23 @@ const diskOf = (usedPct: number, status: DiskSpaceView['status']): DiskSpaceView
   unmeasured: [],
 });
 
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => { map.set(k, v); },
+    map,
+  };
+}
+
 const owner = { role: 'owner' as const };
 const listener = { role: 'listener' as const };
 const editor = { role: 'editor' as const };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  toastMod.dismissToast();
+});
 
 describe('showDiskNotice', () => {
   it('shows the owner a disk that warns or fails', () => {
@@ -109,14 +144,116 @@ describe('reading the disk', () => {
 });
 
 describe('DiskSpaceNoticeView', () => {
-  it('is a one-line Banner in the warning or danger tone with the link it is given', () => {
-    const warn = renderToStaticMarkup(<DiskSpaceNoticeView disk={diskOf(88, 'warn')} action={<a href="/settings/status">Status</a>} />);
-    expect(warn).toContain('role="status"');
-    expect(warn).toMatch(/tone-warning/);
-    expect(warn.replace(/<!-- -->/g, '')).toContain('Disk 88% full · 12.0 GB free · <a href="/settings/status">Status</a>');
-    expect(warn).not.toMatch(/filling up|Free space before/);
-    expect(warn).toContain('href="/settings/status"');
-    expect(renderToStaticMarkup(<DiskSpaceNoticeView disk={diskOf(97, 'fail')} action={null} />)).toMatch(/tone-danger/);
+  it('never renders a top-of-page banner for warn or pass', () => {
+    expect(renderToStaticMarkup(<DiskSpaceNoticeView disk={diskOf(88, 'warn')} action={<a href="/settings/status">Status</a>} />)).toBe('');
+    expect(renderToStaticMarkup(<DiskSpaceNoticeView disk={null} status="warn" action={<a href="/settings/status">Status</a>} />)).toBe('');
     expect(renderToStaticMarkup(<DiskSpaceNoticeView disk={diskOf(40, 'pass')} action={null} />)).toBe('');
+  });
+
+  it('renders a dismissible danger alert for critical error (>=95%)', () => {
+    const html = renderToStaticMarkup(
+      <DiskSpaceNoticeView
+        disk={diskOf(97, 'fail')}
+        action={<a href="/settings/status">Status</a>}
+        onDismiss={() => undefined}
+      />,
+    );
+    expect(html).toContain('role="alert"');
+    expect(html.replace(/<!-- -->/g, '')).toContain('Disk 97% full · 3.0 GB free · <a href="/settings/status">Status</a>');
+    expect(html).toContain('aria-label="Dismiss disk space alert"');
+  });
+});
+
+describe('warn 24h toast snooze and error escalation', () => {
+  it('fires a warning toast once, persists a 24h snooze, and re-fires after 24h', () => {
+    const store = memoryStorage();
+    const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+    const onOpenStatus = vi.fn();
+    const spy = vi.spyOn(toastMod, 'showToast');
+
+    const firstId = maybeToastDiskWarn({
+      user: owner,
+      disk: diskOf(88, 'warn'),
+      status: 'warn',
+      pathname: '/albums',
+      onOpenStatus,
+      now,
+      storage: store,
+    });
+    expect(firstId).not.toBeNull();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({
+      tone: 'warning',
+      message: 'Disk 88% full · 12.0 GB free',
+      action: expect.objectContaining({ label: 'Status' }),
+    }));
+    expect(store.getItem(DISK_WARN_SNOOZE_KEY)).toBe(String(now + DISK_WARN_SNOOZE_MS));
+    expect(isDiskWarnSnoozed(now + 1000, store)).toBe(true);
+
+    // Navigating or reloading within 24h does not re-fire
+    const secondId = maybeToastDiskWarn({
+      user: owner,
+      disk: diskOf(88, 'warn'),
+      status: 'warn',
+      pathname: '/work',
+      onOpenStatus,
+      now: now + DISK_WARN_SNOOZE_MS - 1000,
+      storage: store,
+    });
+    expect(secondId).toBeNull();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // After 24h elapses, it fires again
+    const thirdId = maybeToastDiskWarn({
+      user: owner,
+      disk: diskOf(89, 'warn'),
+      status: 'warn',
+      pathname: '/albums',
+      onOpenStatus,
+      now: now + DISK_WARN_SNOOZE_MS + 1,
+      storage: store,
+    });
+    expect(thirdId).not.toBeNull();
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('never fires warn toast on /settings/status or for non-owners, and tolerates throwing storage', () => {
+    const store = memoryStorage();
+    const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+    expect(shouldShowDiskWarnToast({ user: owner, disk: diskOf(88, 'warn'), pathname: '/settings/status', now, storage: store })).toBe(false);
+    expect(shouldShowDiskWarnToast({ user: listener, disk: diskOf(88, 'warn'), pathname: '/albums', now, storage: store })).toBe(false);
+    expect(shouldShowDiskWarnToast({ user: editor, disk: diskOf(88, 'warn'), pathname: '/albums', now, storage: store })).toBe(false);
+
+    const brokenStore = {
+      getItem: () => { throw new Error('SecurityError'); },
+      setItem: () => { throw new Error('QuotaExceededError'); },
+    };
+    expect(() => isDiskWarnSnoozed(now, brokenStore)).not.toThrow();
+    expect(() => snoozeDiskWarn(now, brokenStore)).not.toThrow();
+    expect(isDiskWarnSnoozed(now, brokenStore)).toBe(false);
+  });
+
+  it('error (>=95%) bypasses the 24h warn snooze and shows the danger alert unless dismissed this session', () => {
+    const store = memoryStorage();
+    const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+    snoozeDiskWarn(now, store);
+    expect(isDiskWarnSnoozed(now + 1000, store)).toBe(true);
+
+    // warn is suppressed and never gets a banner
+    expect(shouldShowDiskWarnToast({ user: owner, disk: diskOf(88, 'warn'), pathname: '/albums', now: now + 1000, storage: store })).toBe(false);
+    expect(shouldShowDiskErrorBanner({ user: owner, disk: diskOf(88, 'warn'), pathname: '/albums' })).toBe(false);
+
+    // escalating to error bypasses the warn snooze immediately
+    expect(shouldShowDiskErrorBanner({ user: owner, disk: diskOf(97, 'fail'), pathname: '/albums' })).toBe(true);
+    expect(shouldShowDiskErrorBanner({ user: owner, disk: null, status: 'error', pathname: '/albums' })).toBe(true);
+    // stays off Settings › Status and hides when dismissed for the session
+    expect(shouldShowDiskErrorBanner({ user: owner, disk: diskOf(97, 'fail'), pathname: '/settings/status' })).toBe(false);
+    expect(shouldShowDiskErrorBanner({ user: owner, disk: diskOf(97, 'fail'), pathname: '/albums', dismissed: true })).toBe(false);
+  });
+
+  it('mounts DiskSpaceNotice above <main> in Layout so critical alerts never collide with FloatingSearchTrigger', () => {
+    const layout = readFileSync(new URL('./Layout.tsx', import.meta.url), 'utf8');
+    expect(layout.indexOf('<DiskSpaceNotice />')).toBeGreaterThan(-1);
+    expect(layout.indexOf('<DiskSpaceNotice />')).toBeLessThan(layout.indexOf('<main id="main-content"'));
   });
 });

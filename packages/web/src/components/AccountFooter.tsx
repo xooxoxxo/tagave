@@ -6,16 +6,25 @@
 import type { Role } from '@tagave/shared';
 import { Menu, type MenuItem } from './ui/Menu';
 import { accountInitial } from './accountInitial';
-import { identityMenu, roleLabel } from './navModel';
+import { identityMenu, roleLabel, type IdentityDot } from './navModel';
 import { ChevronsUpDownIcon } from './navIcons';
 import styles from './AccountFooter.module.css';
+
+export interface AccountDiskNotice {
+  tone: 'warning' | 'danger';
+  text: string;
+}
 
 export interface AccountFooterProps {
   name: string;
   email: string;
   role: Role | null;
-  /** the owner's update dot as words (identityDot), or null for none */
-  dot: string | null;
+  /** the owner's status dot (identityDot), or null for none */
+  dot: IdentityDot | null;
+  /** compact disk warning/danger row inside the account menu, linking to /settings/status */
+  diskNotice?: AccountDiskNotice | null;
+  /** true when a newer app version is available (keeps accent dot on Settings if disk overrides avatar dot) */
+  updateAvailable?: boolean;
   /** true when the desktop sidebar is collapsed to the 60px icon rail */
   collapsed?: boolean;
   onNavigate: (to: string) => void;
@@ -30,6 +39,8 @@ export function AccountFooter({
   email,
   role,
   dot,
+  diskNotice = null,
+  updateAvailable,
   collapsed = false,
   onNavigate,
   onSignOut,
@@ -40,41 +51,75 @@ export function AccountFooter({
   const initial = accountInitial(name, email);
   const subtitle = roleLabel(role);
   const menuItems = identityMenu();
+  const showSettingsDot = updateAvailable ?? (dot?.tone === 'info');
 
-  const items: MenuItem[] = menuItems.map((item) => {
-    if (item.key === 'signout') {
-      return {
-        key: item.key,
-        label: signingOut ? 'Signing out' : item.label,
-        disabled: signingOut,
-        separated: true,
-        tone: 'quiet-danger',
-        onSelect: onSignOut,
-      };
-    }
-    if (item.key === 'settings' && dot) {
-      return {
-        key: item.key,
+  const diskStatusItem: MenuItem | null = diskNotice
+    ? {
+        key: 'disk-status',
         label: (
-          <>
-            <span>{item.label}</span>
-            <span className={styles.menuDot} aria-hidden="true" />
-          </>
+          <span
+            className={[
+              styles.statusRow,
+              diskNotice.tone === 'danger' ? styles.statusRowDanger : undefined,
+            ].filter(Boolean).join(' ')}
+          >
+            <span
+              className={[
+                styles.statusDot,
+                diskNotice.tone === 'danger' ? styles.dotDanger : styles.dotWarning,
+              ].join(' ')}
+              aria-hidden="true"
+            />
+            <span className={styles.statusText}>{diskNotice.text}</span>
+          </span>
         ),
+        onSelect: () => onNavigate('/settings/status'),
+      }
+    : null;
+
+  const items: MenuItem[] = [
+    ...(diskStatusItem ? [diskStatusItem] : []),
+    ...menuItems.map((item): MenuItem => {
+      if (item.key === 'signout') {
+        return {
+          key: item.key,
+          label: signingOut ? 'Signing out' : item.label,
+          disabled: signingOut,
+          separated: true,
+          tone: 'quiet-danger',
+          onSelect: onSignOut,
+        };
+      }
+      if (item.key === 'settings' && showSettingsDot) {
+        return {
+          key: item.key,
+          label: (
+            <>
+              <span>{item.label}</span>
+              <span className={styles.menuDot} aria-hidden="true" />
+            </>
+          ),
+          onSelect: () => item.to && onNavigate(item.to),
+        };
+      }
+      return {
+        key: item.key,
+        label: item.label,
         onSelect: () => item.to && onNavigate(item.to),
       };
-    }
-    return {
-      key: item.key,
-      label: item.label,
-      onSelect: () => item.to && onNavigate(item.to),
-    };
-  });
+    }),
+  ];
+
+  const dotToneClass = dot?.tone === 'danger'
+    ? styles.dotDanger
+    : dot?.tone === 'warning'
+      ? styles.dotWarning
+      : undefined;
 
   const avatar = (
     <span className={styles.avatar} aria-hidden="true">
       {initial}
-      {dot && <span className={styles.dot} />}
+      {dot && <span className={[styles.dot, dotToneClass].filter(Boolean).join(' ')} />}
     </span>
   );
 
@@ -83,7 +128,7 @@ export function AccountFooter({
       {/* Desktop (>=901px): compact trigger opening a 232px popover to the right of the footer */}
       <div className={styles.desktopOnly}>
         <Menu
-          label={`Account: ${shown}${dot ? `, ${dot}` : ''}`}
+          label={`Account: ${shown}${dot ? `, ${dot.label}` : ''}`}
           className={styles.menuAnchor ?? ''}
           menuClassName={styles.popover ?? ''}
           triggerClassName={collapsed ? styles.triggerRail ?? '' : styles.trigger ?? ''}
@@ -123,6 +168,25 @@ export function AccountFooter({
           </span>
         </div>
         <div className={styles.drawerActions}>
+          {diskNotice && (
+            <button
+              type="button"
+              className={[
+                styles.drawerStatus,
+                diskNotice.tone === 'danger' ? styles.statusRowDanger : undefined,
+              ].filter(Boolean).join(' ')}
+              onClick={() => onNavigate('/settings/status')}
+            >
+              <span
+                className={[
+                  styles.statusDot,
+                  diskNotice.tone === 'danger' ? styles.dotDanger : styles.dotWarning,
+                ].join(' ')}
+                aria-hidden="true"
+              />
+              <span className={styles.statusText}>{diskNotice.text}</span>
+            </button>
+          )}
           {menuItems.map((item) => {
             if (item.key === 'signout') {
               return (
@@ -145,7 +209,7 @@ export function AccountFooter({
                 onClick={() => item.to && onNavigate(item.to)}
               >
                 <span>{item.label}</span>
-                {item.key === 'settings' && dot && <span className={styles.menuDot} aria-hidden="true" />}
+                {item.key === 'settings' && showSettingsDot && <span className={styles.menuDot} aria-hidden="true" />}
               </button>
             );
           })}

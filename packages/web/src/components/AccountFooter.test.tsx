@@ -9,15 +9,20 @@ import { createElement } from 'react';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { MenuProps } from './ui/Menu';
+import type { MenuItem, MenuProps } from './ui/Menu';
+import type { IdentityDot } from './navModel';
 import { AccountFooter } from './AccountFooter';
 
+let lastItems: MenuItem[] = [];
+
 vi.mock('./ui/Menu', () => ({
-  Menu: ({ label, icon, heading, items, placement, triggerClassName }: MenuProps) =>
-    createElement('div', { 'data-placement': placement },
+  Menu: ({ label, icon, heading, items, placement, triggerClassName }: MenuProps) => {
+    lastItems = items;
+    return createElement('div', { 'data-placement': placement },
       createElement('button', { type: 'button', 'aria-label': label, className: triggerClassName }, icon),
       heading,
-      createElement('ul', { role: 'menu' }, items.map((item) => createElement('li', { key: item.key, role: 'menuitem', 'data-tone': item.tone }, item.label)))),
+      createElement('ul', { role: 'menu' }, items.map((item) => createElement('li', { key: item.key, role: 'menuitem', 'data-key': item.key, 'data-tone': item.tone }, item.label))));
+  },
 }));
 
 const noop = () => undefined;
@@ -25,7 +30,7 @@ const props = {
   name: 'Robin',
   email: 'robin@example.com',
   role: 'owner' as const,
-  dot: null as string | null,
+  dot: null as IdentityDot | null,
   onNavigate: noop,
   onSignOut: noop,
 };
@@ -45,12 +50,46 @@ describe('AccountFooter', () => {
   });
 
   it('includes owner update dot in accessible label and on Settings item', () => {
-    const html = render({ dot: 'a new version is available' });
+    const html = render({ dot: { tone: 'info', label: 'a new version is available' } });
     expect(html).toContain('aria-label="Account: Robin, a new version is available"');
     expect(html).toContain('menuDot');
     const plain = render();
     expect(plain).not.toContain('a new version');
     expect(plain).not.toContain('menuDot');
+  });
+
+  it('shows quiet disk status dot and menu row linking to /settings/status for warn and danger', () => {
+    const onNavigate = vi.fn();
+    const warnHtml = render({
+      dot: { tone: 'warning', label: 'disk filling up' },
+      diskNotice: { tone: 'warning', text: 'Disk 85% full · 25.0 GB free' },
+      onNavigate,
+    });
+    expect(warnHtml).toContain('aria-label="Account: Robin, disk filling up"');
+    expect(warnHtml).toContain('dotWarning');
+    expect(warnHtml).toContain('Disk 85% full · 25.0 GB free');
+    // Both desktop popover and mobile drawer include the quiet status row
+    const desktopPart = warnHtml.slice(0, warnHtml.indexOf('drawerOnly'));
+    const drawerPart = warnHtml.slice(warnHtml.indexOf('drawerOnly'));
+    expect(desktopPart).toContain('data-key="disk-status"');
+    expect(desktopPart).toContain('Disk 85% full · 25.0 GB free');
+    expect(drawerPart).toContain('Disk 85% full · 25.0 GB free');
+    // Clicking the menu row navigates to /settings/status
+    lastItems.find((i) => i.key === 'disk-status')?.onSelect?.();
+    expect(onNavigate).toHaveBeenCalledWith('/settings/status');
+
+    // Danger tone elevates avatar and status row styling
+    const dangerHtml = render({
+      dot: { tone: 'danger', label: 'disk almost full' },
+      diskNotice: { tone: 'danger', text: 'Disk 97% full · 3.0 GB free' },
+      updateAvailable: true,
+    });
+    expect(dangerHtml).toContain('aria-label="Account: Robin, disk almost full"');
+    expect(dangerHtml).toContain('dotDanger');
+    expect(dangerHtml).toContain('statusRowDanger');
+    expect(dangerHtml).toContain('Disk 97% full · 3.0 GB free');
+    // Settings still keeps its accent update dot when an update is also available
+    expect(dangerHtml).toContain('menuDot');
   });
 
   it('blank name falls back to the email', () => {

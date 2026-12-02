@@ -80,10 +80,16 @@ describe('identityMenu', () => {
 });
 
 describe('identityDot & roleLabel', () => {
-  it("update dot is the owner's", () => {
+  it("status dot is the owner's, prioritised error > warn > update", () => {
     expect(identityDot({ owner: false, updateAvailable: true })).toBeNull();
+    expect(identityDot({ owner: false, updateAvailable: false, diskStatus: 'error' })).toBeNull();
     expect(identityDot({ owner: true, updateAvailable: false })).toBeNull();
-    expect(identityDot({ owner: true, updateAvailable: true })).toBe('a new version is available');
+    expect(identityDot({ owner: true, updateAvailable: false, diskStatus: 'ok' })).toBeNull();
+    expect(identityDot({ owner: true, updateAvailable: true })).toEqual({ tone: 'info', label: 'a new version is available' });
+    expect(identityDot({ owner: true, updateAvailable: true, diskStatus: 'ok' })).toEqual({ tone: 'info', label: 'a new version is available' });
+    expect(identityDot({ owner: true, updateAvailable: false, diskStatus: 'warn' })).toEqual({ tone: 'warning', label: 'disk filling up' });
+    expect(identityDot({ owner: true, updateAvailable: true, diskStatus: 'warn' })).toEqual({ tone: 'warning', label: 'disk filling up' });
+    expect(identityDot({ owner: true, updateAvailable: true, diskStatus: 'error' })).toEqual({ tone: 'danger', label: 'disk almost full' });
   });
 
   it('formats role subtitles', () => {
