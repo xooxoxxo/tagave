@@ -110,9 +110,9 @@ describe('WikidataClient', () => {
     expect(result?.qid).toBeDefined();
   });
 
-  it('should return null on 404', async () => {
-    const mockFetch = async (url: string) => {
-      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+  it('should throw on non-2xx HTTP responses so errors are not cached as null (B-16)', async () => {
+    const mockFetch = async () => {
+      return new Response(JSON.stringify({ error: 'server error' }), { status: 500, statusText: 'Internal Server Error' });
     };
 
     const client = new WikidataClient({
@@ -120,13 +120,11 @@ describe('WikidataClient', () => {
       fetchImpl: mockFetch as any,
     });
 
-    const result = await client.findByMbReleaseGroup('invalid-id');
-
-    expect(result).toBeNull();
+    await expect(client.findByMbReleaseGroup('invalid-id')).rejects.toThrow(/Wikidata request failed: 500/);
   });
 
-  it('should return null on error', async () => {
-    const mockFetch = async (url: string) => {
+  it('should propagate network errors instead of returning null (B-16)', async () => {
+    const mockFetch = async () => {
       throw new Error('Network error');
     };
 
@@ -135,9 +133,7 @@ describe('WikidataClient', () => {
       fetchImpl: mockFetch as any,
     });
 
-    const result = await client.findByMbReleaseGroup('test-id');
-
-    expect(result).toBeNull();
+    await expect(client.findByMbReleaseGroup('test-id')).rejects.toThrow(/Network error/);
   });
 
   it('should include Accept header', async () => {

@@ -6,6 +6,12 @@
  */
 import { z } from 'zod';
 import type { CallContext, ExternalReview } from './types.js';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
 
 const CB_BASE_URL = 'https://critiquebrainz.org/ws/1';
 const EXCERPT_CHARS = 280;
@@ -77,10 +83,12 @@ export class CritiqueBrainzClient {
   id = 'critiquebrainz';
   private userAgent: string;
   private fetchImpl: typeof fetch;
+  private timeoutMs: number;
 
-  constructor(options: { userAgent: string; fetchImpl?: typeof fetch }) {
+  constructor(options: { userAgent: string; fetchImpl?: typeof fetch; timeoutMs?: number }) {
     this.userAgent = options.userAgent;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   }
 
   async getReviewsForReleaseGroup(rgMbid: string, _ctx: CallContext): Promise<ExternalReview[]> {
@@ -92,13 +100,15 @@ export class CritiqueBrainzClient {
 
     const response = await this.fetchImpl(url.toString(), {
       headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
+      signal: providerSignal(this.timeoutMs),
     });
     if (response.status === 404) return [];
     if (response.status === 429 || response.status === 503) {
-      const retryAfter = response.headers.get('Retry-After');
-      const err = new Error(`CritiqueBrainz rate limited (${response.status})`);
-      if (retryAfter) (err as { retryAfterMs?: number }).retryAfterMs = parseInt(retryAfter, 10) * 1000;
-      throw err;
+      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      throw new ProviderRateLimitError(`CritiqueBrainz rate limited (${response.status})`, {
+        status: response.status,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
     }
     if (!response.ok) throw new Error(`CritiqueBrainz request failed: ${response.status} ${response.statusText}`);
 

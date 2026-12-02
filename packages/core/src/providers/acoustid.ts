@@ -7,6 +7,11 @@
  * application key; ≤ 3 requests/s (paced by the caller).
  */
 import { z } from 'zod';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
 
 const releaseGroupSchema = z.object({
   id: z.string(),
@@ -70,9 +75,12 @@ export interface AcoustIdRecording {
 }
 
 export class AcoustIdError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: number) {
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, readonly status: number, readonly code?: number, retryAfterMs?: number) {
     super(message);
     this.name = 'AcoustIdError';
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
   }
   /** 429 (client quota) and 503 (service) both mean "back off", like MusicBrainz's busy replies */
   get isRateLimit(): boolean {
@@ -85,6 +93,7 @@ export interface AcoustIdClientOptions {
   userAgent: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export class AcoustIdClient {
@@ -92,12 +101,14 @@ export class AcoustIdClient {
   private readonly userAgent: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
 
   constructor(opts: AcoustIdClientOptions) {
     this.apiKey = opts.apiKey;
     this.userAgent = opts.userAgent;
     this.baseUrl = opts.baseUrl ?? 'https://api.acoustid.org/v2';
     this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   }
 
   /** Recordings (with their releases) that match one file's fingerprint, best score first. */
@@ -113,6 +124,7 @@ export class AcoustIdClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': this.userAgent, Accept: 'application/json' },
       body,
+      signal: providerSignal(this.timeoutMs),
     });
     if (!res.ok) {
       // AcoustID explains 4xx in the body ({"status":"error","error":{"code":4,"message":"invalid API key"}});
@@ -124,7 +136,10 @@ export class AcoustIdClient {
         detail = err?.error?.message ?? '';
         code = err?.error?.code;
       } catch { /* non-JSON body: status line is all we have */ }
-      throw new AcoustIdError(`AcoustID ${res.status} ${res.statusText}${detail ? `: ${detail}` : ''}`, res.status, code);
+      const retryAfterMs = res.status === 429 || res.status === 503
+        ? parseRetryAfterMs(res.headers.get('Retry-After'))
+        : undefined;
+      throw new AcoustIdError(`AcoustID ${res.status} ${res.statusText}${detail ? `: ${detail}` : ''}`, res.status, code, retryAfterMs);
     }
     const parsed = acoustIdResponseSchema.parse(await res.json());
     if (parsed.status !== 'ok') {

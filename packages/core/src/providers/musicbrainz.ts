@@ -3,6 +3,12 @@
  * Implements spec §10.2.1, IDN-1, ENR-1, ENR-7.
  */
 import { z } from 'zod';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
 import type {
   MetadataProvider,
   ReleaseQuery,
@@ -491,6 +497,11 @@ function mbReleaseToCanonical(mbRelease: z.infer<typeof ReleaseSchema>): Canonic
   };
 }
 
+/** Escape backslashes and double quotes for Lucene quoted phrase queries (B-18). */
+export function escapeLucenePhrase(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
 /**
  * MusicBrainz provider implementation.
  */
@@ -507,7 +518,32 @@ export class MusicBrainzProvider implements MetadataProvider {
     'lookupByBarcode',
   ] as const);
 
-  constructor(private userAgent: string) {}
+  constructor(private userAgent: string, private timeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS) {}
+
+  private async mbFetch(url: URL, errorLabel: string): Promise<Response> {
+    const response = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': this.userAgent,
+        Accept: 'application/json',
+      },
+      signal: providerSignal(this.timeoutMs),
+    });
+
+    if (response.status === 503 || response.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140);
+      throw new ProviderRateLimitError(
+        `MusicBrainz rate limited (${response.status}): ${snippet}`,
+        { status: response.status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) },
+      );
+    }
+
+    if (!response.ok) {
+      throw mbHttpError(`${errorLabel}: ${response.statusText}`, response.status);
+    }
+
+    return response;
+  }
 
   /**
    * Search for releases by query.
@@ -516,16 +552,16 @@ export class MusicBrainzProvider implements MetadataProvider {
     const queryParts: string[] = [];
 
     if (q.albumTitle) {
-      queryParts.push(`release:"${q.albumTitle.replace('"', '\\"')}"`);
+      queryParts.push(`release:"${escapeLucenePhrase(q.albumTitle)}"`);
     }
     if (q.artistName) {
-      queryParts.push(`artist:"${q.artistName.replace('"', '\\"')}"`);
+      queryParts.push(`artist:"${escapeLucenePhrase(q.artistName)}"`);
     }
     if (q.barcode) {
-      queryParts.push(`barcode:"${q.barcode}"`);
+      queryParts.push(`barcode:"${escapeLucenePhrase(q.barcode)}"`);
     }
     if (q.catalogNumber) {
-      queryParts.push(`catno:"${q.catalogNumber}"`);
+      queryParts.push(`catno:"${escapeLucenePhrase(q.catalogNumber)}"`);
     }
     if (q.trackCount) {
       queryParts.push(`tracks:${q.trackCount}`);
@@ -542,19 +578,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('limit', '10');
     url.searchParams.set('inc', 'recordings+artist-credits+labels');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      if (response.status === 503) {
-        throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-      }
-      throw mbHttpError(`MusicBrainz search failed: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, 'MusicBrainz search failed');
 
     const data = await response.json();
     const parsed = SearchResultSchema.parse(data);
@@ -573,19 +597,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('fmt', 'json');
     url.searchParams.set('inc', 'recordings+artist-credits+labels+media+release-groups+url-rels+genres+tags');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      if (response.status === 503) {
-        throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-      }
-      throw mbHttpError(`Failed to fetch MusicBrainz release ${id}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz release ${id}`);
 
     const data = await response.json();
     const release = ReleaseSchema.parse(data);
@@ -602,16 +614,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('inc', 'releases+recordings+artist-credits');
     url.searchParams.set('limit', '1');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw mbHttpError(`Failed to fetch MusicBrainz release group ${id}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz release group ${id}`);
 
     const data = await response.json();
     const rg = ReleaseGroupSchema.parse(data);
@@ -641,19 +644,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('fmt', 'json');
     url.searchParams.set('inc', 'artist-credits+genres+tags');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (response.status === 503) {
-      throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-    }
-    if (!response.ok) {
-      throw mbHttpError(`Failed to fetch MusicBrainz release group ${mbid}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz release group ${mbid}`);
 
     const data = await response.json();
     const rg = ReleaseGroupSchema.parse(data);
@@ -681,17 +672,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('fmt', 'json');
     url.searchParams.set('inc', 'url-rels');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (response.status === 503) throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-    if (!response.ok) {
-      throw mbHttpError(`Failed to fetch MusicBrainz release group ${rgMbid}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz release group ${rgMbid}`);
 
     const data = await response.json();
     const rgData = z.object({
@@ -713,17 +694,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('fmt', 'json');
     url.searchParams.set('inc', 'ratings');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (response.status === 503) throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-    if (!response.ok) {
-      throw mbHttpError(`Failed to fetch MusicBrainz release group ${rgMbid}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz release group ${rgMbid}`);
 
     const data = z.object({
       rating: z.object({
@@ -755,13 +726,21 @@ export class MusicBrainzProvider implements MetadataProvider {
         'User-Agent': this.userAgent,
         Accept: 'application/json',
       },
+      signal: providerSignal(this.timeoutMs),
     });
 
     if (response.status === 404) {
       return { releaseMbids: [], releaseGroupMbids: [] };
     }
 
-    if (response.status === 503) throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
+    if (response.status === 503 || response.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140);
+      throw new ProviderRateLimitError(
+        `MusicBrainz rate limited (${response.status}): ${snippet}`,
+        { status: response.status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) },
+      );
+    }
     if (!response.ok) {
       throw mbHttpError(`Failed to look up URL ${resource}: ${response.statusText}`, response.status);
     }
@@ -800,19 +779,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('fmt', 'json');
     url.searchParams.set('inc', 'url-rels+aliases');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (response.status === 503) {
-      throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-    }
-    if (!response.ok) {
-      throw mbHttpError(`Failed to fetch MusicBrainz artist ${id}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz artist ${id}`);
 
     const data = await response.json();
     const artist = ArtistSchema.parse(data);
@@ -877,18 +844,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('limit', '100');
     url.searchParams.set('inc', 'artist-credits');
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw mbHttpError(
-        `Failed to fetch MusicBrainz artist release groups for ${artistId}: ${response.statusText}`, response.status
-      );
-    }
+    const response = await this.mbFetch(url, `Failed to fetch MusicBrainz artist release groups for ${artistId}`);
 
     const data = await response.json();
     const parsed = z
@@ -937,19 +893,7 @@ export class MusicBrainzProvider implements MetadataProvider {
       url.searchParams.set('type', opts.types.map((t) => t.toLowerCase()).join('|'));
     }
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (response.status === 503) {
-      throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-    }
-    if (!response.ok) {
-      throw mbHttpError(`Failed to browse MusicBrainz release groups for artist ${artistMbid}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to browse MusicBrainz release groups for artist ${artistMbid}`);
 
     const data = await response.json();
     const parsed = z
@@ -998,17 +942,7 @@ export class MusicBrainzProvider implements MetadataProvider {
     url.searchParams.set('limit', String(limit));
     url.searchParams.set('offset', String(offset));
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'application/json',
-      },
-    });
-
-    if (response.status === 503) throw new Error(`MusicBrainz rate limited (503): ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 140)}`);
-    if (!response.ok) {
-      throw mbHttpError(`Failed to browse MusicBrainz releases of release group ${rgMbid}: ${response.statusText}`, response.status);
-    }
+    const response = await this.mbFetch(url, `Failed to browse MusicBrainz releases of release group ${rgMbid}`);
 
     const data = await response.json();
     const parsed = ReleaseBrowsePageSchema.parse(data);

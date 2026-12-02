@@ -4,7 +4,8 @@
  * rules); a followed_artists row overrides them per artist, and a null column
  * inherits the library value.
  */
-import { normalizeFollowRules, type FollowRules } from '@tagave/core';
+import { parseFollowRulesFromSettings, type FollowRules } from '@tagave/core';
+import { readLibrarySettings } from '@tagave/db';
 import type { WorkerContext } from './context.js';
 
 export interface EffectiveFollowRules {
@@ -18,25 +19,11 @@ export interface EffectiveFollowRules {
  * pass or a refresh.
  */
 export function libraryFollowRules(settings: unknown): FollowRules {
-  let obj: unknown = settings;
-  if (typeof obj === 'string') {
-    try {
-      obj = JSON.parse(obj);
-    } catch {
-      obj = null;
-    }
-  }
-  const raw = obj && typeof obj === 'object' ? (obj as Record<string, unknown>)['followRules'] : null;
-  try {
-    return normalizeFollowRules((raw ?? null) as Partial<FollowRules> | null);
-  } catch {
-    return normalizeFollowRules(null); // the defaults, in the same sorted shape
-  }
+  return parseFollowRulesFromSettings(settings);
 }
 
 export async function loadLibraryFollowRules(ctx: WorkerContext, libraryId: string): Promise<FollowRules> {
-  const rows = await ctx.sql`select settings from libraries where id = ${libraryId}` as unknown as Array<{ settings: unknown }>;
-  return libraryFollowRules(rows[0]?.settings ?? null);
+  return libraryFollowRules(await readLibrarySettings(ctx.sql, libraryId));
 }
 
 /** Per-artist columns win; null inherits the library rules. */

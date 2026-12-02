@@ -37,7 +37,7 @@ import {
 import type { WorkerContext } from '../lib/context.js';
 import { MUSIC_HANDLERS } from '../lib/musicFiles.js';
 import { errorMessage } from '../lib/dbErrors.js';
-import { resolveMetadataForFile } from '../lib/resolvedMetadata.js';
+import { loadLibraryGenreMap, resolveMetadataForFilesBatch } from '../lib/resolvedMetadata.js';
 import { currentFieldsFrom } from '../lib/canonicalTags.js';
 import { linkAlbumTracks, ensureTrackMbids } from '../lib/trackLinks.js';
 import { reportProgress, type ProgressUpdate } from './progress.js';
@@ -187,24 +187,53 @@ export async function enumerateFilesForScope(ctx: WorkerContext, libraryId: stri
 void releaseGroupArtists; // referenced via raw SQL above; keeps the import meaningful for readers
 
 /**
- * Locked fields for one file under a manual plan: file- and track-level locks
- * and album-level locks of the album the file is in. A manual value never
- * replaces a locked field; the lock's own value is what the owner chose.
+ * Batch lookup of locked fields for a chunk of files under a manual plan (O-02):
+ * file- and track-level locks plus album-level locks of each file's album.
  */
-async function manualLocksFor(ctx: WorkerContext, libraryId: string, audioFileId: string): Promise<Set<string>> {
+async function manualLocksForBatch(
+  ctx: WorkerContext,
+  libraryId: string,
+  audioFileIds: readonly string[],
+): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  if (audioFileIds.length === 0) return out;
   const tracks = await ctx.db
-    .select({ id: localTracks.id, localAlbumId: localTracks.localAlbumId })
+    .select({ id: localTracks.id, audioFileId: localTracks.audioFileId, localAlbumId: localTracks.localAlbumId })
     .from(localTracks)
-    .where(eq(localTracks.audioFileId, audioFileId));
-  const trackScopes = [audioFileId, ...tracks.map((t) => t.id)];
-  const albumScopes = tracks.flatMap((t) => (t.localAlbumId ? [t.localAlbumId] : []));
+    .where(inArray(localTracks.audioFileId, [...audioFileIds]));
+  const tracksByFile = new Map<string, Array<{ id: string; localAlbumId: string | null }>>();
+  const scopeIds = new Set<string>(audioFileIds);
+  for (const t of tracks) {
+    let list = tracksByFile.get(t.audioFileId);
+    if (!list) tracksByFile.set(t.audioFileId, (list = []));
+    list.push({ id: t.id, localAlbumId: t.localAlbumId });
+    scopeIds.add(t.id);
+    if (t.localAlbumId) scopeIds.add(t.localAlbumId);
+  }
   const rows = await ctx.db
     .select({ field: fieldLocks.field, scope: fieldLocks.scope, scopeId: fieldLocks.scopeId })
     .from(fieldLocks)
-    .where(and(eq(fieldLocks.libraryId, libraryId), inArray(fieldLocks.scopeId, [...trackScopes, ...albumScopes])));
-  return new Set(rows
-    .filter((l) => (l.scope === 'track' && trackScopes.includes(l.scopeId)) || (l.scope === 'album' && albumScopes.includes(l.scopeId)))
-    .map((l) => l.field));
+    .where(and(eq(fieldLocks.libraryId, libraryId), inArray(fieldLocks.scopeId, [...scopeIds])));
+  const trackLockFields = new Map<string, string[]>();
+  const albumLockFields = new Map<string, string[]>();
+  for (const l of rows) {
+    const map = l.scope === 'track' ? trackLockFields : l.scope === 'album' ? albumLockFields : null;
+    if (!map) continue;
+    let list = map.get(l.scopeId);
+    if (!list) map.set(l.scopeId, (list = []));
+    list.push(l.field);
+  }
+  for (const audioFileId of audioFileIds) {
+    const locked = new Set<string>(trackLockFields.get(audioFileId) ?? []);
+    for (const t of tracksByFile.get(audioFileId) ?? []) {
+      for (const f of trackLockFields.get(t.id) ?? []) locked.add(f);
+      if (t.localAlbumId) {
+        for (const f of albumLockFields.get(t.localAlbumId) ?? []) locked.add(f);
+      }
+    }
+    out.set(audioFileId, locked);
+  }
+  return out;
 }
 
 /** How often the preview rewrites its job_runs row while it walks files. */
@@ -358,86 +387,113 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
        and s.file_id = any(${fileIds}::uuid[])`) as unknown as Array<{ fileId: string; albumId: string | null }>)
     .map((r) => [r.fileId, r.albumId ?? ''] as const));
 
-  for (const [i, audioFileId] of fileIds.entries()) {
-    await progress.files(i, fileIds.length);
-    try {
-      const splitAlbum = splitSources.get(audioFileId);
-      if (splitAlbum !== undefined) {
-        filesSkipped.push({ audioFileId, reason: 'split_first', ...(splitAlbum ? { localAlbumId: splitAlbum } : {}) });
-        continue;
-      }
-      const [file] = await db.select().from(files).where(eq(files.id, audioFileId));
-      if (!file) {
-        filesSkipped.push({ audioFileId, reason: 'audio_file_error', message: 'File not found' });
-        continue;
-      }
-      if (!writableRoots.has(file.scanRootId)) {
-        filesSkipped.push({ audioFileId, reason: 'scan_root_not_writable' });
-        continue;
-      }
-      const before = currentFieldsFrom(file.tagsRaw);
-      /** per field: the value to compare against, and whether a lock holds it */
-      let target: (field: CanonicalField, current: Value) => { canonical: Value; locked: boolean };
-      /** the release track the file was paired with, shown on its row (0077) */
-      let pairing: { canonicalTrackId: string | null; matchDistance: string | null } = { canonicalTrackId: null, matchDistance: null };
-      if (manual) {
-        const locked = await manualLocksFor(ctx, libraryId, audioFileId);
-        target = (field, current) => ({ canonical: manualCanonical(policy.values, field, current), locked: locked.has(field) });
-      } else {
-        const resolution = await resolveMetadataForFile(ctx, libraryId, audioFileId);
-        if (!resolution.ok) {
-          filesSkipped.push({
-            audioFileId,
-            reason: resolution.reason,
-            message: resolution.reason.replaceAll('_', ' '),
-            ...(resolution.localAlbumId ? { localAlbumId: resolution.localAlbumId } : {}),
-          });
+  const PREVIEW_CHUNK_SIZE = 500;
+  const genreMap = manual ? undefined : await loadLibraryGenreMap(ctx, libraryId);
+
+  for (let start = 0; start < fileIds.length; start += PREVIEW_CHUNK_SIZE) {
+    const chunkIds = fileIds.slice(start, start + PREVIEW_CHUNK_SIZE);
+    const nonSplitIds = chunkIds.filter((id) => !splitSources.has(id));
+
+    const chunkFiles = nonSplitIds.length === 0
+      ? []
+      : await db
+          .select({ id: files.id, scanRootId: files.scanRootId, relPath: files.relPath, tagsRaw: files.tagsRaw })
+          .from(files)
+          .where(inArray(files.id, nonSplitIds));
+    const fileById = new Map(chunkFiles.map((f) => [f.id, f]));
+
+    const writableIds = nonSplitIds.filter((id) => {
+      const f = fileById.get(id);
+      return f && writableRoots.has(f.scanRootId);
+    });
+
+    const manualLocksMap = manual ? await manualLocksForBatch(ctx, libraryId, writableIds) : null;
+    const resolutionsMap = manual
+      ? null
+      : await resolveMetadataForFilesBatch(ctx, libraryId, writableIds, { ...(genreMap ? { genreMap } : {}) });
+
+    for (let offset = 0; offset < chunkIds.length; offset++) {
+      const audioFileId = chunkIds[offset]!;
+      await progress.files(start + offset, fileIds.length);
+      try {
+        const splitAlbum = splitSources.get(audioFileId);
+        if (splitAlbum !== undefined) {
+          filesSkipped.push({ audioFileId, reason: 'split_first', ...(splitAlbum ? { localAlbumId: splitAlbum } : {}) });
           continue;
         }
-        const resolved = resolution.value.resolved;
-        const { canonicalTrackId, matchDistance } = resolution.value;
-        pairing = { canonicalTrackId, matchDistance: matchDistance === null ? null : matchDistance.toFixed(4) };
-        target = (field) => {
-          const r = resolved[field];
-          return { canonical: r?.value === undefined ? null : r.value, locked: r?.source === 'lock' };
-        };
-      }
-
-      const diffs: TagDiffEntry[] = [];
-      const after: Partial<Record<CanonicalField, Value>> = {};
-      let blockedByLock = 0;
-      for (const field of fields) {
-        const current: Value = before[field] ?? null;
-        const { canonical, locked } = target(field, current);
-        const fieldPolicy = fieldPolicyFor(policy, field);
-        const decision = decideField(fieldPolicy, current, canonical, locked);
-        if (decision.reason === 'locked') {
-          // a lock only counts when the policy would otherwise have changed the field
-          if (fieldPolicy !== 'never' && !isBlank(canonical) && valueKey(current) !== valueKey(canonical)) {
-            lockedFieldsRespected++;
-            blockedByLock++;
+        const file = fileById.get(audioFileId);
+        if (!file) {
+          filesSkipped.push({ audioFileId, reason: 'audio_file_error', message: 'File not found' });
+          continue;
+        }
+        if (!writableRoots.has(file.scanRootId)) {
+          filesSkipped.push({ audioFileId, reason: 'scan_root_not_writable' });
+          continue;
+        }
+        const before = currentFieldsFrom(file.tagsRaw);
+        /** per field: the value to compare against, and whether a lock holds it */
+        let target: (field: CanonicalField, current: Value) => { canonical: Value; locked: boolean };
+        /** the release track the file was paired with, shown on its row (0077) */
+        let pairing: { canonicalTrackId: string | null; matchDistance: string | null } = { canonicalTrackId: null, matchDistance: null };
+        if (manual) {
+          const locked = manualLocksMap!.get(audioFileId) ?? new Set<string>();
+          target = (field, current) => ({ canonical: manualCanonical(policy.values, field, current), locked: locked.has(field) });
+        } else {
+          const resolution = resolutionsMap!.get(audioFileId) ?? { ok: false as const, reason: 'not_in_album' as const };
+          if (!resolution.ok) {
+            filesSkipped.push({
+              audioFileId,
+              reason: resolution.reason,
+              message: resolution.reason.replaceAll('_', ' '),
+              ...(resolution.localAlbumId ? { localAlbumId: resolution.localAlbumId } : {}),
+            });
+            continue;
           }
-          continue;
+          const resolved = resolution.value.resolved;
+          const { canonicalTrackId, matchDistance } = resolution.value;
+          pairing = { canonicalTrackId, matchDistance: matchDistance === null ? null : matchDistance.toFixed(4) };
+          target = (field) => {
+            const r = resolved[field];
+            return { canonical: r?.value === undefined ? null : r.value, locked: r?.source === 'lock' };
+          };
         }
-        if (decision.reason === 'no-change') continue;
-        diffs.push({ field, before: current, after: decision.after, reason: decision.reason });
-        after[field] = decision.after;
-        fieldsModified++;
-      }
 
-      if (diffs.length === 0) {
-        if (blockedByLock > 0) filesLockedOnly++;
-        else filesAlreadyCorrect++;
+        const diffs: TagDiffEntry[] = [];
+        const after: Partial<Record<CanonicalField, Value>> = {};
+        let blockedByLock = 0;
+        for (const field of fields) {
+          const current: Value = before[field] ?? null;
+          const { canonical, locked } = target(field, current);
+          const fieldPolicy = fieldPolicyFor(policy, field);
+          const decision = decideField(fieldPolicy, current, canonical, locked);
+          if (decision.reason === 'locked') {
+            // a lock only counts when the policy would otherwise have changed the field
+            if (fieldPolicy !== 'never' && !isBlank(canonical) && valueKey(current) !== valueKey(canonical)) {
+              lockedFieldsRespected++;
+              blockedByLock++;
+            }
+            continue;
+          }
+          if (decision.reason === 'no-change') continue;
+          diffs.push({ field, before: current, after: decision.after, reason: decision.reason });
+          after[field] = decision.after;
+          fieldsModified++;
+        }
+
+        if (diffs.length === 0) {
+          if (blockedByLock > 0) filesLockedOnly++;
+          else filesAlreadyCorrect++;
+        }
+        // a file whose tags already agree may still move (its path under the rules is worked out below)
+        if (diffs.length === 0 && !organize) continue;
+        if (diffs.length > 0) filesTouched++;
+        pending.push({
+          audioFileId, scanRootId: file.scanRootId, relPath: file.relPath,
+          fields: { ...before, ...after }, before, after, diffs, pairing,
+        });
+      } catch (err) {
+        filesSkipped.push({ audioFileId, reason: 'audio_file_error', message: err instanceof Error ? err.message : String(err) });
       }
-      // a file whose tags already agree may still move (its path under the rules is worked out below)
-      if (diffs.length === 0 && !organize) continue;
-      if (diffs.length > 0) filesTouched++;
-      pending.push({
-        audioFileId, scanRootId: file.scanRootId, relPath: file.relPath,
-        fields: { ...before, ...after }, before, after, diffs, pairing,
-      });
-    } catch (err) {
-      filesSkipped.push({ audioFileId, reason: 'audio_file_error', message: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -463,11 +519,13 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
       ...p.pairing,
     }];
   });
-  // One row per (plan, file): the previous preview's pending rows go first.
+  // One row per (plan, file): replace pending rows atomically in a transaction (O-02).
   // Only now, after the paths (the one step that reads the music folder): a
   // preview that parks on an offline folder leaves the plan's items as they were.
-  await db.delete(tagPlanItems).where(and(eq(tagPlanItems.tagPlanId, planId), inArray(tagPlanItems.status, ['pending', 'applying'])));
-  for (let i = 0; i < rows.length; i += 500) await db.insert(tagPlanItems).values(rows.slice(i, i + 500));
+  await db.transaction(async (tx) => {
+    await tx.delete(tagPlanItems).where(and(eq(tagPlanItems.tagPlanId, planId), inArray(tagPlanItems.status, ['pending', 'applying'])));
+    for (let i = 0; i < rows.length; i += 500) await tx.insert(tagPlanItems).values(rows.slice(i, i + 500));
+  });
   // the paths (0081 columns, written with SQL: they are not in the drizzle schema)
   const moved = pending.filter((p) => paths.has(p.audioFileId));
   for (let i = 0; i < moved.length; i += 1000) {

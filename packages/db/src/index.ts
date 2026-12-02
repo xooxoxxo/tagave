@@ -114,3 +114,5 @@ export * from './maintenance.js';
 export * from './parking.js';
 export * from './flacUpgrade.js';
 export * from './filesOffline.js';
+export * from './librarySettings.js';
+export * from './albumCare.js';

@@ -15,6 +15,7 @@ import type { TagSet } from '@tagave/shared';
 import { hashAudioStream } from '@tagave/core';
 import type { TagWriter, WriteOptions } from '@tagave/core';
 import type { FileTypeHandler } from '@tagave/core/files';
+import { isOfflineError } from './folderOffline.js';
 
 /**
  * Result from a write operation
@@ -190,7 +191,8 @@ async function prepareWrite(filePath: string, steps: Steps): Promise<PrepareResu
     try {
       await steps.write(tempFilePath);
     } catch (writeError) {
-      await cleanup(tempFilePath);
+      // Do not unlink on a dead/offline share — it would wedge the helper thread (B-33)
+      if (!isOfflineError(writeError)) await cleanup(tempFilePath);
       return failed(`write_failed: ${messageOf(writeError)}`, 'write_error', writeError);
     }
 
@@ -198,11 +200,11 @@ async function prepareWrite(filePath: string, steps: Steps): Promise<PrepareResu
     try {
       const reparseResult = await steps.verify(tempFilePath);
       if (reparseResult.error) {
-        await cleanup(tempFilePath);
+        if (!reparseResult.errno || !isOfflineError({ code: reparseResult.errno })) await cleanup(tempFilePath);
         return reparseResult;
       }
     } catch (verifyError) {
-      await cleanup(tempFilePath);
+      if (!isOfflineError(verifyError)) await cleanup(tempFilePath);
       return failed(`verify_failed: ${messageOf(verifyError)}`, 'verify_error', verifyError);
     }
 
@@ -211,7 +213,7 @@ async function prepareWrite(filePath: string, steps: Steps): Promise<PrepareResu
     try {
       hashAfter = await steps.contentHash(tempFilePath);
     } catch (hashError) {
-      await cleanup(tempFilePath);
+      if (!isOfflineError(hashError)) await cleanup(tempFilePath);
       return failed(`hash_compute_failed: ${messageOf(hashError)}`, 'hash_error', hashError);
     }
 
@@ -230,7 +232,7 @@ async function prepareWrite(filePath: string, steps: Steps): Promise<PrepareResu
         await fh.close();
       }
     } catch (syncError) {
-      await cleanup(tempFilePath);
+      if (!isOfflineError(syncError)) await cleanup(tempFilePath);
       return failed(`fsync_failed: ${messageOf(syncError)}`, 'fsync_error', syncError);
     }
 
@@ -238,7 +240,7 @@ async function prepareWrite(filePath: string, steps: Steps): Promise<PrepareResu
     return { prepared: { temp: tempFilePath, original: { dev, ino, size, ctimeNs, mtimeNs } } };
   } catch (error) {
     // Catch-all for unexpected errors
-    await cleanup(tempFilePath);
+    if (!isOfflineError(error)) await cleanup(tempFilePath);
     return failed(`unexpected_error: ${messageOf(error)}`, 'error', error);
   }
 }
@@ -266,7 +268,7 @@ export async function publishPrepared(filePath: string, prepared: PreparedWrite,
     }
     await fs.rename(temp, filePath);
   } catch (renameError) {
-    await cleanup(temp);
+    if (!isOfflineError(renameError)) await cleanup(temp);
     return failed(`rename_failed: ${messageOf(renameError)}`, 'rename_error', renameError);
   }
 

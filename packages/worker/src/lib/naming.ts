@@ -6,9 +6,10 @@
  * the file gate: an offline folder throws, it never reads as an empty one.
  */
 import path from 'node:path';
-import { DEFAULT_NAMING_RULES, rulesProblems, type NamingRules } from '@tagave/core';
+import { parseNamingRulesSetting, type NamingRules } from '@tagave/core';
 import { handlerForName } from '@tagave/core/files';
-import { DROP_POOL_STATES, TRASH_DIR, namingRulesSchema, type DropPoolState, type DropPoolStatus } from '@tagave/shared';
+import { patchLibrarySetting, readDropPool, readLibrarySettings, type DropPoolSetting } from '@tagave/db';
+import { DROP_POOL_STATES, TRASH_DIR, type DropPoolState, type DropPoolStatus } from '@tagave/shared';
 import type { WorkerContext } from './context.js';
 import { isGateFailure, isOfflineError } from './folderOffline.js';
 import { gateReaddir } from './gatedPaths.js';
@@ -24,52 +25,30 @@ async function entriesOf(rootId: string, abs: string): Promise<Awaited<ReturnTyp
   }
 }
 
-export interface DropPool {
-  enabled: boolean;
-  scanRootId: string | null;
-  dirPath: string | null;
-}
-
-async function settingsOf(ctx: Pick<WorkerContext, 'sql'>, libraryId: string): Promise<Record<string, unknown>> {
-  const [r] = (await ctx.sql`select settings from libraries where id = ${libraryId}`) as unknown as Array<{ settings: unknown }>;
-  const s = typeof r?.settings === 'string' ? JSON.parse(r.settings) : r?.settings;
-  return s && typeof s === 'object' ? (s as Record<string, unknown>) : {};
-}
+export type DropPool = DropPoolSetting;
 
 /** The library's saved rules (saved: true), or the default ones. Rules that no longer validate are the default. */
 export async function namingRulesFor(ctx: Pick<WorkerContext, 'sql'>, libraryId: string): Promise<{ rules: NamingRules; saved: boolean }> {
-  const parsed = namingRulesSchema.safeParse((await settingsOf(ctx, libraryId))['naming']);
-  if (parsed.success && Object.keys(rulesProblems(parsed.data)).length === 0) return { rules: parsed.data, saved: true };
-  return { rules: DEFAULT_NAMING_RULES, saved: false };
+  return parseNamingRulesSetting((await readLibrarySettings(ctx.sql, libraryId))['naming']);
 }
 
-export function dropPoolFrom(settings: Record<string, unknown>): DropPool {
-  const p = (settings['dropPool'] ?? {}) as Partial<DropPool>;
-  return {
-    enabled: p.enabled === true,
-    scanRootId: typeof p.scanRootId === 'string' ? p.scanRootId : null,
-    dirPath: typeof p.dirPath === 'string' && p.dirPath ? p.dirPath : null,
-  };
-}
+export const dropPoolFrom = (settings: Record<string, unknown>): DropPool =>
+  readDropPool(settings);
 
 export async function dropPoolOf(ctx: Pick<WorkerContext, 'sql'>, libraryId: string): Promise<DropPool> {
-  return dropPoolFrom(await settingsOf(ctx, libraryId));
+  return readDropPool(await readLibrarySettings(ctx.sql, libraryId));
 }
 
 /** The pool status pool.scan last wrote, when it is for this pool (the same music folder and folder). */
 export async function dropPoolStatusOf(ctx: Pick<WorkerContext, 'sql'>, libraryId: string, scanRootId: string, dirPath: string): Promise<DropPoolStatus | null> {
-  const s = (await settingsOf(ctx, libraryId))['dropPoolStatus'] as Partial<DropPoolStatus> | undefined;
+  const s = (await readLibrarySettings(ctx.sql, libraryId))['dropPoolStatus'] as Partial<DropPoolStatus> | undefined;
   if (!s || s.scanRootId !== scanRootId || s.dirPath !== dirPath || !DROP_POOL_STATES.includes(s.state as DropPoolState)) return null;
   return { state: s.state as DropPoolState, scanRootId, dirPath, seenReady: s.seenReady === true, at: String(s.at ?? '') };
 }
 
 /** Write the pool's status (its own key of libraries.settings: the owner's dropPool setting is never touched). */
 export async function saveDropPoolStatus(ctx: Pick<WorkerContext, 'sql'>, libraryId: string, status: DropPoolStatus): Promise<void> {
-  await ctx.sql`
-    update libraries
-       set settings = (case when jsonb_typeof(settings) = 'object' then settings else '{}'::jsonb end)
-                      || jsonb_build_object('dropPoolStatus', ${JSON.stringify(status)}::text::jsonb)
-     where id = ${libraryId}`;
+  await patchLibrarySetting(ctx.sql, libraryId, 'dropPoolStatus', status);
 }
 
 /**

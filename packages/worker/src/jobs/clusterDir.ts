@@ -193,10 +193,23 @@ export async function clusterDirJob(ctx: WorkerContext, data: ClusterDirJobData)
 
   // Files directly in scope + files exactly one level below (disc subdirs);
   // with sibling folders, the same two levels under each sibling.
+  // Enforce depth in SQL so scope === '' (root-level loose files or disc folders)
+  // never pulls all 500k files + tags_raw JSONB in the scan root into RAM (B-04).
   const prefix = scope === '' ? '' : scope + '/';
   const pathFilter = siblingDirs
-    ? or(...siblingDirs.map((d) => like(files.relPath, likeEscape(d + '/') + '%')))
-    : prefix === '' ? undefined : like(files.relPath, likeEscape(prefix) + '%');
+    ? or(...siblingDirs.map((d) => {
+        const p = d + '/';
+        return and(
+          like(files.relPath, likeEscape(p) + '%'),
+          sql`substring(${files.relPath} from length(${p}) + 1) not like '%/%/%'`,
+        );
+      }))
+    : prefix === ''
+      ? sql`(${files.relPath} not like '%/%/%')`
+      : and(
+          like(files.relPath, likeEscape(prefix) + '%'),
+          sql`substring(${files.relPath} from length(${prefix}) + 1) not like '%/%/%'`,
+        );
   const candidates = await ctx.db
     .select({
       id: files.id,

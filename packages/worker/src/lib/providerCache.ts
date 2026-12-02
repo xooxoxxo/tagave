@@ -56,10 +56,13 @@ export function cacheKey(...parts: (string | number)[]): string {
   return [CACHE_VERSION, ...parts].join(':');
 }
 
+const inflight = new Map<string, Promise<unknown>>();
+
 /**
- * Read-through cache. On a hit returns the stored (stripped) value; on a
- * miss calls fn, stores the stripped value, and returns the stripped value
- * too so both paths yield the same shape.
+ * Read-through cache with in-process single-flight coalescing (O-11).
+ * On a hit returns the stored (stripped) value; on a miss coalesces concurrent
+ * callers for the same (provider, key) onto one `fn()` invocation, stores the
+ * stripped value, and returns the stripped value so both paths yield the same shape.
  */
 export async function cached<T>(
   sql: Sql,
@@ -77,15 +80,33 @@ export async function cached<T>(
       limit 1` as unknown as Array<{ payload: unknown }>;
     if (rows[0]) return rows[0].payload as T;
   }
-  const fresh = await fn();
-  const value = (opts.strip ? opts.strip(fresh) : fresh) as T;
-  // JSON.stringify writes NUL as the 6-char escape; jsonb rejects it.
-  const json = JSON.stringify(value ?? null).replace(/\\u0000/g, '');
-  await sql`
-    insert into provider_cache (provider, cache_key, payload, fetched_at, expires_at)
-    values (${provider}, ${key}, ${json}::jsonb, now(),
-            ${ttlSeconds ? sql`now() + make_interval(secs => ${ttlSeconds})` : null})
-    on conflict (provider, cache_key) do update set
-      payload = excluded.payload, fetched_at = now(), expires_at = excluded.expires_at`;
-  return JSON.parse(json) as T;
+
+  const flightKey = `${provider}\0${key}`;
+  if (!opts.bypass) {
+    const existing = inflight.get(flightKey);
+    if (existing) return existing as Promise<T>;
+  }
+
+  const work = (async (): Promise<T> => {
+    const fresh = await fn();
+    const value = (opts.strip ? opts.strip(fresh) : fresh) as T;
+    // JSON.stringify writes NUL as the 6-char escape; jsonb rejects it.
+    const json = JSON.stringify(value ?? null).replace(/\\u0000/g, '');
+    await sql`
+      insert into provider_cache (provider, cache_key, payload, fetched_at, expires_at)
+      values (${provider}, ${key}, ${json}::jsonb, now(),
+              ${ttlSeconds ? sql`now() + make_interval(secs => ${ttlSeconds})` : null})
+      on conflict (provider, cache_key) do update set
+        payload = excluded.payload, fetched_at = now(), expires_at = excluded.expires_at`;
+    return JSON.parse(json) as T;
+  })();
+
+  if (opts.bypass) return work;
+
+  inflight.set(flightKey, work);
+  try {
+    return await work;
+  } finally {
+    if (inflight.get(flightKey) === work) inflight.delete(flightKey);
+  }
 }

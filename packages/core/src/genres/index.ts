@@ -270,6 +270,27 @@ export function normalizeFollowRules(input: Partial<FollowRules> | null | undefi
 }
 
 /**
+ * Parse `libraries.settings` (JSON string or object) into normalized FollowRules,
+ * falling back cleanly to built-in defaults if missing or invalid.
+ */
+export function parseFollowRulesFromSettings(settings: unknown): FollowRules {
+  let obj: unknown = settings;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      obj = null;
+    }
+  }
+  const raw = obj && typeof obj === 'object' ? (obj as Record<string, unknown>)['followRules'] : null;
+  try {
+    return normalizeFollowRules((raw ?? null) as Partial<FollowRules> | null);
+  } catch {
+    return normalizeFollowRules(null);
+  }
+}
+
+/**
  * Calculate weight for a raw tag based on source and kind.
  * Weight formula:
  *   - Discogs genre: 3

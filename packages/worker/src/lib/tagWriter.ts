@@ -7,6 +7,7 @@
 import { spawn, type ChildProcess } from 'child_process';
 import path from 'path';
 import { existsSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import type { TagSet } from '@tagave/shared';
 import type { TagWriter, WriteOptions } from '@tagave/core';
 import { tagaveEnv } from '@tagave/shared/env';
@@ -88,8 +89,12 @@ export class MutagenTagWriter implements TagWriter {
   private sidecarIo: SidecarIo | null = null;
   /** The part of a response line not yet ended by a newline. */
   private stdoutCarry = '';
+  private stdoutDecoder = new StringDecoder('utf8');
   private nextRequestId = 0;
   private initPromise: Promise<void>;
+  private starting = false;
+  private closing = false;
+  private restartTimes: number[] = [];
 
   constructor(opts: MutagenTagWriterOptions = {}) {
     this.rootId = opts.rootId;
@@ -105,7 +110,10 @@ export class MutagenTagWriter implements TagWriter {
 
   /** Starts a sidecar; its failure waits for the next request without leaving an unhandled rejection. */
   private start(): Promise<void> {
-    const p = this.initSubprocess();
+    this.starting = true;
+    const p = this.initSubprocess().finally(() => {
+      this.starting = false;
+    });
     void p.catch(() => undefined);
     return p;
   }
@@ -134,6 +142,7 @@ export class MutagenTagWriter implements TagWriter {
         this.exitCode = undefined;
         this.stderrTail = '';
         this.stdoutCarry = '';
+        this.stdoutDecoder = new StringDecoder('utf8');
         this.stopIo();
         const current = () => this.subprocess === child;
 
@@ -265,8 +274,9 @@ export class MutagenTagWriter implements TagWriter {
    * Handle data from subprocess stdout
    */
   private handleStdoutData(data: Buffer): void {
-    // A response line can come split across pipe chunks: keep the unfinished end for the next one.
-    const lines = (this.stdoutCarry + data.toString()).split('\n');
+    // A response line can come split across pipe chunks (including mid-multibyte UTF-8):
+    // decode via StringDecoder and keep the unfinished line for the next chunk (B-12).
+    const lines = (this.stdoutCarry + this.stdoutDecoder.write(data)).split('\n');
     this.stdoutCarry = lines.pop() ?? '';
 
     for (const line of lines) {
@@ -310,6 +320,19 @@ export class MutagenTagWriter implements TagWriter {
    */
   private async sendCommand(command: string): Promise<SidecarResponse> {
     await this.initPromise;
+
+    if (!this.subprocess && !this.closing) {
+      if (!this.starting) {
+        const now = Date.now();
+        this.restartTimes = this.restartTimes.filter((t) => now - t < 10_000);
+        if (this.restartTimes.length >= 5) {
+          throw new Error(this.notRunningMessage());
+        }
+        this.restartTimes.push(now);
+        this.initPromise = this.start();
+      }
+      await this.initPromise;
+    }
 
     const child = this.subprocess;
     if (!child?.stdin) {
@@ -434,6 +457,7 @@ export class MutagenTagWriter implements TagWriter {
    * Cleanup: close the subprocess
    */
   async close(): Promise<void> {
+    this.closing = true;
     await this.initPromise.catch(() => undefined);
     const child = this.subprocess;
     if (!child) return;

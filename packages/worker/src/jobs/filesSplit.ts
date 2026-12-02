@@ -40,6 +40,7 @@ import { currentFieldsFrom } from '../lib/canonicalTags.js';
 import { decideField, fieldPolicyFor } from './tagsPreview.js';
 import type { WorkerContext } from '../lib/context.js';
 import { ensureTrashDir, makeDirs, markLibraryDirty, onDisk, trashDay, trashRelPath } from '../lib/deletions.js';
+import { DestinationExistsError, linkOrCopyNew } from '../lib/placeNew.js';
 import { fileGate } from '../lib/fileGate.js';
 import { FlacTools } from '../lib/flacTools.js';
 import { FolderOfflineError, isGateFailure } from '../lib/folderOffline.js';
@@ -391,9 +392,12 @@ export async function runSplit(ctx: WorkerContext, row: SplitRow, deps: SplitDep
       const expected = checkpoint.digests[index];
       if (await fileDigest(rootId, temp) !== expected) throw new SplitStop('A staged track changed after verification');
       await deps.beforeWrite?.();
-      const existing = await fileStat(rootId, final);
-      if (!existing) await gate.run(rootId, { op: 'link', from: temp, to: final });
-      else if (!sameFile(existing, await fileStat(rootId, temp))) throw new SplitStop(`${path.basename(final)} is already in the folder`);
+      try {
+        await linkOrCopyNew(rootId, temp, final, expected);
+      } catch (err) {
+        if (err instanceof DestinationExistsError) throw new SplitStop(err.message);
+        throw err;
+      }
     }
 
     await deps.checkpoint?.('Moving the source to Trash');
@@ -404,10 +408,15 @@ export async function runSplit(ctx: WorkerContext, row: SplitRow, deps: SplitDep
       await ensureTrashDir(rootId, root);
       await insideRoot(rootId, path.join(root, TRASH_DIR), dest);
       await makeDirs(rootId, path.dirname(dest));
-      if (!await fileStat(rootId, dest)) await gate.run(rootId, { op: 'link', from: source, to: dest });
-      if (!sameFile(await fileStat(rootId, source), await fileStat(rootId, dest))) throw new SplitStop('The destination in Trash is already in use');
+      try {
+        await linkOrCopyNew(rootId, source, dest, sourceDigest);
+      } catch (err) {
+        if (err instanceof DestinationExistsError) throw new SplitStop('The destination in Trash is already in use');
+        throw err;
+      }
+      if (await fileDigest(rootId, dest) !== sourceDigest) throw new SplitStop('The destination in Trash is already in use');
       await deps.beforeWrite?.();
-      // cut off here: the source is at both names (its trash link checked first), never at neither
+      // cut off here: the source is at both names (its trash copy/link checked first), never at neither
       await gate.run(rootId, { op: 'unlink', path: source });
     }
     await insideRoot(rootId, root, dest);

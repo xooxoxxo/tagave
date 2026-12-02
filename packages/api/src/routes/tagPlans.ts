@@ -1037,34 +1037,16 @@ export async function createTagPlansRoutes(fastify: FastifyInstance) {
         throw new ApiError(409, 'Conflict', 'A split changed. Reload this plan.');
       }
 
-      // Get all items in the plan to check scan root writability
-      const items = await db
-        .select({ audioFileId: tagPlanItems.audioFileId })
-        .from(tagPlanItems)
-        .where(eq(tagPlanItems.tagPlanId, planId));
-
-      let scanRootIds: string[] = [];
-      if (items.length > 0) {
-        // Get all audio files to find their scan roots
-        const audioFileIds = items.map((i) => i.audioFileId);
-        const planFiles = await db
-          .select({ scanRootId: files.scanRootId })
-          .from(files)
-          .where(inArray(files.id, audioFileIds));
-
-        // Get unique scan root IDs
-        scanRootIds = Array.from(new Set(planFiles.map((f) => f.scanRootId)));
-
-        // Check that all scan roots are writable
-        const roots = await db
-          .select({ id: scanRoots.id, writable: scanRoots.writable })
-          .from(scanRoots)
-          .where(inArray(scanRoots.id, scanRootIds));
-
-        const nonWritableRoots = roots.filter((r) => !r.writable);
-        if (nonWritableRoots.length > 0) {
-          throw new ApiError(403, 'Forbidden', 'Not all scan roots are writable');
-        }
+      // Check scan root writability in one join (avoids 65,535-parameter IN limit on large plans)
+      const roots = await getSql()<Array<{ id: string; writable: boolean }>>`
+        select distinct sr.id::text as id, sr.writable
+          from tag_plan_items i
+          join files f on f.id = i.audio_file_id
+          join scan_roots sr on sr.id = f.scan_root_id
+         where i.tag_plan_id = ${planId}`;
+      const scanRootIds = roots.map((r) => r.id);
+      if (roots.some((r) => !r.writable)) {
+        throw new ApiError(403, 'Forbidden', 'Not all scan roots are writable');
       }
       // a music folder of the plan's files is offline: the apply still queues, and waits for it (the worker parks it)
       const away = scanRootIds.length > 0 ? await notOnlineRoots(getSql()) : new Map();

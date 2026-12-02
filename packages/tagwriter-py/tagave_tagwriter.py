@@ -541,7 +541,10 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
             continue
         if isinstance(name, list):
             name = name[0]
-        native[name] = _values_for(field, value, separator, joined)
+        vals = _values_for(field, value, separator, joined)
+        if not vals:
+            continue
+        native[name] = vals
     trk = pair("tracknumber", "totaltracks") if family != "vorbis" else None
     dsc = pair("discnumber", "totaldiscs") if family != "vorbis" else None
     # native tag names to remove outright
@@ -583,6 +586,8 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
         for name in remove:
             id3.delall(name)
         for name, vals in native.items():
+            if not vals:
+                continue
             if name.startswith("TXXX:"):
                 desc = name[5:]
                 id3.delall(f"TXXX:{desc}")
@@ -626,6 +631,8 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
             if name.upper() in vc:
                 del vc[name.upper()]
         for name, vals in native.items():
+            if not vals:
+                continue
             vc[name.upper()] = vals
         if strip_unknown:
             for k in list({k.upper() for k, _ in vc.items()}):
@@ -643,9 +650,20 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
             if name in mp4:
                 del mp4[name]
         for name, vals in native.items():
+            if not vals:
+                continue
             if name in ("trkn", "disk"):
                 n, t = _split_pair(vals[0])
-                mp4[name] = [(int(n or 0), int(t or 0))]
+                try:
+                    n_int = int(n) if n else 0
+                except ValueError:
+                    # Alphanumeric vinyl track/disc numbers (e.g. "A1") cannot fit MP4 int tuples (B-15)
+                    continue
+                try:
+                    t_int = int(t) if t else 0
+                except ValueError:
+                    t_int = 0
+                mp4[name] = [(n_int, t_int)]
             elif name == "cpil":
                 mp4[name] = vals[0] in ("1", "True", "true")
             elif name.startswith("----:"):

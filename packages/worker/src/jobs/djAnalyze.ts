@@ -25,6 +25,7 @@ import type { DjAnalysis } from '@tagave/core/dj';
 import type { WorkerContext } from '../lib/context.js';
 import { djAudioHash, djDecodeAndAnalyze, type DjWindow } from '../lib/djDecode.js';
 import { FolderOfflineError } from '../lib/folderOffline.js';
+import { gateOnDisk } from '../lib/gatedPaths.js';
 
 export interface DjAnalyzeJobData {
   localTrackId?: string;
@@ -95,7 +96,7 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
   const sameFile = t.has_row && t.a_size === file.size && t.a_mtime === file.mtime;
   if (!force && sameFile && !t.a_error) return 'current';
 
-  const full = path.join(t.root_path, t.rel_path);
+  const full = (await gateOnDisk(t.root_id, t.root_path, t.rel_path)) ?? path.join(t.root_path, t.rel_path);
   const window: DjWindow = t.origin === 'cue' ? { startMs: t.cue_start_ms ?? 0, durationMs: t.duration_ms } : {};
   const log = ctx.logger.child({ job: 'dj.analyze', localTrackId });
   try {

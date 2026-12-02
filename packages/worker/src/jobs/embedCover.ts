@@ -136,7 +136,7 @@ export async function embedCoverJob(ctx: WorkerContext, data: EmbedCoverJobData)
         const result = await writerFor(source.root_id).embedCover(source.file, cover, stillWritable);
         if (result.error) throw new Error(`${path.basename(source.file)}: ${result.error}`);
       }
-      const updated = await fileGate().run<GateStat>(source.root_id, { op: 'stat', path: source.file });
+      const updated = await fileGate().run<GateStat>(source.root_id, { op: 'stat', path: source.file, bigint: true });
       await ctx.sql`update files set has_embedded_art = true, size_bytes = ${Number(updated.size)},
                 mtime = ${Math.floor(Number(updated.mtimeMs) / 1000)}, inode = ${`${updated.dev}:${updated.ino}`}
                 where id = ${source.id}`;

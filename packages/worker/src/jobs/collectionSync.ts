@@ -316,22 +316,18 @@ async function doMapping(ctx: WorkerContext, jobRunId: string | null, libraryId:
             const mbRel = await mbRelease(ctx, providers, mbid);
 
             if (mbRel && mbRel.id) {
-              // Persist the fetched release
-              await persistFetched(ctx, mbRel);
-
-              // Map using the newly persisted release
-              const rel = await ctx.db.select().from(releases).where(eq(releases.id, mbRel.id));
-              if (rel.length > 0) {
-                await ctx.db.update(collectionItems)
-                  .set({
-                    releaseId: rel[0]!.id, releaseGroupId: rel[0]!.releaseGroupId,
-                    mappingState: 'auto', mappingSource: 'mb_url', mappedAt: new Date(),
-                  })
-                  .where(eq(collectionItems.id, item.id));
-                mapped++;
-                methods.set('mb_url', (methods.get('mb_url') ?? 0) + 1);
-                continue;
-              }
+              // Persist the fetched release and use its returned DB primary keys
+              // (mbRel.id is a MusicBrainz MBID, not releases.id UUID; B-10).
+              const { releaseId, releaseGroupId } = await persistFetched(ctx, mbRel);
+              await ctx.db.update(collectionItems)
+                .set({
+                  releaseId, releaseGroupId,
+                  mappingState: 'auto', mappingSource: 'mb_url', mappedAt: new Date(),
+                })
+                .where(eq(collectionItems.id, item.id));
+              mapped++;
+              methods.set('mb_url', (methods.get('mb_url') ?? 0) + 1);
+              continue;
             }
           }
         }

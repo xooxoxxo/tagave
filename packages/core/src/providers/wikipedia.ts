@@ -6,6 +6,12 @@
  * Concurrency 1 with an identifying User-Agent is the caller's job.
  */
 import { z } from 'zod';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from './http.js';
 
 export interface WikiSection {
   index: string;
@@ -121,11 +127,13 @@ export class WikipediaClient {
   private userAgent: string;
   private fetchImpl: typeof fetch;
   private lang: string;
+  private timeoutMs: number;
 
-  constructor(options: { userAgent: string; fetchImpl?: typeof fetch; lang?: string }) {
+  constructor(options: { userAgent: string; fetchImpl?: typeof fetch; lang?: string; timeoutMs?: number }) {
     this.userAgent = options.userAgent;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.lang = options.lang ?? 'en';
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
   }
 
   private async call(params: Record<string, string>, action: string = 'parse'): Promise<unknown> {
@@ -137,12 +145,14 @@ export class WikipediaClient {
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     const response = await this.fetchImpl(url.toString(), {
       headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
+      signal: providerSignal(this.timeoutMs),
     });
     if (response.status === 429 || response.status === 503) {
-      const retryAfter = response.headers.get('Retry-After');
-      const err = new Error(`Wikipedia rate limited (${response.status})`);
-      if (retryAfter) (err as { retryAfterMs?: number }).retryAfterMs = parseInt(retryAfter, 10) * 1000;
-      throw err;
+      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      throw new ProviderRateLimitError(`Wikipedia rate limited (${response.status})`, {
+        status: response.status,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
     }
     if (!response.ok) throw new Error(`Wikipedia request failed: ${response.status} ${response.statusText}`);
     return response.json();

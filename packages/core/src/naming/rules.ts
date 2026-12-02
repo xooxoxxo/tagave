@@ -25,6 +25,7 @@
  * characters, no trailing dots or spaces, NFC, at most 200 UTF-8 bytes; a
  * whole path at most 1024. The case stays as tagged.
  */
+import { namingRulesSchema } from '@tagave/shared';
 import { safeNamePart } from '../audio/splitImage.js';
 
 export const NAMING_VARIABLES = ['initial', 'albumartist', 'artist', 'year', 'album', 'disc', 'track', 'title', 'ext'] as const;
@@ -63,6 +64,15 @@ export const DEFAULT_NAMING_RULES: NamingRules = {
   special: DEFAULT_SPECIAL_RULES.map((r) => ({ ...r })),
   leaveAlone: [...DEFAULT_LEAVE_ALONE],
 };
+
+/** Parse `libraries.settings.naming` into validated NamingRules (saved: true) or defaults (saved: false). */
+export function parseNamingRulesSetting(raw: unknown): { rules: NamingRules; saved: boolean } {
+  const parsed = namingRulesSchema.safeParse(raw);
+  if (parsed.success && Object.keys(rulesProblems(parsed.data)).length === 0) {
+    return { rules: parsed.data, saved: true };
+  }
+  return { rules: DEFAULT_NAMING_RULES, saved: false };
+}
 
 /** The bytes one path part and one whole path may take. */
 export const SEGMENT_MAX_BYTES = 200;

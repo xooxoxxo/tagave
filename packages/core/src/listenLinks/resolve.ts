@@ -19,6 +19,12 @@
  */
 import { z } from 'zod';
 import type { ListenLinkSource, ListenPlatform } from '@tagave/shared';
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
+} from '../providers/http.js';
 import { WIKIDATA_ALBUM_PROPS, WIKIDATA_ARTIST_PROPS, appleAlbumUrl, linksFromRelations, type PlatformUrl } from './urls.js';
 
 export type ListenProvider = 'musicbrainz' | 'wikidata' | 'itunes';
@@ -26,6 +32,7 @@ export type ListenProvider = 'musicbrainz' | 'wikidata' | 'itunes';
 export interface ResolverDeps {
   userAgent: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
   /** run one HTTP call in the provider's rate limit */
   pace?: <T>(provider: ListenProvider, fn: () => Promise<T>) => Promise<T>;
 }
@@ -79,8 +86,19 @@ export class ListenLinkResolver {
   private async getJson(provider: ListenProvider, url: string, accept = 'application/json'): Promise<unknown> {
     return this.pace(provider, async () => {
       // no cookies, no credentials, nothing but the install's User-Agent
-      const res = await this.fetchImpl(url, { headers: { 'User-Agent': this.deps.userAgent, Accept: accept }, credentials: 'omit', redirect: 'follow' });
-      if (res.status === 503 || res.status === 429) throw new Error(`${provider} rate limited (${res.status})`);
+      const res = await this.fetchImpl(url, {
+        headers: { 'User-Agent': this.deps.userAgent, Accept: accept },
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: providerSignal(this.deps.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS),
+      });
+      if (res.status === 503 || res.status === 429) {
+        const retryAfterMs = parseRetryAfterMs(res.headers.get('Retry-After'));
+        throw new ProviderRateLimitError(`${provider} rate limited (${res.status})`, {
+          status: res.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        });
+      }
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`${provider} HTTP ${res.status}`);
       return res.json();

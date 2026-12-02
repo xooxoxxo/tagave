@@ -67,6 +67,7 @@ import {
 } from '@tagave/shared';
 import type { WorkerContext } from '../lib/context.js';
 import { exists, ensureTrashDir, makeDirs, markLibraryDirty, onDisk, renamePath, trashDay, unanswered } from '../lib/deletions.js';
+import { DestinationExistsError, placeNewFile } from '../lib/placeNew.js';
 import { fileGate } from '../lib/fileGate.js';
 import { FolderOfflineError } from '../lib/folderOffline.js';
 import { folderWatch } from '../lib/folderWatch/watch.js';
@@ -431,23 +432,14 @@ export async function planMove(ctx: WorkerContext, row: MoveRow, deps: Pick<Move
 
 // ---------------------------------------------------------------- move and undo
 
-/** Puts `from` at `to` only if nothing is there: a hard link refuses a taken name; where links are not possible, look first and rename. */
+/** Puts `from` at `to` only if nothing is there: a hard link refuses a taken name; where links are not possible, look first and rename/copy (B-14). */
 export async function placeNew(rootId: string, from: string, to: string): Promise<void> {
-  const gate = fileGate();
   try {
-    await gate.run(rootId, { op: 'link', from, to });
+    await placeNewFile(rootId, from, to);
   } catch (err) {
-    if (unanswered(err)) throw err;
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') throw new MoveStop(`${path.basename(to)} is already in the folder`);
-    for (const cand of new Set([to, to.normalize('NFD'), to.normalize('NFC')])) {
-      if (await exists(rootId, cand)) throw new MoveStop(`${path.basename(to)} is already in the folder`);
-    }
-    await renamePath(rootId, from, to);
-    return;
+    if (err instanceof DestinationExistsError) throw new MoveStop(err.message);
+    throw err;
   }
-  // cut off here: the file is at both names, never at neither
-  await gate.run(rootId, { op: 'unlink', path: from });
 }
 
 /** An empty folder into the root's trash (never rmdir): `.tagave-trash/<day>/<dir>`. Null when it holds anything. */

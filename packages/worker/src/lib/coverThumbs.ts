@@ -10,10 +10,12 @@ import { coverThumbs } from '@tagave/db';
 import type { WorkerContext } from './context.js';
 
 export const THUMB_SIZE = 300;
+/** Reject decompression bombs above 50 MP (~7000×7000 px) instead of sharp's 268 MP default (O-09). */
+export const MAX_COVER_INPUT_PIXELS = 50_000_000;
 
 /** 300px square JPEG (fit cover, q82) plus the original's dimensions. */
 export async function toThumb(buf: Buffer): Promise<{ thumb: Buffer; width: number; height: number }> {
-  const img = sharp(buf, { failOn: 'none' });
+  const img = sharp(buf, { failOn: 'none', limitInputPixels: MAX_COVER_INPUT_PIXELS });
   const meta = await img.metadata();
   const thumb = await img.resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover' }).jpeg({ quality: 82 }).toBuffer();
   return { thumb, width: meta.width ?? 0, height: meta.height ?? 0 };
