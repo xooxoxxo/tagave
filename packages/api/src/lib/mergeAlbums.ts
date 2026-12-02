@@ -170,7 +170,7 @@ export async function refreshAlbumCounters(db: Db, albumId: string): Promise<voi
       updated_at = now()
     from (
       select count(*)::int as n,
-             coalesce(sum(lt.duration_ms), 0)::int as dur,
+             coalesce(sum(lt.duration_ms), 0)::bigint as dur,
              coalesce(array_agg(distinct lower(regexp_replace(af.rel_path, '^.*\\.', ''))) filter (where af.rel_path like '%.%'), '{}') as formats,
              count(distinct coalesce(lt.disc_no, 1))::int as discs,
              array_agg(distinct case when strpos(af.rel_path, '/') = 0 then '' else regexp_replace(af.rel_path, '/[^/]*$', '') end) as dirs

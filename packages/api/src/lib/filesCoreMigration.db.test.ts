@@ -126,9 +126,10 @@ describe.skipIf(!url)('0058 files core migration (upgrade from 0057 with data)',
 
   it('gives the table its own names: keys, checks, indexes, trigger', async () => {
     const idx = (await sql`select indexname from pg_indexes where tablename = 'files' order by 1`).map((r) => r['indexname']);
+    // 0100 drops idx_files_scan_root (left-prefix redundant with files_scan_root_id_rel_path_key).
     expect(idx).toEqual([
       'files_pkey', 'files_scan_root_id_rel_path_key', 'idx_files_digest_backfill', 'idx_files_library', 'idx_files_library_size',
-      'idx_files_missing_held', 'idx_files_present_root', 'idx_files_reconcile_hold', 'idx_files_relpath_prefix', 'idx_files_scan_root',
+      'idx_files_missing_held', 'idx_files_present_root', 'idx_files_reconcile_hold', 'idx_files_relpath_prefix',
       'idx_files_status', 'idx_files_unfingerprinted',
     ]);
     expect(await sql`select indexname from pg_indexes where indexname like '%audio\\_files%'`).toEqual([]);

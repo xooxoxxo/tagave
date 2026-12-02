@@ -6,7 +6,7 @@ import { albumLiveSql, libraries, trackLiveSql } from '@tagave/db';
 const LIVE_ALBUM = sql.raw(albumLiveSql('la.id'));
 const LIVE_TRACK = sql.raw(trackLiveSql('lt.audio_file_id'));
 import { getDb } from '../db.js';
-import { containsPattern, escapeLike, foldedColumn, foldedValue, textMatches } from '../lib/textMatch.js';
+import { containsPattern, escapeLike, foldedColumn, foldedValue, textMatches, textSimilar } from '../lib/textMatch.js';
 import { filesOfflineFields } from '../lib/filesOffline.js';
 import { ApiError } from '../middleware/errorHandler.js';
 
@@ -97,33 +97,35 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
     const words = foldWords(query);
     const rank = (column: SQL) => rankSql(column, lowered, words, like);
 
-    const albums = !wants('albums') ? [] : await db.execute(sql`
+    const [albums, artists, tracks, labels] = await Promise.all([
+      !wants('albums') ? Promise.resolve([] as Record<string, unknown>[]) : db.execute(sql`
       select la.id, la.title_guess as title, la.artist_guess as artist,
              la.year_guess as year, la.state, la.track_count,
              least(${rank(sql`la.title_guess`)}, ${rank(sql`la.artist_guess`)} + 1) as rank,
-             greatest(similarity(la.title_guess, ${query}), similarity(coalesce(la.artist_guess, ''), ${query})) as score
+             greatest(similarity(immutable_unaccent(lower(coalesce(la.title_guess, ''))), immutable_unaccent(lower(${query}::text))),
+                      similarity(immutable_unaccent(lower(coalesce(la.artist_guess, ''))), immutable_unaccent(lower(${query}::text)))) as score
       from local_albums la
       where la.library_id = ${libraryId} and ${LIVE_ALBUM}
         and (${textMatches(sql`la.title_guess`, like)}
              or ${textMatches(sql`la.artist_guess`, like)}
-             ${useSimilarity ? sql`or la.title_guess % ${query} or la.artist_guess % ${query}` : sql``})
+             ${useSimilarity ? sql`or ${textSimilar(sql`la.title_guess`, query)} or ${textSimilar(sql`la.artist_guess`, query)}` : sql``})
       order by rank asc, score desc nulls last, lower(la.title_guess) asc
-      limit ${limit}`) as unknown as Record<string, unknown>[];
+      limit ${limit}`) as unknown as Promise<Record<string, unknown>[]>,
 
-    // Canonical artists credited on this library's release groups, plus the
-    // names that exist only in tags (albums with no credited release group).
-    // Tag-only names are most of a young library, and leaving them out kept
-    // this group empty. A tag-only name that also has a canonical row is
-    // dropped so the same artist never shows twice.
-    const artists = !wants('artists') ? [] : await db.execute(sql`
+      // Canonical artists credited on this library's release groups, plus the
+      // names that exist only in tags (albums with no credited release group).
+      // Tag-only names are most of a young library, and leaving them out kept
+      // this group empty. A tag-only name that also has a canonical row is
+      // dropped so the same artist never shows twice.
+      !wants('artists') ? Promise.resolve([] as Record<string, unknown>[]) : db.execute(sql`
       with canon as (
         select a.id, a.name, count(distinct la.id)::int as album_count,
                least(${rank(sql`a.name`)}, ${rank(sql`a.sort_name`)},
                      ${rank(sql`array_to_string(a.aliases, ' ')`)} + 1) as rank,
                greatest(
-                 similarity(a.name, ${query}),
-                 similarity(coalesce(a.sort_name, ''), ${query}),
-                 similarity(array_to_string(a.aliases, ' '), ${query})
+                 similarity(immutable_unaccent(lower(a.name)), immutable_unaccent(lower(${query}::text))),
+                 similarity(immutable_unaccent(lower(coalesce(a.sort_name, ''))), immutable_unaccent(lower(${query}::text))),
+                 similarity(immutable_unaccent(lower(array_to_string(a.aliases, ' '))), immutable_unaccent(lower(${query}::text)))
                ) as score
         from local_albums la
         join release_groups rg on rg.id = la.release_group_id
@@ -133,60 +135,62 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
           and (${textMatches(sql`a.name`, like)}
                or ${textMatches(sql`a.sort_name`, like)}
                or ${textMatches(sql`array_to_string(a.aliases, ' ')`, like)}
-               ${useSimilarity ? sql`or a.name % ${query} or a.sort_name % ${query} or array_to_string(a.aliases, ' ') % ${query}` : sql``})
+               ${useSimilarity ? sql`or ${textSimilar(sql`a.name`, query)} or ${textSimilar(sql`a.sort_name`, query)} or ${textSimilar(sql`array_to_string(a.aliases, ' ')`, query)}` : sql``})
         group by a.id, a.name, a.sort_name, a.aliases
       ),
       guess as (
         select null::uuid as id, la.artist_guess as name, count(distinct la.id)::int as album_count,
                min(${rank(sql`la.artist_guess`)}) as rank,
-               max(similarity(la.artist_guess, ${query})) as score
+               max(similarity(immutable_unaccent(lower(la.artist_guess)), immutable_unaccent(lower(${query}::text)))) as score
         from local_albums la
         where la.library_id = ${libraryId} and ${LIVE_ALBUM}
           and la.artist_guess is not null
           and (la.release_group_id is null or not exists (
             select 1 from release_group_artists rga where rga.release_group_id = la.release_group_id))
           and (${textMatches(sql`la.artist_guess`, like)}
-               ${useSimilarity ? sql`or la.artist_guess % ${query}` : sql``})
+               ${useSimilarity ? sql`or ${textSimilar(sql`la.artist_guess`, query)}` : sql``})
           and not exists (select 1 from canon c where lower(c.name) = lower(la.artist_guess))
         group by la.artist_guess
       )
       select * from (select * from canon union all select * from guess) combined
       order by rank asc, score desc nulls last, album_count desc, lower(name) asc
-      limit ${limit}`) as unknown as Record<string, unknown>[];
+      limit ${limit}`) as unknown as Promise<Record<string, unknown>[]>,
 
-    // Tracks match on their title or their own artist: on a compilation
-    // each track credits someone else, and the row names that artist.
-    const tracks = !wants('tracks') ? [] : await db.execute(sql`
+      // Tracks match on their title or their own artist: on a compilation
+      // each track credits someone else, and the row names that artist.
+      !wants('tracks') ? Promise.resolve([] as Record<string, unknown>[]) : db.execute(sql`
       select lt.id, lt.title_guess as title, lt.local_album_id,
              la.title_guess as album_title,
              coalesce(nullif(btrim(lt.artist_guess), ''), la.artist_guess) as artist,
              least(${rank(sql`lt.title_guess`)}, ${rank(sql`lt.artist_guess`)} + 1) as rank,
-             greatest(similarity(lt.title_guess, ${query}), similarity(coalesce(lt.artist_guess, ''), ${query})) as score
+             greatest(similarity(immutable_unaccent(lower(coalesce(lt.title_guess, ''))), immutable_unaccent(lower(${query}::text))),
+                      similarity(immutable_unaccent(lower(coalesce(lt.artist_guess, ''))), immutable_unaccent(lower(${query}::text)))) as score
       from local_tracks lt
       join local_albums la on la.id = lt.local_album_id
       where la.library_id = ${libraryId} and ${LIVE_TRACK}
         and (${textMatches(sql`lt.title_guess`, like)}
              or ${textMatches(sql`lt.artist_guess`, like)}
-             ${useSimilarity ? sql`or lt.title_guess % ${query} or lt.artist_guess % ${query}` : sql``})
+             ${useSimilarity ? sql`or ${textSimilar(sql`lt.title_guess`, query)} or ${textSimilar(sql`lt.artist_guess`, query)}` : sql``})
       order by rank asc, score desc nulls last, lower(lt.title_guess) asc
-      limit ${limit}`) as unknown as Record<string, unknown>[];
+      limit ${limit}`) as unknown as Promise<Record<string, unknown>[]>,
 
-    // Labels of the matched releases, with how many albums carry each: the
-    // client opens the albums filtered by that label (the rail's label filter).
-    const labels = !wants('labels') ? [] : await db.execute(sql`
+      // Labels of the matched releases, with how many albums carry each: the
+      // client opens the albums filtered by that label (the rail's label filter).
+      !wants('labels') ? Promise.resolve([] as Record<string, unknown>[]) : db.execute(sql`
       select l.name, count(distinct la.id)::int as album_count,
              min(${rank(sql`l.name`)}) as rank,
-             max(similarity(l.name, ${query})) as score
+             max(similarity(immutable_unaccent(lower(l.name)), immutable_unaccent(lower(${query}::text)))) as score
       from local_albums la
       join releases r on r.id = la.release_id
       cross join lateral (select btrim(x->>'name') as name from jsonb_array_elements(coalesce(r.labels, '[]'::jsonb)) x) l
       where la.library_id = ${libraryId} and ${LIVE_ALBUM}
         and l.name is not null and l.name <> ''
         and (${textMatches(sql`l.name`, like)}
-             ${useSimilarity ? sql`or l.name % ${query}` : sql``})
+             ${useSimilarity ? sql`or ${textSimilar(sql`l.name`, query)}` : sql``})
       group by l.name
       order by rank asc, score desc nulls last, album_count desc, lower(l.name) asc
-      limit ${limit}`) as unknown as Record<string, unknown>[];
+      limit ${limit}`) as unknown as Promise<Record<string, unknown>[]>,
+    ]);
 
     const offlineOf = await filesOfflineFields(albums.map((a) => String(a['id'])));
     reply.send({

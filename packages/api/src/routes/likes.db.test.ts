@@ -201,9 +201,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('likes', () => {
     await track(newTrack, albumId, newFile, 2, 'Second', ct.two);
     const k = await keys(anna);
     expect(k.songs).toContain(newTrack);
-    expect((await sql`select local_track_id from likes where user_id = ${anna} and recording_mbid = ${rec.two}`)[0].local_track_id).toBe(newTrack);
+    // GET is pure read-only (O-20): resolves replacement track without mutating likes
+    expect((await sql`select local_track_id from likes where user_id = ${anna} and recording_mbid = ${rec.two}`)[0].local_track_id).toBeNull();
     const v = await liked(anna);
     expect(v.items.find((i: any) => i.title === 'Second').localTrackId).toBe(newTrack);
+    // explicit background heal updates the stored pointer
+    await likesLib.healLikes(sql, anna);
+    expect((await sql`select local_track_id from likes where user_id = ${anna} and recording_mbid = ${rec.two}`)[0].local_track_id).toBe(newTrack);
     // unliking the new copy takes the like off
     expect((await del(anna, 'song', newTrack)).json().songs).not.toContain(newTrack);
     t.two = newTrack;
@@ -224,6 +228,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('likes', () => {
     await sql`insert into release_groups (id, mbid, title) values (${rg2}, ${randomUUID()}, 'Demos')`;
     await sql`update local_albums set release_group_id = ${rg2} where id = ${otherAlbumId}`;
     expect((await keys(anna)).albums).toContain(otherAlbumId);
+    // GET does not mutate likes; healLikes backfills release_group_id on the background sweep
+    expect((await sql`select release_group_id from likes where user_id = ${anna} and local_album_id = ${otherAlbumId}`)[0].release_group_id).toBeNull();
+    await likesLib.healLikes(sql, anna);
     expect((await sql`select release_group_id from likes where user_id = ${anna} and local_album_id = ${otherAlbumId}`)[0].release_group_id).toBe(rg2);
     await del(anna, 'album', otherAlbumId);
     await sql`update local_albums set release_group_id = null where id = ${otherAlbumId}`;

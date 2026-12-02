@@ -234,7 +234,8 @@ export const jobRuns = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    libraryIdx: index('idx_job_runs_library').on(table.libraryId),
+    libCreatedIdx: index('idx_job_runs_lib_created').on(table.libraryId, table.createdAt.desc()),
+    libTypeCreatedIdx: index('idx_job_runs_lib_type_created').on(table.libraryId, table.type, table.createdAt.desc()),
   })
 );
 
@@ -418,7 +419,6 @@ export const files = pgTable(
       table.relPath
     ),
     libraryIdx: index('idx_files_library').on(table.libraryId),
-    scanRootIdx: index('idx_files_scan_root').on(table.scanRootId),
     statusIdx: index('idx_files_status').on(table.status),
     librarySizeIdx: index('idx_files_library_size').on(table.libraryId, table.sizeBytes),
     reconcileHoldIdx: index('idx_files_reconcile_hold').on(table.scanRootId).where(sql`reconcile_hold_at is not null`),
@@ -468,7 +468,7 @@ export const localAlbums = pgTable(
     titleSource: varchar('title_source', { length: 10 }),
     discCount: integer('disc_count'),
     trackCount: integer('track_count'),
-    totalDurationMs: integer('total_duration_ms'),
+    totalDurationMs: bigint('total_duration_ms', { mode: 'number' }),
     formats: text().array().default(sql`'{}'`),
     state: varchar({ length: 20 }).notNull().default('pending'),
     releaseId: uuid('release_id'),
@@ -498,6 +498,10 @@ export const localAlbums = pgTable(
     clusterKeyIdx: index('idx_local_albums_cluster_key').on(table.clusterKey),
     stateIdx: index('idx_local_albums_state').on(table.state),
     releaseGroupIdx: index('idx_local_albums_release_group_id').on(table.releaseGroupId),
+    releaseIdx: index('idx_local_albums_release').on(table.releaseId).where(sql`release_id is not null`),
+    libStateIdx: index('idx_local_albums_lib_state').on(table.libraryId, table.state),
+    libCreatedIdx: index('idx_local_albums_lib_created').on(table.libraryId, table.createdAt.desc()),
+    dirPathsGinIdx: index('idx_local_albums_dir_paths_gin').using('gin', table.dirPaths),
     // 0025: cluster_key IS the album's identity within a library. Two sibling
     // folders of one multi-disc album can be clustered concurrently, and a
     // select-then-insert let both jobs miss and both insert. clusterDirJob
@@ -542,7 +546,6 @@ export const localTracks = pgTable(
   },
   (table) => ({
     albumIdx: index('idx_local_tracks_album').on(table.localAlbumId),
-    audioFileIdx: index('idx_local_tracks_audio_file').on(table.audioFileId),
     // 0026: index for finding linked tracks
     canonicalTrackIdx: index('idx_local_tracks_canonical_track').on(table.canonicalTrackId),
     originCheck: check('origin_check', sql`origin in ('file', 'cue')`),
@@ -572,6 +575,8 @@ export const clusterOverrides = pgTable(
   },
   (table) => ({
     libraryIdx: index('idx_cluster_overrides_library').on(table.libraryId),
+    fileIdx: index('idx_cluster_overrides_file').on(table.audioFileId),
+    albumIdx: index('idx_cluster_overrides_album').on(table.localAlbumId).where(sql`local_album_id is not null`),
   })
 );
 
@@ -595,10 +600,7 @@ export const artists = pgTable(
     aliases: text().array().notNull().default(sql`'{}'`),
     enrichedAt: timestamp('enriched_at', { withTimezone: true }),
     enrichError: text('enrich_error'),
-  },
-  (table) => ({
-    mbidIdx: index('idx_artists_mbid').on(table.mbid),
-  })
+  }
 );
 
 // Synthetic RG limitation (XO-302): if Discogs later assigns a master to a masterless release,
@@ -623,8 +625,6 @@ export const releaseGroups = pgTable(
     artistsResolvedAt: timestamp('artists_resolved_at', { withTimezone: true }),
   },
   (table) => ({
-    mbidIdx: index('idx_release_groups_mbid').on(table.mbid),
-    discogsIdx: index('idx_release_groups_discogs_master_id').on(table.discogsmasterId),
     identityCheck: check(
       'release_groups_identity',
       sql`mbid IS NOT NULL OR discogs_master_id IS NOT NULL OR discogs_release_id IS NOT NULL`
@@ -677,8 +677,6 @@ export const releases = pgTable(
   },
   (table) => ({
     releaseGroupIdx: index('idx_releases_release_group').on(table.releaseGroupId),
-    mbidIdx: index('idx_releases_mbid').on(table.mbid),
-    discogsReleaseIdx: index('idx_releases_discogs_release_id').on(table.discogsReleaseId),
   })
 );
 
@@ -723,10 +721,7 @@ export const recordings = pgTable(
     isrcs: text().array().default(sql`'{}'`),
     acoustids: text().array().default(sql`'{}'`),
     workMbid: varchar('work_mbid', { length: 36 }),
-  },
-  (table) => ({
-    mbidIdx: index('idx_recordings_mbid').on(table.mbid),
-  })
+  }
 );
 
 export const labels = pgTable(
@@ -737,10 +732,7 @@ export const labels = pgTable(
     discogsId: integer('discogs_id').unique(),
     name: varchar({ length: 255 }).notNull(),
     country: varchar({ length: 2 }),
-  },
-  (table) => ({
-    mbidIdx: index('idx_labels_mbid').on(table.mbid),
-  })
+  }
 );
 
 export const entityTags = pgTable(
@@ -778,6 +770,7 @@ export const credits = pgTable(
   },
   (table) => ({
     entityIdx: index('idx_credits_entity').on(table.entityType, table.entityId),
+    artistIdx: index('idx_credits_artist').on(table.artistId),
   })
 );
 
@@ -820,7 +813,6 @@ export const externalIds = pgTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.provider, table.externalId, table.entityType, table.entityId] }),
-    entityIdx: index('idx_external_ids_entity').on(table.entityType, table.entityId),
     entityProviderIdx: index('idx_external_ids_entity_provider').on(table.entityType, table.entityId, table.provider),
   })
 );
@@ -987,6 +979,8 @@ export const matchCandidates = pgTable(
   },
   (table) => ({
     albumIdx: index('idx_match_candidates_album').on(table.localAlbumId),
+    albumDistIdx: index('idx_match_candidates_album_dist').on(table.localAlbumId, table.distance).where(sql`not excluded`),
+    releaseIdx: index('idx_match_candidates_release').on(table.releaseId),
   })
 );
 
@@ -1036,6 +1030,7 @@ export const albumMatches = pgTable(
     libraryIdx: index('idx_album_matches_library').on(table.libraryId),
     batchIdx: index('idx_album_matches_batch').on(table.batchId).where(sql`batch_id is not null`),
     albumIdx: index('idx_album_matches_album').on(table.localAlbumId),
+    releaseIdx: index('idx_album_matches_release').on(table.releaseId),
     liveIdx: uniqueIndex('idx_album_matches_live')
       .on(table.localAlbumId)
       .where(sql`status IN ('auto', 'confirmed')`),
@@ -1163,6 +1158,7 @@ export const fieldLocks = pgTable(
   },
   (table) => ({
     libraryIdx: index('idx_field_locks_library').on(table.libraryId),
+    libraryScopeIdIdx: index('idx_field_locks_library_scope_id').on(table.libraryId, table.scopeId),
     scopeIdx: index('idx_field_locks_scope').on(table.scope, table.scopeId),
   })
 );
@@ -1291,8 +1287,10 @@ export const gaps = pgTable(
     decidedAt: timestamp('decided_at', { withTimezone: true }),
   },
   (table) => ({
-    libraryIdx: index('idx_gaps_library').on(table.libraryId),
     kindIdx: index('idx_gaps_kind').on(table.kind),
+    libStateKindSeenIdx: index('idx_gaps_lib_state_kind_seen').on(
+      table.libraryId, table.state, table.kind, table.firstSeenAt.desc(), table.subjectId, table.flag
+    ),
     // per-album open-gap probes from the grid facets and filters, 0017
     subjectIdx: index('idx_gaps_subject').on(table.subjectId, table.state),
   })
@@ -1365,6 +1363,8 @@ export const collectionItems = pgTable(
     libraryIdx: index('idx_collection_items_library').on(table.libraryId),
     mappingStateIdx: index('idx_collection_items_mapping_state').on(table.libraryId, table.mappingState),
     releaseGroupIdx: index('idx_collection_items_release_group').on(table.libraryId, table.releaseGroupId),
+    localAlbumIdx: index('idx_collection_items_local_album').on(table.localAlbumId).where(sql`local_album_id is not null`),
+    releaseIdx: index('idx_collection_items_release').on(table.releaseId).where(sql`release_id is not null`),
     pushStateIdx: index('idx_collection_items_push_state').on(table.libraryId, table.pushState),
     sourceItemUnique: uniqueIndex('collection_items_source_item_unique').on(table.collectionSourceId, table.providerItemId),
   })
@@ -1563,7 +1563,6 @@ export const credentials = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    libraryIdx: index('idx_credentials_library').on(table.libraryId),
     providerKey: uniqueIndex('idx_credentials_provider').on(table.libraryId, table.provider),
   })
 );
@@ -1598,24 +1597,6 @@ export const auditLog = pgTable(
   (table) => ({
     libraryIdx: index('idx_audit_log_library').on(table.libraryId),
     atIdx: index('idx_audit_log_at').on(table.at),
-  })
-);
-
-export const searchDocuments = pgTable(
-  'search_documents',
-  {
-    id: uuid().primaryKey().defaultRandom(),
-    libraryId: uuid('library_id')
-      .notNull()
-      .references(() => libraries.id, { onDelete: 'cascade' }),
-    entityType: varchar('entity_type', { length: 50 }).notNull(),
-    entityId: uuid('entity_id').notNull(),
-    displayName: varchar('display_name', { length: 255 }),
-    tsvectorContent: text('tsvector_content'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    libraryIdx: index('idx_search_documents_library').on(table.libraryId),
   })
 );
 
@@ -1707,6 +1688,8 @@ export const playerEvents = pgTable(
   },
   (table) => ({
     userTimeIdx: index('idx_player_events_user_time').on(table.userId, table.occurredAt),
+    trackIdx: index('idx_player_events_track').on(table.localTrackId).where(sql`local_track_id is not null`),
+    albumIdx: index('idx_player_events_album').on(table.localAlbumId).where(sql`local_album_id is not null`),
   })
 );
 
@@ -1782,51 +1765,65 @@ export const scrobbleAccounts = pgTable(
 );
 
 /** An album listen made from plays (>= half the tracks within 6 h). */
-export const playerListens = pgTable('player_listens', {
-  id: uuid().primaryKey().defaultRandom(),
-  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  libraryId: uuid('library_id').notNull().references(() => libraries.id, { onDelete: 'cascade' }),
-  localAlbumId: uuid('local_album_id').notNull().references(() => localAlbums.id, { onDelete: 'cascade' }),
-  releaseId: uuid('release_id').references(() => releases.id, { onDelete: 'set null' }),
-  releaseGroupId: uuid('release_group_id').references(() => releaseGroups.id, { onDelete: 'set null' }),
-  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
-  endedAt: timestamp('ended_at', { withTimezone: true }).notNull(),
-  tracksHeard: integer('tracks_heard').notNull(),
-  tracksTotal: integer('tracks_total').notNull(),
-  listenId: uuid('listen_id').references(() => listens.id, { onDelete: 'set null' }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const playerListens = pgTable(
+  'player_listens',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    libraryId: uuid('library_id').notNull().references(() => libraries.id, { onDelete: 'cascade' }),
+    localAlbumId: uuid('local_album_id').notNull().references(() => localAlbums.id, { onDelete: 'cascade' }),
+    releaseId: uuid('release_id').references(() => releases.id, { onDelete: 'set null' }),
+    releaseGroupId: uuid('release_group_id').references(() => releaseGroups.id, { onDelete: 'set null' }),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }).notNull(),
+    tracksHeard: integer('tracks_heard').notNull(),
+    tracksTotal: integer('tracks_total').notNull(),
+    listenId: uuid('listen_id').references(() => listens.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    albumIdx: index('idx_player_listens_album').on(table.localAlbumId),
+  })
+);
 
 /** One play of one track by one person; unique per (user, dedupe_key). */
-export const playerPlays = pgTable('player_plays', {
-  id: uuid().primaryKey().defaultRandom(),
-  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  libraryId: uuid('library_id').references(() => libraries.id, { onDelete: 'cascade' }),
-  dedupeKey: text('dedupe_key').notNull(),
-  /** web | server */
-  source: text().notNull(),
-  localTrackId: uuid('local_track_id').references(() => localTracks.id, { onDelete: 'set null' }),
-  localAlbumId: uuid('local_album_id').references(() => localAlbums.id, { onDelete: 'set null' }),
-  releaseId: uuid('release_id').references(() => releases.id, { onDelete: 'set null' }),
-  serverKey: text('server_key'),
-  serverSongId: text('server_song_id'),
-  title: text().notNull(),
-  artist: text(),
-  album: text(),
-  albumArtist: text('album_artist'),
-  trackNo: integer('track_no'),
-  recordingMbid: varchar('recording_mbid', { length: 36 }),
-  releaseMbid: varchar('release_mbid', { length: 36 }),
-  durationMs: integer('duration_ms'),
-  playedMs: integer('played_ms'),
-  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
-  heard: boolean().notNull(),
-  scrobbles: boolean().notNull(),
-  /** none | pending | done | failed */
-  serverReport: text('server_report').notNull().default('none'),
-  playerListenId: uuid('player_listen_id').references(() => playerListens.id, { onDelete: 'set null' }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const playerPlays = pgTable(
+  'player_plays',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    libraryId: uuid('library_id').references(() => libraries.id, { onDelete: 'cascade' }),
+    dedupeKey: text('dedupe_key').notNull(),
+    /** web | server */
+    source: text().notNull(),
+    localTrackId: uuid('local_track_id').references(() => localTracks.id, { onDelete: 'set null' }),
+    localAlbumId: uuid('local_album_id').references(() => localAlbums.id, { onDelete: 'set null' }),
+    releaseId: uuid('release_id').references(() => releases.id, { onDelete: 'set null' }),
+    serverKey: text('server_key'),
+    serverSongId: text('server_song_id'),
+    title: text().notNull(),
+    artist: text(),
+    album: text(),
+    albumArtist: text('album_artist'),
+    trackNo: integer('track_no'),
+    recordingMbid: varchar('recording_mbid', { length: 36 }),
+    releaseMbid: varchar('release_mbid', { length: 36 }),
+    durationMs: integer('duration_ms'),
+    playedMs: integer('played_ms'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    heard: boolean().notNull(),
+    scrobbles: boolean().notNull(),
+    /** none | pending | done | failed */
+    serverReport: text('server_report').notNull().default('none'),
+    playerListenId: uuid('player_listen_id').references(() => playerListens.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    trackIdx: index('idx_player_plays_track').on(table.localTrackId).where(sql`local_track_id is not null`),
+    albumIdx: index('idx_player_plays_album').on(table.localAlbumId).where(sql`local_album_id is not null`),
+    listenIdx: index('idx_player_plays_listen').on(table.playerListenId).where(sql`player_listen_id is not null`),
+  })
+);
 
 /** One scrobble per play per service. */
 export const playerScrobbles = pgTable(
@@ -2250,8 +2247,7 @@ export const playlistItems = pgTable(
     addedAt: tstz('added_at').notNull().defaultNow(),
     // who put it there (0079); null once that account is deleted
     addedBy: uuid('added_by').references(() => users.id, { onDelete: 'set null' }),
-  },
-  (table) => ({ orderIdx: index('idx_playlist_items_order').on(table.playlistId, table.position) })
+  }
 );
 
 // Collaborative playlists (0079): who may change a list besides its owner.
@@ -2392,6 +2388,7 @@ export const deciderDecisions = pgTable(
   },
   (table) => ({
     once: unique('decider_decisions_run_id_local_album_id_key').on(table.runId, table.localAlbumId),
+    albumIdx: index('idx_decider_decisions_album').on(table.localAlbumId),
     bandIdx: index('idx_decider_decisions_band').on(table.runId, table.band).where(sql`outcome = 'pick'`),
     outcomeCheck: check('decider_decisions_outcome_check', sql`outcome in ('pick', 'none', 'too_large', 'no_candidates', 'rejected', 'error')`),
     probabilityCheck: check('decider_decisions_probability_check', sql`probability is null or (probability >= 0 and probability <= 1)`),
@@ -2534,6 +2531,7 @@ export const albumSplits = pgTable(
   },
   (table) => ({
     albumIdx: index('idx_album_splits_album').on(table.localAlbumId, table.createdAt),
+    fileIdx: index('idx_album_splits_file').on(table.fileId).where(sql`file_id is not null`),
     stateCheck: check('album_splits_state_check', sql`state in ('analyzing', 'ready', 'splitting', 'done', 'failed', 'undone')`),
   })
 );

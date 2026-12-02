@@ -185,7 +185,7 @@ export async function mergeSplitAlbum(
     update local_albums la set
       track_count = s.n, total_duration_ms = s.dur, formats = s.formats, updated_at = now()
     from (
-      select count(*)::int as n, coalesce(sum(af.duration_ms), 0)::int as dur,
+      select count(*)::int as n, coalesce(sum(af.duration_ms), 0)::bigint as dur,
              coalesce(array_agg(distinct lower(regexp_replace(af.rel_path, '^.*\\.', ''))) filter (where af.rel_path like '%.%'), '{}') as formats
       from local_tracks lt join files af on af.id = lt.audio_file_id
       where lt.local_album_id = ${originalId}

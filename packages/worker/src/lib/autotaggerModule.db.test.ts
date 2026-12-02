@@ -217,7 +217,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('autotagger module (scratch db: 
 
   it('the switch is the module ledger: off from the start, on and off again, and no row reads off', async () => {
     const [row] = await client`select enabled, kind, schema_version from installed_modules where id = 'autotagger'`;
-    expect(row).toMatchObject({ enabled: false, kind: 'in-process', schema_version: '0002_decider_models.sql' });
+    expect(row).toMatchObject({ enabled: false, kind: 'in-process', schema_version: '0003_decider_decisions_album_idx.sql' });
     expect(await autotaggerEnabled(client)).toBe(false);
     await setAutotaggerEnabled(client, true);
     expect(await autotaggerEnabled(client)).toBe(true);

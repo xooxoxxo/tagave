@@ -60,9 +60,15 @@ export async function createArtistsRoutes(fastify: FastifyInstance) {
     const limitN = Math.max(1, Math.min(parseInt(query['limit'] ?? '', 10) || 100, 500));
     const offsetN = Math.max(0, parseInt(query['offset'] ?? '', 10) || 0);
 
-    // The worker-built artist_list answers unsearched pages with an index
-    // range; a search (or a list never built) computes the rows live.
-    const summary = search || liked ? null : await readArtistListPage(db, libraryId, { sort, group, offset: offsetN, limit: limitN });
+    // The worker-built artist_list answers unsearched pages (including liked=yes
+    // via SQL join against likes) with an index scan; a search or an unbuilt list
+    // computes the rows live.
+    const summary = search
+      ? null
+      : await readArtistListPage(db, libraryId, {
+          sort, group, offset: offsetN, limit: limitN,
+          ...(liked ? { likedByUserId: request.user.id } : {}),
+        });
     let page: ArtistRow[];
     let ordered: { total: number; groups: ArtistGroupCount[] };
     if (summary) {

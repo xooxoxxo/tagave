@@ -9,7 +9,7 @@ import {
 import { getDb } from '../db.js';
 import { getBoss } from '../boss.js';
 import { ApiError } from '../middleware/errorHandler.js';
-import { containsPattern, textMatches } from '../lib/textMatch.js';
+import { containsPattern, textMatches, textSimilar } from '../lib/textMatch.js';
 import { markFilterCountsDirty } from '../lib/filterCounts.js';
 import { parseMatchInput } from '../lib/matchInput.js';
 import {
@@ -381,12 +381,15 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     }
     // the album already matched to this very Discogs release is the answer
     const exact = item.discogsReleaseId != null ? await linkForDiscogsRelease(db, item.libraryId, item.discogsReleaseId) : null;
-    const like = (s: string) => '%' + s.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     const narrow: SQL[] = [
       ...(exact?.localAlbumId ? [sql`la.id = ${exact.localAlbumId}`] : []),
-      ...artists.map((a) => sql`la.artist_guess ilike ${like(a)}`),
-      ...(title ? [sql`la.title_guess ilike ${like(title)}`, sql`r.title ilike ${like(title)}`, sql`rg.title ilike ${like(title)}`] : []),
-      ...(title.length >= 4 ? [sql`similarity(coalesce(la.title_guess, ''), ${title}) > 0.35`] : []),
+      ...artists.map((a) => textMatches(sql`la.artist_guess`, containsPattern(a))),
+      ...(title ? [
+        textMatches(sql`la.title_guess`, containsPattern(title)),
+        textMatches(sql`r.title`, containsPattern(title)),
+        textMatches(sql`rg.title`, containsPattern(title)),
+      ] : []),
+      ...(title.length >= 4 ? [textSimilar(sql`la.title_guess`, title)] : []),
     ];
     if (narrow.length === 0) {
       reply.send({ suggestions: [] });

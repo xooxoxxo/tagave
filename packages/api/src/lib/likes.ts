@@ -191,7 +191,6 @@ export function likedAlbumIdsSql(sql: Sql | Tx, userId: string) {
 }
 
 export async function likeKeys(sql: Sql, userId: string): Promise<LikeKeysView> {
-  await healLikes(sql, userId);
   const songs = await sql<Array<{ id: string }>>`select id::text as id from (${likedTrackIdsSql(sql, userId)}) s`;
   const albums = await sql<Array<{ id: string }>>`select id::text as id from (${likedAlbumIdsSql(sql, userId)}) a`;
   const artists = await sql<Array<{ id: string }>>`select artist_id::text as id from likes where user_id = ${userId} and kind = 'artist'`;
@@ -200,7 +199,6 @@ export async function likeKeys(sql: Sql, userId: string): Promise<LikeKeysView> 
 
 /** Liked songs, newest like first: each at its own track, else at a live song of the same recording, else Missing. */
 export async function likedSongs(sql: Sql, userId: string): Promise<LikedSongsView> {
-  await healLikes(sql, userId);
   const rows = await sql<Array<{
     id: string; track_id: string | null; album_id: string | null; title: string | null; artist: string | null; album: string | null;
     duration_ms: number | null; liked_at: Date; has_art: boolean; artist_id: string | null; artist_name: string | null;
@@ -214,7 +212,24 @@ export async function likedSongs(sql: Sql, userId: string): Promise<LikedSongsVi
            exists (select 1 from images im where im.local_album_id = lt.local_album_id and im.kind = 'front') as has_art,
            ar.id as artist_id, ar.name as artist_name
       from likes l
-      left join local_tracks lt on lt.id = l.local_track_id and ${sql.unsafe(trackLiveSql('lt.audio_file_id'))}
+      left join lateral (
+        select t.id, t.local_album_id, t.canonical_track_id, t.title_guess, t.artist_guess, t.duration_ms
+          from (
+            select 0 as prio, lt0.id, lt0.local_album_id, lt0.canonical_track_id, lt0.title_guess, lt0.artist_guess, lt0.duration_ms
+              from local_tracks lt0
+             where l.local_track_id is not null and lt0.id = l.local_track_id and ${sql.unsafe(trackLiveSql('lt0.audio_file_id'))}
+            union all
+            select 1 as prio, lt1.id, lt1.local_album_id, lt1.canonical_track_id, lt1.title_guess, lt1.artist_guess, lt1.duration_ms
+              from canonical_tracks ct1 join local_tracks lt1 on lt1.canonical_track_id = ct1.id
+             where l.recording_mbid is not null and ct1.recording_mbid = l.recording_mbid and ${sql.unsafe(trackLiveSql('lt1.audio_file_id'))}
+            union all
+            select 2 as prio, lt2.id, lt2.local_album_id, lt2.canonical_track_id, lt2.title_guess, lt2.artist_guess, lt2.duration_ms
+              from recordings rec2 join local_tracks lt2 on lt2.recording_id = rec2.id
+             where l.recording_mbid is not null and rec2.mbid = l.recording_mbid and ${sql.unsafe(trackLiveSql('lt2.audio_file_id'))}
+          ) t
+         order by t.prio, t.id
+         limit 1
+      ) lt on true
       left join canonical_tracks ct on ct.id = lt.canonical_track_id
       left join local_albums la on la.id = lt.local_album_id
       left join releases r on r.id = la.release_id

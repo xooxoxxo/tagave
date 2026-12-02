@@ -40,7 +40,7 @@ export interface ArtistListPage {
 export async function readArtistListPage(
   db: Db,
   libraryId: string,
-  opts: { sort: ArtistSort; group: ArtistGroupKey | null; offset: number; limit: number },
+  opts: { sort: ArtistSort; group: ArtistGroupKey | null; offset: number; limit: number; likedByUserId?: string },
 ): Promise<ArtistListPage | null> {
   const [state] = (await db.execute(sql`
     select artists_at, dirty_at from filter_rail_state where library_id = ${libraryId}`)) as Array<{
@@ -51,14 +51,31 @@ export async function readArtistListPage(
   if (state.dirty_at && new Date(state.dirty_at).getTime() > new Date(state.artists_at).getTime()) return null;
 
   const pos = opts.sort === 'albums' ? sql.raw('pos_albums') : opts.sort === 'recent' ? sql.raw('pos_recent') : sql.raw('pos_name');
-  const [rowsResult, groupRows] = await Promise.all([
-    db.execute(opts.group
-      ? sql`select * from artist_list where library_id = ${libraryId} and group_key = ${opts.group}
-             order by ${pos} offset ${opts.offset} limit ${opts.limit}`
-      : sql`select * from artist_list where library_id = ${libraryId} and ${pos} >= ${opts.offset}
-             order by ${pos} limit ${opts.limit}`),
-    db.execute(sql`select group_key, count(*)::int as n from artist_list where library_id = ${libraryId} group by group_key`),
-  ]);
+  const [rowsResult, groupRows] = opts.likedByUserId
+    ? await Promise.all([
+        db.execute(opts.group
+          ? sql`select al.* from artist_list al
+                  join likes lk on lk.user_id = ${opts.likedByUserId} and lk.kind = 'artist' and lk.artist_id = al.artist_id
+                 where al.library_id = ${libraryId} and al.group_key = ${opts.group}
+                 order by al.${pos} offset ${opts.offset} limit ${opts.limit}`
+          : sql`select al.* from artist_list al
+                  join likes lk on lk.user_id = ${opts.likedByUserId} and lk.kind = 'artist' and lk.artist_id = al.artist_id
+                 where al.library_id = ${libraryId}
+                 order by al.${pos} offset ${opts.offset} limit ${opts.limit}`),
+        db.execute(sql`
+          select al.group_key, count(*)::int as n from artist_list al
+            join likes lk on lk.user_id = ${opts.likedByUserId} and lk.kind = 'artist' and lk.artist_id = al.artist_id
+           where al.library_id = ${libraryId}
+           group by al.group_key`),
+      ])
+    : await Promise.all([
+        db.execute(opts.group
+          ? sql`select * from artist_list where library_id = ${libraryId} and group_key = ${opts.group}
+                 order by ${pos} offset ${opts.offset} limit ${opts.limit}`
+          : sql`select * from artist_list where library_id = ${libraryId} and ${pos} >= ${opts.offset}
+                 order by ${pos} limit ${opts.limit}`),
+        db.execute(sql`select group_key, count(*)::int as n from artist_list where library_id = ${libraryId} group by group_key`),
+      ]);
   const rows = rowsResult as Array<{
     artist_id: string | null; name: string; sort_name: string | null; resolved: boolean;
     album_count: number; track_count: number; year_from: number | null; year_to: number | null;

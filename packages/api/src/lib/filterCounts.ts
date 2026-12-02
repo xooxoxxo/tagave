@@ -92,7 +92,7 @@ export function summaryConds(libraryId: string, rawQuery: Record<string, unknown
   const states = arr(q['state'] ?? q['filter']).filter((s) => s !== 'all');
   if (states.length) out.push(sql`af.state in ${inList(states)}`);
   const genres = arr(q['genre']);
-  if (genres.length) out.push(sql`exists (select 1 from unnest(af.genres) genre where lower(genre) = any(${textArray(genres.map((genre) => genre.toLowerCase()))}))`);
+  if (genres.length) out.push(sql`immutable_lower_array(af.genres) && ${textArray(genres.map((genre) => genre.toLowerCase()))}`);
   const decades = arr(q['decade']).map((d) => parseInt(d, 10)).filter(Number.isFinite);
   if (decades.length) out.push(sql`af.decade in ${inList(decades)}`);
   const formats = arr(q['format']);
