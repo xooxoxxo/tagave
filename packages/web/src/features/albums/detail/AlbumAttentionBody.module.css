@@ -1,0 +1,214 @@
+/* Manual match input, missing tracks, duplicates, and attention row bodies (AlbumAttentionBody.tsx). */
+.manualPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: 1rem 1.25rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+
+.manualInspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.manualHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.manualTitle {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mbidRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.mbidInput {
+  flex: 1 1 18rem;
+  min-width: 0;
+  max-width: 40rem;
+  min-height: var(--h-control);
+  padding: 0 1.1rem;
+  font-size: 0.875rem;
+}
+
+.mbidError {
+  color: var(--error);
+  font-size: 0.75rem;
+}
+
+.manualInspector .mbidRow { flex-direction: column; align-items: stretch; }
+.manualInspector .mbidInput { flex: none; min-width: 0; width: 100%; max-width: none; }
+.manualInspector .mbidInput::placeholder { font-size: 0.8125rem; }
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.bodyText {
+  margin: 0;
+  max-width: 66ch;
+}
+
+/* a gap's body: the text, the list and the three choices share one width */
+.gapBody {
+  max-width: 40rem;
+}
+.gapBody .bodyText,
+.gapBody .missingTable {
+  max-width: none;
+}
+
+.hint {
+  margin: 0 0 var(--space-xs);
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.affected {
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.inlineActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.muted {
+  color: var(--ink-3);
+  font-size: 0.875rem;
+  margin: 0;
+}
+
+.plainList,
+.taskList {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plainList > li {
+  padding: 0.35rem 0;
+}
+
+/* a copy under Duplicates with its ⋮ (the delete item) at the end of the row */
+.plainList > li.copyRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.copyRow > div { flex: 1; min-width: 0; }
+.copyMore { flex: none; }
+
+.taskList > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-md);
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.taskList > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.taskList > li > div:first-child {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.taskFoot {
+  justify-content: flex-start !important;
+}
+
+.taskText {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.taskDoneText {
+  color: var(--ink-2);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+
+.pathLine {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* Missing tracks: a compact list read like the Tracks list. The number sits
+   in a narrow tabular column right next to the title; the length hugs the
+   right edge. */
+.missingTable {
+  width: 100%;
+  max-width: 34rem;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.missingTable td {
+  height: 44px;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.missingTable tr:last-child td {
+  border-bottom: 0;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+td.num {
+  text-align: right;
+}
+
+.missingNo {
+  width: 1%;
+  min-width: 2.5ch;
+  text-align: right;
+}
+/* doubled up to beat `.missingTable td`'s padding */
+.missingTable .missingNo { padding-right: 0.25rem; }
+.missingTitle {
+  width: auto;
+  overflow-wrap: anywhere;
+}
+.missingLen {
+  width: 1%;
+}
+
+@container inspector-body (max-width: 640px) {
+  .mbidRow { flex-direction: column; align-items: stretch; }
+  .mbidInput { flex: none; width: 100%; max-width: none; }
+}

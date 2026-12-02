@@ -12,7 +12,7 @@
  * distractions").
  */
 import type { ReactNode } from 'react';
-import styles from './AlbumDetailPage.module.css';
+import styles from './AlbumFacts.module.css';
 
 export type AlbumFact = [label: string, value: ReactNode];
 

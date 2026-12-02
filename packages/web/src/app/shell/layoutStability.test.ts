@@ -45,7 +45,7 @@ describe('data tables keep their columns still', () => {
 
   it('jobs and album candidates use fixed layout too', () => {
     expect(rule(read('../../features/care/JobsPage.module.css'), '.table')).toMatch(/table-layout:\s*fixed/);
-    expect(rule(read('../../features/albums/detail/AlbumDetailPage.module.css'), '.candTable')).toMatch(/table-layout:\s*fixed/);
+    expect(rule(read('../../features/albums/detail/AlbumMatchTable.module.css'), '.candTable')).toMatch(/table-layout:\s*fixed/);
   });
 
   it('plan file rows fix every grid track except the path', () => {
@@ -55,14 +55,14 @@ describe('data tables keep their columns still', () => {
 
 describe('album page: missing tracks', () => {
   it('the number sits in a narrow tabular column right next to the title', () => {
-    const css = read('../../features/albums/detail/AlbumDetailPage.module.css');
+    const css = read('../../features/albums/detail/AlbumAttentionBody.module.css');
     const no = rule(css, '.missingNo');
     expect(no).toMatch(/width:\s*1%/);
     expect(no).toMatch(/min-width:\s*2\.5ch/);
     expect(rule(css, '.missingTitle')).toMatch(/width:\s*auto/);
     expect(rule(css, '.num')).toMatch(/tabular-nums/);
     // number, then title, then length, in that order in the row
-    const tsx = source('../../features/albums/detail/AlbumDetailPage.tsx');
+    const tsx = source('../../features/albums/detail/AlbumAttentionBody.tsx');
     const row = tsx.slice(tsx.indexOf('styles.missingNo'), tsx.indexOf('styles.missingLen'));
     expect(row).toContain('styles.missingTitle');
   });
@@ -154,7 +154,7 @@ describe('page shells', () => {
   });
 
   it('the album header is plain text: a kicker over the title, a facts line under the artist, no boxed tiles', () => {
-    const tsx = source('../../features/albums/detail/AlbumDetailPage.tsx');
+    const tsx = source('../../features/albums/detail/AlbumHero.tsx');
     const css = read('../../features/albums/detail/AlbumDetailPage.module.css');
     expect(tsx).toMatch(/data-album-kicker=""/);
     expect(tsx).toMatch(/data-album-facts=""/);

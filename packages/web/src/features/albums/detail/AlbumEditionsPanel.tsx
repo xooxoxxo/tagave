@@ -7,7 +7,7 @@
 import { Fragment, type ReactNode } from 'react';
 import type { Edition, EditionsData } from '../../../lib/hooks/useLibrary';
 import { Button } from '../../../ui/primitives';
-import styles from './AlbumDetailPage.module.css';
+import styles from './AlbumEditionsPanel.module.css';
 
 export interface AlbumEditionsPanelProps {
   /** the album is matched to a release group */
@@ -78,7 +78,7 @@ export function AlbumEditionsPanel({ hasReleaseGroup, editions, onFetch, fetchPe
             </Button>
           </p>
         )}
-        <table className={`${styles.candTable} ${styles.editionsTable}`}>
+        <table className={styles.editionsTable}>
           <thead>
             <tr>
               <th className={styles.editionDate}>Date</th>

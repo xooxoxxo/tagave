@@ -55,8 +55,9 @@ describe('album header backdrop: full bleed, no hard edges', () => {
     // spans the hero edge to edge of the pane, the hero keeps the column
     expect(rule(css, '.backdropFrame')).not.toMatch(/max-width/);
     const tsx = readFileSync(new URL('./AlbumDetailPage.tsx', import.meta.url), 'utf8');
+    const hero = readFileSync(new URL('./AlbumHero.tsx', import.meta.url), 'utf8');
     expect(tsx).toMatch(/<PageShell bare>/);
-    expect(tsx.indexOf('styles.backdropFrame')).toBeGreaterThan(tsx.indexOf('className={styles.hero}'));
+    expect(hero.indexOf('styles.backdropFrame')).toBeGreaterThan(hero.indexOf('className={styles.hero}'));
     expect(rule(css, '.hero')).toMatch(/position: relative/);
     expect(rule(css, '.hero')).toMatch(/isolation: isolate/);
     expect(rule(css, '.flow')).toMatch(/--flow-gutter: var\(--shell-gutter\)/);
@@ -151,8 +152,8 @@ describe('album page wiring', () => {
     expect(tabs).toContain(`id="${tabIdFor('p', 'b')}"`);
     expect(tabs).toMatch(/aria-controls="p"/);
     // the album's sections are no tab strip any more: the shown section is a labelled region
-    const tsx = readFileSync(new URL('./AlbumDetailPage.tsx', import.meta.url), 'utf8');
-    expect(tsx).toMatch(/id=\{SECTION_PANEL_ID\} role="region" aria-label=\{SECTION_LABEL\[tab\]\}/);
+    const sectionsTsx = readFileSync(new URL('./AlbumSections.tsx', import.meta.url), 'utf8');
+    expect(sectionsTsx).toMatch(/id=\{SECTION_PANEL_ID\} role="region" aria-label=\{SECTION_LABEL\[tab\]\}/);
   });
 
   it('the inspector\'s State: the state and provider links; every tool stays in ⋮ too (2026-11-05)', () => {

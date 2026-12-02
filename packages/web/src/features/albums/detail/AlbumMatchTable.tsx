@@ -9,7 +9,7 @@ import { Button, Collapse } from '../../../ui/primitives';
 import { candidateLengths, formatDelta, lengthDiscrepancy, LENGTH_TOLERANCE_MS, type CandidateLengthRow, type LocalLengthTrack } from '../albumAttention';
 import type { Candidate, DetailTrack } from './albumDetailTypes';
 import { dur } from '../albumFormat';
-import styles from './AlbumDetailPage.module.css';
+import styles from './AlbumMatchTable.module.css';
 
 export interface CandidateTableProps {
   candidates: Candidate[];
