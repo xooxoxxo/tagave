@@ -2,7 +2,37 @@
 
 Every release of tagave, newest first. Assembled from [`release-notes/`](release-notes/) by `node scripts/release-notes.mjs --changelog`; edit the notes there, not here.
 
-## [v0.41.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.41.0)
+## [v0.42.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.42.0)
+
+**Minor release (0.41 → 0.42).** Major performance, scale, security, and reliability release: indexed accent-insensitive search, 67% smaller initial frontend bundle, hardened auth and workers, quieter disk space notices, and a clean domain-first codebase.
+
+### Before you update
+
+- **Going back to 0.41 means a restore.** This update changes the database (migration 0100 and autotagger migration 0003). The updater takes a backup first and restores it on its own if the update fails; to return to 0.41 later, follow [Going back](https://github.com/xooxoxxo/tagave/blob/v0.42.0/docs/operations.md).
+
+### Improved
+
+- **Faster search and large-library database scaling.** Added `immutable_unaccent` with 6 GIN trigram indexes for accent-insensitive search, `dir_paths` GIN indexing, 30 missing foreign-key and composite indexes, a statement-level `files` facet trigger with `fillfactor = 85`, `bigint` album durations, and 5 query/read-only fixes across filters, artists, likes, and collection suggestions. ([58e2bf3](https://github.com/xooxoxxo/tagave/commit/58e2bf3), [9be00c0](https://github.com/xooxoxxo/tagave/commit/9be00c0))
+- **Lighter, faster web app.** Cut initial entry JavaScript by 67% (`574 kB → 189 kB`), `SettingsPage` by 83%, and `WorkPage` by 94% through lazy sections/modals and cacheable vendor chunks; isolated player seekbar updates so playback no longer re-renders the bar every tick; switched collection polling to TanStack Query `refetchInterval` and narrowed care cache invalidation. ([08b47ce](https://github.com/xooxoxxo/tagave/commit/08b47ce))
+- **Quieter disk space warnings.** Disk fill warnings (`85-94%`) no longer push page headers down or overlap the floating search trigger. They now appear as a quiet status indicator and compact row inside the sidebar account menu with a one-time 24-hour snoozed toast, escalating immediately only at critical `95%+`. ([498c098](https://github.com/xooxoxxo/tagave/commit/498c098))
+- **Batched worker jobs and automatic log pruning.** Batched tag-plan previews and gap recomputation, moved filter counts toward delta updates, added `sharp` decompression limits on cover art fetching, and added bounded retention pruning for append-only job, audit, player, and scan logs. ([65e26e8](https://github.com/xooxoxxo/tagave/commit/65e26e8))
+- **Cleaner domain architecture.** Reorganized the database schema, API routes, worker jobs, and web app into clean feature domains with architecture boundary tests and smaller, focused modules. ([c7e822f](https://github.com/xooxoxxo/tagave/commit/c7e822f), [18d010f](https://github.com/xooxoxxo/tagave/commit/18d010f), [03e2423](https://github.com/xooxoxxo/tagave/commit/03e2423), [516a8de](https://github.com/xooxoxxo/tagave/commit/516a8de), [1936fdf](https://github.com/xooxoxxo/tagave/commit/1936fdf))
+
+### Fixed
+
+- **Security, auth, and API hardening.** Reused the shared SQL pool with single-flight caching and minimal public output on `/health`; locked down Subsonic credential reuse, redirects, and response sizes; fixed per-account rate limiting on password changes and legacy login lockout; added step-up verification on destructive admin endpoints and scan-root path validation; fixed SSE listener leaks, CORS headers, graceful shutdown, Postgres pool timeouts, atomic JSONB settings updates, pagination clamping, and external OAuth calls holding row locks. ([3155a7c](https://github.com/xooxoxxo/tagave/commit/3155a7c), [2868ca1](https://github.com/xooxoxxo/tagave/commit/2868ca1), [7342449](https://github.com/xooxoxxo/tagave/commit/7342449))
+- **Worker, provider, and updater reliability.** Fixed large tag-plan Postgres parameter limits and chunked writes, scan walk error propagation, directory clustering root isolation, streaming audio hashing, `MutagenTagWriter` helper restarts and UTF-8 framing, SMB rename fallbacks, NUL-byte review crashes, deterministic lock ordering, upstream provider timeouts and rate-limit handling, and updater `SIGKILL` escalation and repair container naming. ([cc66750](https://github.com/xooxoxxo/tagave/commit/cc66750), [404f58a](https://github.com/xooxoxxo/tagave/commit/404f58a), [1832f52](https://github.com/xooxoxxo/tagave/commit/1832f52), [6cf29fc](https://github.com/xooxoxxo/tagave/commit/6cf29fc), [dbbb6f9](https://github.com/xooxoxxo/tagave/commit/dbbb6f9))
+- **v0.41 UI and mobile polish.** Fixed the desktop sidebar blank-rail drilldown trap, Settings search highlight timing, keyboard shortcuts leaking through open modals, rapid-click queue races, `SlidingPill` scroll anchoring, `100dvh` and `viewport-fit=cover` mobile sizing, sticky touch hover states, floating search overlap on Care headers, and `JobsPage` polling scroll jumps. ([d2f11cd](https://github.com/xooxoxxo/tagave/commit/d2f11cd), [17f2b73](https://github.com/xooxoxxo/tagave/commit/17f2b73))
+
+### For self-hosters
+
+- **Migrations:** 0100 scale indexes and unaccent, autotagger 0003 decider decisions album idx.
+- **Health endpoint:** Unauthenticated `/api/v1/health` now returns minimal `{ status }` once setup completes; owner-authenticated `/api/v1/health` and `/api/v1/system/checks` keep full check details.
+- **Containers and installer:** Hardened Dockerfiles with `curl` and `apt` retries, added `init: true` and 45s stop grace periods to compose templates, and prevented 404 retry backoff in `install-tagave.sh`. ([679bc5b](https://github.com/xooxoxxo/tagave/commit/679bc5b))
+
+**All changes:** [v0.41.0...v0.42.0](https://github.com/xooxoxxo/tagave/compare/v0.41.0...v0.42.0)
+
+## [v0.41.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.41.0) (2026-12-01)
 
 **Minor release (0.40 → 0.41).** tagave's sidebar, Settings, and Library care are rebuilt with flat matte surfaces, a collapsible icon rail, an optional top-center search trigger, one unified Settings view, and a split-pane Care workbench.
 
