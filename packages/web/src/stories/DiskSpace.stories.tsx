@@ -17,7 +17,7 @@ const disk = (usedPct: number, status: DiskSpaceView['status']): DiskSpaceView =
 
 function Both({ data }: { data: DiskSpaceView }) {
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-    <DiskSpaceNoticeView disk={data} action={<a href="#storage">Storage</a>} />
+    <DiskSpaceNoticeView disk={data} action={<a href="#status">Status</a>} onDismiss={() => undefined} />
     <div style={{ padding: '0 16px' }}><DiskSpace disk={data} /></div>
   </div>;
 }
@@ -30,7 +30,7 @@ const meta = {
   args: { data: disk(42, 'pass') },
   parameters: {
     layout: 'fullscreen',
-    docs: { description: { component: 'Free space per disk on Settings › Storage, and the owner’s notice above every page while a disk tagave writes is filling up (85 % used) or almost full (95 %).' } },
+    docs: { description: { component: 'Free space per disk on Settings › Status, and the owner’s critical danger alert above <main> when a disk is almost full (95 %). Warning (85 %) stays out of the page header and surfaces via the sidebar account dot and a 24h-snoozed toast.' } },
   },
 } satisfies Meta<typeof Both>;
 export default meta;

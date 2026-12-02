@@ -38,6 +38,11 @@
   }
 }
 
+.warning {
+  background: var(--warn-tint);
+  border-color: color-mix(in srgb, var(--warn) 28%, transparent);
+}
+
 .danger {
   background: var(--danger-tint);
   border-color: color-mix(in srgb, var(--danger) 30%, transparent);

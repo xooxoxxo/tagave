@@ -35,7 +35,7 @@ import { useLikesOn } from '../hooks/useLikes';
 import { AdaptiveColour } from '../adaptive/AdaptiveColour';
 import { ThemeColours } from '../themes/ThemeColours';
 import { AppDownHost } from './update/UpdateDownScreen';
-import { DiskSpaceNotice } from './DiskSpaceNotice';
+import { DiskSpaceNotice, diskNoticeLine, useDiskSpace } from './DiskSpaceNotice';
 import { MusicFolderNotice } from './MusicFolderNotice';
 import { stop as stopPlayback } from '../player/engine';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -118,9 +118,12 @@ export function Layout() {
   useJobEvents(user && libraryId && canCare ? libraryId : undefined);
   // open tasks (gaps the owner took on) show as a count on Library care
   const taskCount = useGapCounts(user && canCare ? libraryId : undefined).data?.tasks?.todo ?? 0;
-  // a newer release (not skipped) shows as a quiet dot on the owner's avatar & Settings item
+  // a newer release (not skipped) or disk health warning shows as a quiet dot on the owner's avatar & mobile menu
   const updateAvailable = useUpdateAvailable(user && canSystem ? libraryId : undefined);
-  const dot = identityDot({ owner: canSystem, updateAvailable });
+  const diskState = useDiskSpace(Boolean(user) && canSystem);
+  const diskNotice = canSystem ? diskNoticeLine(diskState.disk, diskState.status) : null;
+  const diskStatus = diskNotice ? (diskNotice.tone === 'danger' ? 'error' : 'warn') : null;
+  const dot = identityDot({ owner: canSystem, updateAvailable, diskStatus });
   // While albums are selected, "Albums" leads back to that list, selection intact.
   const albumsReturnSearch = useAlbumsReturnSearch();
 
@@ -246,13 +249,21 @@ export function Layout() {
           className={styles.menuButton}
           aria-expanded={menuOpen}
           aria-controls="main-navigation"
-          aria-label={menuOpen ? 'Close menu' : dot ? `Open menu (${dot})` : 'Open menu'}
+          aria-label={menuOpen ? 'Close menu' : dot ? `Open menu (${dot.label})` : 'Open menu'}
           onClick={() => setMenuOpen((open) => !open)}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
             {menuOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
           </svg>
-          {dot && !menuOpen && <span className={styles.menuDot} aria-hidden="true" />}
+          {dot && !menuOpen && (
+            <span
+              className={[
+                styles.menuDot,
+                dot.tone === 'danger' ? styles.menuDotDanger : dot.tone === 'warning' ? styles.menuDotWarning : undefined,
+              ].filter(Boolean).join(' ')}
+              aria-hidden="true"
+            />
+          )}
         </button>
       )}
       {back ? (
@@ -355,6 +366,8 @@ export function Layout() {
           email={user.email}
           role={role}
           dot={dot}
+          diskNotice={diskNotice}
+          updateAvailable={canSystem && updateAvailable}
           collapsed={isRail}
           onNavigate={(to) => { setMenuOpen(false); void navigate({ to: to as never }); }}
           signingOut={logout.isPending}
@@ -375,6 +388,8 @@ export function Layout() {
       <a href="#main-content" className={styles.skipLink}>Skip to content</a>
       {nav}
       <div className={styles.contentArea}>
+        {/* the owner only: quiet toast on warn (24h snooze), dismissible danger bar above <main> on error (>=95%) */}
+        <DiskSpaceNotice />
         <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main}>
           {showFloating && (
             <FloatingSearchTrigger
@@ -394,8 +409,6 @@ export function Layout() {
           )}
           <PageBackContext.Provider value={renderInlineBack}>
             <PageBackActionContext.Provider value={backAct}>
-              {/* the owner only, while a disk tagave writes is filling up */}
-              <DiskSpaceNotice />
               {/* the owner only, while a music folder's latest scan was aborted (unmounted share) */}
               <MusicFolderNotice />
               <div className={styles.page}><Outlet /></div>

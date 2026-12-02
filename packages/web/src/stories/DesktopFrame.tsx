@@ -9,7 +9,7 @@ import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } fr
 import type { Role } from '@tagave/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { BrandMark } from '../components/BrandMark';
-import { AccountFooter } from '../components/AccountFooter';
+import { AccountFooter, type AccountDiskNotice } from '../components/AccountFooter';
 import { FloatingSearchTrigger, shouldShowFloatingSearch } from '../components/FloatingSearchTrigger';
 import { NavIcon, SidebarToggleIcon } from '../components/navIcons';
 import { DESKTOP_SHELL_QUERY, identityDot, sidebarNav, sidebarToggleLabel } from '../components/navModel';
@@ -28,9 +28,10 @@ export interface FramePerson {
   canCare: boolean;
   /** a Settings section is theirs (settingsNav): the menu's Settings item */
   hasSettings: boolean;
-  /** system.manage: the update dot is theirs */
+  /** system.manage: the update / disk status dot is theirs */
   owner: boolean;
   updateAvailable?: boolean;
+  diskNotice?: AccountDiskNotice | null;
   taskCount?: number;
 }
 
@@ -102,7 +103,8 @@ export function DesktopFrame({
     taskCount: person.taskCount ?? 0,
     modules: { playlists: true, likes: true, books: false },
   });
-  const dot = identityDot({ owner: person.owner, updateAvailable: !!person.updateAvailable });
+  const diskStatus = person.diskNotice ? (person.diskNotice.tone === 'danger' ? 'error' : 'warn') : null;
+  const dot = identityDot({ owner: person.owner, updateAvailable: !!person.updateAvailable, diskStatus });
   const stay = (e: MouseEvent) => e.preventDefault();
   const collapseLabel = sidebarToggleLabel(isRail, true);
   const showFloating = shouldShowFloatingSearch(pathname, showSearchBar);
@@ -115,13 +117,21 @@ export function DesktopFrame({
           className={layout.menuButton}
           aria-expanded={menuOpen}
           aria-controls="frame-navigation"
-          aria-label={menuOpen ? 'Close menu' : dot ? `Open menu (${dot})` : 'Open menu'}
+          aria-label={menuOpen ? 'Close menu' : dot ? `Open menu (${dot.label})` : 'Open menu'}
           onClick={() => setMenuOpen((open) => !open)}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
             {menuOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
           </svg>
-          {dot && !menuOpen && <span className={layout.menuDot} aria-hidden="true" />}
+          {dot && !menuOpen && (
+            <span
+              className={[
+                layout.menuDot,
+                dot.tone === 'danger' ? layout.menuDotDanger : dot.tone === 'warning' ? layout.menuDotWarning : undefined,
+              ].filter(Boolean).join(' ')}
+              aria-hidden="true"
+            />
+          )}
         </button>
         <span className={layout.pageTitle} aria-hidden="true">Albums</span>
         <button type="button" className={layout.barSearch} aria-label="Search your library">
@@ -199,6 +209,8 @@ export function DesktopFrame({
             email={person.email}
             role={person.role}
             dot={dot}
+            diskNotice={person.owner ? (person.diskNotice ?? null) : null}
+            updateAvailable={person.owner && !!person.updateAvailable}
             collapsed={isRail}
             onNavigate={noop}
             onSignOut={noop}

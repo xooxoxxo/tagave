@@ -1,4 +1,4 @@
-/* The shell's owner notices (disk space, music folder): one quiet line in the
+/* The shell's owner notices (music folder): one quiet line in the
    page's content column, above the page. No box: the tone's dot and the words,
    with the link to fix it. The Banner keeps its tinted card everywhere else. */
 .region {
@@ -20,4 +20,68 @@
 }
 .region a {
   color: var(--ink);
+}
+
+/* Critical (>=95%) disk space alert rendered above <main> so it never collides
+   with FloatingSearchTrigger or pushes page headers into it. */
+.criticalBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px var(--shell-gutter);
+  background: var(--danger-tint);
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
+  color: var(--ink);
+  font-size: var(--font-size-sm);
+  line-height: 1.35;
+}
+
+.criticalInner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.criticalDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: calc(0.675em - 4px);
+  border-radius: var(--r-pill);
+  background: var(--danger);
+}
+
+.criticalText {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.criticalText a {
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .criticalText a:hover {
+    color: var(--danger);
+  }
+}
+
+.criticalClose {
+  flex: none;
+  margin-right: -6px;
+}
+
+@media (forced-colors: active) {
+  .criticalBar {
+    border-bottom-color: CanvasText;
+  }
+  .criticalDot {
+    background: Highlight;
+  }
 }

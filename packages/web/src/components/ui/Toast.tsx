@@ -17,7 +17,7 @@ import styles from './Toast.module.css';
 export interface ToastOptions {
   message: ReactNode;
   action?: { label: string; onClick: () => void } | undefined;
-  tone?: 'neutral' | 'danger';
+  tone?: 'neutral' | 'warning' | 'danger';
   /** ms before it leaves on its own; 0 keeps it until replaced or dismissed */
   durationMs?: number;
 }
@@ -64,7 +64,14 @@ export function ToastHost() {
   return (
     <div className={styles.region} role={toast?.tone === 'danger' ? 'alert' : 'status'} aria-live={toast?.tone === 'danger' ? 'assertive' : 'polite'}>
       {toast && (
-        <div key={toast.id} className={[styles.toast, toast.tone === 'danger' ? styles.danger : undefined].filter(Boolean).join(' ')}>
+        <div
+          key={toast.id}
+          className={[
+            styles.toast,
+            toast.tone === 'warning' ? styles.warning : undefined,
+            toast.tone === 'danger' ? styles.danger : undefined,
+          ].filter(Boolean).join(' ')}
+        >
           <span className={styles.message}>{toast.message}</span>
           {toast.action && (
             <Button size="sm" variant="secondary" onClick={() => { const a = toast.action!; dismissToast(toast.id); a.onClick(); }}>

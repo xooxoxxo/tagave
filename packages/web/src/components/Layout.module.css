@@ -645,6 +645,14 @@
     box-shadow: 0 0 0 2px var(--rail);
   }
 
+  .menuDotWarning {
+    background: var(--warn);
+  }
+
+  .menuDotDanger {
+    background: var(--danger);
+  }
+
   .mobileBackSlot {
     grid-column: 1;
     grid-row: 1;

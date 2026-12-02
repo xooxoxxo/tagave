@@ -10,6 +10,7 @@ import { expect, userEvent, within } from 'storybook/test';
 import type { DropPoolView, InviteView, NamingView, OidcSettingsResponse, Role, ScanRoot, StorageOverview, UserView } from '@tagave/shared';
 import { LinkButton, SettingsGroup } from '../components/ui';
 import { AccountFooter } from '../components/AccountFooter';
+import { identityDot } from '../components/navModel';
 import { SettingsRail } from '../components/settings/SettingsRail';
 import { InviteGroup, OpenLinksGroup, PeopleGroup, PendingLinkRow, UserRow } from '../components/users/UsersList';
 import { SignInServiceForm, draftFrom } from '../components/users/SignInService';
@@ -80,7 +81,7 @@ function UnifiedSettings({ role, section, query = '', updateAvailable = false, c
           name="Robin"
           email="robin@example.com"
           role={role}
-          dot={role === 'owner' && updateAvailable ? 'a new version is available' : null}
+          dot={identityDot({ owner: role === 'owner', updateAvailable })}
           onNavigate={noop}
           onSignOut={noop}
         />

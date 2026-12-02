@@ -78,9 +78,27 @@ export function identityMenu(): IdentityItem[] {
   ];
 }
 
-/** The monogram's dot, as words for its accessible name: the owner's update, else none. */
-export function identityDot(o: { owner: boolean; updateAvailable: boolean }): string | null {
-  return o.owner && o.updateAvailable ? 'a new version is available' : null;
+export type IdentityDotTone = 'info' | 'warning' | 'danger';
+
+export interface IdentityDot {
+  tone: IdentityDotTone;
+  label: string;
+}
+
+/**
+ * The monogram's dot, with tone and words for its accessible name:
+ * owner-only, prioritised error > warn > update, else none.
+ */
+export function identityDot(o: {
+  owner: boolean;
+  updateAvailable: boolean;
+  diskStatus?: 'ok' | 'warn' | 'error' | null;
+}): IdentityDot | null {
+  if (!o.owner) return null;
+  if (o.diskStatus === 'error') return { tone: 'danger', label: 'disk almost full' };
+  if (o.diskStatus === 'warn') return { tone: 'warning', label: 'disk filling up' };
+  if (o.updateAvailable) return { tone: 'info', label: 'a new version is available' };
+  return null;
 }
 
 /** Quiet role subtitle in the bottom account footer. */
