@@ -5,49 +5,32 @@
  * reads the database and asks the file worker.
  */
 import {
-  DEFAULT_NAMING_RULES, albumPaths, currentFieldsFrom, detectNaming, namingValuesOf, rulesProblems,
+  albumPaths, currentFieldsFrom, detectNaming, namingValuesOf, parseNamingRulesSetting,
   type NamingRules, type NamingSample,
 } from '@tagave/core';
-import { namingRulesSchema } from '@tagave/shared';
+import {
+  patchLibrarySetting, readDropPool, readLibrarySettings, type DropPoolSetting,
+} from '@tagave/db';
 import type { getSql } from '../db.js';
 
 type Sql = ReturnType<typeof getSql>;
 
-export interface DropPoolSetting {
-  enabled: boolean;
-  scanRootId: string | null;
-  dirPath: string | null;
-}
+export type { DropPoolSetting };
 
-export async function settingsOf(sql: Sql, libraryId: string): Promise<Record<string, unknown>> {
-  const [r] = await sql<Array<{ settings: unknown }>>`select settings from libraries where id = ${libraryId}`;
-  const s = typeof r?.settings === 'string' ? JSON.parse(r.settings) : r?.settings;
-  return s && typeof s === 'object' ? (s as Record<string, unknown>) : {};
-}
+export const settingsOf = (sql: Sql, libraryId: string): Promise<Record<string, unknown>> =>
+  readLibrarySettings(sql, libraryId);
 
 /** One key of libraries.settings, the others kept. */
-export async function saveSetting(sql: Sql, libraryId: string, key: string, value: unknown): Promise<void> {
-  await sql`
-    update libraries
-       set settings = (case when jsonb_typeof(settings) = 'object' then settings else '{}'::jsonb end) || jsonb_build_object(${key}::text, ${JSON.stringify(value)}::jsonb)
-     where id = ${libraryId}`;
-}
+export const saveSetting = (sql: Sql, libraryId: string, key: string, value: unknown): Promise<void> =>
+  patchLibrarySetting(sql, libraryId, key, value);
 
 /** The saved rules (saved: true), or the default ones when none are saved or they no longer validate. */
 export async function namingSettings(sql: Sql, libraryId: string): Promise<{ rules: NamingRules; saved: boolean }> {
-  const parsed = namingRulesSchema.safeParse((await settingsOf(sql, libraryId))['naming']);
-  if (parsed.success && Object.keys(rulesProblems(parsed.data)).length === 0) return { rules: parsed.data, saved: true };
-  return { rules: DEFAULT_NAMING_RULES, saved: false };
+  return parseNamingRulesSetting((await readLibrarySettings(sql, libraryId))['naming']);
 }
 
-export function dropPoolSetting(settings: Record<string, unknown>): DropPoolSetting {
-  const p = (settings['dropPool'] ?? {}) as Partial<DropPoolSetting>;
-  return {
-    enabled: p.enabled === true,
-    scanRootId: typeof p.scanRootId === 'string' ? p.scanRootId : null,
-    dirPath: typeof p.dirPath === 'string' && p.dirPath ? p.dirPath : null,
-  };
-}
+export const dropPoolSetting = (settings: Record<string, unknown>): DropPoolSetting =>
+  readDropPool(settings);
 
 export interface AlbumFiles {
   albumId: string;

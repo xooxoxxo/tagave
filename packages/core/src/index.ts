@@ -71,8 +71,13 @@ export type { CanonicalTrack as MatchingCanonicalTrack, ReleaseCandidate as Matc
 
 // Providers
 export {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderRateLimitError,
+  parseRetryAfterMs,
+  providerSignal,
   MusicBrainzProvider,
-MB_BROWSE_LIMIT,
+  MB_BROWSE_LIMIT,
+  escapeLucenePhrase,
   mbPartialDateToSql,
   DiscogsProvider,
   WikidataClient,
@@ -185,6 +190,7 @@ export {
   effectiveGenres,
   DEFAULT_FOLLOW_RULES,
   normalizeFollowRules,
+  parseFollowRulesFromSettings,
 } from './genres/index.js';
 
 export type {
@@ -258,7 +264,7 @@ export { clopperPearsonUpper, minCleanChecks, checksStillNeeded, bandGate, type 
 export {
   NAMING_VARIABLES, DEFAULT_NAMING_RULES, DEFAULT_FOLDER_TEMPLATE, DEFAULT_FILE_TEMPLATE, DEFAULT_SPECIAL_RULES, DEFAULT_LEAVE_ALONE,
   SEGMENT_MAX_BYTES, PATH_MAX_BYTES, INITIAL_NUMERIC, INITIAL_OTHER, DETECT_MIN_SHARE,
-  initialOf, templateProblem, rulesProblems, safeSegment, capPath, folderRuleFor, ruleDir, ruleFileName, rulePath,
+  initialOf, templateProblem, rulesProblems, parseNamingRulesSetting, safeSegment, capPath, folderRuleFor, ruleDir, ruleFileName, rulePath,
   isLeftAlone, samePath, namingValuesOf, detectNaming, albumPaths,
 } from './naming/rules.js';
 export type {
