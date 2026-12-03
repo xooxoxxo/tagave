@@ -21,8 +21,10 @@
  * Mixes well: tracks of the source's library (every signed-in person reads
  * every library, lib/player.ts libraryById) within 6% of its BPM, or of half
  * or double it, inside 80–180 BPM; in a key that mixes with its key (any key
- * while it has none); not in the caller's queue. Best first: the BPM gap in
- * percent, plus the key's distance, less a shared artist or genre.
+ * while it has none); not in the caller's queue; only tracks that can be
+ * queued and play now (no cue track, none on an offline folder). Best
+ * first: the BPM gap in percent, plus the key's distance, less a shared
+ * artist or genre.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { djEnabled, moduleSettings, removeDjData, setDjEnabled, DJ_MODULE_ID } from '@tagave/db';
@@ -137,6 +139,31 @@ function parseLimit(raw: unknown): number {
 
 const oneDecimal = (n: number) => Math.round(n * 10) / 10;
 
+/** The analyser's BPM range (core › dj): no track is measured outside it. */
+const BPM_MIN = 80;
+const BPM_MAX = 180;
+const TEMPOS = [['same', 1], ['half', 0.5], ['double', 2]] as const;
+
+/**
+ * The BPM windows a track may fall in, for the same tempo, half and double
+ * time, inside 80–180; an empty one as [1, 0] (no BPM is between them).
+ * They never overlap, so the window a track is in says its tempo.
+ */
+function tempoWindows(bpm: number): Array<[number, number]> {
+  return TEMPOS.map(([, factor]): [number, number] => {
+    const lo = Math.max(BPM_MIN, bpm * factor * (1 - TEMPO_SPAN));
+    const hi = Math.min(BPM_MAX, bpm * factor * (1 + TEMPO_SPAN));
+    return lo <= hi ? [lo, hi] : [1, 0];
+  });
+}
+
+/** The ids in the person's queue (player_queue_state.items), read as readQueue does. */
+async function queuedIds(sql: Sql, userId: string): Promise<string[]> {
+  const [row] = await sql<Array<{ items: unknown }>>`select items from player_queue_state where user_id = ${userId}`;
+  const items = Array.isArray(row?.items) ? (row.items as Array<{ id?: unknown }>) : [];
+  return items.flatMap((i) => (typeof i?.id === 'string' && UUID_RE.test(i.id) ? [i.id] : []));
+}
+
 interface MixSource {
   library_id: string;
   artist: string | null;
@@ -179,6 +206,7 @@ export async function createDjRoutes(fastify: FastifyInstance) {
         -- the lab's measurement of this very file (worker › jobs/extensions/djAnalyze.ts prefers it the same way)
         left join file_audio_analysis faa on faa.file_id = f.id and lt.origin <> 'cue'
               and faa.file_size_bytes is not distinct from f.size_bytes and faa.file_mtime is not distinct from f.mtime
+              and faa.lufs_integrated is not null
        where lt.id = any(${ids}::uuid[])`;
     const byId = new Map(rows.map((r) => [r.id, r]));
     await queueAsked(request, rows.filter((r) => r.needs).map((r) => r.id));
@@ -264,39 +292,50 @@ export async function createDjRoutes(fastify: FastifyInstance) {
     // the keys that mix with the source's and how far each is; none: any key, all equally far
     const keys = src.camelot_key ? camelotNeighbours(src.camelot_key) : [];
     const distances = keys.map((k) => KEY_DISTANCE[camelotCompatible(src.camelot_key!, k)!]);
+    const [[sLo, sHi], [hLo, hHi], [dLo, dHi]] = tempoWindows(src.bpm) as [[number, number], [number, number], [number, number]];
+    const leaveOut = [localTrackId, ...(await queuedIds(sql, me.id))];
+    // with a key: index range scans on idx_dj_analysis_bpm_key (camelot_key, bpm), ≤ 4 keys × 3 windows
+    const byKey = keys.length ? sql`and d.camelot_key = any(${keys}::text[])` : sql``;
+    // only what can be queued: no cue track (a window of a file), none without an album; best first, a spare for those that cannot play now
     const rows = await sql<MixCandidate[]>`
-      select lt.id::text as id, d.bpm::float8 as bpm, d.camelot_key, t.tempo
-        from dj_track_analysis d
-        join local_tracks lt on lt.id = d.local_track_id
-        join files f on f.id = lt.audio_file_id and f.status = 'present' and f.library_id = ${src.library_id}
-        cross join (values (1::numeric, 'same'), (0.5, 'half'), (2, 'double')) as t(factor, tempo)
-        left join unnest(${keys}::text[], ${distances}::numeric[]) as k(key, distance) on k.key = d.camelot_key
-        left join album_filter_counts afc on afc.album_id = lt.local_album_id
-       where d.error is null and d.bpm is not null and d.bpm between 80 and 180
-         and lt.id <> ${localTrackId}
-         and abs(d.bpm - ${src.bpm}::numeric * t.factor) <= ${TEMPO_SPAN}::numeric * ${src.bpm}::numeric * t.factor
-         and (cardinality(${keys}::text[]) = 0 or k.key is not null)
-         and not exists (select 1 from player_queue_state q cross join jsonb_array_elements(q.items) e
-                          where q.user_id = ${me.id} and e->>'id' = lt.id::text)
-       order by abs(d.bpm - ${src.bpm}::numeric * t.factor) / (${src.bpm}::numeric * t.factor) * 100
-              + coalesce(k.distance, ${NO_KEY_DISTANCE}::numeric)
-              + case when t.factor <> 1 then ${OTHER_TEMPO}::numeric else 0 end
-              - case when lower(lt.artist_guess) = lower(${src.artist}::text) then ${SAME_ARTIST}::numeric else 0 end
+      select c.id, c.bpm, c.camelot_key, c.tempo
+        from (
+          select lt.id::text as id, d.bpm::float8 as bpm, d.camelot_key, lt.artist_guess, lt.local_album_id, d.bpm as exact,
+                 case when d.bpm between ${sLo}::numeric and ${sHi}::numeric then 'same'
+                      when d.bpm between ${hLo}::numeric and ${hHi}::numeric then 'half' else 'double' end as tempo
+            from dj_track_analysis d
+            join local_tracks lt on lt.id = d.local_track_id and lt.origin <> 'cue' and lt.local_album_id is not null
+            join files f on f.id = lt.audio_file_id and f.status = 'present' and f.library_id = ${src.library_id}
+           where d.error is null and d.bpm is not null
+             and (d.bpm between ${sLo}::numeric and ${sHi}::numeric or d.bpm between ${hLo}::numeric and ${hHi}::numeric
+                  or d.bpm between ${dLo}::numeric and ${dHi}::numeric)
+             ${byKey}
+             and lt.id <> all(${leaveOut}::uuid[])
+        ) c
+        left join album_filter_counts afc on afc.album_id = c.local_album_id
+        cross join lateral (select ${src.bpm}::numeric * case c.tempo when 'half' then 0.5 when 'double' then 2 else 1 end as target) t
+       order by abs(c.exact - t.target) / t.target * 100
+              + coalesce((${distances}::numeric[])[array_position(${keys}::text[], c.camelot_key)], ${NO_KEY_DISTANCE}::numeric)
+              + case when c.tempo <> 'same' then ${OTHER_TEMPO}::numeric else 0 end
+              - case when lower(c.artist_guess) = lower(${src.artist}::text) then ${SAME_ARTIST}::numeric else 0 end
               - case when afc.genres && ${src.genres}::text[] then ${SAME_GENRE}::numeric else 0 end,
-                lt.id
-       limit ${limit}`;
-    let tracks: QueueTrack[];
+                c.id
+       limit ${limit * 3}`;
+    // in order, a limit's worth at a time (each album asked once per batch); a track that cannot play now (an offline folder, not on the server yet) gives way to the next
+    const tracks: QueueTrack[] = [];
     try {
-      tracks = await queueTracks({ sql, boss: null }, rows.map((r) => r.id));
+      for (let i = 0; i < rows.length && tracks.length < limit; i += limit) {
+        const batch = await queueTracks({ sql, boss: null }, rows.slice(i, i + limit).map((r) => r.id));
+        tracks.push(...batch.filter((t) => t.available));
+      }
     } catch (err) {
       if (err instanceof PlayerNotInstalled) throw new ApiError(404, 'Not Found', 'The player is not installed on this server');
       throw err;
     }
-    // queueTracks keeps the order asked and leaves out what it cannot resolve
     const byId = new Map(rows.map((r) => [r.id, r]));
     return {
       source,
-      items: tracks.map((track): DjMixesWellItem => {
+      items: tracks.slice(0, limit).map((track): DjMixesWellItem => {
         const r = byId.get(track.localTrackId)!;
         return {
           track,

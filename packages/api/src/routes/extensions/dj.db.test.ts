@@ -204,7 +204,7 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     const mixesWell = (u: TestUser | null, id: string, q = '') => get(u, `/api/v1/me/dj/mixes-well/${id}${q}`);
     const ids = (body: DjMixesWellView) => body.items.map((i) => i.track.localTrackId);
 
-    interface Seed { lib: string; root: string; album: string; bpm?: number | null; key?: string | null; artist?: string; error?: string; analysed?: boolean; cue?: boolean }
+    interface Seed { lib: string; root: string; album: string | null; bpm?: number | null; key?: string | null; artist?: string; error?: string; analysed?: boolean; cue?: boolean }
     const add = async (name: string, s: Seed) => {
       const id = randomUUID();
       const fileId = randomUUID();
@@ -243,6 +243,10 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       const m = await lib('Mixes');
       const o = await lib('Elsewhere');
       const src = { ...m, album: await album(m, 'Daft Punk', ['house']) };
+      // a music folder that is offline: its tracks cannot be queued
+      const awayRoot = randomUUID();
+      await sql`insert into scan_roots (id, library_id, path, display_name, validation_status, reach) values (${awayRoot}, ${m.lib}, '/away', 'away', 'ok', 'offline')`;
+      const away = { lib: m.lib, root: awayRoot, album: await album(m, 'Away', ['jazz']) };
       const plain = { ...m, album: await album(m, 'Nobody', ['jazz']) };
       const genre = { ...m, album: await album(m, 'Someone', ['house', 'disco']) };
       const other = { ...o, album: await album(o, 'Daft Punk', ['house']) };
@@ -268,6 +272,15 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       await add('queued', { ...plain, bpm: 121.5, key: '8A' });
       await add('failed', { ...plain, bpm: 122, key: '8A', error: 'ffmpeg could not decode the audio' });
       await add('cue', { ...plain, bpm: 100, key: '3B', cue: true });
+      // a source with more matches than a short limit, the closest of which cannot play
+      await add('s7', { ...src, bpm: 140, key: '5B' });
+      await add('cueMatch', { ...plain, bpm: 140, key: '5B', cue: true });
+      await add('noAlbum', { ...plain, album: null, bpm: 140, key: '5B' });
+      await add('offline', { ...away, bpm: 140, key: '5B' });
+      await add('play1', { ...plain, bpm: 141, key: '5B' });
+      await add('play2', { ...plain, bpm: 142, key: '5B' });
+      await add('play3', { ...plain, bpm: 143, key: '5B' });
+      await add('play4', { ...plain, bpm: 144, key: '5B' });
       await sql`insert into player_queue_state (user_id, items, device_id) values
         (${anna.userId}, ${sql.json([{ id: T.queued, origin: 'queued' }])}, 'phone'),
         (${owner.userId}, ${sql.json([{ id: T.sameNear, origin: 'queued' }])}, 'laptop')`;
@@ -293,6 +306,13 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       expect((await tracks(anna, [T.cue!])).json()[0]).toMatchObject({ lufsIntegrated: -8, truePeakDbtp: -0.5, camelotKey: '3B', musicalKey: null });
     });
 
+    it('a lab row without a LUFS lends nothing: both values are the analysis’ own', async () => {
+      await sql`update dj_track_analysis set lufs_integrated = -7, true_peak_dbtp = -0.3 where local_track_id = ${T.same!}`;
+      await sql`insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, lufs_integrated, true_peak_dbtp)
+                select audio_file_id, ${libs[0]!}, 1000, 5, null, -2 from local_tracks where id = ${T.same!}`;
+      expect((await tracks(anna, [T.same!])).json()[0]).toMatchObject({ lufsIntegrated: -7, truePeakDbtp: -0.3 });
+    });
+
     it('same library, ±6% BPM, a mixing key; best first, a shared artist or genre ahead of an equal track', async () => {
       const res = await mixesWell(anna, T.s1!);
       expect(res.statusCode).toBe(200);
@@ -306,6 +326,14 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       ]);
       expect(body.items[0]!.track).toMatchObject({ localTrackId: T.sameNear, title: 'sameNear', albumId: expect.any(String), available: true });
       expect(Object.keys(body.items[0]!).sort()).toEqual(['bpm', 'camelotKey', 'keyMatch', 'tempo', 'track']);
+    });
+
+    it('only tracks that can play, and still as many as asked: no cue track, none without an album, none on an offline folder', async () => {
+      const body = (await mixesWell(anna, T.s7!, '?limit=3')).json() as DjMixesWellView;
+      expect(ids(body)).toEqual([T.play1, T.play2, T.play3]);
+      expect(body.items.every((i) => i.track.available)).toBe(true);
+      const all = ids((await mixesWell(anna, T.s7!, '?limit=20')).json());
+      for (const n of ['cueMatch', 'noAlbum', 'offline']) expect(all).not.toContain(T[n]);
     });
 
     it('half and double time, inside 80–180 BPM', async () => {
