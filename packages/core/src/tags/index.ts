@@ -23,4 +23,14 @@ export {
   lintAlbum,
 } from './lintRules.js';
 
+export {
+  formatReplayGainDb,
+  formatReplayGainPeak,
+  replayGainTagValue,
+  r128GainQ78,
+  replayGainDbFromR128,
+} from './replayGain.js';
+
+export type { ReplayGainMeasurement } from './replayGain.js';
+
 export type { LintFlag, LintToggles, RawTrackTags } from './lintRules.js';

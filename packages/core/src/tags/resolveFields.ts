@@ -14,6 +14,7 @@
 import type { CanonicalField } from '@tagave/shared';
 import { CanonicalField as CanonicalFieldEnum } from '@tagave/shared';
 import type { EffectiveGenres } from '../genres/index.js';
+import { replayGainTagValue, type ReplayGainMeasurement } from './replayGain.js';
 
 /**
  * Representation of a resolved field value with source and reasoning.
@@ -89,12 +90,14 @@ export interface ResolutionInput {
   mediumTrackCount?: number;
   /** Tracks the local album has on the same disc as this file. */
   localMediumTrackCount?: number;
+  /** quality.audit's ReplayGain 2.0 measurements for this file (Track 4 §4.1). */
+  loudness?: ReplayGainMeasurement | null;
 }
 
 /**
  * Resolve canonical fields for a file given release/track/lock data.
  *
- * Returns a ResolvedMetadata record with all 32 CanonicalField keys.
+ * Returns a ResolvedMetadata record with every CanonicalField key.
  * Each field includes a value (or undefined if not available), source ('canonical' or 'lock'),
  * and a reason explaining where the value came from.
  *
@@ -113,6 +116,7 @@ export function resolveFields(input: ResolutionInput): ResolvedMetadata {
     locks = [],
     mediumTrackCount,
     localMediumTrackCount,
+    loudness,
   } = input;
 
   // Build a lock map: field → lock value (file scope takes precedence over album scope)
@@ -348,6 +352,15 @@ export function resolveFields(input: ResolutionInput): ResolvedMetadata {
       case 'discogs_master_id':
         value = releaseGroup?.discogsMasterId ? String(releaseGroup.discogsMasterId) : undefined;
         reason = releaseGroup?.discogsMasterId ? 'from release group' : 'no Discogs master ID available';
+        break;
+
+      // ReplayGain 2.0: measured from the audio by quality.audit, not from a provider
+      case 'replaygain_track_gain':
+      case 'replaygain_track_peak':
+      case 'replaygain_album_gain':
+      case 'replaygain_album_peak':
+        value = replayGainTagValue(field, loudness);
+        reason = value !== undefined ? 'from loudness analysis' : 'not measured yet';
         break;
 
       default:

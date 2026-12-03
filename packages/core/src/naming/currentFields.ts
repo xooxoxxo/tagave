@@ -6,6 +6,7 @@
  * worker so the API can name files too).
  */
 import type { CanonicalField } from '@tagave/shared';
+import { formatReplayGainDb, formatReplayGainPeak, replayGainDbFromR128 } from '../tags/replayGain.js';
 
 export type CanonicalValue = string | string[] | null;
 
@@ -14,8 +15,19 @@ export type CanonicalValue = string | string[] | null;
  * `common` block (what scan.parse stored in tags_raw).
  */
 export function currentFieldsFrom(tagsRaw: unknown): Partial<Record<CanonicalField, CanonicalValue>> {
-  const root = (typeof tagsRaw === 'string' ? JSON.parse(tagsRaw) : tagsRaw) as { common?: Record<string, unknown> } | null;
+  const root = (typeof tagsRaw === 'string' ? JSON.parse(tagsRaw) : tagsRaw) as { common?: Record<string, unknown>; native?: Record<string, Array<{ id?: unknown; value?: unknown }>> } | null;
   const c = root?.common ?? {};
+  /** Opus keeps its gains as R128_*_GAIN (Q7.8 against -23 LUFS); shown as the ReplayGain 2.0 value they stand for */
+  const r128 = (id: string): string | null => {
+    for (const frames of Object.values(root?.native ?? {})) {
+      for (const f of Array.isArray(frames) ? frames : []) {
+        if (typeof f?.id !== 'string' || f.id.toUpperCase() !== id) continue;
+        const q = Number(Array.isArray(f.value) ? f.value[0] : f.value);
+        if (Number.isInteger(q)) return formatReplayGainDb(replayGainDbFromR128(q));
+      }
+    }
+    return null;
+  };
   const str = (k: string): string | null => {
     const v = c[k];
     if (typeof v === 'string') return v.trim() || null;
@@ -37,6 +49,15 @@ export function currentFieldsFrom(tagsRaw: unknown): Partial<Record<CanonicalFie
     const v = c[k] as { no?: unknown; of?: unknown } | undefined;
     const n = v?.[part];
     return typeof n === 'number' && n > 0 ? String(n) : typeof n === 'string' && n.trim() ? n.trim() : null;
+  };
+  /** music-metadata reads ReplayGain as { dB, ratio }; the tag text is `-6.54 dB` / `0.988547` */
+  const gain = (k: string): string | null => {
+    const v = c[k] as { dB?: unknown } | undefined;
+    return typeof v?.dB === 'number' && Number.isFinite(v.dB) ? formatReplayGainDb(v.dB) : null;
+  };
+  const peak = (k: string): string | null => {
+    const v = c[k] as { ratio?: unknown } | undefined;
+    return typeof v?.ratio === 'number' && Number.isFinite(v.ratio) ? formatReplayGainPeak(v.ratio) : null;
   };
   const yearOf = (): string | null => (typeof c['year'] === 'number' && c['year'] > 0 ? String(c['year']) : null);
 
@@ -73,6 +94,10 @@ export function currentFieldsFrom(tagsRaw: unknown): Partial<Record<CanonicalFie
     acoustid_id: str('acoustid_id'),
     discogs_release_id: str('discogs_release_id'),
     discogs_master_id: str('discogs_master_release_id'),
+    replaygain_track_gain: gain('replaygain_track_gain') ?? r128('R128_TRACK_GAIN'),
+    replaygain_track_peak: peak('replaygain_track_peak'),
+    replaygain_album_gain: gain('replaygain_album_gain') ?? r128('R128_ALBUM_GAIN'),
+    replaygain_album_peak: peak('replaygain_album_peak'),
   };
   return out;
 }

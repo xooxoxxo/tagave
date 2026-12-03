@@ -168,9 +168,14 @@ export {
   splitMultiValue,
   resolveFields,
   lintAlbum,
+  formatReplayGainDb,
+  formatReplayGainPeak,
+  replayGainTagValue,
+  r128GainQ78,
+  replayGainDbFromR128,
 } from './tags/index.js';
 
-export type { FormatTagMapping, TagSet, ResolvedField, ResolvedMetadata, ResolutionInput, FieldLock, LintFlag, LintToggles, RawTrackTags } from './tags/index.js';
+export type { FormatTagMapping, TagSet, ResolvedField, ResolvedMetadata, ResolutionInput, FieldLock, LintFlag, LintToggles, RawTrackTags, ReplayGainMeasurement } from './tags/index.js';
 
 // CUE sheets
 export { decodeCueBytes, parseCueSheet, virtualTracksForFile, matchCueFileToAudio, chooseCueForAudio } from './cue/index.js';
