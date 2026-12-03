@@ -26,6 +26,7 @@ import { createCreditsRoutes } from './credits.js';
 import { createLabelsRoutes } from './labels.js';
 import { createSidecarRoutes } from './sidecars.js';
 import { createIntegrityRoutes } from './integrity.js';
+import { createPocketIndexRoutes } from './pocketIndex.js';
 
 /** Updater-signed music-folder internal routes mounted on the root instance. */
 export function registerMusicInternalRoutes(app: FastifyInstance): void {
@@ -77,4 +78,6 @@ export function registerMusicRoutes(instance: FastifyInstance): void {
   instance.register(createSidecarRoutes, { prefix: '/api/v1' });
   // Audiophile Integrity & Mastering Lab (Track 4 Bet #3A)
   instance.register(createIntegrityRoutes, { prefix: '/api/v1' });
+  // Record Store Mode pocket index (Track 4 PR 4B)
+  instance.register(createPocketIndexRoutes, { prefix: '/api/v1' });
 }

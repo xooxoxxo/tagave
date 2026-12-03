@@ -43,6 +43,27 @@ export function qualityLine(formats: readonly string[] | null, bitDepth: number 
   return `${format} ${bitDepth}/${Number.isInteger(khz) ? khz : khz.toFixed(1)}`;
 }
 
+/** A copy's title, artist (Discogs "(2)" suffixes dropped) and format label, from its basic_info and formats. */
+export function physicalNames(basicInfo: Record<string, unknown> | null, formats: unknown): { title: string | null; artist: string | null; format: string | null } {
+  const info = basicInfo ?? {};
+  const artists = Array.isArray(info['artists']) ? (info['artists'] as unknown[]).filter((a): a is string => typeof a === 'string') : [];
+  return {
+    title: typeof info['title'] === 'string' ? info['title'] : null,
+    artist: artists.map((a) => a.replace(/\s*\(\d+\)$/, '')).join(', ') || null,
+    format: physicalFormatLabel(formats) ?? physicalFormatLabel(info['formats']),
+  };
+}
+
+/**
+ * A copy on the shelf, the same copies as the library answer: not removed,
+ * not being removed, shown. `ref` names the collection_items row in the query.
+ */
+export const SHELF_COPY = (libraryId: string, ref: 'ci' | 'collection_items' = 'ci'): SQL => {
+  const t = sql.raw(ref);
+  return sql`${t}.library_id = ${libraryId} and ${t}.removed_at is null and ${t}.push_state is distinct from 'removing'
+    and collection_item_shown(${t})`;
+};
+
 /** An album still in the library: not every one of its tracks deleted (as the wantlist checks). */
 const LIVE_LA = sql.raw(albumLiveSql('la.id'));
 
@@ -58,17 +79,7 @@ async function localPhysical(db: Db, libraryId: string, codes: string[]): Promis
        and (ci.barcode in (${inList(codes)}) or r.barcode in (${inList(codes)}))
      order by ci.created_at
      limit 10`) as unknown as Array<{ id: string; basic_info: Record<string, unknown> | null; formats: unknown; shelf_location: string | null }>;
-  return rows.map((r) => {
-    const info = r.basic_info ?? {};
-    const artists = Array.isArray(info['artists']) ? (info['artists'] as unknown[]).filter((a): a is string => typeof a === 'string') : [];
-    return {
-      itemId: r.id,
-      title: typeof info['title'] === 'string' ? info['title'] : null,
-      artist: artists.map((a) => a.replace(/\s*\(\d+\)$/, '')).join(', ') || null,
-      format: physicalFormatLabel(r.formats) ?? physicalFormatLabel(info['formats']),
-      shelfLocation: r.shelf_location,
-    };
-  });
+  return rows.map((r) => ({ itemId: r.id, ...physicalNames(r.basic_info, r.formats), shelfLocation: r.shelf_location }));
 }
 
 async function localDigital(db: Db, libraryId: string, codes: string[]): Promise<BarcodeOwnedDigital[]> {
@@ -184,7 +195,7 @@ function candidateOf(r: CanonicalRelease, source: 'musicbrainz' | 'discogs'): Ba
  * no owner (a Discogs wantlist, a standalone entry) or their own (a linked
  * app's suggestion they took, or one added as user:<id>).
  */
-const WANT_VISIBLE = (userId: string) => sql`(
+export const WANT_VISIBLE = (userId: string) => sql`(
   coalesce(
     (select s.user_id::text from mc_wantlist_suggestions s where s.wantlist_item_id = w.id limit 1),
     (select ml.user_id::text from mc_links ml where w.origin = 'mc:' || ml.id::text),
@@ -211,8 +222,7 @@ async function annotate(db: Db, libraryId: string, userId: string, candidates: B
   const discogsIn = discogsIds.length ? sql.join(discogsIds.map((x) => sql`${x}`), sql`, `) : null;
   const rgs = rgMbids.length ? sql`select id from release_groups where mbid::text in (${inList(rgMbids)})` : sql`select null::uuid where false`;
   // the same copies as the library answer: on the shelf, not being removed
-  const SHELF_COPY = sql`ci.library_id = ${libraryId} and ci.removed_at is null and ci.push_state is distinct from 'removing'
-    and collection_item_shown(ci)`;
+  const shelfCopy = SHELF_COPY(libraryId);
   const [hit] = await db.execute(sql`
     select
       array(select r.mbid::text from local_albums la join releases r on r.id = la.release_id
@@ -224,11 +234,11 @@ async function annotate(db: Db, libraryId: string, userId: string, candidates: B
              where la.library_id = ${libraryId} and la.state != 'ignored' and ${LIVE_LA}
                and ${discogsIn ? sql`r.discogs_release_id in (${discogsIn})` : sql`false`}) as digital_discogs,
       array(select coalesce(r.mbid::text, ci.release_mbid::text) from collection_items ci left join releases r on r.id = ci.release_id
-             where ${SHELF_COPY}
+             where ${shelfCopy}
                and ${relMbids.length ? sql`coalesce(r.mbid::text, ci.release_mbid::text) in (${inList(relMbids)})` : sql`false`}) as shelf_rel,
       -- the copy's own Discogs id, or that of the release it is linked to (a MusicBrainz pick)
       array(select coalesce(ci.discogs_release_id, r.discogs_release_id)::text from collection_items ci left join releases r on r.id = ci.release_id
-             where ${SHELF_COPY}
+             where ${shelfCopy}
                and ${discogsIn ? sql`coalesce(ci.discogs_release_id, r.discogs_release_id) in (${discogsIn})` : sql`false`}) as shelf_discogs,
       array(select coalesce(w.release_group_mbid, rg.mbid::text) from wantlist_items w left join release_groups rg on rg.id = w.release_group_id
              where w.library_id = ${libraryId} and w.removed_at is null and ${WANT_VISIBLE(userId)}) as want_rg,

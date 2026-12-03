@@ -48,7 +48,7 @@ type ItemRow = typeof collectionItems.$inferSelect;
  * never leaves through tagave: it is changed in the app it comes from.
  */
 // an album whose tracks were all deleted is not on disk (its local_albums row stays)
-const HAS_LOCAL = sql`exists (
+export const HAS_LOCAL = sql`exists (
   select 1 from local_albums la
    where la.library_id = ${collectionItems.libraryId} and la.state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
      and (la.id = ${collectionItems.localAlbumId}
