@@ -67,7 +67,13 @@ export const DEFAULT_NAMING_RULES: NamingRules = {
 
 /** Parse `libraries.settings.naming` into validated NamingRules (saved: true) or defaults (saved: false). */
 export function parseNamingRulesSetting(raw: unknown): { rules: NamingRules; saved: boolean } {
-  const parsed = namingRulesSchema.safeParse(raw);
+  // Tolerate auxiliary Drop Pool pre-flight flag (`poolPreflight`) co-located under `settings.naming`.
+  let candidate = raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'poolPreflight' in (raw as Record<string, unknown>)) {
+    const { poolPreflight: _ignored, ...rest } = raw as Record<string, unknown>;
+    candidate = rest;
+  }
+  const parsed = namingRulesSchema.safeParse(candidate);
   if (parsed.success && Object.keys(rulesProblems(parsed.data)).length === 0) {
     return { rules: parsed.data, saved: true };
   }

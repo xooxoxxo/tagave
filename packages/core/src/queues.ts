@@ -15,6 +15,7 @@ export const WORKER_QUEUES = [
   'cache.purge', 'mc.purge', 'connections.pull', 'listenLinks.resolve', 'similarArtists.fetch', 'files.trash', 'files.split', 'files.upgrade', 'files.move', 'files.embedCover', 'lidarr.poll', 'lidarr.get', 'pool.scan',
   'dj.analyze',
   'nsp.sync',
+  'quality.audit', 'quality.integrity', 'riplog.parse',
   'books.group',
 ] as const;
 
@@ -81,6 +82,10 @@ export const QUEUES_RIDING_WITH: Readonly<Record<string, string>> = {
   // Living Liner (Track 4 §3): credits backfill rides with release enrichment; sidecar staging reads the music folder with art.fetch
   'credits.backfill': 'enrich.release',
   'sidecar.stage': 'art.fetch',
+  // Audiophile Integrity & Mastering Lab (Track 4 §4.1): all read the music folder on worker-files
+  'quality.audit': 'tags.apply',
+  'quality.integrity': 'tags.apply',
+  'riplog.parse': 'scan.parse',
 };
 
 /**
@@ -96,6 +101,7 @@ export const MUSIC_FOLDER_QUEUES: readonly string[] = [
   'scan.root', 'scan.dir', 'scan.sweep', 'roots.validate', 'scan.parse', 'cluster.dir',
   'art.fetch', 'sidecar.stage', 'fingerprint.album', 'fingerprint.sweep', 'dj.analyze',
   'tags.preview', 'tags.apply', 'tags.revert', 'files.trash', 'files.split', 'files.upgrade', 'files.move', 'files.embedCover', 'pool.scan', 'nsp.sync',
+  'quality.audit', 'quality.integrity', 'riplog.parse',
 ];
 
 /**

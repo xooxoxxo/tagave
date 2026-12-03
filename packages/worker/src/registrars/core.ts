@@ -4,6 +4,7 @@ import { clusterDirJob, type ClusterDirJobData } from '../jobs/cluster/clusterDi
 import { clusterRepairDiscsJob, type ClusterRepairDiscsJobData } from '../jobs/cluster/clusterRepairDiscs.js';
 import { cachePurgeJob, type CachePurgeJobData } from '../jobs/music/cachePurge.js';
 import { filterCountsRefreshJob, type FilterCountsRefreshJobData } from '../jobs/music/filterCountsRefresh.js';
+import { ripLogParseJob, type RipLogParseJobData } from '../jobs/files/ripLogParse.js';
 import { filesBackfillDigestJob, type FilesBackfillDigestJobData } from '../jobs/scan/filesBackfillDigest.js';
 import { rootsValidateJob, type RootsValidateJobData } from '../jobs/scan/rootsValidate.js';
 import { scanDirJob, type ScanDirJobData } from '../jobs/scan/scanDir.js';
@@ -12,7 +13,7 @@ import { scanRootJob, type ScanRootJobData } from '../jobs/scan/scanRoot.js';
 import { scanSweepJob, type ScanSweepJobData } from '../jobs/scan/scanSweep.js';
 import { groupingSingletonKey } from '../lib/appFiles.js';
 import { startFolderWatch } from '../lib/folderWatch/watch.js';
-import { NO_ROOT, rootOfFile } from '../lib/parking.js';
+import { NO_ROOT, rootOfAlbum, rootOfFile, rootOfSidecar } from '../lib/parking.js';
 import { tracked } from '../lib/watchdog.js';
 import type { QueueRegistration, RegistrarDeps } from './types.js';
 
@@ -88,6 +89,25 @@ export function coreWorkerRegistrations({ ctx, setFolderWatch }: RegistrarDeps):
       options: { batchSize: 1 },
       run: async (job) => filesBackfillDigestJob(ctx, (job.data ?? {}) as FilesBackfillDigestJobData),
       bootSends: [{ data: {}, options: { singletonKey: 'files.backfillDigest' } }],
+    },
+    // AccurateRip rip log parser (Track 4 §4.1): rides with scan.parse on worker-files
+    {
+      queue: 'riplog.parse',
+      gate: 'scan.parse',
+      options: { batchSize: 4, pollingIntervalSeconds: 2 },
+      settle: true,
+      park: {
+        rootOf: (d: RipLogParseJobData) =>
+          d.sidecarFileId ? rootOfSidecar(ctx, d.sidecarFileId) : d.albumId ? rootOfAlbum(ctx, d.albumId) : null,
+        singletonKey: (d: RipLogParseJobData) =>
+          d.sidecarFileId
+            ? `riplog:${d.sidecarFileId}`
+            : d.albumId
+              ? `riplog:album:${d.albumId}`
+              : 'riplog.parse:sweep',
+      },
+      run: async (job) => ripLogParseJob(ctx, (job.data ?? {}) as RipLogParseJobData),
+      schedules: [{ cron: '*/30 * * * *', data: { sweep: true }, options: { singletonKey: 'riplog.parse:sweep' } }],
     },
     {
       queue: 'cluster.dir',

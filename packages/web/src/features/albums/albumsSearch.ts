@@ -76,6 +76,7 @@ export function parseAlbumsSearch(raw: Record<string, unknown>): AlbumsSearch {
   if (typeof sort === 'string' && (ALBUMS_SORTS as readonly string[]).includes(sort)) out['sort'] = sort;
   const view = raw['view'];
   if (view === 'list' || view === 'grid') out['view'] = view;
+  if (raw['versions'] === 'preferred') out['versions'] = 'preferred';
   return out as AlbumsSearch;
 }
 
@@ -85,8 +86,8 @@ export function albumsQueryOf(search: AlbumsSearch): AlbumsQuery {
 }
 
 export function activeFilterCount(search: AlbumsSearch): number {
-  // root only narrows the folder filter; it is not a filter of its own
-  const { sort: _s, view: _v, root: _r, ...rest } = search;
+  // root only narrows the folder filter; versions is a toolbar display toggle
+  const { sort: _s, view: _v, root: _r, versions: _ver, ...rest } = search;
   return Object.values(rest).reduce<number>(
     (n, v) => n + (Array.isArray(v) ? v.length : v === undefined || v === '' ? 0 : 1),
     0,
@@ -190,6 +191,7 @@ const GAP_WORD: Record<string, string> = {
 function baseChipLabel(key: string, value: string | number): string {
   if (key === 'q') return `“${value}”`;
   if (key === 'liked') return 'Liked';
+  if (key === 'versions') return 'Preferred editions';
   if (key === 'decade') return `${value}s`;
   if (key === 'format' || key === 'genre' || key === 'release_type') return String(value);
   if (key === 'resolution') return RESOLUTION_WORD[String(value)] ?? String(value);

@@ -40,6 +40,8 @@ export interface AlbumGridCardProps {
   narrow: boolean;
   selected: boolean;
   maintenance: boolean;
+  /** When `versions=preferred` is active, show subtle `N editions` caption on preferred cards. */
+  groupedEditions?: boolean;
   /** the red dot: needs attention (Maintenance) or needs your review */
   attention: boolean;
   /** the selection checkbox in the cover's corner; absent for a role that can't select */
@@ -52,7 +54,7 @@ export interface AlbumGridCardProps {
   rootProps?: HTMLAttributes<HTMLDivElement> | undefined;
 }
 
-export function AlbumGridCard({ album, width, pad, narrow, selected, maintenance, attention, check = null, more = null, moreRoom = false, rootProps }: AlbumGridCardProps) {
+export function AlbumGridCard({ album, width, pad, narrow, selected, maintenance, groupedEditions = false, attention, check = null, more = null, moreRoom = false, rootProps }: AlbumGridCardProps) {
   return (
     <div
       className={selected ? styles.albumCardSelected : styles.albumCard}
@@ -91,6 +93,9 @@ export function AlbumGridCard({ album, width, pad, narrow, selected, maintenance
           <span className={album.isLossless ? styles.formatLossless : album.isMixed ? styles.formatMixed : styles.formatTag}>{formatLabel(album)}</span>
           {' · '}{album.trackCount} {album.trackCount === 1 ? 'track' : 'tracks'}
           {album.year ? ` · ${album.year}` : ''}
+          {groupedEditions && album.versionCount && album.versionCount > 1 && (
+            <span className={styles.editionsCaption}> · {album.versionCount} editions</span>
+          )}
           {maintenance && album.matchKind && album.matchKind !== 'auto_strong' && (
             KIND_TAG[album.matchKind] && <span className={styles.kindTag} title={KIND_TAG[album.matchKind]!.title}> · {KIND_TAG[album.matchKind]!.text}</span>
           )}

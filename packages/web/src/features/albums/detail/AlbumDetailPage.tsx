@@ -23,7 +23,7 @@
  * (?tab=care, ?issues) do, opening their row in the inspector.
  */
 import { Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { IdentifyRequestView } from '@tagave/shared';
+import type { IdentifyRequestView, SidecarBooklet } from '@tagave/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { isNotFound, NotFoundPage } from '../../../app/shell/NotFound';
@@ -34,7 +34,7 @@ import { useMediaQuery } from '../../../lib/hooks/useMediaQuery';
 import { ALBUM_WIDGETS, type AlbumWidgetId } from '../../../lib/prefs/albumWidgets';
 import { useDisplayPrefs } from '../../../lib/prefs/displayPrefs';
 import { useMaintenance } from '../../../lib/prefs/maintenance';
-import { Button, CloseIcon, PageShell } from '../../../ui/primitives';
+import { Button, CloseIcon, PageShell, showToast } from '../../../ui/primitives';
 import { PageBackActionContext } from '../../../ui/primitives/PageShell';
 import { MaintenanceInspector, type InspectorSelection, type InspectorStateModel, type InspectorTool, type MaintenanceInspectorProps } from '../../care/MaintenanceInspector';
 import { MaintenanceTaskStatus } from '../../care/MaintenanceTaskStatus';
@@ -64,11 +64,16 @@ import { aboutExcerpt, albumLines, caretPath, countryName, formatLine, formatRel
 import { AlbumFlowHeader } from './AlbumFlowHeader';
 import { AlbumFolders } from './AlbumFolders';
 import { AlbumHero } from './AlbumHero';
+import { AlbumLinerNotes, buildSleeveSlides, hasLinerNotesContent, type SleeveSlide } from './AlbumLinerNotes';
 import { AlbumMoreButton, useAlbumDrawer, type AlbumInfoTab, type AlbumSummary } from './AlbumMenu';
 import { albumPlayWait, offlineLine, rescanHint } from './albumOffline';
 import { AlbumSections, ReviewsSection } from './AlbumSections';
 import { AlbumTracks } from './AlbumTracks';
+import { AlbumVersionsMenu } from './AlbumVersionsMenu';
+import { BookletViewerModal } from './BookletViewerModal';
+import { SleeveGallery } from './SleeveGallery';
 import { useAlbumFlow } from './useAlbumFlow';
+import { useAlbumCredits, useAlbumSidecars, usePreferAlbum, useResolveLabelId } from './useLivingLiner';
 import { errorDetail, readAcked, useAlbumMutations, writeAcked } from './useAlbumMutations';
 import styles from './AlbumDetailPage.module.css';
 
@@ -107,7 +112,7 @@ export function AlbumDetailPage() {
   const [reveal, setReveal] = useState<string | null>(null);
   const [ticks, setTicks] = useState(EMPTY_TICKS);
 
-  const [{ shortAlbumArt, shortAlbumWaves, albumWidgets }, setDisplayPrefs] = useDisplayPrefs();
+  const [{ shortAlbumArt, shortAlbumWaves, albumWidgets, showAlbumLinerNotes }, setDisplayPrefs] = useDisplayPrefs();
   const player = useCapabilities().data?.player;
   const likesOn = useLikesOn();
   const canPlay = playbackAvailable(player);
@@ -152,6 +157,13 @@ export function AlbumDetailPage() {
 
   const m = useAlbumMutations({ libraryId, albumId, tab, maintenance, canSplit });
   const { data: album, isLoading, isError, error: albumError, refetch, dataUpdatedAt } = m.albumQuery;
+  const creditsQuery = useAlbumCredits(libraryId, album?.id);
+  const sidecarsQuery = useAlbumSidecars(libraryId, album?.id);
+  const preferAlbum = usePreferAlbum(libraryId, albumId);
+  const primaryLabel = album?.release?.labels?.[0] ?? null;
+  const primaryLabelId = useResolveLabelId(libraryId, primaryLabel?.name).data ?? null;
+  const [activeBooklet, setActiveBooklet] = useState<SidecarBooklet | null>(null);
+  const [sleeveGallery, setSleeveGallery] = useState<{ slides: SleeveSlide[]; index: number } | null>(null);
 
   // ?issues links (tasks, the attention list, old "Library health" links):
   // Maintenance on, the strip open at the row the link is about.
@@ -447,9 +459,50 @@ export function AlbumDetailPage() {
   const statusNote: { text: string; live: boolean } | null = artNote ?? (plainNote ? { text: plainNote, live: false } : null);
   const dismissNote = () => { m.setNote(null); m.setArtAsked(false); };
 
+  const creditsData = creditsQuery.data;
+  const sidecarsData = sidecarsQuery.data;
+  const hasLinerNotes = hasLinerNotesContent(creditsData, sidecarsData);
+  const primaryLabelCatno = primaryLabel?.catalogNumber ?? primaryLabel?.catno ?? null;
+
+  const renderLabelNode = (labelObj: { name: string; catno?: string; catalogNumber?: string | null }, resolvedId: string | null) => {
+    const catno = labelObj.catalogNumber ?? labelObj.catno;
+    const link = resolvedId ? (
+      <Link to="/labels/$labelId" params={{ labelId: resolvedId }} className={styles.labelLink}>
+        {labelObj.name}
+      </Link>
+    ) : (
+      <Link to="/albums" search={{ label: [labelObj.name] } as never} className={styles.labelLink}>
+        {labelObj.name}
+      </Link>
+    );
+    return (
+      <>
+        {link}
+        {catno && <> · <span className={styles.catno}>{catno}</span></>}
+      </>
+    );
+  };
+
   const facts: Array<[string, ReactNode]> = [
     ['Released', formatReleased(album.release?.date, album.year)],
-    ['Label', album.release?.labels?.length ? album.release.labels.map((l) => (l.catno ? `${l.name} · ${l.catno}` : l.name)).join(', ') : null],
+    ['Label', album.release?.labels?.length ? (
+      <>
+        {album.release.labels.map((l, idx) => (
+          <span key={`${l.name}:${idx}`}>
+            {idx > 0 && ', '}
+            {renderLabelNode(l, idx === 0 ? primaryLabelId : null)}
+          </span>
+        ))}
+      </>
+    ) : null],
+    ...(creditsData?.highlights ?? []).map<[string, ReactNode]>((h) => [
+      h.label,
+      h.artistId ? (
+        <Link to="/artists/$artistId" params={{ artistId: h.artistId }} search={{ tab: 'credits' } as never} className={styles.labelLink}>
+          {h.name}
+        </Link>
+      ) : h.name,
+    ]),
     ['Country', countryName(album.release?.country)],
     ['Tracks', [trackCountText, album.discCount && album.discCount > 1 ? `${album.discCount} discs` : null, dur(album.totalDurationMs)].filter(Boolean).join(' · ')],
     ['Format', formatLine(album.tracks, album.formats) || album.formats?.join(', ') || null],
@@ -544,6 +597,22 @@ export function AlbumDetailPage() {
       label: 'About',
       content: <AlbumFacts facts={aboutFacts} source={{ discogs: usesDiscogs, mbid: album.release?.mbid }} />,
     },
+    ...(hasLinerNotes ? [{
+      value: 'liner',
+      label: 'Liner notes',
+      content: (
+        <AlbumLinerNotes
+          credits={creditsData}
+          sidecars={sidecarsData}
+          coverUrl={album.coverUrl}
+          albumTitle={title ?? 'Untitled'}
+          totalTracks={album.trackCount}
+          onOpenBooklet={(b) => { setSheet(null); setActiveBooklet(b); }}
+          onOpenSleeve={(slides, idx) => { setSheet(null); setSleeveGallery({ slides, index: idx }); }}
+          embedded
+        />
+      ),
+    }] : []),
     ...(album.releaseGroupId ? [{
       value: 'reviews',
       label: 'Reviews',
@@ -555,7 +624,8 @@ export function AlbumDetailPage() {
     }] : []),
   ];
 
-  const showFiller = shortAlbumArt && wantsFiller(album.tracks.length);
+  const showTwoColLiner = showAlbumLinerNotes && hasLinerNotes && tab === 'tracks';
+  const showFiller = shortAlbumArt && wantsFiller(album.tracks.length) && !showTwoColLiner;
   const tracksPanel = tab === 'tracks';
   const trackCount = album.trackCount == null ? null : album.isCueImage
     ? `${album.trackCount} audio ${album.trackCount === 1 ? 'file' : 'files'}`
@@ -571,7 +641,48 @@ export function AlbumDetailPage() {
     .flatMap(({ id }) => (id !== 'ownership' && albumWidgets[id] === placement ? headerValues[id] : []))
     .filter((v): v is string => !!v);
   const kickerParts = headerLine('above');
-  const factParts = headerLine('below');
+  const heroFactNodes: ReactNode[] = [
+    ...headerLine('below'),
+    ...(primaryLabel ? [renderLabelNode({ name: primaryLabel.name, catalogNumber: primaryLabelCatno }, primaryLabelId)] : []),
+  ];
+  const versionsControl = album.versions && album.versions.totalCount >= 2 ? (
+    <AlbumVersionsMenu
+      versions={album.versions}
+      canEdit={canCare}
+      preferringId={preferAlbum.isPending ? (preferAlbum.variables ?? null) : null}
+      onPrefer={(targetId) => {
+        preferAlbum.mutate(targetId, {
+          onSuccess: () => showToast({ message: 'Preferred edition updated.' }),
+          onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Could not update preferred edition.', tone: 'danger' }),
+        });
+      }}
+    />
+  ) : null;
+
+  const firstBooklet = sidecarsData?.booklets?.[0] ?? null;
+  const sleeveSlides = buildSleeveSlides(sidecarsData?.scans ?? [], album.coverUrl);
+  const mediaPills = (firstBooklet || (!showAlbumLinerNotes && sleeveSlides.length > 0)) ? (
+    <>
+      {firstBooklet && (
+        <button
+          type="button"
+          className={styles.bookletPill}
+          onClick={() => setActiveBooklet(firstBooklet)}
+        >
+          Booklet (PDF)
+        </button>
+      )}
+      {!showAlbumLinerNotes && sleeveSlides.length > 0 && (
+        <button
+          type="button"
+          className={styles.bookletPill}
+          onClick={() => setSleeveGallery({ slides: sleeveSlides, index: 0 })}
+        >
+          Scans · {sleeveSlides.length}
+        </button>
+      )}
+    </>
+  ) : null;
   const ownChip = showOwnChip && albumWidgets.ownership !== 'hidden' ? (
     <Link to="/collection" title="In your physical collection" className={styles.ownChip}>
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7" /><circle cx="10" cy="10" r="2" /></svg>
@@ -691,9 +802,12 @@ export function AlbumDetailPage() {
             originMatches={originMatches}
             flowRefs={flowRefs}
             kickerParts={kickerParts}
-            factParts={factParts}
+            factParts={heroFactNodes}
             albumWidgets={albumWidgets}
             ownChip={ownChip}
+            versionsControl={versionsControl}
+            creditHighlights={creditsData?.highlights ?? []}
+            mediaPills={mediaPills}
             offline={offline}
             excerpt={excerpt}
             onOpenReviewsInfo={(trigger) => { opener.current = trigger; openInfo('reviews'); }}
@@ -727,26 +841,45 @@ export function AlbumDetailPage() {
             </svg>
           </button>
 
-          <div ref={(el) => { flowRefs.tracks.current = el; }} className={styles.tracksArea}>
-            <AlbumTracks
-              tracks={visibleTracks}
-              missingTracks={album.missingTracks}
-              discCount={album.discCount}
-              albumArtists={[album.artistCredit, albumArtist, Array.isArray(album.release?.artistCredit) ? album.release.artistCredit.join(', ') : album.release?.artistCredit]}
-              artistNames={album.artists?.map((a) => a.name) ?? []}
-              maintenance={maintenance}
-              pick={canSplit ? { selected: picked, onToggle: togglePick } : null}
-              player={canPlay && !playDisabled ? { currentTrackId: playingTrackId, onPlay: (trackId) => void playAlbum(albumRef, trackId) } : null}
-              trackLike={likesOn ? (t) => <LikeKey kind="song" id={t.id} /> : null}
-              trackMenu={(canPlay && !playDisabled) || playlistsOn || likesOn ? (t) => (
-                <TrackActions
-                  label={`More for ${t.title ?? 'this track'}`}
-                  summary={{ title: t.title ?? 'Untitled', subtitle: [t.artist || artistLine, title].filter(Boolean).join(' · '), coverUrl: album.coverUrl }}
-                  source={{ trackIds: [t.id] }}
-                  artist={album.artists?.[0] ? { id: album.artists[0].id, name: album.artists[0].name } : null}
-                />
-              ) : null}
-            />
+          <div
+            ref={(el) => { flowRefs.tracks.current = el; }}
+            className={styles.tracksArea}
+            data-two-col={showTwoColLiner ? '' : undefined}
+          >
+            <div className={styles.tracksColumn}>
+              {showTwoColLiner && <h2 className={styles.tracklistHeading}>Tracklist</h2>}
+              <AlbumTracks
+                tracks={visibleTracks}
+                missingTracks={album.missingTracks}
+                discCount={album.discCount}
+                albumArtists={[album.artistCredit, albumArtist, Array.isArray(album.release?.artistCredit) ? album.release.artistCredit.join(', ') : album.release?.artistCredit]}
+                artistNames={album.artists?.map((a) => a.name) ?? []}
+                maintenance={maintenance}
+                pick={canSplit ? { selected: picked, onToggle: togglePick } : null}
+                player={canPlay && !playDisabled ? { currentTrackId: playingTrackId, onPlay: (trackId) => void playAlbum(albumRef, trackId) } : null}
+                trackLike={likesOn ? (t) => <LikeKey kind="song" id={t.id} /> : null}
+                trackMenu={(canPlay && !playDisabled) || playlistsOn || likesOn ? (t) => (
+                  <TrackActions
+                    label={`More for ${t.title ?? 'this track'}`}
+                    summary={{ title: t.title ?? 'Untitled', subtitle: [t.artist || artistLine, title].filter(Boolean).join(' · '), coverUrl: album.coverUrl }}
+                    source={{ trackIds: [t.id] }}
+                    artist={album.artists?.[0] ? { id: album.artists[0].id, name: album.artists[0].name } : null}
+                  />
+                ) : null}
+              />
+            </div>
+
+            {showTwoColLiner && (
+              <AlbumLinerNotes
+                credits={creditsData}
+                sidecars={sidecarsData}
+                coverUrl={album.coverUrl}
+                albumTitle={title ?? 'Untitled'}
+                totalTracks={album.trackCount}
+                onOpenBooklet={(b) => setActiveBooklet(b)}
+                onOpenSleeve={(slides, idx) => setSleeveGallery({ slides, index: idx })}
+              />
+            )}
           </div>
 
           {showFiller && (
@@ -818,6 +951,19 @@ export function AlbumDetailPage() {
             fixOpener={fixOpener}
             inspectorProps={inspectorProps}
           />
+          <BookletViewerModal
+            booklet={activeBooklet}
+            onClose={() => setActiveBooklet(null)}
+          />
+          {sleeveGallery && (
+            <SleeveGallery
+              slides={sleeveGallery.slides}
+              index={sleeveGallery.index}
+              albumTitle={title ?? 'Untitled'}
+              onIndexChange={(nextIndex) => setSleeveGallery((prev) => (prev ? { ...prev, index: nextIndex } : null))}
+              onClose={() => setSleeveGallery(null)}
+            />
+          )}
         </div>
         {sidebar && (
           <aside className={styles.inspectorSide} aria-label="Maintenance">

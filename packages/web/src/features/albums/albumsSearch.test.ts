@@ -87,4 +87,12 @@ describe('Focus 2.0 albumsSearch helpers', () => {
     expect(hasCurationFilters(s)).toBe(true);
     expect(withoutCurationFilters(s)).toEqual({ resolution: ['hi_res'] });
   });
+
+  it('parses versions=preferred without inflating filter count while keeping it in URL query', () => {
+    const parsed = parseAlbumsSearch({ versions: 'preferred' });
+    expect(parsed).toEqual({ versions: 'preferred' });
+    expect(activeFilterCount(parsed)).toBe(0);
+    expect(parseAlbumsSearch({ versions: 'all' })).toEqual({});
+    expect(chipText('versions', 'preferred')).toBe('Preferred editions');
+  });
 });

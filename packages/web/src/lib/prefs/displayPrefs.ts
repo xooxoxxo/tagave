@@ -20,6 +20,8 @@ export interface DisplayPrefs {
   shortAlbumArt: boolean;
   shortAlbumWaves: boolean;
   albumWidgets: AlbumWidgetLayout;
+  /** Show Direction A two-column liner notes & credits beside the tracklist on desktop (default on). */
+  showAlbumLinerNotes: boolean;
   /** The artist page: 'name' (the name first, notes in a column beside the albums) or 'albums' (laid out like an album page). */
   artistLayout: 'name' | 'albums';
   /**
@@ -41,6 +43,7 @@ export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   shortAlbumArt: true,
   shortAlbumWaves: false,
   albumWidgets: DEFAULT_ALBUM_WIDGETS,
+  showAlbumLinerNotes: true,
   artistLayout: 'name',
   adaptiveColour: true,
   homeVaultShelf: true,
@@ -73,6 +76,7 @@ export function parseDisplayPrefs(raw: string | null | undefined): DisplayPrefs 
     shortAlbumArt: typeof stored['shortAlbumArt'] === 'boolean' ? stored['shortAlbumArt'] : true,
     shortAlbumWaves: stored['shortAlbumWaves'] === true,
     albumWidgets: parseAlbumWidgets(stored['albumWidgets']),
+    showAlbumLinerNotes: typeof stored['showAlbumLinerNotes'] === 'boolean' ? stored['showAlbumLinerNotes'] : true,
     artistLayout: stored['artistLayout'] === 'albums' ? 'albums' : 'name',
     adaptiveColour: typeof stored['adaptiveColour'] === 'boolean' ? stored['adaptiveColour'] : true,
     homeVaultShelf: typeof stored['homeVaultShelf'] === 'boolean' ? stored['homeVaultShelf'] : true,

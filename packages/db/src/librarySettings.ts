@@ -36,3 +36,19 @@ export function readDropPool(settings: Record<string, unknown>): DropPoolSetting
     dirPath: typeof p.dirPath === 'string' && p.dirPath ? p.dirPath : null,
   };
 }
+
+/**
+ * Whether Drop Pool pre-flight integrity & spectral lossless checks are enabled
+ * (`libraries.settings.naming.poolPreflight`, fallback `libraries.settings.dropPool.preflight`, default `true`).
+ */
+export function readPoolPreflight(settings: Record<string, unknown>): boolean {
+  const naming = settings['naming'];
+  if (naming && typeof naming === 'object' && typeof (naming as Record<string, unknown>)['poolPreflight'] === 'boolean') {
+    return (naming as Record<string, unknown>)['poolPreflight'] as boolean;
+  }
+  const pool = settings['dropPool'];
+  if (pool && typeof pool === 'object' && typeof (pool as Record<string, unknown>)['preflight'] === 'boolean') {
+    return (pool as Record<string, unknown>)['preflight'] as boolean;
+  }
+  return true;
+}

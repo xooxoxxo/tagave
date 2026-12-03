@@ -20,10 +20,11 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ruleDir, rulesProblems, samePath, type NamingRules } from '@tagave/core';
+import { readPoolPreflight } from '@tagave/db';
 import {
   DROP_POOL_DEFAULT_DIR, DROP_POOL_STATES, TRASH_DIR, inboxActionSchema, organizeRequestSchema, putDropPoolSchema, putNamingSchema, namingRulesSchema,
   type DropPoolState, type DropPoolStatus, type DropPoolView, type InboxItem, type InboxReason, type NamingView, type OrganizeAlbum, type OrganizeView,
-  type PoolCandidate, type PoolFile, type PoolPairing, type PoolState,
+  type PoolCandidate, type PoolFile, type PoolPairing, type PoolPreflightWarning, type PoolState,
 } from '@tagave/shared';
 import { getSql } from '../../db.js';
 import { getBoss } from '../../boss.js';
@@ -106,6 +107,7 @@ async function dropPoolView(libraryId: string): Promise<DropPoolView> {
     counts: counts ?? { waiting: 0, inbox: 0, imported: 0, skipped: 0 },
     problem: roots.length === 0 ? 'No writable music folder' : null,
     state: pool.enabled && root ? poolStateOf(settings, pool) : null,
+    poolPreflight: readPoolPreflight(settings),
   };
 }
 
@@ -154,6 +156,7 @@ async function organizeView(libraryId: string): Promise<OrganizeView> {
 interface PoolRow {
   id: string; state: PoolState; reason: InboxReason | null; dirPath: string; files: PoolFile[] | null; candidates: PoolCandidate[] | null;
   bestReleaseId: string | null; pairing: PoolPairing[] | null; existingAlbumId: string | null; moveId: string | null; error: string | null;
+  preflightWarning: PoolPreflightWarning | null;
   updatedAt: Date | string; exTitle: string | null; exArtist: string | null; exDirs: string[] | null;
 }
 
@@ -163,7 +166,8 @@ async function inboxItems(libraryId: string, itemId?: string): Promise<InboxItem
   const { rules } = await namingSettings(sql, libraryId);
   const rows = await sql<PoolRow[]>`
     select p.id::text as id, p.state, p.reason, p.dir_path as "dirPath", p.files, p.candidates, p.best_release_id::text as "bestReleaseId",
-           p.pairing, p.existing_album_id::text as "existingAlbumId", p.move_id::text as "moveId", p.error, p.updated_at as "updatedAt",
+           p.pairing, p.existing_album_id::text as "existingAlbumId", p.move_id::text as "moveId", p.error,
+           p.preflight_warning as "preflightWarning", p.updated_at as "updatedAt",
            la.title_guess as "exTitle", la.artist_guess as "exArtist", la.dir_paths as "exDirs"
       from pool_items p left join local_albums la on la.id = p.existing_album_id
      where p.library_id = ${libraryId}
@@ -183,7 +187,9 @@ async function inboxItems(libraryId: string, itemId?: string): Promise<InboxItem
       id: r.id, state: r.state, reason: r.reason, folder,
       files: (r.files ?? []).length, best, candidates, pairing: r.pairing ?? [],
       existing: r.existingAlbumId ? { albumId: r.existingAlbumId, title: r.exTitle ?? 'Untitled', artist: r.exArtist, folder: r.exDirs?.[0] ?? null } : null,
-      toDir, moveId: r.moveId, error: r.error, updatedAt: new Date(r.updatedAt).toISOString(),
+      toDir, moveId: r.moveId, error: r.error,
+      ...(r.preflightWarning ? { preflightWarning: r.preflightWarning } : {}),
+      updatedAt: new Date(r.updatedAt).toISOString(),
     };
   });
 }
@@ -214,7 +220,13 @@ export async function createNamingRoutes(fastify: FastifyInstance) {
     const { rules } = parse(putNamingSchema, request.body);
     const problems = rulesProblems(rules);
     if (Object.keys(problems).length) throw new ApiError(400, 'Bad Request', Object.entries(problems).map(([k, v]) => `${k}: ${v}`).join('; '));
-    await saveSetting(getSql(), libraryId, 'naming', rules);
+    const sql = getSql();
+    const prevNaming = (await settingsOf(sql, libraryId))['naming'];
+    const poolPreflight =
+      prevNaming && typeof prevNaming === 'object' && typeof (prevNaming as Record<string, unknown>)['poolPreflight'] === 'boolean'
+        ? (prevNaming as Record<string, unknown>)['poolPreflight']
+        : undefined;
+    await saveSetting(sql, libraryId, 'naming', poolPreflight === undefined ? rules : { ...rules, poolPreflight });
     return namingView(libraryId);
   });
 
@@ -231,9 +243,20 @@ export async function createNamingRoutes(fastify: FastifyInstance) {
     const { libraryId } = paramsOf(request);
     const body = parse(putDropPoolSchema, request.body);
     const sql = getSql();
-    const current = dropPoolSetting(await settingsOf(sql, libraryId));
+    const settings = await settingsOf(sql, libraryId);
+    const current = dropPoolSetting(settings);
+    const savePoolPreflight = async () => {
+      if (body.poolPreflight === undefined) return;
+      const existingNaming = settings['naming'];
+      const baseNaming =
+        existingNaming && typeof existingNaming === 'object' && !Array.isArray(existingNaming)
+          ? (existingNaming as Record<string, unknown>)
+          : {};
+      await saveSetting(sql, libraryId, 'naming', { ...baseNaming, poolPreflight: body.poolPreflight });
+    };
     if (!body.enabled) {
       await saveSetting(sql, libraryId, 'dropPool', { ...current, enabled: false });
+      await savePoolPreflight();
       return dropPoolView(libraryId);
     }
     const roots = await sql<Array<{ id: string }>>`
@@ -249,6 +272,7 @@ export async function createNamingRoutes(fastify: FastifyInstance) {
       select count(*)::int as n from files where scan_root_id = ${rootId} and status = 'present' and rel_path like ${like}`;
     if ((held?.n ?? 0) > 0) throw new ApiError(409, 'Conflict', 'That folder holds songs of the library');
     await saveSetting(sql, libraryId, 'dropPool', { enabled: true, scanRootId: rootId, dirPath });
+    await savePoolPreflight();
     // the worker makes the folder and takes a first look
     await send('pool.scan', { libraryId, create: true }, `pool.scan:${libraryId}`);
     return dropPoolView(libraryId);

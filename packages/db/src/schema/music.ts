@@ -11,6 +11,7 @@ import {
   numeric,
   pgTable,
   primaryKey,
+  real,
   smallint,
   text,
   timestamp,
@@ -977,5 +978,78 @@ export const albumFilterCounts = pgTable(
     secondaryTypesIdx: index('idx_album_filter_counts_secondary_types').using('gin', table.secondaryTypes),
     countryIdx: index('idx_album_filter_counts_country').on(table.libraryId, table.country).where(sql`country is not null`),
     yearIdx: index('idx_album_filter_counts_year').on(table.libraryId, table.yearGuess).where(sql`year_guess is not null`),
+  })
+);
+
+/**
+ * Audiophile Integrity & Mastering Lab per-file analysis (0103, Track 4 §4.1):
+ * flac -t / decode integrity, EBU R128 / ReplayGain 2.0, DR14 dynamic range,
+ * fake-FLAC spectral cutoff verdict, and compact 320x120 spectrogram PNG (only for suspect tracks).
+ */
+export const fileAudioAnalysis = pgTable(
+  'file_audio_analysis',
+  {
+    fileId: uuid('file_id')
+      .primaryKey()
+      .references(() => files.id, { onDelete: 'cascade' }),
+    libraryId: uuid('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    audioHash: varchar('audio_hash', { length: 64 }),
+    fileSizeBytes: bigint('file_size_bytes', { mode: 'number' }),
+    fileMtime: bigint('file_mtime', { mode: 'number' }),
+    integrityStatus: varchar('integrity_status', { length: 20 }),
+    integrityError: text('integrity_error'),
+    integrityCheckedAt: timestamp('integrity_checked_at', { withTimezone: true }),
+    lufsIntegrated: real('lufs_integrated'),
+    truePeakDbtp: real('true_peak_dbtp'),
+    rgTrackGainDb: real('rg_track_gain_db'),
+    rgTrackPeak: real('rg_track_peak'),
+    rgAlbumGainDb: real('rg_album_gain_db'),
+    rgAlbumPeak: real('rg_album_peak'),
+    drScore: smallint('dr_score'),
+    albumDrScore: smallint('album_dr_score'),
+    spectralCutoffHz: integer('spectral_cutoff_hz'),
+    spectralConfidence: real('spectral_confidence'),
+    transcodeVerdict: varchar('transcode_verdict', { length: 20 }),
+    spectrogramPng: customType<{ data: Buffer }>({ dataType: () => 'bytea' })('spectrogram_png'),
+    analyzedAt: timestamp('analyzed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    libraryIdx: index('idx_file_audio_analysis_library').on(table.libraryId),
+    integrityIdx: index('idx_file_audio_analysis_integrity').on(table.libraryId, table.integrityCheckedAt),
+    verdictIdx: index('idx_file_audio_analysis_verdict')
+      .on(table.libraryId, table.transcodeVerdict)
+      .where(sql`transcode_verdict = 'suspect'`),
+    hashIdx: index('idx_file_audio_analysis_hash')
+      .on(table.audioHash)
+      .where(sql`audio_hash is not null`),
+  })
+);
+
+/**
+ * Parsed EAC / XLD / Whipper AccurateRip rip logs linked to sidecar_files (0103, Track 4 §4.1).
+ */
+export const sidecarRipLogs = pgTable(
+  'sidecar_rip_logs',
+  {
+    sidecarFileId: uuid('sidecar_file_id')
+      .primaryKey()
+      .references(() => sidecarFiles.id, { onDelete: 'cascade' }),
+    libraryId: uuid('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    localAlbumId: uuid('local_album_id').references(() => localAlbums.id, { onDelete: 'set null' }),
+    ripper: varchar({ length: 20 }),
+    accurateripStatus: varchar('accuraterip_status', { length: 24 }),
+    accurateripConfidence: integer('accuraterip_confidence'),
+    tracksVerified: integer('tracks_verified'),
+    tracksTotal: integer('tracks_total'),
+    checksumValid: boolean('checksum_valid'),
+    summary: jsonb(),
+    parsedAt: timestamp('parsed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    albumIdx: index('idx_sidecar_rip_logs_album').on(table.libraryId, table.localAlbumId),
   })
 );

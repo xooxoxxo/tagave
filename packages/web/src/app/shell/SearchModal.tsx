@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import type { PlaylistSummary, PlaylistView } from '@tagave/shared';
+import type { CreditRoleGroupView, CreditsBrowseItem, PlaylistSummary, PlaylistView } from '@tagave/shared';
 import { useCan } from '../../lib/auth/usePermissions';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import { useCapabilities } from '../../features/player/usePlayer';
@@ -39,6 +39,8 @@ export interface SearchResult {
   tracks: { id: string; title: string; albumId: string; albumTitle: string; artist: string | null }[];
   /** only when the search was narrowed to labels (`?kind=labels`) */
   labels?: { name: string; albumCount: number }[];
+  /** credited people and studios across the library (Living Liner §3.3) */
+  credits?: CreditsBrowseItem[];
 }
 
 export type Row =
@@ -48,6 +50,7 @@ export type Row =
   | { type: 'track'; id: string; albumId: string; albumTitle: string; primary: string; secondary: string; artist: string | null }
   | { type: 'playlist'; id: string; primary: string; secondary: string }
   | { type: 'label'; primary: string; secondary: string }
+  | { type: 'credit'; kind: 'person' | 'studio'; artistId: string | null; primary: string; secondary: string }
   | Suggestion;
 
 export interface SearchScope {
@@ -60,6 +63,21 @@ export interface SearchScope {
 }
 
 const albumsWord = (n: number) => `${n} album${n === 1 ? '' : 's'}`;
+
+const CREDIT_ROLE_LABEL: Record<CreditRoleGroupView, string> = {
+  producer: 'Producer',
+  mixing: 'Mixing',
+  mastering: 'Mastering',
+  engineer: 'Engineer',
+  studio: 'Studio',
+  musician: 'Musician',
+  other: 'Artwork',
+};
+
+function creditSecondary(item: CreditsBrowseItem): string {
+  const roles = item.roleGroups.map((r) => CREDIT_ROLE_LABEL[r] ?? r).slice(0, 2).join(', ');
+  return [roles || (item.kind === 'studio' ? 'Studio' : 'Credit'), albumsWord(item.albumCount)].filter(Boolean).join(' · ');
+}
 
 export interface RowOptions {
   /** the kinds shown (searchGrammar shownKinds): all but labels by default */
@@ -75,7 +93,7 @@ export interface RowOptions {
  * was searched).
  */
 export function searchRows(data: SearchResult | undefined, words: string, settled: boolean, scoped: boolean, opts: RowOptions = {}): Row[] {
-  const kinds = opts.kinds ?? new Set<ScopeKind>(['album', 'artist', 'song', 'playlist']);
+  const kinds = opts.kinds ?? new Set<ScopeKind>(['album', 'artist', 'song', 'playlist', 'credit']);
   const first: Row[] = scoped && words ? [{ type: 'scope', primary: `“${words}”`, secondary: '' }] : [];
   const folded = fold(words);
   const playlists: Row[] = kinds.has('playlist') && words.length >= 2
@@ -102,12 +120,19 @@ export function searchRows(data: SearchResult | undefined, words: string, settle
       secondary: `${t.artist ?? 'Unknown'} · ${t.albumTitle}`,
     })),
     ...playlists,
+    ...(kinds.has('credit') ? data.credits ?? [] : []).map<Row>((c) => ({
+      type: 'credit',
+      kind: c.kind,
+      artistId: c.artistId,
+      primary: c.name,
+      secondary: creditSecondary(c),
+    })),
     ...(kinds.has('label') ? data.labels ?? [] : []).map<Row>((l) => ({ type: 'label', primary: l.name, secondary: albumsWord(l.albumCount) })),
   ];
 }
 
 const SECTION: Partial<Record<Row['type'], string>> = {
-  album: 'Albums', artist: 'Artists', track: 'Songs', playlist: 'Playlists', label: 'Labels',
+  album: 'Albums', artist: 'Artists', track: 'Songs', playlist: 'Playlists', credit: 'Credits', label: 'Labels',
 };
 const ACTABLE = new Set<Row['type']>(['album', 'track', 'playlist']);
 
@@ -234,6 +259,10 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
     } else if (row.type === 'artist') {
       // Tag-only artist (no linked identity yet): open their albums.
       navigate({ to: '/albums', search: { artist: row.primary } as never });
+    } else if (row.type === 'credit' && row.artistId) {
+      navigate({ to: '/artists/$artistId', params: { artistId: row.artistId } as never, search: { tab: 'credits' } as never });
+    } else if (row.type === 'credit') {
+      navigate({ to: '/albums', search: { q: row.primary } as never });
     } else if (row.type === 'label') {
       navigate({ to: '/albums', search: { label: [row.primary] } as never });
     } else if (row.type === 'playlist') {
@@ -284,7 +313,7 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
     if (suggested) return [{ label: '', rows: indexed }];
     return [
       { label: scope?.label ?? '', rows: indexed.filter((r) => r.row.type === 'scope') },
-      ...(['album', 'artist', 'track', 'playlist', 'label'] as const).map((t) => ({ label: SECTION[t]!, rows: indexed.filter((r) => r.row.type === t) })),
+      ...(['album', 'artist', 'track', 'playlist', 'credit', 'label'] as const).map((t) => ({ label: SECTION[t]!, rows: indexed.filter((r) => r.row.type === t) })),
     ].filter((s) => s.rows.length > 0);
   }, [rows, scope, suggested]);
 

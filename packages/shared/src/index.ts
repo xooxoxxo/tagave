@@ -639,5 +639,8 @@ export * from './credits.js';
 export * from './labels.js';
 export * from './sidecars.js';
 
+// Audiophile Integrity & Mastering Lab (Track 4 Bet #3)
+export * from './audioIntegrity.js';
+
 // Quiet Personal Listening Ledger (Track 4 Bet #5)
 export * from './listeningLedger.js';
