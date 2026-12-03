@@ -249,6 +249,14 @@ export interface PocketSyncDeps {
   /** Where `online` (the window) and `visibilitychange` (the document) fire. */
   win: EventTarget;
   doc: EventTarget;
+  /** After a sync that worked: load the scanner's barcode reader so it is cached for the shop. */
+  warmScanner: () => void;
+}
+
+/** Without the browser's own BarcodeDetector the scanner needs ZXing's wasm: fetched now, cached for offline. */
+function warmScanner(): void {
+  if ('BarcodeDetector' in globalThis) return;
+  void import('./barcodeDetect').then((m) => m.warmZxing()).catch(() => undefined);
 }
 
 function defaultDeps(): PocketSyncDeps {
@@ -273,6 +281,7 @@ function defaultDeps(): PocketSyncDeps {
     now: () => Date.now(),
     win: globalThis as unknown as EventTarget,
     doc: (globalThis.document ?? new EventTarget()) as EventTarget,
+    warmScanner,
   };
 }
 
@@ -288,6 +297,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   let stopped = false;
   let running = false;
   let warmed = false;
+  let scannerWarmed = false;
   /** The session last seen, and whether the setting was on, so cache chatter is ignored. */
   let seen: string | null | undefined;
   let seenEnabled: boolean | undefined;
@@ -336,6 +346,10 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
         checkedAt: result === 'unchanged' ? now : last?.libraryId === session.libraryId ? last.checkedAt : null,
       });
       await refreshStatus(db, session.libraryId);
+      if (result !== 'partial' && !scannerWarmed && !stopped) {
+        scannerWarmed = true;
+        deps.warmScanner();
+      }
       if (result === 'partial') {
         retryOnOnline = !deps.online();
       } else if (!warmed && !stopped) {

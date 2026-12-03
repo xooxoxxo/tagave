@@ -139,6 +139,7 @@ describe('startPocketSync', () => {
   ) {
     const target = new EventTarget();
     const posted: unknown[] = [];
+    const warmed: number[] = [];
     let current = session;
     const sessionListeners = new Set<() => void>();
     const m = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
@@ -157,9 +158,10 @@ describe('startPocketSync', () => {
       now: () => clock,
       win: target,
       doc: target,
+      warmScanner: () => { warmed.push(1); },
     });
     return {
-      s, posted, target, stop,
+      s, posted, warmed, target, stop,
       signIn(next: { userId: string; libraryId: string }) { current = next; sessionListeners.forEach((l) => l()); },
       advance(ms: number) { clock += ms; },
     };
@@ -174,6 +176,25 @@ describe('startPocketSync', () => {
     await settle();
     expect(h.s.calls.length).toBeGreaterThan(0);
     expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.stop();
+  });
+
+  it('warms the scanner once, after a sync that worked', async () => {
+    const h = harness({ userId: USER, libraryId: LIB });
+    await settle();
+    expect(h.warmed).toEqual([1]);
+    h.advance(15 * 60 * 1000);
+    h.target.dispatchEvent(new Event('online'));
+    await settle();
+    expect(h.warmed).toEqual([1]);
+    h.stop();
+  });
+
+  it('does not warm the scanner when the sync failed', async () => {
+    const refusing: PocketGet = async () => { throw Object.assign(new Error('pocket index: 503'), { status: 503 }); };
+    const h = harness({ userId: USER, libraryId: LIB }, { get: refusing });
+    await settle();
+    expect(h.warmed).toEqual([]);
     h.stop();
   });
 

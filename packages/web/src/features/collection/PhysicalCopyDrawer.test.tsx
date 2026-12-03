@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BarcodeLookupView } from '@tagave/shared';
-import { EMPTY_DRAFT, PhysicalCopyForm, addBody, centsOf, draftOf, draftProblem, formatOf, patchBody } from './PhysicalCopyDrawer';
+import { EMPTY_DRAFT, PhysicalCopyForm, addBody, addLookupView, centsOf, draftOf, draftProblem, formatOf, initialDraft, patchBody } from './PhysicalCopyDrawer';
 import { canGetViaLidarrNow, lidarrActive, lidarrStatusOf, oneEachAlbum } from './CollectionPage';
 
 const noop = () => undefined;
@@ -105,6 +105,30 @@ describe('the copy form', () => {
     const other = render('0602537148371');
     expect(other).not.toContain('Purple');
     expect(other).not.toContain('Already on your shelf');
+  });
+
+  it('a scanned barcode starts the add form, with the scanner’s lookup shown', () => {
+    const scanned: BarcodeLookupView = {
+      code: '0724384960650', physical: [], digital: [],
+      candidates: [{
+        source: 'musicbrainz', releaseMbid: 'c2', releaseGroupMbid: 'g2', discogsReleaseId: null, title: 'Kid A', artist: 'Radiohead',
+        year: 2000, country: 'GB', format: 'CD', label: 'Parlophone', catalogNumber: null, ownedDigital: true, ownedPhysical: false, inWantlist: false,
+      }],
+      remote: { musicbrainz: 'ok', discogs: 'skipped' },
+    };
+    const draft = initialDraft(null, '0724384960650');
+    expect(draft).toEqual({ ...EMPTY_DRAFT, barcode: '0724384960650' });
+    expect(initialDraft(null)).toEqual(EMPTY_DRAFT);
+    // the drawer's own lookups come first; before them, the scanner's
+    expect(addLookupView(null, null, scanned)).toBe(scanned);
+    expect(addLookupView(null, { ...scanned, candidates: [] }, scanned)?.candidates).toEqual([]);
+    const html = renderToStaticMarkup(
+      <PhysicalCopyForm mode="add" identityEditable initial={draft} lookup={{ pending: false, view: addLookupView(null, null, scanned), error: null }}
+        onLookup={noop} onSubmit={noop} onCancel={noop} saving={false} error={null} />,
+    );
+    expect(html).toContain('value="0724384960650"');
+    expect(html).toContain('Kid A');
+    expect(html).toContain('Already on disk');
   });
 
   it('a Discogs copy shows its title, not a field for it, and says where notes go', () => {

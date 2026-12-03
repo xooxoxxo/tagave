@@ -31,7 +31,7 @@
  * loading and error states stay.
  */
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import type { CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
+import type { BarcodeLookupView, CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCollectionSources, useCollection, useSyncCollection, useRemapCollection, useMapCollectionItem, useUnmapCollectionItem, useCollectionOptions, useAddCollectionItem, useCommitCollectionRemoval, useInvalidatePhysical, useRetryPush, useKeepBothCopies, useCollectionSuggestions, useLinkCollectionItem, isAlreadyOwned } from '../../lib/hooks/useLibrary';
@@ -59,6 +59,8 @@ export { pocketRecordLine };
 
 // loaded the first time a copy's details open
 const PhysicalCopyDrawer = lazy(() => import('./PhysicalCopyDrawer').then((m) => ({ default: m.PhysicalCopyDrawer })));
+// loaded the first time Scan is pressed (the camera and the barcode reader with it)
+const BarcodeScannerSheet = lazy(() => import('./BarcodeScannerSheet').then((m) => ({ default: m.BarcodeScannerSheet })));
 
 export type View = 'active' | 'physical_only' | 'unmapped' | 'duplicates';
 
@@ -206,10 +208,41 @@ export function CollectionPage() {
   const hasCollection = !!source || !!localSource || relayedSources.length > 0;
   // the copy drawer: a sheet from the bottom on a phone, from the right on a desktop
   const phone = useMediaQuery('(max-width: 720px), (pointer: coarse)');
-  const [drawer, setDrawer] = useState<{ open: boolean; item: CollectionItem | null }>({ open: false, item: null });
+  const [drawer, setDrawer] = useState<{ open: boolean; item: CollectionItem | null; barcode?: string; lookup?: BarcodeLookupView | null }>({ open: false, item: null });
   const [drawerWanted, setDrawerWanted] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const openDrawer = (item: CollectionItem | null) => { setDrawerWanted(true); setDrawer({ open: true, item }); };
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanWanted, setScanWanted] = useState(false);
+  const scanButton = useRef<HTMLButtonElement>(null);
+  const openScanner = () => { setScanWanted(true); setScanOpen(true); };
+  // Add to shelf from the scanner: the add form starts with its barcode and its answer
+  const addScanned = (code: string, view: BarcodeLookupView | null) => {
+    setScanOpen(false);
+    setDrawerWanted(true);
+    setDrawer({ open: true, item: null, barcode: code, lookup: view });
+  };
+  const scanner = scanWanted && (
+    <Suspense fallback={null}>
+      <BarcodeScannerSheet libraryId={libraryId} open={scanOpen} onOpenChange={setScanOpen} side={phone ? 'bottom' : 'right'}
+        onAdd={addScanned} returnFocus={scanButton} />
+    </Suspense>
+  );
+  const copyDrawer = drawerWanted && (
+    <Suspense fallback={null}>
+      <PhysicalCopyDrawer
+        libraryId={libraryId}
+        open={drawer.open}
+        onOpenChange={(open) => setDrawer((d) => ({ ...d, open }))}
+        side={phone ? 'bottom' : 'right'}
+        item={drawer.item}
+        returnFocus={drawer.item ? undefined : drawer.barcode ? scanButton : addButton}
+        initialBarcode={drawer.barcode}
+        initialLookup={drawer.lookup}
+      />
+    </Suspense>
+  );
+  const scanAction = canCare && <Button ref={scanButton} variant="secondary" onClick={openScanner}>Scan</Button>;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Shelf without files refreshes while a Lidarr request moves, as the artist page does
   const [lidarrPolling, setLidarrPolling] = useState(false);
@@ -339,7 +372,7 @@ export function CollectionPage() {
       ? rankPocketRows(filterPocketRows(pocketRecords, pocketWords), pocketWords)
       : pocketRecords;
     return (
-      <PageShell title="Physical collection">
+      <PageShell title="Physical collection" alignActionsWithTitle actions={scanAction}>
         {/* while the app is down, the app-wide line says it (AppDownHost) */}
         {!down && <PocketStatusLine status={{ ...pocketStatus, online: false }} />}
         <input
@@ -351,6 +384,8 @@ export function CollectionPage() {
           onChange={(e) => setPocketWords(e.target.value)}
         />
         {shown.length === 0 ? <p className={styles.empty}>Nothing here.</p> : <PocketCollectionList rows={shown} />}
+        {copyDrawer}
+        {scanner}
       </PageShell>
     );
   }
@@ -383,6 +418,7 @@ export function CollectionPage() {
           {source
             ? <Button variant="secondary" onClick={() => setShowAddForm(!showAddForm)} aria-expanded={showAddForm}>Add a record</Button>
             : <Button ref={addButton} variant="secondary" onClick={() => openDrawer(null)}>Add a record</Button>}
+          {scanAction}
           {source && <Button variant="secondary" onClick={() => sync.mutate()} disabled={sync.isPending || source.status === 'syncing'}>Sync now</Button>}
           {source && (
             <Menu label="More collection actions" items={[
@@ -505,18 +541,8 @@ export function CollectionPage() {
           <p className={styles.footer}>Data provided by <a href="https://www.discogs.com" target="_blank" rel="noopener noreferrer">Discogs</a>. tagave uses the Discogs API but is not affiliated with, sponsored or endorsed by Discogs. Discogs is a trademark of Zink Media, LLC.</p>
         </>
       )}
-      {drawerWanted && (
-        <Suspense fallback={null}>
-          <PhysicalCopyDrawer
-            libraryId={libraryId}
-            open={drawer.open}
-            onOpenChange={(open) => setDrawer((d) => ({ ...d, open }))}
-            side={phone ? 'bottom' : 'right'}
-            item={drawer.item}
-            returnFocus={drawer.item ? undefined : addButton}
-          />
-        </Suspense>
-      )}
+      {copyDrawer}
+      {scanner}
       <WantlistSection />
     </PageShell>
   );

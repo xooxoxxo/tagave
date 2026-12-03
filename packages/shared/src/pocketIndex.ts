@@ -59,6 +59,16 @@ export function bucketOf(id: string): number {
   return Number.parseInt(id.slice(0, 2), 16);
 }
 
+/** Whether the GS1 check digit of an EAN-8, UPC-A, EAN-13 or GTIN-14 is right. */
+export function gtinCheckDigitOk(code: string): boolean {
+  if (!/^\d{8}$|^\d{12,14}$/.test(code)) return false;
+  const digits = [...code].map(Number);
+  const check = digits.pop()!;
+  // from the right, the digit next to the check digit weighs 3, then 1, 3, 1…
+  const sum = digits.reverse().reduce((acc, d, i) => acc + d * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check;
+}
+
 /** A barcode in one spelling: a 12-digit UPC-A becomes the matching EAN-13. */
 export function canonicalBarcode(code: string): string | null {
   const normal = normalizeBarcode(code);
