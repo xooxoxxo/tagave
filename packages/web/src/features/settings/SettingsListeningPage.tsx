@@ -1,8 +1,8 @@
 /**
  * Your settings › Listening (each person's own): what the player knows as you. Your
  * own account on the player server (and a password for phone apps), your
- * Last.fm and ListenBrainz, and your recent plays with what was scrobbled.
- * Three groups (spec §6): Player account, Scrobbling, Recently played. The
+ * Last.fm and ListenBrainz, and a way to your Listening ledger (/listening).
+ * Three groups (spec §6): Player account, Scrobbling, History. The
  * phone password is a secret with its own Set / Replace / Forget, never in
  * a Save; an own login's User name, Password and Server scrobbles save
  * together with one Save (a half-typed login is never sent); Loves save
@@ -11,24 +11,22 @@
  * tests); SettingsListeningContent connects it.
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import type { ListeningHistoryView, ListeningView, OwnPlayerAccount, PlayHistoryItem, ScrobbleAccountView, ScrobbleService } from '@tagave/shared';
+import type { ListeningView, OwnPlayerAccount, ScrobbleAccountView, ScrobbleService } from '@tagave/shared';
 import {
-  Badge, Banner, Button, Input, SaveStatus, SegmentedControl, SettingsGroup, SettingsRow, SettingsSave, askFirst, confirmDialog, useSaveFlash, useSettingsDraft, type SaveState,
+  Badge, Banner, Button, Input, LinkButton, SaveStatus, SegmentedControl, SettingsGroup, SettingsRow, SettingsSave, askFirst, confirmDialog, useSaveFlash, useSettingsDraft, type SaveState,
 } from '../../ui/primitives';
 import {
-  useClearPhonePassword, useConnectLastfm, useConnectListenbrainz, useDisconnectScrobbler, useListening, useListeningHistory, useSetLoves,
+  useClearPhonePassword, useConnectLastfm, useConnectListenbrainz, useDisconnectScrobbler, useListening, useSetLoves,
   useRemoveOwnAccount, useSaveOwnAccount, useSetPhonePassword,
 } from '../reviews/useListening';
 import type { ApiError } from '../../lib/api/api';
-import { formatRelativeTime, shortDate } from '../../lib/format/time';
+import { formatRelativeTime } from '../../lib/format/time';
 import styles from './SettingsListeningPage.module.css';
 
 const problem = (err: unknown, fallback: string) => {
   const e = err as Partial<ApiError> | null;
   return e?.detail || e?.title || fallback;
 };
-
-const when = (iso: string | null) => shortDate(iso);
 
 const SERVICE_NAME: Record<ScrobbleService, string> = { lastfm: 'Last.fm', listenbrainz: 'ListenBrainz' };
 
@@ -60,7 +58,6 @@ export interface ListeningSave {
 
 export interface ListeningSettingsViewProps {
   data: ListeningView;
-  history: ListeningHistoryView | null;
   /** ?lastfm= after the browser came back from Last.fm */
   lastfmReturn: string | null;
   /** ?queued= with it: recent plays queued for Last.fm on connect */
@@ -83,7 +80,7 @@ export interface ListeningSettingsViewProps {
 }
 
 export function ListeningSettingsView(props: ListeningSettingsViewProps) {
-  const { data, history, lastfmReturn, lastfmQueued = null } = props;
+  const { data, lastfmReturn, lastfmQueued = null } = props;
   const back = lastfmReturnMessage(lastfmReturn, lastfmQueued);
   if (!data.playerInstalled) {
     return <p className={styles.muted}>Player not set up</p>;
@@ -93,7 +90,7 @@ export function ListeningSettingsView(props: ListeningSettingsViewProps) {
       {back && <Banner tone={back.tone}>{back.text}</Banner>}
       <AccountGroup {...props} />
       <ScrobblingGroup {...props} />
-      <HistoryGroup history={history} />
+      <HistoryGroup />
     </div>
   );
 }
@@ -387,43 +384,14 @@ function ListenbrainzRow({ form, busy, error }: { form: string; busy: boolean; e
 
 // ---- history ----
 
-function playStatus(p: PlayHistoryItem): string {
-  if (!p.scrobbles) return 'Not counted';
-  if (p.scrobbled.length === 0) return 'Counted';
-  if (p.scrobbled.every((s) => s.status === 'sent')) return 'Scrobbled';
-  return p.scrobbled.filter((s) => s.status !== 'sent').map((s) => {
-    const name = SERVICE_NAME[s.service];
-    switch (s.status) {
-      case 'pending': case 'sending': return `${name} waiting`;
-      case 'ignored': return `${name} did not keep it${s.error ? ` (${s.error})` : ''}`;
-      default: return `Not sent to ${name}${s.error ? ` (${s.error})` : ''}`;
-    }
-  }).join(' · ');
-}
-
-function HistoryGroup({ history }: { history: ListeningHistoryView | null }) {
-  const plays = history?.plays ?? [];
+/** Every play, album listen and logged record lives in the Listening ledger. */
+function HistoryGroup() {
   return (
-    <SettingsGroup
-      title="Recently played"
-      meta={!history ? 'Loading…' : plays.length === 0 ? 'No plays yet' : null}
-      after={plays.length > 0 ? (
-        <ul className={styles.plays}>
-          {plays.map((p) => (
-            <li key={p.id} className={styles.play}>
-              <div className={styles.playMain}>
-                <span className={styles.playTitle} dir="auto">{p.title}</span>
-                <span className={styles.playSub} dir="auto">{[p.artist, p.album].filter(Boolean).join(' · ')}</span>
-              </div>
-              <div className={styles.playMeta}>
-                <span className={styles.playWhen}>{when(p.startedAt)}{p.source === 'web' ? '' : ' · another app'}</span>
-                <span className={styles.playStatus}>{playStatus(p)}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    />
+    <SettingsGroup title="History">
+      <SettingsRow as="div" label="Listening ledger">
+        <LinkButton to="/listening" variant="secondary" size="sm">Open</LinkButton>
+      </SettingsRow>
+    </SettingsGroup>
   );
 }
 
@@ -431,7 +399,6 @@ function HistoryGroup({ history }: { history: ListeningHistoryView | null }) {
 
 export function SettingsListeningContent() {
   const listening = useListening();
-  const history = useListeningHistory();
   const lastfm = useConnectLastfm();
   const lb = useConnectListenbrainz();
   const disconnect = useDisconnectScrobbler();
@@ -462,7 +429,6 @@ export function SettingsListeningContent() {
       {listening.data && (
         <ListeningSettingsView
           data={listening.data}
-          history={history.data ?? null}
           lastfmReturn={lastfmReturn}
           lastfmQueued={lastfmQueued}
           listenbrainzQueued={lb.data?.queued ?? null}

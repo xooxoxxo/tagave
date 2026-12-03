@@ -4,12 +4,17 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactElement } from 'react';
+import { renderToStaticMarkup as renderStatic } from 'react-dom/server';
+import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from '@tanstack/react-router';
 import type { ListeningView } from '@tagave/shared';
 import { ListeningSettingsView, lastfmReturnMessage, queuedLine, serviceLine, type ListeningSettingsViewProps } from './SettingsListeningPage';
 import { ScrobblingSettingsPanel } from './SettingsPlaybackPage';
 
 const noop = () => undefined;
+/** History's Listening ledger row is a link: render inside a router's context. */
+const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/settings/listening'] }) });
+const renderToStaticMarkup = (el: ReactElement) => renderStatic(<RouterContextProvider router={router}>{el}</RouterContextProvider>);
 const base: ListeningView = {
   playerInstalled: true,
   account: { kind: 'bundled', username: 'anna', phonePassword: false, serverScrobbles: false, state: 'active', lastError: null },
@@ -22,7 +27,7 @@ const base: ListeningView = {
   pollError: null,
 };
 const props = (data: ListeningView): ListeningSettingsViewProps => ({
-  data, history: { plays: [], listens: [] }, lastfmReturn: null,
+  data, lastfmReturn: null,
   onConnectLastfm: noop, onConnectListenbrainz: noop, onDisconnect: noop, onSetPhonePassword: noop, onClearPhonePassword: noop, onSaveOwnAccount: noop, onRemoveOwnAccount: noop,
 });
 
@@ -92,13 +97,20 @@ const group = (html: string, title: string) => {
 };
 
 describe('Your settings › Listening on the settings layout', () => {
-  it('groups Player account, Scrobbling, Recently played, in order', () => {
+  it('groups Player account, Scrobbling, History, in order', () => {
     const html = renderToStaticMarkup(<ListeningSettingsView {...props(base)} />);
     const at = (title: string) => html.indexOf(`<section aria-label="${title}"`);
     expect(at('Player account')).toBeGreaterThan(-1);
     expect(at('Player account')).toBeLessThan(at('Scrobbling'));
-    expect(at('Scrobbling')).toBeLessThan(at('Recently played'));
+    expect(at('Scrobbling')).toBeLessThan(at('History'));
     expect(html).not.toMatch(/<h2/);
+  });
+
+  it('History is one row, Listening ledger, that opens /listening; no list of plays here', () => {
+    const history = group(renderToStaticMarkup(<ListeningSettingsView {...props(base)} />), 'History');
+    expect(history).toContain('data-setting-label="Listening ledger"');
+    expect(history).toMatch(/<a[^>]*href="\/listening"[^>]*>[\s\S]*Open/);
+    expect(history).not.toContain('Recently played');
   });
 
   it('the phone password is its own action', () => {

@@ -199,7 +199,7 @@ export function DashboardView({
           <section className={styles.shelf} aria-labelledby="jump-heading">
             <div className={styles.shelfHead}>
               <h2 id="jump-heading" className={styles.shelfTitle}>Jump back in</h2>
-              {showListeningLink && <RouteLink to="/settings/listening" className={styles.shelfLink}>Listening ledger →</RouteLink>}
+              {showListeningLink && <RouteLink to="/listening" className={styles.shelfLink}>Listening ledger →</RouteLink>}
             </div>
             <div className={styles.coverGrid}>
               {jumpBackIn.map((album) => (

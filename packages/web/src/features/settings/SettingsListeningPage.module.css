@@ -1,4 +1,4 @@
-/* Your settings › Listening: groups of rows (SettingsGroup), then the recent plays as a hairline list. */
+/* Your settings › Listening: groups of rows (SettingsGroup). */
 .page {
   display: flex;
   flex-direction: column;
@@ -63,62 +63,6 @@
   gap: var(--space-sm);
 }
 
-.plays {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--line);
-}
-
-.play {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-  gap: 2px var(--space-lg);
-  padding: 0.6rem 0;
-  border-bottom: 1px solid var(--line);
-  font-size: var(--font-size-sm);
-}
-
-.playMain,
-.playMeta {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.playTitle,
-.playSub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.playTitle {
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.playSub,
-.playWhen {
-  color: var(--ink-2);
-}
-
-.playWhen {
-  font-variant-numeric: tabular-nums;
-}
-
-.playStatus {
-  color: var(--ink-3);
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 720px) {
   .field { width: 0; flex: 1 1 8rem; min-width: 6rem; }
-
-  .play {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

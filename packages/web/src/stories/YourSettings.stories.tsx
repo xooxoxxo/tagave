@@ -6,7 +6,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ListeningHistoryView, ListeningView, Role, ThemeChoice } from '@tagave/shared';
+import type { ListeningView, Role, ThemeChoice } from '@tagave/shared';
 import { AccountFooter } from '../app/shell/AccountFooter';
 import { SettingsRail } from '../features/settings/SettingsRail';
 import { ThemeGallery } from '../ui/themes/ThemePicker';
@@ -40,14 +40,6 @@ const listening: ListeningView = {
   ],
   lastPollAt: at(1),
   pollError: null,
-};
-
-const history: ListeningHistoryView = {
-  plays: [
-    { id: 'p1', title: 'Flamenco Sketches', artist: 'Miles Davis', album: 'Kind of Blue', localAlbumId: 'a', startedAt: at(3), source: 'web', scrobbles: true, scrobbled: [{ service: 'lastfm', status: 'sent', error: null }] },
-    { id: 'p2', title: 'Teen Town', artist: 'Weather Report', album: 'Heavy Weather', localAlbumId: 'b', startedAt: at(600), source: 'server', scrobbles: true, scrobbled: [{ service: 'lastfm', status: 'sent', error: null }] },
-  ],
-  listens: [],
 };
 
 /** The toolbar's mode (data-theme on <html>). */
@@ -179,7 +171,7 @@ export const EveryModuleOn: Story = {
     role: 'owner',
     modules: ALL,
     section: 'listening',
-    content: <><ListeningSettingsView data={listening} history={history} lastfmReturn={null} onConnectLastfm={noop} onConnectListenbrainz={noop} onDisconnect={noop} onSetPhonePassword={noop} onClearPhonePassword={noop} onSaveOwnAccount={noop} onRemoveOwnAccount={noop} /><PlayerServerRow /></>,
+    content: <><ListeningSettingsView data={listening} lastfmReturn={null} onConnectLastfm={noop} onConnectListenbrainz={noop} onDisconnect={noop} onSetPhonePassword={noop} onClearPhonePassword={noop} onSaveOwnAccount={noop} onRemoveOwnAccount={noop} /><PlayerServerRow /></>,
   },
 };
 /** Appearance: Theme, Sidebar, Search bar, Albums, Artists, Player. */
