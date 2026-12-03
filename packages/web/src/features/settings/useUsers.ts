@@ -11,6 +11,7 @@ import type {
 import { api } from '../../lib/api/api';
 import { AUTH_QUERY_KEY } from '../../lib/auth/useAuth';
 import { setCurrentRole } from '../../lib/auth/usePermissions';
+import { forgetPocketSession } from '../../lib/offline/pocketSession';
 
 export const USERS_KEY = ['users'] as const;
 
@@ -61,6 +62,7 @@ export function useAcceptInvite(token: string) {
   return useMutation({
     mutationFn: (body: AcceptInviteRequest) => api.post<{ user: SessionUser }>(`/invites/${encodeURIComponent(token)}/accept`, body),
     onSuccess: (data) => {
+      forgetPocketSession();
       setCurrentRole(data.user.role);
       queryClient.setQueryData(AUTH_QUERY_KEY, data.user);
     },

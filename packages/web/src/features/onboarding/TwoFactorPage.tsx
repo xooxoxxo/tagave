@@ -9,7 +9,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '../../ui/primitives';
 import { authClient, type AuthClientError } from '../../lib/auth/authClient';
-import { AUTH_QUERY_KEY } from '../../lib/auth/useAuth';
+import { refreshAfterSignIn } from '../../lib/auth/useAuth';
 import { signInErrorMessage } from './loginErrors';
 import { afterSignIn } from './connectReturn';
 import styles from './LoginPage.module.css';
@@ -40,7 +40,7 @@ export function TwoFactorPage() {
       if (result.error.code === 'INVALID_TWO_FACTOR_COOKIE') navigate({ to: '/login' });
       return;
     }
-    await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
+    await refreshAfterSignIn(queryClient);
     afterSignIn(navigate);
   };
 

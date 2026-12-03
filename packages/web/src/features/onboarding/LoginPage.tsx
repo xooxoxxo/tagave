@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { AUTH_QUERY_KEY, useLogin } from '../../lib/auth/useAuth';
+import { refreshAfterSignIn, useLogin } from '../../lib/auth/useAuth';
 import { conditionalUiAvailable, endPasskeyRequest, signInWithPasskey } from '../../lib/auth/passkeys';
 import type { AuthClientError } from '../../lib/auth/authClient';
 import { useSetupRequired } from './useSystem';
@@ -38,7 +38,7 @@ export function LoginPage() {
   };
 
   const passkeyDone = async () => {
-    await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
+    await refreshAfterSignIn(queryClient);
     afterSignIn(navigate);
   };
 

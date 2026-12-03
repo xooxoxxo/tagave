@@ -91,10 +91,22 @@ export function meQueryFn(queryClient: QueryClient, deps: FetchMeDeps = {}): () 
       setCurrentRole(user.role);
       return user;
     } catch (err) {
-      if ((err as { status?: number })?.status === 401) setCurrentRole(null);
+      if (sessionOver(err)) setCurrentRole(null);
       throw err;
     }
   };
+}
+
+/**
+ * After a sign-in: the remembered offline person goes first, so the one who
+ * just signed in never shows as the previous one while /auth/me is slow.
+ */
+export async function refreshAfterSignIn(
+  queryClient: Pick<QueryClient, 'invalidateQueries'>,
+  forget: () => void = forgetPocketSession,
+): Promise<void> {
+  forget();
+  await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
 }
 
 export function useMe() {
@@ -118,6 +130,7 @@ export function useSetup() {
   return useMutation({
     mutationFn: (data: SetupRequest) => api.post<{ user: SessionUser }>('/auth/setup', data),
     onSuccess: (data) => {
+      forgetPocketSession();
       setCurrentRole(data.user.role);
       queryClient.setQueryData(AUTH_QUERY_KEY, data.user);
     },
@@ -142,7 +155,7 @@ export function useLogin() {
   return useMutation<SignInOutcome, AuthClientError, LoginRequest>({
     mutationFn: signInWithPassword,
     onSuccess: async (outcome) => {
-      if (outcome.status === 'signed-in') await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
+      if (outcome.status === 'signed-in') await refreshAfterSignIn(queryClient);
     },
   });
 }

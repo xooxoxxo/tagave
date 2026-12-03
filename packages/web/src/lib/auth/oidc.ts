@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { OidcLinkView, OidcPublicView, OidcStartResponse, OidcTestResult, StepUpStatus } from '@tagave/shared';
 import { api } from '../api/api';
 import { getStepUp } from './stepUp';
+import { forgetPocketSession } from '../offline/pocketSession';
 
 export const OIDC_PUBLIC_KEY = ['oidc', 'public'] as const;
 export const OIDC_LINK_KEY = ['oidc', 'link'] as const;
@@ -26,6 +27,8 @@ export function useOidcLink(enabled = true) {
 /** Leave for the service's sign-in page (sign-in, or an invite's account). */
 export async function startOidcSignIn(invite?: string): Promise<void> {
   const { url } = await api.post<OidcStartResponse>('/auth/oidc/sign-in', invite ? { invite } : {});
+  // whoever comes back signed in, the remembered offline person is not them yet
+  forgetPocketSession();
   window.location.assign(url);
 }
 

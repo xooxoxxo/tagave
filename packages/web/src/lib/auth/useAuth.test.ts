@@ -155,3 +155,40 @@ describe('/auth/me offline: the person the pocket index belongs to', () => {
     }
   });
 });
+
+describe('a sign-in never shows the remembered (previous) person', () => {
+  it('forgets the remembered note before the auth query is asked again', async () => {
+    const order: string[] = [];
+    const { refreshAfterSignIn, AUTH_QUERY_KEY } = await import('./useAuth');
+    const client = { invalidateQueries: vi.fn(async () => { order.push('invalidate'); }) };
+    await refreshAfterSignIn(client as never, () => order.push('forget'));
+    expect(order).toEqual(['forget', 'invalidate']);
+    expect(client.invalidateQueries).toHaveBeenCalledWith({ queryKey: AUTH_QUERY_KEY });
+  });
+
+  it('every sign-in path goes through it (password, passkey, 2FA, OIDC, setup, invite)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+    expect(src('./useAuth.ts')).toMatch(/if \(outcome\.status === 'signed-in'\) await refreshAfterSignIn\(queryClient\);/);
+    expect(src('../../features/onboarding/LoginPage.tsx')).toMatch(/passkeyDone = async \(\) => \{\s*await refreshAfterSignIn\(queryClient\);/);
+    expect(src('../../features/onboarding/TwoFactorPage.tsx')).toMatch(/await refreshAfterSignIn\(queryClient\);\s*afterSignIn\(navigate\);/);
+    expect(src('./oidc.ts')).toMatch(/forgetPocketSession\(\);\s*window\.location\.assign\(url\);/);
+    // setup and an accepted invite set the new person directly: the note goes first
+    expect(src('./useAuth.ts')).toMatch(/onSuccess: \(data\) => \{\s*forgetPocketSession\(\);\s*setCurrentRole\(data\.user\.role\);/);
+    expect(src('../../features/settings/useUsers.ts')).toMatch(/onSuccess: \(data\) => \{\s*forgetPocketSession\(\);\s*setCurrentRole\(data\.user\.role\);/);
+  });
+});
+
+describe('meQueryFn: a session that is over clears the role', () => {
+  it.each([401, 403])('a %i clears the role', async (status) => {
+    const { QueryClient } = await import('@tanstack/react-query');
+    const { meQueryFn } = await import('./useAuth');
+    const { currentRole, setCurrentRole } = await import('./usePermissions');
+    setCurrentRole('owner');
+    const err = { status };
+    await expect(meQueryFn(new QueryClient(), {
+      get: () => Promise.reject(err), session: async () => null, remembered: () => null, forget: vi.fn(), isOnline: () => true,
+    })()).rejects.toBe(err);
+    expect(currentRole()).toBeNull();
+  });
+});
