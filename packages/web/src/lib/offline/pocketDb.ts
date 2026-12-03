@@ -73,7 +73,46 @@ function defaultFactory(): IDBFactory {
   return indexedDB;
 }
 
-const open = new Set<IDBDatabase>();
+/** One connection and one PocketDb (so one search cache) per IDBFactory in this tab. */
+const shared = new WeakMap<IDBFactory, Promise<PocketDb>>();
+const open = new WeakMap<IDBFactory, IDBDatabase>();
+
+/**
+ * Runs body in one transaction. If body throws, the transaction is aborted so nothing it queued
+ * commits; the completion promise is always observed, so an abort is never an unhandled rejection.
+ */
+async function inTransaction(
+  idb: IDBDatabase,
+  stores: string[],
+  body: (tx: IDBTransaction) => Promise<void>,
+): Promise<void> {
+  const tx = idb.transaction(stores, 'readwrite');
+  const finished = done(tx);
+  finished.catch(() => {});
+  try {
+    await body(tx);
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // Already finished or aborting (a failed request aborts it on its own).
+    }
+    throw err;
+  }
+  await finished;
+}
+
+/** Checks a bucket's shape and builds its rows, before any transaction opens. */
+function prepareBucket(libraryId: string, b: PocketBucket): { bucket: number; hash: string; rows: PocketRow[] } {
+  if (!Number.isInteger(b.bucket) || b.bucket < 0 || b.bucket >= POCKET_BUCKET_COUNT) {
+    throw new RangeError(`pocket bucket out of range: ${String(b.bucket)}`);
+  }
+  if (typeof b.hash !== 'string') throw new TypeError(`pocket bucket ${b.bucket} has no hash`);
+  if (!Array.isArray(b.albums) || !Array.isArray(b.physical) || !Array.isArray(b.wantlist)) {
+    throw new TypeError(`pocket bucket ${b.bucket} is malformed`);
+  }
+  return { bucket: b.bucket, hash: b.hash, rows: bucketRows(libraryId, b) };
+}
 
 function libraryBuckets(libraryId: string): IDBKeyRange {
   return IDBKeyRange.bound([libraryId, 0], [libraryId, POCKET_BUCKET_COUNT - 1]);
@@ -138,7 +177,20 @@ function emptyHashes(): string[] {
   return Array.from({ length: POCKET_BUCKET_COUNT }, () => '');
 }
 
+/** The tab's PocketDb for this factory: opened once, then shared by every caller. */
 export function openPocket(factory: IDBFactory = defaultFactory()): Promise<PocketDb> {
+  let db = shared.get(factory);
+  if (!db) {
+    db = connect(factory);
+    shared.set(factory, db);
+    db.catch(() => {
+      if (shared.get(factory) === db) shared.delete(factory);
+    });
+  }
+  return db;
+}
+
+function connect(factory: IDBFactory): Promise<PocketDb> {
   const req = factory.open(DB_NAME, DB_VERSION);
   req.onupgradeneeded = () => {
     const idb = req.result;
@@ -148,11 +200,14 @@ export function openPocket(factory: IDBFactory = defaultFactory()): Promise<Pock
     idb.createObjectStore(META, { keyPath: 'libraryId' });
   };
   return request(req).then((idb) => {
-    open.add(idb);
-    // Another tab (or clearPocket) wants the database gone or upgraded: let go of it.
+    open.set(factory, idb);
+    // Another tab wants the database gone or upgraded: let go of it, and reopen on the next call.
     idb.onversionchange = () => {
       idb.close();
-      open.delete(idb);
+      if (open.get(factory) === idb) {
+        open.delete(factory);
+        shared.delete(factory);
+      }
     };
     return pocket(idb);
   });
@@ -169,37 +224,45 @@ function pocket(idb: IDBDatabase): PocketDb {
     },
 
     async applyBuckets(libraryId, userId, buckets, manifest) {
-      cache.delete(libraryId);
-      const tx = idb.transaction([ROWS, META], 'readwrite');
-      const finished = done(tx);
-      const rows = tx.objectStore(ROWS);
-      const metaStore = tx.objectStore(META);
-
-      let meta = (await request(metaStore.get(libraryId) as IDBRequest<PocketMeta | undefined>)) ?? null;
-      if (meta && meta.userId !== userId) {
-        await deleteRows(rows, libraryBuckets(libraryId));
-        meta = null;
+      // Everything that can throw on bad input runs before the transaction opens.
+      if (!Array.isArray(manifest.buckets) || manifest.buckets.length !== POCKET_BUCKET_COUNT) {
+        throw new TypeError('pocket manifest must list every bucket');
       }
-      const hashes = meta?.hashes.length === POCKET_BUCKET_COUNT ? [...meta.hashes] : emptyHashes();
+      const prepared = buckets.map((b) => prepareBucket(libraryId, b));
 
-      for (const b of buckets) {
-        await deleteRows(rows, IDBKeyRange.only([libraryId, b.bucket]));
-        for (const r of bucketRows(libraryId, b)) rows.put(r);
-        hashes[b.bucket] = b.hash;
-      }
-
-      const complete = hashes.every((h, n) => h === (manifest.buckets[n] ?? ''));
-      const next: PocketMeta = {
-        libraryId,
-        userId,
-        version: complete ? manifest.version : (meta?.version ?? ''),
-        hashes,
-        syncedAt: new Date().toISOString(),
-        counts: manifest.counts,
-      };
-      metaStore.put(next);
-      await finished;
       cache.delete(libraryId);
+      try {
+        await inTransaction(idb, [ROWS, META], async (tx) => {
+          const rows = tx.objectStore(ROWS);
+          const metaStore = tx.objectStore(META);
+
+          let meta = (await request(metaStore.get(libraryId) as IDBRequest<PocketMeta | undefined>)) ?? null;
+          if (meta && meta.userId !== userId) {
+            await deleteRows(rows, libraryBuckets(libraryId));
+            meta = null;
+          }
+          const hashes = meta?.hashes.length === POCKET_BUCKET_COUNT ? [...meta.hashes] : emptyHashes();
+
+          for (const b of prepared) {
+            await deleteRows(rows, IDBKeyRange.only([libraryId, b.bucket]));
+            for (const r of b.rows) rows.put(r);
+            hashes[b.bucket] = b.hash;
+          }
+
+          const complete = hashes.every((h, n) => h === manifest.buckets[n]);
+          const next: PocketMeta = {
+            libraryId,
+            userId,
+            version: complete ? manifest.version : (meta?.version ?? ''),
+            hashes,
+            syncedAt: new Date().toISOString(),
+            counts: manifest.counts,
+          };
+          metaStore.put(next);
+        });
+      } finally {
+        cache.delete(libraryId);
+      }
     },
 
     async findByBarcode(libraryId, code) {
@@ -233,23 +296,25 @@ function pocket(idb: IDBDatabase): PocketDb {
     async clear(libraryId) {
       if (libraryId === undefined) cache.clear();
       else cache.delete(libraryId);
-      const tx = idb.transaction([ROWS, META], 'readwrite');
-      const finished = done(tx);
-      if (libraryId === undefined) {
-        tx.objectStore(ROWS).clear();
-        tx.objectStore(META).clear();
-      } else {
-        await deleteRows(tx.objectStore(ROWS), libraryBuckets(libraryId));
-        tx.objectStore(META).delete(libraryId);
-      }
-      await finished;
+      await inTransaction(idb, [ROWS, META], async (tx) => {
+        if (libraryId === undefined) {
+          tx.objectStore(ROWS).clear();
+          tx.objectStore(META).clear();
+        } else {
+          await deleteRows(tx.objectStore(ROWS), libraryBuckets(libraryId));
+          tx.objectStore(META).delete(libraryId);
+        }
+      });
     },
   };
 }
 
-/** Deletes the whole pocket database (sign-out). Closes this tab's connections first. */
+/** Deletes the whole pocket database (sign-out). Closes this tab's connection first; the next openPocket reopens. */
 export async function clearPocket(factory: IDBFactory = defaultFactory()): Promise<void> {
-  for (const idb of open) idb.close();
-  open.clear();
+  const pending = shared.get(factory);
+  shared.delete(factory);
+  if (pending) await pending.catch(() => undefined);
+  open.get(factory)?.close();
+  open.delete(factory);
   await request(factory.deleteDatabase(DB_NAME));
 }

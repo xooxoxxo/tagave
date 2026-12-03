@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { POCKET_BUCKET_COUNT, bucketOf, type PocketBucket, type PocketManifest } from '@tagave/shared';
 import { clearPocket, openPocket, type PocketDb } from './pocketDb';
@@ -41,10 +41,28 @@ let db: PocketDb;
 // Node has no IndexedDB globals; the module uses IDBKeyRange as a browser global.
 vi.stubGlobal('IDBKeyRange', IDBKeyRange);
 
+const unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+
 beforeEach(async () => {
+  unhandled.length = 0;
+  process.on('unhandledRejection', onUnhandled);
   factory = new IDBFactory();
   db = await openPocket(factory);
 });
+
+afterEach(async () => {
+  await new Promise((r) => setTimeout(r, 20)); // let a stray rejection surface
+  process.off('unhandledRejection', onUnhandled);
+  expect(unhandled).toEqual([]);
+});
+
+/** Everything stored for LIB, for before/after comparisons. */
+async function snapshot() {
+  const rows = [...(await db.search(LIB, 'a', 1000)), ...(await db.search(LIB, 'o', 1000))];
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  return { meta: await db.meta(LIB), rows: [...byKey.values()].sort((x, y) => x.key.localeCompare(y.key)) };
+}
 
 describe('pocketDb', () => {
   it('stores two buckets and finds a record by either barcode spelling', async () => {
@@ -137,5 +155,44 @@ describe('pocketDb', () => {
     const fresh = await openPocket(factory);
     expect(await fresh.meta(LIB)).toBeNull();
     expect(await fresh.findByBarcode(LIB, '724384960650')).toEqual([]);
+  });
+  it('shares one instance per factory, and a fresh one after clearPocket', async () => {
+    expect(await openPocket(factory)).toBe(db);
+    await clearPocket(factory);
+    const reopened = await openPocket(factory);
+    expect(reopened).not.toBe(db);
+    expect(await openPocket(factory)).toBe(reopened);
+  });
+
+  it('rejects a bucket number outside 0..255 and changes nothing', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    const before = await snapshot();
+    for (const bad of [-1, 256, 1.5, Number.NaN]) {
+      const changedA = { ...bucketA, hash: 'aaaa000000000009', albums: [] };
+      await expect(db.applyBuckets(LIB, USER, [changedA, { ...bucketB, bucket: bad }], manifestAB))
+        .rejects.toThrow(RangeError);
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('leaves earlier rows and meta alone when a later bucket is malformed', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    const before = await snapshot();
+    expect(before.rows.map((r) => r.id).sort()).toEqual([ALBUM, PHYSICAL, WANT].sort());
+    const changedA = { ...bucketA, hash: 'aaaa000000000009', albums: [] };
+    const malformed = { bucket: B, hash: 'bbbb000000000009' } as unknown as PocketBucket;
+    await expect(db.applyBuckets(LIB, USER, [changedA, malformed], manifestAB)).rejects.toThrow();
+    expect(await snapshot()).toEqual(before);
+    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+  });
+
+  it('aborts the transaction when something throws after the deletes are queued', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    const before = await snapshot();
+    const changedA = { ...bucketA, hash: 'aaaa000000000009', albums: [] };
+    const hostile = { ...manifestAB } as PocketManifest;
+    Object.defineProperty(hostile, 'counts', { get() { throw new Error('boom'); } });
+    await expect(db.applyBuckets(LIB, USER, [changedA], hostile)).rejects.toThrow('boom');
+    expect(await snapshot()).toEqual(before);
   });
 });
