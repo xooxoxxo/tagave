@@ -285,8 +285,33 @@ def gain_text_from_r128(q78: int) -> str:
     return f"{'0.00' if text == '-0.00' else text} dB"
 
 
-def is_opus(path: str) -> bool:
+def is_opus(path: str, audio: Any = None) -> bool:
+    """An Opus stream, whatever the file is called (.opus or .ogg): mutagen's
+    parsed type decides; the extension only when nothing was parsed."""
+    if audio is not None:
+        return type(audio).__name__ == "OggOpus"
     return get_container_type(path) == "opus"
+
+
+# ReplayGain keys are written in many casings (ffmpeg and foobar2000 use
+# lowercase, most taggers uppercase). ID3 TXXX descriptions and MP4 freeform
+# names are case-sensitive, so tagave reads, replaces and removes them without
+# regard to case and writes its own (canonical) spelling.
+def _rg_key(name: str) -> str | None:
+    """The canonical spelling of a ReplayGain TXXX / MP4 freeform name, else None."""
+    if name.startswith("TXXX:") and name[5:].upper().startswith("REPLAYGAIN_"):
+        return "TXXX:" + name[5:].upper()
+    if name.startswith("----:com.apple.iTunes:") and name[22:].lower().startswith("replaygain_"):
+        return "----:com.apple.iTunes:" + name[22:].lower()
+    return None
+
+
+def _rg_aliases(keys, name: str) -> list[str]:
+    """Every existing key that is the same ReplayGain name as `name`, any case."""
+    canon = _rg_key(name)
+    if canon is None:
+        return [name] if name in keys else []
+    return [k for k in keys if _rg_key(k) == canon]
 
 # Multi-valued fields that should be repeated or separated, not concatenated
 MULTI_VALUE_FIELDS = {
@@ -419,7 +444,12 @@ def _native_from_id3(tags) -> dict[str, list[str]]:
     for frame in tags.values():
         fid = frame.FrameID
         if fid == "TXXX":
-            native[f"TXXX:{frame.desc}"] = [str(t) for t in frame.text]
+            name = f"TXXX:{frame.desc}"
+            canon = _rg_key(name)
+            if canon is not None and canon != name:
+                native.setdefault(canon, [str(t) for t in frame.text])  # the canonical spelling wins
+                continue
+            native[name] = [str(t) for t in frame.text]
         elif fid == "UFID":
             native[f"UFID:{frame.owner}"] = [frame.data.decode("utf-8", "replace")]
         elif fid.startswith(ID3_PROTECTED_PREFIXES):
@@ -465,6 +495,10 @@ def _native_from_mp4(tags) -> dict[str, list[str]]:
                 out.append(v.decode("utf-8", "replace"))
             else:
                 out.append(str(v))
+        canon = _rg_key(key)
+        if canon is not None and canon != key:
+            native.setdefault(canon, out)
+            continue
         native[key] = out
     return native
 
@@ -530,7 +564,7 @@ def read_tags(path: str) -> dict[str, Any]:
             else:
                 canonical[field] = "; ".join(values) if len(values) > 1 else values[0]
 
-        if key == "vorbis" and is_opus(path):
+        if key == "vorbis" and is_opus(path, audio):
             for field, r128 in OPUS_R128_GAIN.items():
                 if r128 in native:
                     seen.add(r128)
@@ -596,7 +630,7 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
 
     native: dict[str, list[str]] = {}
     number_fields = ("tracknumber", "totaltracks", "discnumber", "totaldiscs")
-    opus = family == "vorbis" and is_opus(path)
+    opus = family == "vorbis" and is_opus(path, audio)
     for field, value in requested.items():
         if opus and field in OPUS_R128_GAIN:
             db = _gain_db(value)
@@ -671,12 +705,15 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
             audio.add_tags()
         id3 = audio.tags
         for name in remove:
-            id3.delall(name)
+            for k in _rg_aliases(list(id3.keys()), name) or [name]:
+                id3.delall(k)
         for name, vals in native.items():
             if not vals:
                 continue
             if name.startswith("TXXX:"):
                 desc = name[5:]
+                for k in _rg_aliases(list(id3.keys()), name):
+                    id3.delall(k)
                 id3.delall(f"TXXX:{desc}")
                 id3.add(TXXX(encoding=3, desc=desc, text=vals))
             elif name.startswith("UFID:"):
@@ -734,11 +771,14 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
             audio.add_tags()
         mp4 = audio.tags
         for name in remove:
-            if name in mp4:
-                del mp4[name]
+            for k in _rg_aliases(list(mp4.keys()), name):
+                del mp4[k]
         for name, vals in native.items():
             if not vals:
                 continue
+            for k in _rg_aliases(list(mp4.keys()), name):
+                if k != name:
+                    del mp4[k]
             if name in ("trkn", "disk"):
                 n, t = _split_pair(vals[0])
                 try:
