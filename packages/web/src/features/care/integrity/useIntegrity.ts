@@ -3,7 +3,7 @@
  * or decode check, and the opt-in ReplayGain 2.0 tag plan.
  */
 import { useMutation, useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
-import type { AlbumIntegrityResponse, CreateTagPlan, TagPlan, TagPolicies, TriggerIntegrityResponse } from '@tagave/shared';
+import { TAG_PLAN_NAME_MAX, type AlbumIntegrityResponse, type CreateTagPlan, type TagPlan, type TagPolicies, type TriggerIntegrityResponse } from '@tagave/shared';
 import { api } from '../../../lib/api/api';
 import { useLibrarySettings } from '../../plans/usePlanWizard';
 
@@ -13,39 +13,42 @@ function fetchIntegrity(libraryId: string, albumId: string) {
   return api.get<AlbumIntegrityResponse>(`/libraries/${libraryId}/albums/${albumId}/integrity`);
 }
 
-/** The newest measurement or decode check in a response (server time), '' when none. */
-export function latestCheck(data: AlbumIntegrityResponse | undefined): string {
-  let latest = '';
-  for (const t of data?.tracks ?? []) {
-    for (const at of [t.analyzedAt, t.integrityCheckedAt]) if (at && at > latest) latest = at;
-  }
-  return latest;
-}
-
 /**
  * Albums whose audit or decode check was just queued (both endpoints answer
- * 202 before the job runs): their query polls until a newer measurement
- * shows up, then refreshes what shows it elsewhere (edition badges); it
- * gives up after WATCH_MS (the folder may be offline).
+ * 202 before the job runs). The jobs write file by file, so a newer
+ * timestamp is no sign they are done: the query polls until a response
+ * fetched after the request says nothing is queued or running for the album
+ * (`measuring`, from the job queue), then refreshes what shows the results
+ * elsewhere (edition badges, gaps). It gives up after WATCH_MS (the folder
+ * may be offline). An album found measuring without a request here polls too.
  */
-const watching = new Map<string, { after: string; until: number; onDone: () => void }>();
-const WATCH_MS = 5 * 60_000;
+const watching = new Map<string, { since: number; until: number; onDone: () => void }>();
+const WATCH_MS = 10 * 60_000;
 const POLL_MS = 4_000;
+
+/** The polling rule for one album's query (exported for tests). */
+export function pollDecision(
+  w: { since: number; until: number } | undefined,
+  state: { data: AlbumIntegrityResponse | undefined; dataUpdatedAt: number },
+  now: number,
+): 'poll' | 'done' | 'stop' {
+  if (!w) return state.data?.measuring ? 'poll' : 'stop';
+  if (now > w.until) return 'stop';
+  // only a response fetched after the request counts: an older one predates the job
+  if (state.dataUpdatedAt > w.since && state.data && !state.data.measuring) return 'done';
+  return 'poll';
+}
 
 function refetchWhileWatched(query: Query<AlbumIntegrityResponse, Error, AlbumIntegrityResponse, readonly unknown[]>): number | false {
   const key = JSON.stringify(query.queryKey);
   const w = watching.get(key);
-  if (!w) return false;
-  if (latestCheck(query.state.data) > w.after) {
+  const d = pollDecision(w, query.state, Date.now());
+  if (d === 'poll') return POLL_MS;
+  if (w) {
     watching.delete(key);
-    w.onDone();
-    return false;
+    if (d === 'done') w.onDone();
   }
-  if (Date.now() > w.until) {
-    watching.delete(key);
-    return false;
-  }
-  return POLL_MS;
+  return false;
 }
 
 export function useAlbumIntegrity(libraryId: string | null | undefined, albumId: string | null | undefined, enabled = true) {
@@ -74,19 +77,25 @@ export function useAlbumsIntegrity(libraryId: string | null | undefined, albumId
 }
 
 /**
- * Measure again (quality.audit) or check decoding again (quality.integrity)
- * for one album. The album's measurements refresh once the job has written
- * them, and its edition badges with them.
+ * Measure (quality.audit: loudness, DR, spectrum), check decoding
+ * (quality.integrity), or both, for one album. The album's measurements
+ * refresh once its jobs are done, and its edition badges and gaps with them.
  */
+export type IntegrityCheckKind = 'audit' | 'verify' | 'both';
+
 export function useIntegrityCheck(libraryId: string | null | undefined) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ albumId, kind }: { albumId: string; kind: 'audit' | 'verify' }) =>
-      api.post<TriggerIntegrityResponse>(`/libraries/${libraryId}/integrity/${kind}`, { albumId, force: true }),
+    mutationFn: async ({ albumId, kind }: { albumId: string; kind: IntegrityCheckKind }) => {
+      const kinds = kind === 'both' ? (['audit', 'verify'] as const) : [kind];
+      for (const k of kinds) {
+        await api.post<TriggerIntegrityResponse>(`/libraries/${libraryId}/integrity/${k}`, { albumId, force: true });
+      }
+    },
     onSuccess: (_r, { albumId }) => {
       const key = integrityKey(libraryId, albumId);
       watching.set(JSON.stringify(key), {
-        after: latestCheck(qc.getQueryData<AlbumIntegrityResponse>(key)),
+        since: Date.now(),
         until: Date.now() + WATCH_MS,
         onDone: () => {
           void qc.invalidateQueries({ queryKey: ['album'] });
@@ -98,10 +107,12 @@ export function useIntegrityCheck(libraryId: string | null | undefined) {
   });
 }
 
+const PREFIX = 'ReplayGain 2.0 · ';
+
 /** The ReplayGain plan's body: only the four ReplayGain tags, no organize, no split, the library's ID3 version and separator. */
 export function replayGainPlanBody(albumId: string, title: string, saved?: Pick<TagPolicies, 'id3Version' | 'multiValueSeparator'>): CreateTagPlan {
   return {
-    name: `ReplayGain 2.0 · ${title}`,
+    name: `${PREFIX}${title}`.slice(0, TAG_PLAN_NAME_MAX),
     scope: { type: 'albumIds', albumIds: [albumId] },
     policy: {
       preset: 'replaygain',
@@ -124,7 +135,13 @@ export function useWriteReplayGain(libraryId: string | null | undefined) {
   return useMutation({
     mutationFn: async ({ albumId, title }: { albumId: string; title: string }) => {
       // the saved tag policy (Settings › Tag writing): a library kept on ID3v2.3 stays on it
-      const saved = settings.data ?? await settings.refetch().then((r) => r.data);
+      // a failed read stops here: defaults could turn an ID3v2.3 library into v2.4
+      let saved = settings.data;
+      if (!saved) {
+        const r = await settings.refetch();
+        if (r.isError || !r.data) throw new Error('Couldn’t read the library’s tag settings. Try again.');
+        saved = r.data;
+      }
       const plan = await api.post<TagPlan>(`/libraries/${libraryId}/tag-plans`, replayGainPlanBody(albumId, title, saved?.tagPolicy));
       await api.post(`/libraries/${libraryId}/tag-plans/${plan.id}/preview`, {});
       return plan;

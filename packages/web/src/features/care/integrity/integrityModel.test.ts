@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AdvisorCopy } from './integrityModel';
 import type { AlbumIntegrityResponse, TrackIntegrityView } from '@tagave/shared';
 import {
-  accurateRipLabel, advisorCopy, corruptTracks, fileLabel, completenessLabel, drTone, gainDb, hzFromTopPct, khz, recommendCopy, resolutionLabel, spectralLabel,
+  accurateRipLabel, advisorCopy, corruptTracks, decodeLabel, fileLabel, completenessLabel, drTone, fullyMeasured, gainDb, hzFromTopPct, khz, resolutionLabel, spectralLabel,
   spectrogramTopHz, spectrumRows, suspectTracks, trackLabel,
 } from './integrityModel';
 
@@ -10,9 +10,9 @@ import {
 const copy = (over: Partial<AdvisorCopy>): AdvisorCopy => {
   const suspect = over.suspectTracks ?? 0;
   return {
-    albumId: over.letter ?? 'A', letter: 'A', folder: null, format: 'FLAC', lossless: true, bitDepth: 16, sampleRate: 44_100, mixedFormat: false,
+    albumId: over.letter ?? 'A', letter: 'A', folder: null, releaseGroupId: 'rg', format: 'FLAC', lossless: true, bitDepth: 16, sampleRate: 44_100, mixedFormat: false,
     tracks: 10, expectedTracks: 10, drScore: 10, spectralChecked: 10, losslessVerdicts: 10 - suspect, suspectTracks: suspect,
-    decodeOk: 10 - (over.corruptTracks ?? 0), corruptTracks: 0,
+    decodeOk: 10 - (over.corruptTracks ?? 0), corruptTracks: 0, staleTracks: 0,
     accurateRip: null, accurateRipConfidence: null, embeddedArt: true, playCount: 0, ...over,
   };
 };
@@ -116,49 +116,28 @@ describe('labels', () => {
   });
 });
 
-describe('recommendCopy', () => {
-  it('keeps the copy with more dynamic range and says why', () => {
-    const a = copy({ letter: 'A', albumId: 'a', drScore: 6, suspectTracks: 3 });
-    const b = copy({ letter: 'B', albumId: 'b', drScore: 12, accurateRip: 'verified' });
-    const rec = recommendCopy(a, b);
-    expect(rec.keep?.albumId).toBe('b');
-    expect(rec.other?.albumId).toBe('a');
-    // A has no rip log: AccurateRip only counts against a copy whose log did not verify
-    expect(rec.reasons).toEqual(['Verified lossless', 'Higher dynamic range · DR12 vs DR6']);
-    expect(recommendCopy(copy({ albumId: 'a', accurateRip: 'mismatch' }), copy({ albumId: 'b', accurateRip: 'verified' })).reasons).toEqual(['AccurateRip verified']);
+describe('advisor evidence', () => {
+  const t = (over: Partial<TrackIntegrityView>): TrackIntegrityView => ({
+    fileId: 'f1', localTrackId: 'l', discNo: 1, trackNo: 1, title: null, relPath: 'x', container: 'FLAC', codec: 'FLAC', lossless: true,
+    sampleRate: 44_100, bitDepth: 16, integrityStatus: 'ok', integrityError: null, integrityCheckedAt: null, lufsIntegrated: -10,
+    truePeakDbtp: null, rgTrackGainDb: null, rgTrackPeak: null, rgAlbumGainDb: null, rgAlbumPeak: null, drScore: 9, albumDrScore: 9,
+    spectralCutoffHz: null, spectralConfidence: null, transcodeVerdict: 'lossless', hasSpectrogram: false, spectrogramUrl: null, analyzedAt: null, ...over,
+  });
+  const resp = (tracks: TrackIntegrityView[]): AlbumIntegrityResponse => ({
+    albumId: 'a', tracks, ripLogs: [],
+    album: { title: 'X', artist: null, releaseGroupId: 'rg1', expectedTracks: null, hasEmbeddedArt: false, playCount: 0, folder: null, preferred: false },
+    summary: { totalTracks: tracks.length, analyzedTracks: tracks.length, verifiedTracks: 0, corruptTracks: 0, suspectTranscodeTracks: 0, albumDrScore: 9, rgAlbumGainDb: null, rgAlbumPeak: null, avgLufsIntegrated: null, maxTruePeakDbtp: null, accurateRipStatus: null, accurateRipConfidence: null },
   });
 
-  it('puts a clean decode and a complete album before anything else', () => {
-    expect(recommendCopy(copy({ albumId: 'a', corruptTracks: 1, drScore: 14 }), copy({ albumId: 'b', drScore: 6 })).keep?.albumId).toBe('b');
-    const short = copy({ albumId: 'a', tracks: 8, spectralChecked: 8, losslessVerdicts: 8, decodeOk: 8, drScore: 14 });
-    expect(recommendCopy(short, copy({ albumId: 'b' })).keep?.albumId).toBe('b');
-  });
-
-  it('never recommends from partial or unknown evidence', () => {
-    // nine tracks without a spectral verdict
-    const partial = copy({ albumId: 'a', spectralChecked: 1, losslessVerdicts: 0, drScore: 14 });
-    expect(recommendCopy(partial, copy({ albumId: 'b', drScore: 6 }))).toEqual({ keep: null, other: null, reasons: [], unmeasured: true });
-    // never decode-checked
-    expect(recommendCopy(copy({ albumId: 'a', decodeOk: 0 }), copy({ albumId: 'b', corruptTracks: 1 })).unmeasured).toBe(true);
-    // a one-track copy with no known track count does not win "Complete"
-    const one = copy({ albumId: 'a', tracks: 1, expectedTracks: null, spectralChecked: 1, losslessVerdicts: 1, decodeOk: 1 });
-    const nine = copy({ albumId: 'b', tracks: 9, spectralChecked: 9, losslessVerdicts: 9, decodeOk: 9 });
-    expect(recommendCopy(one, nine).reasons.some((r) => r.startsWith('Complete'))).toBe(false);
-    // mixed resolutions are not ranked
-    const mixed = copy({ albumId: 'a', mixedFormat: true, bitDepth: null, sampleRate: null });
-    expect(recommendCopy(mixed, copy({ albumId: 'b', bitDepth: 24, sampleRate: 48_000 })).keep).toBeNull();
-    expect(recommendCopy(copy({ albumId: 'a', bitDepth: 24, sampleRate: 44_100 }), copy({ albumId: 'b', bitDepth: 16, sampleRate: 96_000 })).keep).toBeNull();
-  });
-
-  it('is deterministic either way round and calls a tie a tie', () => {
-    const a = copy({ albumId: 'a', bitDepth: 24, sampleRate: 96_000 });
-    const b = copy({ albumId: 'b' });
-    expect(recommendCopy(a, b).keep?.albumId).toBe('a');
-    expect(recommendCopy(b, a).keep?.albumId).toBe('a');
-    expect(recommendCopy(copy({ albumId: 'a' }), copy({ albumId: 'b' }))).toEqual({ keep: null, other: null, reasons: [] });
-  });
-
-  it('does not let a one-point DR difference decide', () => {
-    expect(recommendCopy(copy({ albumId: 'a', drScore: 11 }), copy({ albumId: 'b', drScore: 10 })).keep).toBeNull();
+  it('leaves out verdicts measured from an older version of a file', () => {
+    const fresh = advisorCopy('A', resp([t({}), t({ fileId: 'f2' })]));
+    expect(fullyMeasured(fresh)).toBe(true);
+    expect(fresh.releaseGroupId).toBe('rg1');
+    // the file changed since its clean decode and lossless verdict: neither counts, nor the album DR
+    const stale = advisorCopy('A', resp([t({}), t({ fileId: 'f2', stale: true })]));
+    expect(stale).toMatchObject({ staleTracks: 1, decodeOk: 1, losslessVerdicts: 1, spectralChecked: 1, drScore: null });
+    expect(fullyMeasured(stale)).toBe(false);
+    expect(decodeLabel(stale)).toBe('1 of 2 checked');
   });
 });
+

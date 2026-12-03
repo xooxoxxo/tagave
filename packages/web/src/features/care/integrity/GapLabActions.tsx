@@ -71,11 +71,9 @@ export interface KeepChoice {
   onKeep: () => void;
 }
 
-export function DuplicateGapActions({ deciding, decideError, onDecide, choices, recommended, trashLabel, onKeepBoth, keepingBoth = false, removing = null }: Common & {
-  /** one choice when the advisor recommends a copy; both copies on a tie or before both are measured */
+export function DuplicateGapActions({ deciding, decideError, onDecide, choices, trashLabel, onKeepBoth, keepingBoth = false, removing = null }: Common & {
+  /** Keep A and Keep B, the owner's choice; empty until both copies are loaded and current */
   choices: readonly KeepChoice[];
-  /** the single choice is the advisor's recommendation (primary) */
-  recommended: boolean;
   /** the library's delete ("Trash" or "Mark"); null when this viewer cannot delete */
   trashLabel: 'Trash' | 'Mark' | null;
   /** absent with three or more copies: one comparison never settles the whole group */
@@ -89,12 +87,12 @@ export function DuplicateGapActions({ deciding, decideError, onDecide, choices, 
   return (
     <>
       {canKeep && choices.map((c) => (
-        <Button key={c.keep} variant={recommended ? 'primary' : 'secondary'} size="sm" disabled={busy} onClick={c.onKeep}>
+        <Button key={c.keep} variant="secondary" size="sm" disabled={busy} onClick={c.onKeep}>
           Keep {c.keep} ({trashLabel} {c.other})
         </Button>
       ))}
       {onKeepBoth && (
-        <Button variant={canKeep && recommended ? 'secondary' : canKeep ? 'quiet' : 'primary'} size="sm" loading={keepingBoth} disabled={busy} onClick={onKeepBoth}>
+        <Button variant={canKeep ? 'secondary' : 'primary'} size="sm" loading={keepingBoth} disabled={busy} onClick={onKeepBoth}>
           Keep both as Versions
         </Button>
       )}

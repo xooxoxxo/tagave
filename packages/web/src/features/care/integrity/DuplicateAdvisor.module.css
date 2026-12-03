@@ -20,16 +20,6 @@
   color: var(--ink-2);
 }
 
-.verdict[data-state='pick'] {
-  border-color: var(--dew-tint);
-  background: var(--dew-tint);
-  color: var(--chip-on-ink);
-}
-
-.keepTag {
-  font-weight: 600;
-  color: var(--chip-on-ink);
-}
 
 .scroll {
   overflow-x: auto;
@@ -72,9 +62,6 @@
   color: var(--ink-3);
 }
 
-.copyHead[data-keep] .copyLetter {
-  color: var(--dew);
-}
 
 .copyFolder {
   display: block;
@@ -96,9 +83,6 @@
   color: var(--ink);
 }
 
-.cell[data-keep] {
-  font-weight: 500;
-}
 
 .skeleton {
   display: inline-block;
@@ -141,4 +125,11 @@
   .copyFolder {
     max-width: 100%;
   }
+}
+
+.measure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }

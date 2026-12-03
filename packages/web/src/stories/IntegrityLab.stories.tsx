@@ -11,7 +11,7 @@ import { DuplicateAdvisor } from '../features/care/integrity/DuplicateAdvisor';
 import { IntegrityBadges } from '../features/care/integrity/IntegrityBadges';
 import { IntegrityPane } from '../features/care/integrity/IntegrityPane';
 import { SpectrogramPreview } from '../features/care/integrity/SpectrogramPreview';
-import { advisorCopy, recommendCopy } from '../features/care/integrity/integrityModel';
+import { advisorCopy } from '../features/care/integrity/integrityModel';
 import { DUPLICATE_A, DUPLICATE_B, SUSPECT_ALBUM } from './integrityFixtures';
 import { SPECTROGRAM_SUSPECT_SRC } from './spectrogramFixture';
 
@@ -27,7 +27,7 @@ const meta = {
   parameters: {
     docs: {
       description: {
-        component: 'The Integrity Lab inside Library care. SpectrogramPreview shows a likely transcode: the stored mini spectrogram (porcelain in light, slate in dark), labelled 16 and 20 kHz guides, the measured cutoff as one dew hairline, and a stacked comparison against lossless and the usual encoders. DuplicateAdvisor stacks two copies spec by spec with a deterministic recommendation. IntegrityBadges are the quiet DR14 / AccurateRip marks of the editions popover and the Maintenance inspector; nothing renders before a copy was measured.',
+        component: 'The Integrity Lab inside Library care. SpectrogramPreview shows a likely transcode: the stored mini spectrogram (porcelain in light, slate in dark), labelled 16 and 20 kHz guides, the measured cutoff as one dew hairline, and a stacked comparison against lossless and the usual encoders. DuplicateAdvisor stacks two copies spec by spec and leaves the choice to the owner (editions can differ). IntegrityBadges are the quiet DR14 / AccurateRip marks of the editions popover and the Maintenance inspector; nothing renders before a copy was measured.',
       },
     },
   },
@@ -69,20 +69,20 @@ export const PaneLoading: Story = {
 
 export const Advisor: Story = {
   name: 'Duplicate advisor',
-  render: () => <Pane width={720}><DuplicateAdvisor copies={[A, B]} recommendation={recommendCopy(A, B)} moreCopies={1} /></Pane>,
+  render: () => <Pane width={720}><DuplicateAdvisor copies={[A, B]} moreCopies={1} /></Pane>,
 };
 
-export const AdvisorTie: Story = {
-  name: 'Duplicate advisor · too close to call',
-  render: () => <Pane width={720}><DuplicateAdvisor copies={[B, { ...B, letter: 'B', albumId: 'b2', folder: 'Burial/Untrue (copy)' }]} recommendation={{ keep: null, other: null, reasons: [] }} /></Pane>,
+export const AdvisorStale: Story = {
+  name: 'Duplicate advisor · files changed since measured',
+  render: () => <Pane width={720}><DuplicateAdvisor copies={[A, { ...B, staleTracks: 3, decodeOk: 7, spectralChecked: 7, losslessVerdicts: 7, drScore: null }]} onMeasure={() => undefined} /></Pane>,
 };
 
 export const AdvisorUnmeasured: Story = {
   name: 'Duplicate advisor · not measured enough',
   render: () => {
-    // copy A was only partly measured: no keeper is named from that
+    // copy A was only partly measured: the advisor offers to measure both
     const partial = { ...A, spectralChecked: 4, losslessVerdicts: 2, decodeOk: 0 };
-    return <Pane width={720}><DuplicateAdvisor copies={[partial, B]} recommendation={recommendCopy(partial, B)} /></Pane>;
+    return <Pane width={720}><DuplicateAdvisor copies={[partial, B]} onMeasure={() => undefined} /></Pane>;
   },
 };
 
@@ -116,7 +116,7 @@ export const PhoneAdvisor: Story = {
   globals: { viewport: { value: 'phone' } },
   render: () => (
     <div style={{ padding: 16, background: 'var(--surface)', minHeight: '100dvh', boxSizing: 'border-box' }}>
-      <DuplicateAdvisor copies={[A, B]} recommendation={recommendCopy(A, B)} />
+      <DuplicateAdvisor copies={[A, B]} />
     </div>
   ),
 };

@@ -7,7 +7,7 @@ import { AttentionView, type AttentionGapItem } from '../features/care/Attention
 import { DuplicateAdvisor } from '../features/care/integrity/DuplicateAdvisor';
 import { CorruptGapActions, DuplicateGapActions, TranscodeGapActions } from '../features/care/integrity/GapLabActions';
 import { IntegrityPane } from '../features/care/integrity/IntegrityPane';
-import { advisorCopy, recommendCopy } from '../features/care/integrity/integrityModel';
+import { advisorCopy } from '../features/care/integrity/integrityModel';
 import { COVER_SRC } from './fixtures';
 import { CORRUPT_ALBUM, DUPLICATE_A, DUPLICATE_B, SUSPECT_ALBUM } from './integrityFixtures';
 import { SPECTROGRAM_SUSPECT_SRC } from './spectrogramFixture';
@@ -66,13 +66,11 @@ export function LabWorkbench({ selected = 'lab-transcode', initialMobileDetail =
         if (g.kind === 'duplicate') {
           const a = advisorCopy('A', DUPLICATE_A);
           const b = advisorCopy('B', DUPLICATE_B);
-          const rec = recommendCopy(a, b);
           return frame(
-            <DuplicateAdvisor copies={[a, b]} recommendation={rec} />,
+            <DuplicateAdvisor copies={[a, b]} onMeasure={noop} />,
             <DuplicateGapActions
               {...decide}
-              choices={rec.keep && rec.other ? [{ keep: rec.keep.letter, other: rec.other.letter, onKeep: noop }] : [{ keep: 'A', other: 'B', onKeep: noop }, { keep: 'B', other: 'A', onKeep: noop }]}
-              recommended={!!rec.keep}
+              choices={[{ keep: 'A', other: 'B', onKeep: noop }, { keep: 'B', other: 'A', onKeep: noop }]}
               trashLabel="Trash"
               onKeepBoth={noop}
             />,

@@ -5,12 +5,15 @@
  *
  * Nothing here deletes on its own: Keep A goes through the library's delete
  * (Undo toast, then trash or mark), and the pane waits while that copy is on
- * its way out. Keep both closes the duplicate as not a problem, marking the
- * recommended copy preferred when there is one and leaving the preference
- * alone otherwise; with three or more copies it is not offered.
+ * its way out. The pane compares and does not pick: copies on one release
+ * group can be different editions. Keep A or Keep B needs both copies freshly
+ * loaded and still on the gap's release group. Keep both closes the
+ * duplicate as not a problem for these two copies (a further copy reopens
+ * it); with three or more copies it is not offered.
  */
 import { useCallback, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import type { AlbumIntegrityResponse } from '@tagave/shared';
 import { api } from '../../../lib/api/api';
 import { showToast } from '../../../ui/primitives';
 import { useDeleteAction, useHiddenDeletions } from '../../albums/deleteAction';
@@ -19,7 +22,7 @@ import type { AttentionGapItem } from '../AttentionPage';
 import { DuplicateAdvisor } from './DuplicateAdvisor';
 import { CorruptGapActions, DuplicateGapActions, TranscodeGapActions, type KeepChoice } from './GapLabActions';
 import { IntegrityPane, isIntegrityFlag } from './IntegrityPane';
-import { advisorCopy, recommendCopy, type AdvisorCopy } from './integrityModel';
+import { advisorCopy, type AdvisorCopy } from './integrityModel';
 import { useAlbumIntegrity, useAlbumsIntegrity, useIntegrityCheck } from './useIntegrity';
 
 type Frame = (body: ReactNode, actions: ReactNode) => ReactNode;
@@ -69,15 +72,12 @@ function DuplicateGapLab({ gap, frame, libraryId }: { gap: AttentionGapItem; fra
   const decide = useDecide(gap);
   const del = useDeleteAction(libraryId);
   const hidden = useHiddenDeletions();
+  const check = useIntegrityCheck(libraryId);
   const qc = useQueryClient();
   const keepBoth = useMutation({
-    mutationFn: async (preferId: string | null) => {
-      if (preferId) await api.patch(`/libraries/${libraryId}/albums/${preferId}/prefer`, {});
-      await api.post(`/gaps/${gap.id}/dismiss`, { reason: 'not_interested' });
-    },
+    mutationFn: () => api.post(`/gaps/${gap.id}/dismiss`, { reason: 'not_interested' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['gaps'] });
-      void qc.invalidateQueries({ queryKey: ['album'] });
       showToast({ message: `${gap.subjectTitle ?? 'Album'} · Kept both as versions` });
     },
     onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Couldn’t keep both. Try again.', tone: 'danger' }),
@@ -86,11 +86,8 @@ function DuplicateGapLab({ gap, frame, libraryId }: { gap: AttentionGapItem; fra
   if (pair.length < 2) return null;
   const loading = results.some((r) => r.isLoading);
   const failed = results.some((r) => r.isError);
-  const copies = results.every((r) => r.data)
-    ? ([advisorCopy('A', results[0]!.data!), advisorCopy('B', results[1]!.data!)] as const)
-    : null;
+  const { copies, sameGroup } = currentCopies(results, gap.subjectId);
   const shown = copies ?? ([placeholder('A', pair[0]!), placeholder('B', pair[1]!)] as const);
-  const rec = copies ? recommendCopy(copies[0], copies[1]) : { keep: null, other: null, reasons: [] };
   const title = gap.subjectTitle ?? 'Album';
   // a copy waiting out its Undo: nothing else may be decided until it is gone or back
   const removing = shown.find((c) => hidden.album(c.albumId))?.letter ?? null;
@@ -99,18 +96,33 @@ function DuplicateGapLab({ gap, frame, libraryId }: { gap: AttentionGapItem; fra
     other: other.letter,
     onKeep: () => del?.album(other.albumId, `${title} · copy ${other.letter}`),
   });
-  const choices: KeepChoice[] = !copies || !del ? []
-    : rec.keep && rec.other ? [keepOf(rec.keep, rec.other)]
-    : [keepOf(copies[0], copies[1]), keepOf(copies[1], copies[0])];
+  // no pick: the owner chooses (editions can differ in tracks)
+  const choices: KeepChoice[] = copies && sameGroup && del ? [keepOf(copies[0], copies[1]), keepOf(copies[1], copies[0])] : [];
+  const measuring = results.some((r) => r.data?.measuring) || check.isPending;
+  const measureBoth = () => {
+    for (const id of pair) {
+      check.mutate({ albumId: id, kind: 'both' }, {
+        onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Couldn’t start the measurement.', tone: 'danger' }),
+      });
+    }
+  };
 
-  const body = <DuplicateAdvisor copies={shown} recommendation={rec} loading={loading} failed={failed} moreCopies={Math.max(0, ids.length - 2)} />;
+  const body = (
+    <DuplicateAdvisor
+      copies={shown}
+      loading={loading}
+      failed={failed || (!!copies && !sameGroup)}
+      moreCopies={Math.max(0, ids.length - 2)}
+      onMeasure={del ? measureBoth : undefined}
+      measuring={measuring}
+    />
+  );
   const actions = (
     <DuplicateGapActions
       {...decide}
       choices={choices}
-      recommended={!!rec.keep}
       trashLabel={del ? (del.mode === 'trash' ? 'Trash' : 'Mark') : null}
-      onKeepBoth={copies && ids.length === 2 ? () => keepBoth.mutate(rec.keep?.albumId ?? null) : undefined}
+      onKeepBoth={copies && sameGroup && ids.length === 2 ? () => keepBoth.mutate() : undefined}
       keepingBoth={keepBoth.isPending}
       removing={removing}
     />
@@ -118,10 +130,26 @@ function DuplicateGapLab({ gap, frame, libraryId }: { gap: AttentionGapItem; fra
   return <>{frame(body, actions)}</>;
 }
 
+/**
+ * The two copies, only from current results: React Query keeps a query's
+ * last data after a failed refetch, so a copy counts only while its latest
+ * fetch succeeded. `sameGroup`: both are still on the gap's release group (a
+ * copy re-identified since is not this duplicate). Keep actions need both.
+ */
+export function currentCopies(
+  results: ReadonlyArray<{ isSuccess: boolean; isError: boolean; data?: AlbumIntegrityResponse | undefined }>,
+  releaseGroupId: string,
+): { copies: readonly [AdvisorCopy, AdvisorCopy] | null; sameGroup: boolean } {
+  const [a, b] = results;
+  if (!a || !b || results.some((r) => r.isError || !r.isSuccess || !r.data)) return { copies: null, sameGroup: false };
+  const copies = [advisorCopy('A', a.data!), advisorCopy('B', b.data!)] as const;
+  return { copies, sameGroup: copies.every((c) => c.releaseGroupId === releaseGroupId) };
+}
+
 function placeholder(letter: string, albumId: string): AdvisorCopy {
   return {
-    albumId, letter, folder: null, format: 'Unknown', lossless: false, bitDepth: null, sampleRate: null, mixedFormat: false, tracks: 0, expectedTracks: null,
-    drScore: null, spectralChecked: 0, losslessVerdicts: 0, suspectTracks: 0, decodeOk: 0, corruptTracks: 0,
+    albumId, letter, folder: null, releaseGroupId: null, format: 'Unknown', lossless: false, bitDepth: null, sampleRate: null, mixedFormat: false, tracks: 0, expectedTracks: null,
+    drScore: null, spectralChecked: 0, losslessVerdicts: 0, suspectTracks: 0, decodeOk: 0, corruptTracks: 0, staleTracks: 0,
     accurateRip: null, accurateRipConfidence: null, embeddedArt: false, playCount: 0,
   };
 }

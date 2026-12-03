@@ -65,14 +65,15 @@ export function useInspectorIntegrity({ libraryId, albumId, title, enabled, canE
       disabled: write.isPending,
       onSelect: () => write.mutate({ albumId, title }, {
         onSuccess: (plan) => void navigate({ to: '/plans/$planId', params: { planId: plan.id } }),
-        onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Couldn’t start the ReplayGain plan.', tone: 'danger' }),
+        onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? ((err instanceof Error && err.message) || 'Couldn’t start the ReplayGain plan.'), tone: 'danger' }),
       }),
     }] : []),
     {
       key: 'measure',
-      label: measured ? 'Measure again' : 'Measure audio',
-      disabled: check.isPending,
-      onSelect: () => check.mutate({ albumId, kind: 'audit' }, {
+      label: q.data?.measuring ? 'Measuring…' : measured ? 'Measure again' : 'Measure audio',
+      disabled: check.isPending || !!q.data?.measuring,
+      // loudness, DR and spectrum, and a full decode check: what the advisor compares
+      onSelect: () => check.mutate({ albumId, kind: 'both' }, {
         onSuccess: () => showToast({ message: `${title} · Measuring in the background` }),
         onError: (err) => showToast({ message: (err as { detail?: string })?.detail ?? 'Couldn’t start the measurement.', tone: 'danger' }),
       }),
