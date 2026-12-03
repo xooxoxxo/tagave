@@ -26,6 +26,8 @@ tagave shows incomplete albums (missing tracks), duplicates (the same album in d
 
 Sync your physical collection with Discogs so your shelf and your files are one catalogue. When you own an album both digitally and on vinyl, it appears in the library as owned in both formats.
 
+No Discogs account? Keep records in tagave alone: **Add a record** starts from the barcode on the sleeve, tells you at once whether you already own it (on the shelf or on disk), and lists the pressings MusicBrainz and Discogs know. Every copy can carry its shelf location, purchase date, price and shop, and its matrix / runout etching, and these details never leave tagave. **Shelf without files** lists the records with no album on disk; with Lidarr connected, the owner can get the FLAC for one or up to 25 at once.
+
 ## Tag correction
 
 tagave safely corrects tags in your music files using metadata from MusicBrainz and Discogs. The workflow is journaled and fully revertible: preview the changes before applying them, or revert to the old tags later. You can lock specific fields on an album to keep your custom values, and the locks survive reverts and are respected by future corrections.
