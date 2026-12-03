@@ -17,7 +17,8 @@ const SIDECAR_KINDS: Record<string, string> = {
   '.cue': 'cue',
   '.log': 'log',
   '.txt': 'text', '.nfo': 'text',
-  '.m3u': 'other', '.m3u8': 'other', '.sfv': 'other', '.pdf': 'other',
+  '.pdf': 'pdf',
+  '.m3u': 'other', '.m3u8': 'other', '.sfv': 'other',
 };
 
 export function sidecarKind(name: string): string | null {

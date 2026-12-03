@@ -707,3 +707,140 @@ describe('mbPartialDateToSql', () => {
     expect(mbPartialDateToSql('76')).toBeNull();
   });
 });
+
+describe('getRelease: Living Liner credits and label metadata extraction', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('requests artist-rels+recording-level-rels+place-rels and extracts release/recording credits and labels', async () => {
+    let requestedUrl = '';
+    const fixture = {
+      id: '11111111-1111-4111-8111-111111111111',
+      title: 'OK Computer',
+      status: 'Official',
+      date: '1997-05-21',
+      country: 'GB',
+      'release-group': {
+        id: '22222222-2222-4222-8222-222222222222',
+        title: 'OK Computer',
+        'primary-type': 'Album',
+      },
+      'artist-credit': [
+        { artist: { id: '33333333-3333-4333-8333-333333333333', name: 'Radiohead' } },
+      ],
+      'label-info': [
+        {
+          'catalog-number': '7243 8 55229 2 5',
+          label: {
+            id: '44444444-4444-4444-8444-444444444444',
+            name: 'Parlophone',
+            country: 'GB',
+          },
+        },
+      ],
+      relations: [
+        {
+          type: 'producer',
+          'target-type': 'artist',
+          artist: { id: '55555555-5555-4555-8555-555555555555', name: 'Nigel Godrich' },
+        },
+        {
+          type: 'recorded at',
+          'target-type': 'place',
+          place: { id: '66666666-6666-4666-8666-666666666666', name: "St Catherine's Court" },
+        },
+      ],
+      media: [
+        {
+          position: 1,
+          format: 'CD',
+          tracks: [
+            {
+              id: 't1',
+              position: 1,
+              title: 'Airbag',
+              length: 284000,
+              recording: {
+                id: '77777777-7777-4777-8777-777777777777',
+                title: 'Airbag',
+                length: 284000,
+                relations: [
+                  {
+                    type: 'instrument',
+                    'target-type': 'artist',
+                    attributes: ['guitar'],
+                    artist: { id: '88888888-8888-4888-8888-888888888888', name: 'Jonny Greenwood' },
+                  },
+                  {
+                    type: 'instrument',
+                    'target-type': 'artist',
+                    attributes: ['mellotron'],
+                    artist: { id: '88888888-8888-4888-8888-888888888888', name: 'Jonny Greenwood' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      requestedUrl = String(input);
+      return new Response(JSON.stringify(fixture), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const release = await new MusicBrainzProvider('Test/1.0 (+test)').getRelease(
+      fixture.id,
+      { priority: 'background' },
+    );
+
+    expect(requestedUrl).toContain('artist-rels');
+    expect(requestedUrl).toContain('recording-level-rels');
+    expect(requestedUrl).toContain('place-rels');
+
+    expect(release.labels).toEqual([
+      {
+        name: 'Parlophone',
+        catalogNumber: '7243 8 55229 2 5',
+        mbid: '44444444-4444-4444-8444-444444444444',
+        country: 'GB',
+      },
+    ]);
+
+    expect(release.credits).toEqual([
+      {
+        entityType: 'release',
+        artistMbid: '55555555-5555-4555-8555-555555555555',
+        creditedName: 'Nigel Godrich',
+        role: 'producer',
+        roleGroup: 'producer',
+        source: 'musicbrainz',
+      },
+      {
+        entityType: 'release',
+        placeMbid: '66666666-6666-4666-8666-666666666666',
+        placeName: "St Catherine's Court",
+        role: 'recorded at',
+        roleGroup: 'studio',
+        source: 'musicbrainz',
+      },
+      {
+        entityType: 'release',
+        artistMbid: '88888888-8888-4888-8888-888888888888',
+        creditedName: 'Jonny Greenwood',
+        role: 'instrument',
+        roleGroup: 'musician',
+        attributes: ['guitar', 'mellotron'],
+        trackPosition: 1,
+        recordingMbid: '77777777-7777-4777-8777-777777777777',
+        source: 'musicbrainz',
+      },
+    ]);
+  });
+});

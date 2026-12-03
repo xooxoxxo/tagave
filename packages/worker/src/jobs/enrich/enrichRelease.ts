@@ -13,7 +13,7 @@ import type { WorkerContext } from '../../lib/context.js';
 import { mbCall, discogsCall, wikidataCall, type Providers } from '../../lib/providers.js';
 import { cached, cacheKey, TTLs, stripDiscogs } from '../../lib/providerCache.js';
 import { libraryProviderSettings, getProviders } from '../../lib/providers.js';
-import { upsertCanonical, upsertDiscogsSidecars } from '../../lib/canonical.js';
+import { upsertCanonical, upsertDiscogsSidecars, upsertReleaseCredits, upsertReleaseLabels } from '../../lib/canonical.js';
 import { isTransientNetworkError } from '../../lib/netErrors.js';
 import {
   mbRelease, mbSearch, discogsRelease, discogsMaster, discogsSearch, persistFetched,
@@ -235,6 +235,10 @@ export async function enrichReleaseJob(ctx: WorkerContext, data: EnrichReleaseJo
     if (release.mbid && !release.discogsReleaseId) {
       const mbMeta = await mbRelease(ctx, p, release.mbid);
       const artists = mbMeta.artists.join(' ');
+      await upsertReleaseLabels(ctx, release.id, mbMeta.labels, mbMeta.label);
+      if (mbMeta.credits !== undefined) {
+        await upsertReleaseCredits(ctx, release.id, mbMeta.credits, { stampFetched: true });
+      }
 
       // 4a. MB url-rels
       const urlRels = mbMeta.urlRelations;
@@ -373,6 +377,10 @@ export async function enrichReleaseJob(ctx: WorkerContext, data: EnrichReleaseJo
           confidence,
           source,
         });
+        await upsertReleaseLabels(ctx, release.id, dgRel.labels, dgRel.label);
+        if (dgRel.credits !== undefined) {
+          await upsertReleaseCredits(ctx, release.id, dgRel.credits, { stampFetched: true });
+        }
         if (primary) await enqueueArtForRelease(ctx, release.id);
       } else if (discogsMasterId) {
         // Master without release edition
@@ -446,6 +454,10 @@ export async function enrichReleaseJob(ctx: WorkerContext, data: EnrichReleaseJo
         confidence: bridgeConfidence,
         source: bridgeSource,
       });
+      await upsertReleaseLabels(ctx, newIds.releaseId, dgRel.labels, dgRel.label);
+      if (dgRel.credits !== undefined) {
+        await upsertReleaseCredits(ctx, newIds.releaseId, dgRel.credits, { stampFetched: true });
+      }
 
       ctx.logger.info({
         releaseId: data.releaseId,
@@ -551,6 +563,23 @@ export async function relinkRelease(
     from image_sources where entity_type = 'release' and entity_id = ${release.id}
     on conflict do nothing`;
   await tx`delete from image_sources where entity_type = 'release' and entity_id = ${release.id}`;
+
+  // Move credits & release_labels (0102)
+  await tx`insert into credits (
+      entity_type, entity_id, artist_id, credited_name, role, role_group,
+      attributes, place_name, place_mbid, track_position, recording_mbid, source
+    )
+    select entity_type, ${newIds.releaseId}::uuid, artist_id, credited_name, role, role_group,
+           attributes, place_name, place_mbid, track_position, recording_mbid, source
+      from credits where entity_type = 'release' and entity_id = ${release.id}
+    on conflict do nothing`;
+  await tx`delete from credits where entity_type = 'release' and entity_id = ${release.id}`;
+
+  await tx`insert into release_labels (release_id, label_id, catalog_number)
+    select ${newIds.releaseId}::uuid, label_id, catalog_number
+      from release_labels where release_id = ${release.id}
+    on conflict do nothing`;
+  await tx`delete from release_labels where release_id = ${release.id}`;
 
   // Delete old release
   await tx`delete from releases where id = ${release.id}`;

@@ -6,7 +6,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   releaseGroups, releases, canonicalTracks, externalIds, entityTags, imageSources, artists, releaseGroupArtists,
 } from '@tagave/db';
-import type { CanonicalRelease, CanonicalTrack, ArtistCredit } from '@tagave/core';
+import type { CanonicalRelease, CanonicalLabel, CanonicalCredit, CanonicalTrack, ArtistCredit } from '@tagave/core';
 import type { WorkerContext } from './context.js';
 import { pgErrorCode } from './dbErrors.js';
 
@@ -390,7 +390,321 @@ export async function upsertCanonical(
     `;
   }
 
+  // Sync normalized labels + release_labels (0102)
+  await upsertReleaseLabels(ctx, relId, release.labels, release.label);
+
+  // Sync credits when fetched (full release payload carries credits; search hits leave credits undefined)
+  if (release.credits !== undefined) {
+    await upsertReleaseCredits(ctx, relId, release.credits, { stampFetched: true });
+  }
+
   return { releaseId: relId, releaseGroupId: rgId };
+}
+
+/**
+ * Upsert normalized `labels` and `release_labels` rows for a release (0102).
+ * Preserves existing rich label metadata (mbid, discogs_id, country) and never clobbers it.
+ */
+export async function upsertReleaseLabels(
+  ctx: WorkerContext,
+  releaseId: string,
+  labelList?: CanonicalLabel[],
+  fallbackLabel?: string,
+): Promise<void> {
+  const normalized: CanonicalLabel[] = [];
+  const seen = new Set<string>();
+
+  const sourceList: CanonicalLabel[] =
+    labelList && labelList.length > 0
+      ? labelList
+      : fallbackLabel?.trim()
+        ? [{ name: fallbackLabel.trim() }]
+        : [];
+
+  for (const l of sourceList) {
+    const name = l.name?.trim().slice(0, 255);
+    if (!name) continue;
+    const catalogNumber = (l.catalogNumber?.trim() ?? '').slice(0, 120);
+    const key = `${name.toLowerCase()}|${catalogNumber.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push({
+      name,
+      catalogNumber,
+      ...(l.mbid?.trim() ? { mbid: l.mbid.trim().slice(0, 36) } : {}),
+      ...(typeof l.discogsId === 'number' && l.discogsId > 0 ? { discogsId: l.discogsId } : {}),
+      ...(l.country && /^[A-Za-z]{2}$/.test(l.country.trim()) ? { country: l.country.trim().toUpperCase() } : {}),
+    });
+  }
+
+  if (normalized.length === 0) return;
+
+  for (const l of normalized) {
+    let labelId: string | undefined;
+
+    if (l.mbid) {
+      const byMbid = (await ctx.sql`
+        insert into labels (mbid, name, country)
+        values (${l.mbid}, ${l.name}, ${l.country ?? null})
+        on conflict (mbid) do update set
+          name = case when labels.name = '' or labels.name is null then excluded.name else labels.name end,
+          country = coalesce(labels.country, excluded.country)
+        returning id::text as id
+      `) as unknown as Array<{ id: string }>;
+      labelId = byMbid[0]?.id;
+    }
+
+    if (!labelId && l.discogsId) {
+      const existingByName = (await ctx.sql`
+        select id::text as id, discogs_id from labels
+        where lower(name) = lower(${l.name})
+        order by (mbid is not null) desc, (discogs_id is not null) desc, id
+        limit 1
+      `) as unknown as Array<{ id: string; discogs_id: number | null }>;
+      if (existingByName[0]) {
+        labelId = existingByName[0].id;
+        if (existingByName[0].discogs_id == null) {
+          await ctx.sql`
+            update labels set discogs_id = ${l.discogsId}
+            where id = ${labelId}::uuid and discogs_id is null
+              and not exists (select 1 from labels o where o.discogs_id = ${l.discogsId})
+          `;
+        }
+      } else {
+        const byDiscogs = (await ctx.sql`
+          insert into labels (discogs_id, name, country)
+          values (${l.discogsId}, ${l.name}, ${l.country ?? null})
+          on conflict (discogs_id) do update set
+            name = case when labels.name = '' or labels.name is null then excluded.name else labels.name end,
+            country = coalesce(labels.country, excluded.country)
+          returning id::text as id
+        `) as unknown as Array<{ id: string }>;
+        labelId = byDiscogs[0]?.id;
+      }
+    }
+
+    if (!labelId) {
+      const existing = (await ctx.sql`
+        select id::text as id from labels
+        where lower(name) = lower(${l.name})
+        order by (mbid is not null) desc, (discogs_id is not null) desc, id
+        limit 1
+      `) as unknown as Array<{ id: string }>;
+      if (existing[0]) {
+        labelId = existing[0].id;
+        if (l.country) {
+          await ctx.sql`update labels set country = coalesce(country, ${l.country}) where id = ${labelId}::uuid`;
+        }
+      } else {
+        const inserted = (await ctx.sql`
+          insert into labels (name, country)
+          values (${l.name}, ${l.country ?? null})
+          returning id::text as id
+        `) as unknown as Array<{ id: string }>;
+        labelId = inserted[0]?.id;
+      }
+    }
+
+    if (labelId) {
+      await ctx.sql`
+        insert into release_labels (release_id, label_id, catalog_number)
+        values (${releaseId}::uuid, ${labelId}::uuid, ${l.catalogNumber ?? ''})
+        on conflict do nothing
+      `;
+    }
+  }
+}
+
+/**
+ * Idempotently upsert credited artists (without clobbering existing rich bios/names),
+ * batch-upsert `credits` rows for a release, and optionally stamp `releases.credits_fetched_at`.
+ */
+export async function upsertReleaseCredits(
+  ctx: WorkerContext,
+  releaseId: string,
+  creditsList?: CanonicalCredit[],
+  opts?: { stampFetched?: boolean },
+): Promise<number> {
+  let written = 0;
+
+  if (creditsList && creditsList.length > 0) {
+    // 1. Upsert credited artists by MBID (never clobbering existing rich metadata)
+    const mbArtists = new Map<string, string>();
+    const dgArtists = new Map<number, string>();
+    for (const c of creditsList) {
+      const name = c.creditedName?.trim().slice(0, 255);
+      if (c.artistMbid && name && !mbArtists.has(c.artistMbid)) {
+        mbArtists.set(c.artistMbid, name);
+      } else if (c.artistDiscogsId && c.artistDiscogsId > 0 && name && !dgArtists.has(c.artistDiscogsId)) {
+        dgArtists.set(c.artistDiscogsId, name);
+      }
+    }
+
+    const artistIdByMbid = new Map<string, string>();
+    if (mbArtists.size > 0) {
+      const mbids = [...mbArtists.keys()];
+      const names = [...mbArtists.values()];
+      const rows = (await ctx.sql`
+        insert into artists (mbid, name)
+        select c.mbid, c.name
+          from unnest(${mbids}::text[], ${names}::text[]) as c(mbid, name)
+        on conflict (mbid) do update
+          set name = case when artists.name = '' or artists.name is null then excluded.name else artists.name end
+        returning id::text as id, mbid
+      `) as unknown as Array<{ id: string; mbid: string }>;
+      for (const r of rows) artistIdByMbid.set(r.mbid, r.id);
+    }
+
+    const artistIdByDiscogs = new Map<number, string>();
+    if (dgArtists.size > 0) {
+      const dgIds = [...dgArtists.keys()];
+      const names = [...dgArtists.values()];
+      const rows = (await ctx.sql`
+        insert into artists (discogs_id, name)
+        select c.discogs_id, c.name
+          from unnest(${dgIds}::int[], ${names}::text[]) as c(discogs_id, name)
+        on conflict (discogs_id) do update
+          set name = case when artists.name = '' or artists.name is null then excluded.name else artists.name end
+        returning id::text as id, discogs_id
+      `) as unknown as Array<{ id: string; discogs_id: number }>;
+      for (const r of rows) artistIdByDiscogs.set(Number(r.discogs_id), r.id);
+    }
+
+    // 2. Deduplicate by credits_natural_uniq so a single batch statement never collides on itself
+    interface PreparedCredit {
+      entityType: string;
+      artistId: string | null;
+      creditedName: string | null;
+      role: string;
+      roleGroup: string;
+      attributes: string[];
+      placeName: string | null;
+      placeMbid: string | null;
+      trackPosition: number | null;
+      recordingMbid: string | null;
+      source: string;
+    }
+
+    const deduped = new Map<string, PreparedCredit>();
+    for (const c of creditsList) {
+      const role = c.role.trim().slice(0, 100);
+      if (!role) continue;
+      const artistId = c.artistMbid
+        ? (artistIdByMbid.get(c.artistMbid) ?? null)
+        : c.artistDiscogsId != null
+          ? (artistIdByDiscogs.get(c.artistDiscogsId) ?? null)
+          : null;
+      const placeMbid = c.placeMbid?.trim().slice(0, 36) || null;
+      const placeName = c.placeName?.trim().slice(0, 255) || null;
+      const creditedName = c.creditedName?.trim().slice(0, 255) || null;
+      if (!artistId && !placeMbid && !placeName && !creditedName) continue;
+
+      const trackPosition = typeof c.trackPosition === 'number' && c.trackPosition > 0 ? Math.trunc(c.trackPosition) : null;
+      const recordingMbid = c.recordingMbid?.trim().slice(0, 36) || null;
+      const entityType = 'release';
+      const actorKey = artistId ?? '00000000-0000-0000-0000-000000000000';
+      const placeKey = placeMbid || (placeName ? placeName.toLowerCase() : '');
+      const naturalKey = `${entityType}|${actorKey}|${placeKey}|${role.toLowerCase()}|${c.source}|${trackPosition ?? 0}`;
+
+      const attrs = (c.attributes ?? []).map((a) => a.trim()).filter(Boolean);
+      const existing = deduped.get(naturalKey);
+      if (!existing) {
+        deduped.set(naturalKey, {
+          entityType,
+          artistId,
+          creditedName,
+          role,
+          roleGroup: c.roleGroup,
+          attributes: attrs,
+          placeName,
+          placeMbid,
+          trackPosition,
+          recordingMbid,
+          source: c.source,
+        });
+      } else if (attrs.length > 0) {
+        const seenAttrs = new Set(existing.attributes.map((a) => a.toLowerCase()));
+        for (const a of attrs) {
+          if (!seenAttrs.has(a.toLowerCase())) {
+            seenAttrs.add(a.toLowerCase());
+            existing.attributes.push(a);
+          }
+        }
+      }
+    }
+
+    const prepared = [...deduped.values()];
+    if (prepared.length > 0) {
+      const entityTypes = prepared.map((r) => r.entityType);
+      const artistIds = prepared.map((r) => r.artistId);
+      const creditedNames = prepared.map((r) => r.creditedName);
+      const roles = prepared.map((r) => r.role);
+      const roleGroups = prepared.map((r) => r.roleGroup);
+      const attrsJson = prepared.map((r) => JSON.stringify(r.attributes));
+      const placeNames = prepared.map((r) => r.placeName);
+      const placeMbids = prepared.map((r) => r.placeMbid);
+      const trackPositions = prepared.map((r) => r.trackPosition);
+      const recordingMbids = prepared.map((r) => r.recordingMbid);
+      const sources = prepared.map((r) => r.source);
+
+      await ctx.sql`
+        insert into credits (
+          entity_type, entity_id, artist_id, credited_name, role, role_group,
+          attributes, place_name, place_mbid, track_position, recording_mbid, source
+        )
+        select
+          m.entity_type,
+          ${releaseId}::uuid,
+          m.artist_id::uuid,
+          m.credited_name,
+          m.role,
+          m.role_group,
+          coalesce(array(select jsonb_array_elements_text(m.attrs_json::jsonb)), '{}'::text[]),
+          m.place_name,
+          m.place_mbid,
+          m.track_position,
+          m.recording_mbid,
+          m.source
+        from unnest(
+          ${entityTypes}::text[],
+          ${artistIds}::text[],
+          ${creditedNames}::text[],
+          ${roles}::text[],
+          ${roleGroups}::text[],
+          ${attrsJson}::text[],
+          ${placeNames}::text[],
+          ${placeMbids}::text[],
+          ${trackPositions}::int[],
+          ${recordingMbids}::text[],
+          ${sources}::text[]
+        ) as m(
+          entity_type, artist_id, credited_name, role, role_group, attrs_json,
+          place_name, place_mbid, track_position, recording_mbid, source
+        )
+        on conflict (
+          entity_type,
+          entity_id,
+          coalesce(artist_id, '00000000-0000-0000-0000-000000000000'::uuid),
+          coalesce(nullif(place_mbid, ''), lower(coalesce(place_name, ''))),
+          lower(role),
+          source,
+          coalesce(track_position, 0)
+        ) do update set
+          credited_name = coalesce(excluded.credited_name, credits.credited_name),
+          attributes = excluded.attributes,
+          role_group = excluded.role_group,
+          place_name = coalesce(excluded.place_name, credits.place_name),
+          recording_mbid = coalesce(excluded.recording_mbid, credits.recording_mbid)
+      `;
+      written = prepared.length;
+    }
+  }
+
+  if (opts?.stampFetched) {
+    await ctx.sql`update releases set credits_fetched_at = now() where id = ${releaseId}::uuid`;
+  }
+
+  return written;
 }
 
 /**

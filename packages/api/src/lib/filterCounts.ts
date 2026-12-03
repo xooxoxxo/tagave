@@ -55,7 +55,9 @@ const empty = (v: unknown) => v === undefined || v === null || v === '' || (Arra
 
 /** Every filter in the request is one album_filter_counts can answer. */
 export function summaryEligible(rawQuery: Record<string, unknown>): boolean {
-  return Object.entries(rawQuery).every(([k, v]) => IGNORED_KEYS.has(k) || empty(v) || SUMMARY_KEYS.has(k));
+  return Object.entries(rawQuery).every(([k, v]) =>
+    IGNORED_KEYS.has(k) || empty(v) || SUMMARY_KEYS.has(k) || (k === 'versions' && v === 'all'),
+  );
 }
 
 /**

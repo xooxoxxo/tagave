@@ -6,6 +6,8 @@ export type {
   ExternalId,
   ReleaseQuery,
   CanonicalRelease,
+  CanonicalLabel,
+  CanonicalCredit,
   CanonicalTrack,
   ReleaseCandidate,
   Fingerprint,
@@ -35,6 +37,8 @@ export {
 } from './http.js';
 export { MusicBrainzProvider, MB_BROWSE_LIMIT, escapeLucenePhrase, mbPartialDateToSql, extractUrlRelations, discogsIdsFromUrlRelations, wikidataQidFromUrlRelations } from './musicbrainz.js';
 export type { Edition, EditionsPage, MbArtist } from './musicbrainz.js';
+export { extractMbReleaseCredits, extractMbLabels, mergeCanonicalCredits } from './musicbrainzMappers.js';
+export { extractDiscogsReleaseCredits } from './discogsMappers.js';
 export {
   DiscogsProvider,
   parseDiscogsDuration,

@@ -168,6 +168,8 @@ export {
   type AlbumReleaseType,
   albumPlayedFilterSchema,
   type AlbumPlayedFilter,
+  albumVersionsFilterSchema,
+  type AlbumVersionsFilter,
   bulkAlbumActionSchema,
   type BulkAlbumAction,
   bulkAlbumsRequestSchema,
@@ -630,3 +632,8 @@ export * from './naming.js';
 
 // Quiet Listener Home (GET /api/v1/libraries/:libraryId/home)
 export * from './home.js';
+
+// Living Liner (Track 4 Bet #2: credits, labels, sidecars & versions)
+export * from './credits.js';
+export * from './labels.js';
+export * from './sidecars.js';

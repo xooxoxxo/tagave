@@ -84,6 +84,10 @@ export const localAlbums = pgTable(
     unlinkedIdx: index('idx_local_albums_unlinked')
       .on(table.libraryId)
       .where(sql`state = 'matched' and tracks_linked_at is null`),
+    // 0102: at most one preferred copy per (library_id, release_group_id)
+    onePreferredIdx: uniqueIndex('idx_local_albums_one_preferred')
+      .on(table.libraryId, table.releaseGroupId)
+      .where(sql`preferred = true and release_group_id is not null`),
   })
 );
 
@@ -246,6 +250,8 @@ export const releases = pgTable(
     fetchedAt: timestamp('fetched_at', { withTimezone: true }),
     // 0026: when canonical tracks had track_mbid ids refreshed from MB
     tracksRefreshedAt: timestamp('tracks_refreshed_at', { withTimezone: true }),
+    // 0102: when release credits were last fetched (enables incremental backfill)
+    creditsFetchedAt: timestamp('credits_fetched_at', { withTimezone: true }),
   },
   (table) => ({
     releaseGroupIdx: index('idx_releases_release_group').on(table.releaseGroupId),
@@ -307,6 +313,23 @@ export const labels = pgTable(
   }
 );
 
+export const releaseLabels = pgTable(
+  'release_labels',
+  {
+    releaseId: uuid('release_id')
+      .notNull()
+      .references(() => releases.id, { onDelete: 'cascade' }),
+    labelId: uuid('label_id')
+      .notNull()
+      .references(() => labels.id, { onDelete: 'cascade' }),
+    catalogNumber: varchar('catalog_number', { length: 120 }).notNull().default(''),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.releaseId, table.labelId, table.catalogNumber] }),
+    labelIdx: index('idx_release_labels_label').on(table.labelId),
+  })
+);
+
 export const entityTags = pgTable(
   'entity_tags',
   {
@@ -335,14 +358,26 @@ export const credits = pgTable(
     entityType: varchar('entity_type', { length: 50 }).notNull(),
     entityId: uuid('entity_id').notNull(),
     artistId: uuid('artist_id')
-      .notNull()
       .references(() => artists.id, { onDelete: 'cascade' }),
+    creditedName: varchar('credited_name', { length: 255 }),
     role: varchar({ length: 100 }).notNull(),
+    roleGroup: varchar('role_group', { length: 32 }).notNull().default('other'),
+    attributes: text().array().notNull().default(sql`'{}'`),
+    placeName: varchar('place_name', { length: 255 }),
+    placeMbid: varchar('place_mbid', { length: 36 }),
+    trackPosition: integer('track_position'),
+    recordingMbid: varchar('recording_mbid', { length: 36 }),
     source: varchar({ length: 50 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     entityIdx: index('idx_credits_entity').on(table.entityType, table.entityId),
-    artistIdx: index('idx_credits_artist').on(table.artistId),
+    artistIdx: index('idx_credits_artist')
+      .on(table.artistId, table.roleGroup)
+      .where(sql`artist_id is not null`),
+    placeMbidIdx: index('idx_credits_place_mbid')
+      .on(table.placeMbid)
+      .where(sql`place_mbid is not null`),
   })
 );
 

@@ -2,6 +2,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   index,
   integer,
   jsonb,
@@ -469,6 +470,30 @@ export const sidecarFiles = pgTable(
   (table) => ({
     libraryIdx: index('idx_sidecar_files_library').on(table.libraryId),
     rootPathKey: uniqueIndex('sidecar_files_root_path_key').on(table.scanRootId, table.relPath),
+  })
+);
+
+/**
+ * Staged PDF booklets and downscaled sleeve scans (0102). Left out of every
+ * backup (pg_dump --exclude-table-data): worker-files re-stages on demand from
+ * the music folder.
+ */
+export const sidecarCache = pgTable(
+  'sidecar_cache',
+  {
+    sidecarFileId: uuid('sidecar_file_id')
+      .primaryKey()
+      .references(() => sidecarFiles.id, { onDelete: 'cascade' }),
+    contentType: varchar('content_type', { length: 80 }).notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    mtime: bigint({ mode: 'number' }),
+    sha256: customType<{ data: Buffer }>({ dataType: () => 'bytea' })('sha256').notNull(),
+    bytes: customType<{ data: Buffer }>({ dataType: () => 'bytea' })('bytes').notNull(),
+    accessedAt: timestamp('accessed_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    accessedIdx: index('idx_sidecar_cache_accessed').on(table.accessedAt),
   })
 );
 

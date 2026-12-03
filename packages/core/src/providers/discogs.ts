@@ -14,11 +14,13 @@ import type {
   ReleaseQuery,
   ReleaseCandidate,
   CanonicalRelease,
+  CanonicalLabel,
   CanonicalTrack,
   CallContext,
   DiscogsMaster,
   RateLimitInfo,
 } from './types.js';
+import { extractDiscogsReleaseCredits } from './discogsMappers.js';
 
 const DISCOGS_BASE_URL = 'https://api.discogs.com';
 
@@ -33,12 +35,28 @@ const ArtistSchema = z.object({
   resource_url: z.string().nullish(),
 });
 
+const ExtraArtistSchema = z.object({
+  id: z.number().nullish(),
+  name: z.string(),
+  anv: z.string().nullish(),
+  role: z.string().nullish(),
+  tracks: z.string().nullish(),
+});
+
+const CompanySchema = z.object({
+  id: z.number().nullish(),
+  name: z.string(),
+  entity_type_name: z.string().nullish(),
+  catno: z.string().nullish(),
+});
+
 const TrackSchema: z.ZodType<any> = z.object({
   position: z.string(),
   type_: z.string().nullish(),
   title: z.string(),
   duration: z.string().nullish(),
   artists: z.array(ArtistSchema).nullish(),
+  extraartists: z.array(ExtraArtistSchema).nullish(),
   sub_tracks: z.array(z.lazy(() => TrackSchema)).nullish(),
 });
 
@@ -71,6 +89,8 @@ const ReleaseSchema = z.object({
   uri: z.string().nullish(),
   artists: z.array(ArtistSchema).nullish(),
   artists_sort: z.string().nullish(),
+  extraartists: z.array(ExtraArtistSchema).nullish(),
+  companies: z.array(CompanySchema).nullish(),
   formats: z.array(z.object({ name: z.string(), qty: z.string().nullish() })).nullish(),
   labels: z.array(LabelSchema).nullish(),
   year: z.number().nullish(),
@@ -397,7 +417,7 @@ export function mapDiscogsRelease(raw: z.infer<typeof ReleaseSchema>): Canonical
   }
 
   // Labels
-  const labels: Array<{ name: string; catalogNumber?: string }> = [];
+  const labels: CanonicalLabel[] = [];
   let label: string | undefined;
   let catalogNumber: string | undefined;
   if (raw.labels && raw.labels.length > 0) {
@@ -407,9 +427,13 @@ export function mapDiscogsRelease(raw: z.infer<typeof ReleaseSchema>): Canonical
       labels.push({
         name: lbl.name,
         ...(lbl.catno ? { catalogNumber: lbl.catno } : {}),
+        ...(typeof lbl.id === 'number' && lbl.id > 0 ? { discogsId: lbl.id } : {}),
       });
     });
   }
+
+  // Credits (release extraartists, track extraartists, studio companies)
+  const credits = extractDiscogsReleaseCredits(raw);
 
   // Barcode
   const barcode = discogsBarcodeFromIdentifiers(raw.identifiers);
@@ -472,6 +496,7 @@ export function mapDiscogsRelease(raw: z.infer<typeof ReleaseSchema>): Canonical
     ...(images.length > 0 ? { images } : {}),
     ...(mediaList.length > 0 ? { mediaList } : {}),
     ...(labels.length > 0 ? { labels } : {}),
+    ...(credits.length > 0 ? { credits } : {}),
   };
 }
 

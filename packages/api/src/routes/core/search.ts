@@ -45,8 +45,8 @@ export function foldWords(query: string): string {
   return query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-/** The kinds a search can be narrowed to (⌘K `@album`, `@artist`, `@song`, `@label`). */
-export const SEARCH_KINDS = ['albums', 'artists', 'tracks', 'labels'] as const;
+/** The kinds a search can be narrowed to (⌘K `@album`, `@artist`, `@song`, `@label`, `@credit`). */
+export const SEARCH_KINDS = ['albums', 'artists', 'tracks', 'labels', 'credits'] as const;
 export type SearchKind = (typeof SEARCH_KINDS)[number];
 
 /** `?kind=` read leniently: anything else searches every kind but labels. */
@@ -86,7 +86,13 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
 
     const query = (q ?? '').trim();
     if (query.length < 2) {
-      reply.send({ albums: [], artists: [], tracks: [], ...(kind === 'labels' ? { labels: [] } : {}) });
+      reply.send({
+        albums: [],
+        artists: [],
+        tracks: [],
+        ...(kind === 'labels' ? { labels: [] } : {}),
+        ...(kind === null || kind === 'credits' ? { credits: [] } : {}),
+      });
       return;
     }
     const wants = (k: SearchKind) => (kind ? kind === k : k !== 'labels');
@@ -97,7 +103,7 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
     const words = foldWords(query);
     const rank = (column: SQL) => rankSql(column, lowered, words, like);
 
-    const [albums, artists, tracks, labels] = await Promise.all([
+    const [albums, artists, tracks, labels, credits] = await Promise.all([
       !wants('albums') ? Promise.resolve([] as Record<string, unknown>[]) : db.execute(sql`
       select la.id, la.title_guess as title, la.artist_guess as artist,
              la.year_guess as year, la.state, la.track_count,
@@ -190,6 +196,54 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
       group by l.name
       order by rank asc, score desc nulls last, album_count desc, lower(l.name) asc
       limit ${limit}`) as unknown as Promise<Record<string, unknown>[]>,
+
+      // Credited people and studios across the library (Living Liner §3.3).
+      !wants('credits') ? Promise.resolve([] as Record<string, unknown>[]) : db.execute(sql`
+      with people as (
+        select 'person'::text as kind,
+               a.id::text as artist_id,
+               null::text as place_mbid,
+               a.name as name,
+               array_agg(distinct c.role_group) as role_groups,
+               count(distinct la.id)::int as album_count,
+               min(least(${rank(sql`a.name`)}, ${rank(sql`c.credited_name`)})) as rank,
+               max(greatest(
+                 similarity(immutable_unaccent(lower(a.name)), immutable_unaccent(lower(${query}::text))),
+                 similarity(immutable_unaccent(lower(coalesce(c.credited_name, ''))), immutable_unaccent(lower(${query}::text)))
+               )) as score
+          from credits c
+          join artists a on a.id = c.artist_id
+          join local_albums la on la.release_id = c.entity_id
+         where c.entity_type = 'release'
+           and c.artist_id is not null
+           and la.library_id = ${libraryId} and ${LIVE_ALBUM}
+           and (${textMatches(sql`a.name`, like)}
+                or ${textMatches(sql`c.credited_name`, like)}
+                ${useSimilarity ? sql`or ${textSimilar(sql`a.name`, query)} or ${textSimilar(sql`c.credited_name`, query)}` : sql``})
+         group by a.id, a.name
+      ),
+      studios as (
+        select 'studio'::text as kind,
+               null::text as artist_id,
+               max(c.place_mbid)::text as place_mbid,
+               min(c.place_name) as name,
+               array_agg(distinct c.role_group) as role_groups,
+               count(distinct la.id)::int as album_count,
+               min(${rank(sql`c.place_name`)}) as rank,
+               max(similarity(immutable_unaccent(lower(c.place_name)), immutable_unaccent(lower(${query}::text)))) as score
+          from credits c
+          join local_albums la on la.release_id = c.entity_id
+         where c.entity_type = 'release'
+           and c.artist_id is null
+           and nullif(btrim(c.place_name), '') is not null
+           and la.library_id = ${libraryId} and ${LIVE_ALBUM}
+           and (${textMatches(sql`c.place_name`, like)}
+                ${useSimilarity ? sql`or ${textSimilar(sql`c.place_name`, query)}` : sql``})
+         group by coalesce(nullif(c.place_mbid, ''), lower(btrim(c.place_name)))
+      )
+      select * from (select * from people union all select * from studios) combined
+      order by rank asc, score desc nulls last, album_count desc, lower(name) asc
+      limit ${limit}`) as unknown as Promise<Record<string, unknown>[]>,
     ]);
 
     const offlineOf = await filesOfflineFields(albums.map((a) => String(a['id'])));
@@ -207,6 +261,16 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
         albumTitle: t['album_title'], artist: t['artist'],
       })),
       ...(wants('labels') ? { labels: labels.map((l) => ({ name: l['name'], albumCount: l['album_count'] })) } : {}),
+      ...(wants('credits') ? {
+        credits: credits.map((c) => ({
+          kind: c['kind'],
+          artistId: c['artist_id'] ?? null,
+          placeMbid: c['place_mbid'] ?? null,
+          name: c['name'],
+          roleGroups: Array.isArray(c['role_groups']) ? c['role_groups'] : [],
+          albumCount: Number(c['album_count'] ?? 0),
+        })),
+      } : {}),
     });
   });
 }

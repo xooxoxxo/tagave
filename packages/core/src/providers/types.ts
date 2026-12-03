@@ -3,6 +3,7 @@
  * Spec §12.4, §10.2
  */
 import type { CanonicalField, TagSet } from '@tagave/shared';
+import type { CreditRoleGroup } from '../credits/normalize.js';
 
 /**
  * Call context with priority for rate limiting.
@@ -55,6 +56,35 @@ export interface WeightedTag {
 }
 
 /**
+ * Canonical credit entry extracted from MusicBrainz relations or Discogs extraartists/companies.
+ */
+export interface CanonicalCredit {
+  entityType: 'release';
+  artistMbid?: string | undefined;
+  artistDiscogsId?: number | undefined;
+  creditedName?: string | undefined;
+  role: string;
+  roleGroup: CreditRoleGroup;
+  attributes?: string[] | undefined;
+  placeName?: string | undefined;
+  placeMbid?: string | undefined;
+  trackPosition?: number | undefined;
+  recordingMbid?: string | undefined;
+  source: 'musicbrainz' | 'discogs';
+}
+
+/**
+ * Canonical label reference on a release.
+ */
+export interface CanonicalLabel {
+  name: string;
+  catalogNumber?: string | undefined;
+  mbid?: string | undefined;
+  discogsId?: number | undefined;
+  country?: string | undefined;
+}
+
+/**
  * Canonical release data from provider.
  */
 export interface CanonicalRelease {
@@ -79,12 +109,13 @@ export interface CanonicalRelease {
   images?: Array<{ url: string; width?: number | undefined; height?: number | undefined; primary: boolean }> | undefined;
   mediaList?: Array<{ position: number; format: string; trackCount: number }> | undefined;
   urlRelations?: Array<{ type: string; url: string }> | undefined;
-  labels?: Array<{ name: string; catalogNumber?: string | undefined }> | undefined;
+  labels?: CanonicalLabel[] | undefined;
   artistCredits?: ArtistCredit[] | undefined;
   mbGenres?: WeightedTag[] | undefined;
   mbTags?: WeightedTag[] | undefined;
   primaryType?: string | undefined;
   secondaryTypes?: string[] | undefined;
+  credits?: CanonicalCredit[] | undefined;
 }
 
 /**

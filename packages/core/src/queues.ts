@@ -7,7 +7,7 @@
 export const WORKER_QUEUES = [
   'scan.root', 'scan.dir', 'scan.sweep', 'roots.validate', 'scan.parse', 'cluster.dir', 'cluster.repairDiscs', 'cluster.backfillLoose', 'files.backfillDigest',
   'identify.album', 'identify.acoustid', 'identify.sweep', 'edition.add', 'evidence.backfill', 'decider.accept', 'decider.run', 'decider.train',
-  'enrich.release', 'enrich.sweep', 'editions.fetch', 'art.fetch', 'art.sweep', 'art.thumb', 'art.thumbSweep', 'gaps.recompute', 'queue.autoaccept',
+  'enrich.release', 'enrich.sweep', 'credits.backfill', 'editions.fetch', 'art.fetch', 'sidecar.stage', 'art.sweep', 'art.thumb', 'art.thumbSweep', 'gaps.recompute', 'queue.autoaccept',
   'collection.sync', 'collection.push', 'collection.remove', 'reviews.fetch',
   'artists.resolve', 'artists.enrich', 'artists.refresh', 'artist.refresh',
   'tags.preview', 'tags.apply', 'tags.revert', 'facets.refresh',
@@ -78,6 +78,9 @@ export const QUEUES_RIDING_WITH: Readonly<Record<string, string>> = {
   'dj.analyze': 'fingerprint.album',
   // Navidrome .nsp smart playlist writes: writes into a writable scan root, so it runs on the file worker with tags.apply
   'nsp.sync': 'tags.apply',
+  // Living Liner (Track 4 §3): credits backfill rides with release enrichment; sidecar staging reads the music folder with art.fetch
+  'credits.backfill': 'enrich.release',
+  'sidecar.stage': 'art.fetch',
 };
 
 /**
@@ -91,7 +94,7 @@ export const QUEUES_RIDING_WITH: Readonly<Record<string, string>> = {
  */
 export const MUSIC_FOLDER_QUEUES: readonly string[] = [
   'scan.root', 'scan.dir', 'scan.sweep', 'roots.validate', 'scan.parse', 'cluster.dir',
-  'art.fetch', 'fingerprint.album', 'fingerprint.sweep', 'dj.analyze',
+  'art.fetch', 'sidecar.stage', 'fingerprint.album', 'fingerprint.sweep', 'dj.analyze',
   'tags.preview', 'tags.apply', 'tags.revert', 'files.trash', 'files.split', 'files.upgrade', 'files.move', 'files.embedCover', 'pool.scan', 'nsp.sync',
 ];
 

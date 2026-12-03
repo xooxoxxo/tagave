@@ -114,19 +114,44 @@ export async function createBulkRoutes(fastify: FastifyInstance) {
           where ${where} and state in ('ignored', 'as_is') returning 1`) as unknown as unknown[];
         result.updated += updated.length;
       } else if (action === 'prefer') {
-        // GAP-4: exactly one preferred copy per release group.
-        const updated = await db.execute(sql`
-          update local_albums set preferred = true, updated_at = now() where ${where} returning 1`) as unknown as unknown[];
-        await db.execute(sql`
-          update local_albums sibling set preferred = false, updated_at = now()
-          from local_albums picked
-          where picked.id in ${idList(chunk)}
-            and sibling.library_id = ${libraryId}
-            and sibling.release_group_id = picked.release_group_id
-            and sibling.release_group_id is not null
-            and sibling.id <> picked.id
-            and sibling.preferred`);
-        result.updated += updated.length;
+        // GAP-4 + 0102 idx_local_albums_one_preferred: at most one preferred copy per
+        // (library_id, release_group_id). Clear siblings first and pick one per release
+        // group if the chunk names two copies of the same release group.
+        const updatedCount = await db.transaction(async (tx) => {
+          const winners = (await tx.execute(sql`
+            select id::text as id, release_group_id::text as rg_id
+              from (
+                select id, release_group_id,
+                       row_number() over (
+                         partition by coalesce(release_group_id, id)
+                         order by updated_at desc, id
+                       ) as rn
+                  from local_albums
+                 where ${where}
+              ) ranked
+             where rn = 1
+          `)) as unknown as Array<{ id: string; rg_id: string | null }>;
+          if (winners.length === 0) return 0;
+          const winnerIds = winners.map((w) => w.id);
+          const rgIds = [...new Set(winners.map((w) => w.rg_id).filter((x): x is string => !!x))];
+          if (rgIds.length > 0) {
+            await tx.execute(sql`
+              update local_albums
+                 set preferred = false, updated_at = now()
+               where library_id = ${libraryId}::uuid
+                 and release_group_id in ${idList(rgIds)}
+                 and preferred = true
+                 and id not in ${idList(winnerIds)}
+            `);
+          }
+          const updated = (await tx.execute(sql`
+            update local_albums set preferred = true, updated_at = now()
+             where library_id = ${libraryId}::uuid and id in ${idList(winnerIds)}
+            returning 1
+          `)) as unknown as unknown[];
+          return updated.length;
+        });
+        result.updated += updatedCount;
       }
     }
     // Library care: ignored, kept as-is or back again changes what is incomplete or a duplicate

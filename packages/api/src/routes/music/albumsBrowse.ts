@@ -295,6 +295,24 @@ export function albumQueryParts(
     conds.push(sql`not ${anyOf(notGapKinds.map((g) => (g === 'none' ? sql`(not ${openGap(sql``)})` : openGap(sql`and g.kind = ${g}`))))}`);
   }
 
+  // Living Liner versions collapse (Track 4 §3.6): when versions=preferred, keep one
+  // representative digital album per release_group_id (preferring preferred=true, else
+  // newest updated_at), leaving unmatched albums untouched. Default 'all' preserves
+  // every row unchanged.
+  if (str(q['versions']) === 'preferred') {
+    conds.push(sql`(
+      ${localAlbums.releaseGroupId} is null or ${localAlbums.id} = (
+        select s.id from local_albums s
+         where s.library_id = ${localAlbums.libraryId}
+           and s.release_group_id = ${localAlbums.releaseGroupId}
+           and ${sql.raw(albumLiveSql('s.id'))}
+           and (s.state <> 'ignored' or ${localAlbums.state} = 'ignored')
+         order by coalesce(s.preferred, false) desc, (s.state <> 'ignored') desc, s.updated_at desc, s.id asc
+         limit 1
+      )
+    )`);
+  }
+
   const orderings: Record<string, ReturnType<typeof sql>> = {
     artist: sql`lower(coalesce(artist_guess, '')), year_guess nulls last, lower(coalesce(title_guess, ''))`,
     title: sql`lower(coalesce(title_guess, '')), lower(coalesce(artist_guess, ''))`,
@@ -662,8 +680,21 @@ export async function createAlbumsBrowseRoutes(fastify: FastifyInstance) {
               group by lt.local_album_id`)) as unknown as { local_album_id: string; all_lossless: boolean; any_lossless: boolean; deleted_tracks: number }[])
           : [];
         const losslessOf = new Map(losslessRows.map((r) => [r.local_album_id, r]));
+        const versionCountRows = rgIds.length
+          ? ((await db.execute(sql`
+              select release_group_id::text as rg_id, count(*)::int as cnt
+                from local_albums la
+               where la.library_id = ${libraryId}::uuid
+                 and la.release_group_id in ${sql`(${sql.join(rgIds.map((id) => sql`${id}::uuid`), sql`, `)})`}
+                 and la.state <> 'ignored'
+                 and ${sql.raw(albumLiveSql('la.id'))}
+               group by release_group_id`)) as unknown as Array<{ rg_id: string; cnt: number }>)
+          : [];
+        const versionCountOf = new Map(versionCountRows.map((r) => [r.rg_id, Number(r.cnt)]));
         const offlineOf = await filesOfflineFields(albums.map((a) => a.id));
-        return albums.map((album) => ({
+        return albums.map((album) => {
+          const vCount = album.releaseGroupId ? versionCountOf.get(album.releaseGroupId) : undefined;
+          return {
           id: album.id,
           libraryId: album.libraryId,
           localAlbumId: album.id,
@@ -674,6 +705,8 @@ export async function createAlbumsBrowseRoutes(fastify: FastifyInstance) {
           isLossless: losslessOf.get(album.id)?.all_lossless ?? false,
           isMixed: (losslessOf.get(album.id)?.any_lossless ?? false) && !(losslessOf.get(album.id)?.all_lossless ?? false),
           state: album.state,
+          preferred: Boolean(album.preferred),
+          ...(vCount && vCount > 1 ? { versionCount: vCount } : {}),
           // deleted songs (0073) no longer count
           trackCount: Math.max(0, (album.trackCount ?? 0) - (losslessOf.get(album.id)?.deleted_tracks ?? 0)),
           canonicalTrackCount: (album.releaseId && canonCount.get(album.releaseId)) || null,
@@ -689,7 +722,8 @@ export async function createAlbumsBrowseRoutes(fastify: FastifyInstance) {
           ...(album.releaseGroupId ? { releaseGroupId: album.releaseGroupId } : {}),
           createdAt: album.createdAt?.toISOString() || new Date().toISOString(),
           ...offlineOf(album.id),
-        }));
+          };
+        });
       })(),
       nextCursor: albums.length === limitN ? String(offsetN + limitN) : null,
     });

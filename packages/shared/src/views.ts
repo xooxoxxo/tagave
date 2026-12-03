@@ -40,6 +40,9 @@ export type AlbumReleaseType = z.infer<typeof albumReleaseTypeSchema>;
 export const albumPlayedFilterSchema = z.enum(['unplayed', 'played', 'played_90d', 'stale_1y']);
 export type AlbumPlayedFilter = z.infer<typeof albumPlayedFilterSchema>;
 
+export const albumVersionsFilterSchema = z.enum(['all', 'preferred']);
+export type AlbumVersionsFilter = z.infer<typeof albumVersionsFilterSchema>;
+
 /**
  * Album grid query (spec BRW-1 + Focus 2.0): every filter and sort is
  * URL-encoded so a view is bookmarkable, and a saved view stores exactly this object.
@@ -79,6 +82,7 @@ export const albumsQuerySchema = z.object({
   min_plays: z.coerce.number().int().min(0).max(10000).optional(),
   max_plays: z.coerce.number().int().min(0).max(10000).optional(),
   liked: z.enum(['yes']).optional().describe("'yes' = only the albums the person liked"),
+  versions: albumVersionsFilterSchema.optional().describe("'preferred' collapses sibling digital versions to one per release group"),
   view: z.enum(['grid', 'list']).optional(),
 }).strict();
 
