@@ -30,8 +30,9 @@ import {
   tagPlanItems,
   tagPlans,
 } from '@tagave/db';
+import { replayGainTagValue, type ReplayGainMeasurement } from '@tagave/core';
 import {
-  CanonicalField, MANUAL_TAG_FIELDS,
+  CanonicalField, MANUAL_TAG_FIELDS, isReplayGainField,
   type ManualTagValues, type TagPlanScope, type TagPolicies, type TagDiffEntry, type TagPlanStats,
 } from '@tagave/shared';
 import type { WorkerContext } from '../../lib/context.js';
@@ -65,6 +66,9 @@ const FILL_IN_CANONICAL_PRESET = new Set<string>(['title', 'artist', 'artistsort
  * anything outside the canonical set are never touched by any preset.
  */
 export function presetPolicy(preset: TagPolicies['preset'], field: string): FieldPolicy {
+  // ReplayGain 2.0 is opt-in (Track 4 §4.1): only its own preset writes those
+  // tags, and that preset writes nothing else
+  if (isReplayGainField(field)) return preset === 'replaygain' ? 'overwrite' : 'never';
   switch (preset) {
     case 'canonical_ids_and_fill':
       if (OVERWRITE_IN_CANONICAL_PRESET.has(field)) return 'overwrite';
@@ -77,6 +81,7 @@ export function presetPolicy(preset: TagPolicies['preset'], field: string): Fiel
     case 'manual':
       // only the fields the owner filled in; see manualCanonical
       return (MANUAL_TAG_FIELDS as readonly string[]).includes(field) ? 'overwrite' : 'never';
+    case 'replaygain':
     case 'custom':
     default:
       return 'never';
@@ -130,6 +135,27 @@ export function decideField(
     return isBlank(before) ? { after: canonical, reason: 'policy:fill' } : { after: before, reason: 'no-change' };
   }
   return { after: canonical, reason: 'policy:overwrite' };
+}
+
+/**
+ * quality.audit's ReplayGain measurements per file. A row measured from other
+ * audio (its hash differs from the file's) does not count; a tag-only change
+ * keeps the hash, so a file re-tagged since its audit still has its values.
+ */
+export async function loudnessForFiles(ctx: WorkerContext, audioFileIds: readonly string[]): Promise<Map<string, ReplayGainMeasurement>> {
+  const out = new Map<string, ReplayGainMeasurement>();
+  if (audioFileIds.length === 0) return out;
+  const rows = (await ctx.sql`
+    select faa.file_id::text as "fileId",
+           faa.rg_track_gain_db::float8 as "trackGainDb", faa.rg_track_peak::float8 as "trackPeak",
+           faa.rg_album_gain_db::float8 as "albumGainDb", faa.rg_album_peak::float8 as "albumPeak"
+      from file_audio_analysis faa
+      join files f on f.id = faa.file_id
+     where faa.file_id = any(${[...audioFileIds]}::uuid[])
+       and faa.rg_track_gain_db is not null
+       and (faa.audio_hash is null or f.audio_hash is null or faa.audio_hash = f.audio_hash)`) as unknown as Array<ReplayGainMeasurement & { fileId: string }>;
+  for (const { fileId, ...m } of rows) out.set(fileId, m);
+  return out;
 }
 
 const likeEscape = (s: string) => s.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
@@ -342,7 +368,9 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
   // array parameter, not a list, so a whole-library scope stays one query
   // under the bind-parameter limit.
   // A manual plan writes typed values, not canonical ones: nothing to link.
-  const albumsInScope = fileIds.length === 0 || policy.preset === 'manual' ? [] : (await ctx.sql`
+  // Nor does a ReplayGain plan, whose values are measured from the audio.
+  const replaygain = policy.preset === 'replaygain';
+  const albumsInScope = fileIds.length === 0 || policy.preset === 'manual' || replaygain ? [] : (await ctx.sql`
     select la.id::text as id, la.release_id::text as "releaseId", (la.tracks_linked_at is not null) as linked
       from local_albums la
      where la.library_id = ${libraryId}
@@ -388,7 +416,7 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
     .map((r) => [r.fileId, r.albumId ?? ''] as const));
 
   const PREVIEW_CHUNK_SIZE = 500;
-  const genreMap = manual ? undefined : await loadLibraryGenreMap(ctx, libraryId);
+  const genreMap = manual || replaygain ? undefined : await loadLibraryGenreMap(ctx, libraryId);
 
   for (let start = 0; start < fileIds.length; start += PREVIEW_CHUNK_SIZE) {
     const chunkIds = fileIds.slice(start, start + PREVIEW_CHUNK_SIZE);
@@ -407,8 +435,9 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
       return f && writableRoots.has(f.scanRootId);
     });
 
-    const manualLocksMap = manual ? await manualLocksForBatch(ctx, libraryId, writableIds) : null;
-    const resolutionsMap = manual
+    const manualLocksMap = manual || replaygain ? await manualLocksForBatch(ctx, libraryId, writableIds) : null;
+    const loudnessMap = replaygain ? await loudnessForFiles(ctx, writableIds) : null;
+    const resolutionsMap = manual || replaygain
       ? null
       : await resolveMetadataForFilesBatch(ctx, libraryId, writableIds, { ...(genreMap ? { genreMap } : {}) });
 
@@ -438,6 +467,17 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
         if (manual) {
           const locked = manualLocksMap!.get(audioFileId) ?? new Set<string>();
           target = (field, current) => ({ canonical: manualCanonical(policy.values, field, current), locked: locked.has(field) });
+        } else if (replaygain) {
+          const loudness = loudnessMap!.get(audioFileId);
+          if (!loudness) {
+            filesSkipped.push({ audioFileId, reason: 'not_analyzed', message: 'not measured yet' });
+            continue;
+          }
+          const locked = manualLocksMap!.get(audioFileId) ?? new Set<string>();
+          target = (field) => ({
+            canonical: isReplayGainField(field) ? (replayGainTagValue(field, loudness) ?? null) : null,
+            locked: locked.has(field),
+          });
         } else {
           const resolution = resolutionsMap!.get(audioFileId) ?? { ok: false as const, reason: 'not_in_album' as const };
           if (!resolution.ok) {
