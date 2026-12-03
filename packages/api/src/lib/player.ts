@@ -10,7 +10,7 @@
 import type { PgBoss } from 'pg-boss';
 import type postgres from 'postgres';
 import { albumsOffline, notOnlineRoots, trackLiveSql, type NotOnlineRoot } from '@tagave/db';
-import { PLAYER_SCAN_HELD, type PlayerAlbumAvailability, type PlayerCapability, type PlayerQueueTrack, type PlayerQueueView, type PlayerScanStatus, type UnplayableReason } from '@tagave/shared';
+import { DEFAULT_NSP_SYNC_SETTINGS, nspSyncSettingsSchema, PLAYER_SCAN_HELD, type NspSyncSettings, type PlayerAlbumAvailability, type PlayerCapability, type PlayerQueueTrack, type PlayerQueueView, type PlayerScanStatus, type UnplayableReason } from '@tagave/shared';
 import {
   getAlbum,
   getMusicFolders,
@@ -46,6 +46,16 @@ function appSecret(): string {
 
 export interface PlayerLibrarySettings extends ExternalPlayerSettings {
   playerLastScan?: { requestedAt: string; state: 'requested' | 'failed'; error: string | null };
+  player?: {
+    nspSync?: NspSyncSettings;
+  };
+}
+
+/** Normalized Navidrome .nsp sync config from libraries.settings.player.nspSync. */
+export function nspSyncSettingsOf(settings: PlayerLibrarySettings | null | undefined): NspSyncSettings {
+  const raw = settings?.player?.nspSync;
+  const parsed = nspSyncSettingsSchema.safeParse(raw);
+  return parsed.success ? parsed.data : { ...DEFAULT_NSP_SYNC_SETTINGS };
 }
 
 /** The server that plays for this library, or null when no player is set up. A sealed password that no longer opens counts as none. */

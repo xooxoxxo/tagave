@@ -18,6 +18,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
 .keys {
   flex: none;
   display: flex;

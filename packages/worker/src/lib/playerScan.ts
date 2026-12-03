@@ -69,6 +69,31 @@ function sendPlayerScan(ctx: Pick<WorkerContext, 'boss'>, libraryId: string) {
   return ctx.boss.send(PLAYER_SCAN_QUEUE, { libraryId }, { singletonKey: `${PLAYER_SCAN_QUEUE}:${libraryId}`, startAfter: 10 });
 }
 
+/**
+ * Requests a debounced player scan for a single folder under a scan root (e.g.
+ * after writing or deleting a Navidrome `.nsp` smart playlist). Harmless when
+ * no player is configured.
+ */
+export async function requestPlayerFolderScan(
+  ctx: Pick<WorkerContext, 'db' | 'sql' | 'boss' | 'logger'>,
+  libraryId: string,
+  scanRootPath: string,
+  relDir: string,
+): Promise<void> {
+  try {
+    const cleanRel = relDir.replace(/^\/+|\/+$/g, '');
+    const rel = musicRelativePath(musicRoot(), scanRootPath, cleanRel ? `${cleanRel}/_` : '_');
+    const folder = rel === null ? '' : folderOf(rel);
+    const held = await anyRootNotOnline(ctx);
+    await ctx.db.insert(playerScanRequests)
+      .values({ libraryId, folder })
+      .onConflictDoUpdate({ target: [playerScanRequests.libraryId, playerScanRequests.folder], set: { requestedAt: sql`now()` } });
+    if (!held) await sendPlayerScan(ctx, libraryId);
+  } catch (error) {
+    ctx.logger.warn({ error: String(error), libraryId, relDir }, 'nsp.sync: could not ask the player to scan');
+  }
+}
+
 export async function requestPlayerRescan(ctx: Pick<WorkerContext, 'db' | 'sql' | 'boss' | 'logger'>, files: readonly WrittenFile[]): Promise<void> {
   if (files.length === 0) return;
   try {

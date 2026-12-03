@@ -15,18 +15,21 @@ export interface SortOption<T extends string> { value: T; label: string }
 export interface ListToolbarProps<S extends string> {
   /** "3,287 albums" (empty while it loads) */
   count: ReactNode;
+  /** Optional inline actions shown beside the toolbar keys (e.g. Play / Shuffle for active filters). */
+  actions?: ReactNode;
   sort: { value: S; options: SortOption<S>[]; onChange: (next: S) => void; noun: string };
   /** absent on a list without filters */
   filter?: { active: number; open: boolean; onToggle: () => void; ref?: Ref<HTMLButtonElement> } | undefined;
   view: { value: 'grid' | 'list'; onChange: (next: 'grid' | 'list') => void };
 }
 
-export function ListToolbar<S extends string>({ count, sort, filter, view }: ListToolbarProps<S>) {
+export function ListToolbar<S extends string>({ count, actions, sort, filter, view }: ListToolbarProps<S>) {
   const current = sort.options.find((o) => o.value === sort.value) ?? sort.options[0];
   const toList = view.value === 'grid';
   return (
     <div className={styles.toolbar}>
       <span className={styles.count} aria-live="polite">{count}</span>
+      {actions && <div className={styles.actions}>{actions}</div>}
       <div className={styles.keys}>
         <Menu
           label={`Sort ${sort.noun}: ${current?.label ?? ''}`}

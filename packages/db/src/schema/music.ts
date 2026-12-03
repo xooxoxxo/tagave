@@ -889,10 +889,58 @@ export const savedViews = pgTable(
     userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
     name: varchar({ length: 255 }).notNull(),
     query: jsonb().notNull(),
+    // 0101: optional Navidrome .nsp smart playlist sync state
+    nspSync: boolean('nsp_sync').notNull().default(false),
+    nspFilename: varchar('nsp_filename', { length: 120 }),
+    nspSyncedAt: timestamp('nsp_synced_at', { withTimezone: true }),
+    nspError: text('nsp_error'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     libraryIdx: index('idx_saved_views_library').on(table.libraryId),
     userIdx: index('idx_saved_views_user').on(table.libraryId, table.userId),
+  })
+);
+
+/**
+ * Filter-rail summary rows (0018, renamed 0067, extended 0101 for Focus 2.0):
+ * one narrow row per live album, rebuilt by facets.refresh.
+ */
+export const albumFilterCounts = pgTable(
+  'album_filter_counts',
+  {
+    albumId: uuid('album_id')
+      .primaryKey()
+      .references(() => localAlbums.id, { onDelete: 'cascade' }),
+    libraryId: uuid('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    releaseGroupId: uuid('release_group_id'),
+    state: varchar({ length: 20 }).notNull(),
+    format: varchar({ length: 10 }).notNull(),
+    containers: text().array().notNull().default(sql`'{}'`),
+    decade: integer(),
+    labels: text().array().notNull().default(sql`'{}'`),
+    genres: text().array().notNull().default(sql`'{}'`),
+    gapKinds: text('gap_kinds').array().notNull().default(sql`'{}'`),
+    owned: boolean().notNull().default(false),
+    decided: text().array().notNull().default(sql`'{}'`),
+    // 0101: Focus 2.0 dimensions
+    yearGuess: integer('year_guess'),
+    country: varchar({ length: 2 }),
+    primaryType: varchar('primary_type', { length: 50 }),
+    secondaryTypes: text('secondary_types').array().notNull().default(sql`'{}'`),
+    maxBitDepth: smallint('max_bit_depth'),
+    maxSampleRate: integer('max_sample_rate'),
+    isHiRes: boolean('is_hi_res').notNull().default(false),
+    isDsd: boolean('is_dsd').notNull().default(false),
+  },
+  (table) => ({
+    libraryIdx: index('idx_album_filter_counts_library').on(table.libraryId),
+    labelsIdx: index('idx_album_filter_counts_labels').using('gin', table.labels),
+    gapKindsIdx: index('idx_album_filter_counts_gap_kinds').using('gin', table.gapKinds),
+    secondaryTypesIdx: index('idx_album_filter_counts_secondary_types').using('gin', table.secondaryTypes),
+    countryIdx: index('idx_album_filter_counts_country').on(table.libraryId, table.country).where(sql`country is not null`),
+    yearIdx: index('idx_album_filter_counts_year').on(table.libraryId, table.yearGuess).where(sql`year_guess is not null`),
   })
 );

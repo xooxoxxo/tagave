@@ -1,19 +1,39 @@
-import { Button, Chip, confirmDialog, CoverArt, KebabIcon, Menu, PageShell, embossClassName, type MenuItem } from '../../ui/primitives';
+import { Button, Chip, confirmDialog, CoverArt, KebabIcon, Menu, PageShell, embossClassName, showToast, type MenuItem } from '../../ui/primitives';
 import { useLikeSets, useLikesOn, useToggleLike } from '../player/useLikes';
+import { usePlaybackAvailable, usePlayerSettings } from '../player/usePlayer';
+import { enqueueResolvedTracks, playResolvedTracks } from '../player/engine';
 import { useDeleteAction, useHiddenDeletions } from './deleteAction';
 /**
- * Album grid (spec BRW-1): virtualized infinite grid/list over the whole
- * library, filter rail with facet counts, multi-select filters, bulk actions
- * on a selection (§14.2). Every filter, the sort and the view mode live in
- * the URL so a view is bookmarkable; saved views store that same query.
+ * Album grid (spec BRW-1 + Track 4 Focus 2.0): virtualized infinite grid/list
+ * over the whole library, three-state filter rail with facet counts, playable
+ * smart views, and bulk actions on a selection (§14.2). Every filter, the sort
+ * and the view mode live in the URL so a view is bookmarkable; saved views store
+ * that same query.
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { AlbumSummary, BulkAlbumAction, BulkAlbumsResult, MultiFilterKey, SavedView } from '@tagave/shared';
+import {
+  isExcludeFilterKey,
+  type AlbumSummary,
+  type BulkAlbumAction,
+  type BulkAlbumsResult,
+  type IncludeMultiFilterKey,
+  type MultiFilterKey,
+  type SavedView,
+} from '@tagave/shared';
 import { useCan } from '../../lib/auth/usePermissions';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
-import { useAlbumFilterCounts, useSavedViews, useCreateSavedView, useDeleteSavedView } from './useViews';
+import {
+  downloadSavedViewNsp,
+  useAlbumFilterCounts,
+  useCreateSavedView,
+  useDeleteSavedView,
+  usePatchSavedView,
+  useQueueAlbumsQuery,
+  useQueueSavedView,
+  useSavedViews,
+} from './useViews';
 import { useAlbumsInfinite, useBulkAlbums } from './useAlbumsGrid';
 import { FilterRail } from './FilterRail';
 import { ListToolbar, type SortOption } from '../../ui/primitives/ListToolbar';
@@ -21,7 +41,17 @@ import { PHONE_QUERY, useMediaQuery } from '../../lib/hooks/useMediaQuery';
 import { useLongPress } from '../../lib/hooks/useLongPress';
 import { BulkTagEditor } from './BulkTagEditor';
 import { useMergeAlbums } from './useCompilations';
-import { activeFilterCount, albumsQueryOf, chipText, hasCurationFilters, toggleMulti, withoutCurationFilters, type AlbumsSearch } from './albumsSearch';
+import {
+  activeFilterCount,
+  albumsQueryOf,
+  chipText,
+  cycleMultiChip,
+  hasCurationFilters,
+  setMultiTriState,
+  withoutCurationFilters,
+  type AlbumsSearch,
+  type FilterTriState,
+} from './albumsSearch';
 import {
   albumsSelectionKey, clearAlbumSelection, getAlbumListMemory, leaveMessage, rangeIds, selectionSize,
   setAlbumListMemory, toggled, useAlbumListMemory, withIds,
@@ -127,9 +157,17 @@ export function AlbumsPage() {
   const { data: facets } = useAlbumFilterCounts(libraryId, query);
   const { data: savedViews } = useSavedViews(libraryId);
   const createView = useCreateSavedView(libraryId);
+  const patchView = usePatchSavedView(libraryId);
   const deleteView = useDeleteSavedView(libraryId);
+  const queueQuery = useQueueAlbumsQuery(libraryId);
+  const queueSavedView = useQueueSavedView();
+  const canPlay = usePlaybackAvailable();
+  const playerSettings = usePlayerSettings(libraryId);
+  const nspSyncEnabled = playerSettings.data?.nspSync?.enabled === true;
   const bulk = useBulkAlbums(libraryId);
   const [railOpen, setRailOpen] = useState(false);
+  const [activeViewName, setActiveViewName] = useState<string | null>(null);
+  const [queuingMode, setQueuingMode] = useState<'order' | 'shuffle' | null>(null);
   // the sheet stays mounted once opened, so it can slide away when closed
   const [sheetUsed, setSheetUsed] = useState(false);
   const filterKey = useRef<HTMLButtonElement>(null);
@@ -309,12 +347,104 @@ export function AlbumsPage() {
   if (!libraryId) return <PageShell fill title="Albums">Loading library…</PageShell>;
 
   const open = (albumId: string) => navigate({ to: `/albums/${albumId}` });
-  const clearAll = () => void goToList({ ...(search.sort && { sort: search.sort }), ...(search.view && { view: search.view }) });
-  const applyView = (v: SavedView) => void goToList(v.query as AlbumsSearch);
+  const clearAll = () => {
+    setActiveViewName(null);
+    void goToList({ ...(search.sort && { sort: search.sort }), ...(search.view && { view: search.view }) });
+  };
+  const applyView = (v: SavedView) => {
+    setActiveViewName(v.name);
+    void goToList(v.query as AlbumsSearch);
+  };
   const saveView = () => {
     const name = window.prompt('Name this view', '');
     if (!name?.trim()) return;
     createView.mutate({ name: name.trim(), query: albumsQueryOf(search) });
+  };
+
+  const playCurrentQuery = async (mode: 'order' | 'shuffle') => {
+    if (!libraryId) return;
+    setQueuingMode(mode);
+    try {
+      const res = await queueQuery.mutateAsync({ query: albumsQueryOf(search), mode, maxTracks: 150 });
+      if (res.tracks.length === 0) {
+        showToast({ message: 'No playable tracks match the current filters.' });
+        return;
+      }
+      playResolvedTracks(res.tracks, {
+        kind: 'view',
+        id: 'focus',
+        name: activeViewName ?? 'Filtered albums',
+      });
+      if (res.truncated) {
+        showToast({ message: `Queued ${res.tracks.length} tracks from ${res.totalMatchingAlbums.toLocaleString()} matching albums.` });
+      }
+    } catch (err) {
+      const detail = (err as { detail?: string; message?: string })?.detail || (err as Error)?.message || 'Could not start playback.';
+      showToast({ message: detail, tone: 'danger' });
+    } finally {
+      setQueuingMode(null);
+    }
+  };
+
+  const playSavedView = async (v: SavedView, mode: 'order' | 'shuffle') => {
+    try {
+      const res = await queueSavedView.mutateAsync({ viewId: v.id, body: { mode, maxTracks: 150 } });
+      if (res.tracks.length === 0) {
+        showToast({ message: `No playable tracks in "${v.name}".` });
+        return;
+      }
+      playResolvedTracks(res.tracks, { kind: 'view', id: v.id, name: v.name });
+      if (res.truncated) {
+        showToast({ message: `Queued ${res.tracks.length} tracks from "${v.name}".` });
+      }
+    } catch (err) {
+      const detail = (err as { detail?: string; message?: string })?.detail || (err as Error)?.message || 'Could not play saved view.';
+      showToast({ message: detail, tone: 'danger' });
+    }
+  };
+
+  const playSavedViewNext = async (v: SavedView) => {
+    try {
+      const res = await queueSavedView.mutateAsync({ viewId: v.id, body: { mode: 'order', maxTracks: 150 } });
+      if (res.tracks.length === 0) {
+        showToast({ message: `No playable tracks in "${v.name}".` });
+        return;
+      }
+      const added = enqueueResolvedTracks(res.tracks, 'next');
+      showToast({ message: `Added ${added} tracks from "${v.name}" to play next.` });
+    } catch (err) {
+      const detail = (err as { detail?: string; message?: string })?.detail || (err as Error)?.message || 'Could not enqueue saved view.';
+      showToast({ message: detail, tone: 'danger' });
+    }
+  };
+
+  const downloadViewNsp = async (v: SavedView) => {
+    try {
+      const { filename, warnings } = await downloadSavedViewNsp(v.id);
+      if (warnings.length > 0) {
+        showToast({
+          message: `Downloaded ${filename}. Omitted tagave-only filters: ${warnings.join(' ')}`,
+          tone: 'warning',
+        });
+      } else {
+        showToast({ message: `Downloaded ${filename}.` });
+      }
+    } catch (err) {
+      showToast({ message: (err as Error)?.message || 'Could not download .nsp file.', tone: 'danger' });
+    }
+  };
+
+  const toggleViewNspSync = (v: SavedView, enabled: boolean) => {
+    patchView.mutate(
+      { viewId: v.id, body: { nspSync: enabled } },
+      {
+        onSuccess: () => showToast({ message: enabled ? `Syncing "${v.name}" as .nsp.` : `Stopped .nsp sync for "${v.name}".` }),
+        onError: (err) => {
+          const detail = (err as { detail?: string; message?: string })?.detail || (err as Error)?.message || 'Could not update .nsp sync.';
+          showToast({ message: detail, tone: 'danger' });
+        },
+      },
+    );
   };
   const onCardActivate = (e: React.MouseEvent, album: AlbumSummary, index: number) => {
     if (press.consumeClick()) return;
@@ -344,38 +474,85 @@ export function AlbumsPage() {
     .filter(([k, v]) => v !== undefined && v !== '' && k !== 'sort' && k !== 'view' && k !== 'root')
     .flatMap(([k, v]) => {
       if (Array.isArray(v)) {
-        return v.map((item) => ({
-          key: `${k}:${item}`,
-          text: chipText(k, k === 'genre'
+        const excluded = isExcludeFilterKey(k);
+        return v.map((item) => {
+          const displayVal = k === 'genre' || k === 'not_genre'
             ? facets?.genres.find((g) => g.value === String(item).toLowerCase())?.label ?? String(item)
-            : item as string | number),
-          clear: () => setSearch({ [k]: toggleMulti(search, k as MultiFilterKey, item as string | number) } as SearchPatch),
-        }));
+            : item as string | number;
+          const text = chipText(k, displayVal);
+          return {
+            key: `${k}:${item}`,
+            text,
+            excluded,
+            label: excluded ? `Remove ${text}` : `${text}, click to exclude`,
+            onClick: () => {
+              setActiveViewName(null);
+              setSearch(cycleMultiChip(search, k as MultiFilterKey, item as string | number) as SearchPatch);
+            },
+          };
+        });
       }
       // the scan root only narrows a folder filter: it goes with it, unseen
-      return [{ key: String(k), text: chipText(k, String(v)), clear: () => setSearch((k === 'folder' ? { folder: undefined, root: undefined } : { [k]: undefined }) as SearchPatch) }];
+      const text = chipText(k, String(v));
+      return [{
+        key: String(k),
+        text,
+        excluded: false,
+        label: `Remove ${text}`,
+        onClick: () => {
+          setActiveViewName(null);
+          setSearch((k === 'folder' ? { folder: undefined, root: undefined } : { [k]: undefined }) as SearchPatch);
+        },
+      }];
     });
   const railProps = {
     query,
     facets,
     savedViews,
     activeCount,
-    onToggle: (key: MultiFilterKey, value: string | number) => setSearch({ [key]: toggleMulti(search, key, value) } as SearchPatch),
-    onSet: (key: 'decided' | 'review' | 'owned' | 'liked', value: string | undefined) => setSearch({ [key]: value } as SearchPatch),
+    onTriState: (key: IncludeMultiFilterKey, value: string | number, next: FilterTriState) => {
+      setActiveViewName(null);
+      setSearch(setMultiTriState(search, key, value, next) as SearchPatch);
+    },
+    onSet: (key: 'decided' | 'review' | 'owned' | 'liked' | 'played', value: string | undefined) => {
+      setActiveViewName(null);
+      setSearch({ [key]: value } as SearchPatch);
+    },
+    onYearRange: (from: number | undefined, to: number | undefined) => {
+      setActiveViewName(null);
+      setSearch({ year_from: from, year_to: to } as SearchPatch);
+    },
     onClear: clearAll,
     onApplyView: applyView,
     onSaveView: saveView,
+    canPlay,
+    onPlayView: (v: SavedView, mode: 'order' | 'shuffle') => void playSavedView(v, mode),
+    onPlayViewNext: (v: SavedView) => void playSavedViewNext(v),
+    onDownloadViewNsp: (v: SavedView) => void downloadViewNsp(v),
+    nspSyncEnabled,
+    onToggleViewNspSync: toggleViewNspSync,
     curation: maintenance,
     onDeleteView: async (id: string) => { if (await confirmDialog({ title: 'Delete this saved view?', message: 'The albums are not affected.', confirmLabel: 'Delete', tone: 'danger' })) deleteView.mutate(id); },
   };
 
   const showEmpty = !isLoading && !error && items.length === 0;
+  const showPlayableActions = canPlay && (activeCount > 0 || activeViewName !== null) && total > 0;
 
   return (
     <PageShell fill title="Albums">
       <div className={styles.header}>
         <ListToolbar
           count={facets ? plural(total, 'album') : ''}
+          actions={showPlayableActions ? (
+            <>
+              <Button variant="secondary" size="sm" loading={queuingMode === 'order'} disabled={queuingMode !== null} onClick={() => void playCurrentQuery('order')}>
+                Play
+              </Button>
+              <Button variant="secondary" size="sm" loading={queuingMode === 'shuffle'} disabled={queuingMode !== null} onClick={() => void playCurrentQuery('shuffle')}>
+                Shuffle
+              </Button>
+            </>
+          ) : undefined}
           sort={{ value: sort, options: SORT_OPTIONS, noun: 'albums', onChange: (next) => setSearch({ sort: next }) }}
           filter={{ active: activeCount, open: railOpen, onToggle: () => { setSheetUsed(true); setRailOpen((o) => !o); }, ref: filterKey }}
           view={{ value: view, onChange: (next) => setSearch({ view: next === 'grid' ? undefined : 'list' }) }}
@@ -385,7 +562,17 @@ export function AlbumsPage() {
         {chips.length > 0 && (
           <div className={styles.chips}>
             {chips.map((c) => (
-              <Chip key={c.key} active aria-pressed={undefined} onClick={c.clear} aria-label={`Remove ${c.text}`} className={styles.chip}>{c.text} <span aria-hidden="true">✕</span></Chip>
+              <Chip
+                key={c.key}
+                active={!c.excluded}
+                dot={c.excluded ? 'danger' : undefined}
+                aria-pressed={undefined}
+                onClick={c.onClick}
+                aria-label={c.label}
+                className={c.excluded ? styles.chipExcluded : styles.chip}
+              >
+                {c.text} <span aria-hidden="true">✕</span>
+              </Chip>
             ))}
             <Button variant="quiet" size="sm" className={styles.clearChips} onClick={clearAll}>Clear</Button>
           </div>

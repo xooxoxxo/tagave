@@ -67,6 +67,8 @@ export const QUEUE_POLICIES: Record<string, 'stately' | 'exclusive'> = {
   'similarArtists.fetch': 'stately',
   // one queued per track (singletonKey dj:<track> from the sweep, dj:now:<track> from the player) and one sweep (dj:sweep)
   'dj.analyze': 'stately',
+  // one .nsp sync queued per saved view (singletonKey nsp.sync:<viewId>) or library (nsp.sync:lib:<libraryId>)
+  'nsp.sync': 'stately',
   // one poll queued behind the running one (singletonKey lidarr.poll); one Get all missing per artist
   'lidarr.poll': 'stately',
   // one scan of the pool queued behind the running one (singletonKey pool.scan, or pool.scan:<library>)

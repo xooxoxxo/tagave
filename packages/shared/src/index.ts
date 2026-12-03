@@ -144,13 +144,30 @@ export {
   type BackupsStatus,
 } from './backups.js';
 
-// Album grid query, facets, saved views (BRW-1)
-export { MULTI_FILTER_KEYS, type MultiFilterKey } from './viewKeys.js';
+// Album grid query, facets, saved views (BRW-1 + Focus 2.0)
+export {
+  MULTI_FILTER_KEYS,
+  INCLUDE_MULTI_FILTER_KEYS,
+  EXCLUDE_MULTI_FILTER_KEYS,
+  EXCLUDE_KEY_FOR,
+  INCLUDE_KEY_FOR,
+  isExcludeFilterKey,
+  type MultiFilterKey,
+  type IncludeMultiFilterKey,
+  type ExcludeMultiFilterKey,
+} from './viewKeys.js';
 export {
   albumsQuerySchema,
   type AlbumsQuery,
+  validateAlbumsYearRange,
   albumStateFilterSchema,
   albumGapFilterSchema,
+  albumResolutionSchema,
+  type AlbumResolution,
+  albumReleaseTypeSchema,
+  type AlbumReleaseType,
+  albumPlayedFilterSchema,
+  type AlbumPlayedFilter,
   bulkAlbumActionSchema,
   type BulkAlbumAction,
   bulkAlbumsRequestSchema,
@@ -160,12 +177,23 @@ export {
   BULK_JOB_CAP,
   BULK_UPDATE_CAP,
   facetCountSchema,
+  yearBoundsSchema,
   albumFilterCountsSchema,
   type AlbumFilterCounts,
   savedViewSchema,
   type SavedView,
   createSavedViewSchema,
   type CreateSavedView,
+  patchSavedViewSchema,
+  type PatchSavedView,
+  queryQueueModeSchema,
+  type QueryQueueMode,
+  albumsQueueRequestSchema,
+  type AlbumsQueueRequest,
+  savedViewQueueRequestSchema,
+  type SavedViewQueueRequest,
+  type QueryQueueResponse,
+  type NspPreviewResponse,
 } from './views.js';
 
 // Reviews and listens (REV-1..3)
@@ -463,6 +491,9 @@ export {
   playerCapabilitySchema,
   type PlayerCapability,
   type CapabilitiesView,
+  nspSyncSettingsSchema,
+  type NspSyncSettings,
+  DEFAULT_NSP_SYNC_SETTINGS,
   type PlayerSettingsView,
   PLAYER_SCAN_HELD,
   savePlayerServerSchema,

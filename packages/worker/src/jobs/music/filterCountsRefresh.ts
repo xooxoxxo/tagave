@@ -76,7 +76,10 @@ export async function refreshFilterCounts(
     if (fullRebuild) {
       await tx`delete from album_filter_counts where library_id = ${libraryId}`;
       const inserted = await tx`
-        insert into album_filter_counts (album_id, library_id, release_group_id, state, format, containers, decade, labels, genres, gap_kinds, owned, decided)
+        insert into album_filter_counts (
+          album_id, library_id, release_group_id, state, format, containers, decade, labels, genres, gap_kinds, owned, decided,
+          year_guess, country, primary_type, secondary_types, max_bit_depth, max_sample_rate, is_hi_res, is_dsd
+        )
         select la.id, la.library_id, la.release_group_id, la.state,
                case when f.has_lossless and not coalesce(f.has_lossy, false) then 'lossless'
                     when f.has_lossless then 'mixed'
@@ -89,11 +92,40 @@ export async function refreshFilterCounts(
                coalesce(gp.kinds, '{}'),
                exists (select 1 from collection_items ci where ci.library_id = la.library_id and ci.removed_at is null and ci.push_state is distinct from 'removing'
                          and (ci.release_group_id = la.release_group_id or ci.local_album_id = la.id) and collection_item_shown(ci)),
-               coalesce(dec.decided, '{}')
+               coalesce(dec.decided, '{}'),
+               case when la.year_guess between 1900 and 2100 then la.year_guess end,
+               case when rel.country ~ '^[A-Za-z]{2}$' then upper(rel.country) end,
+               rg.primary_type,
+               coalesce((
+                 select array_agg(distinct s)
+                 from unnest(
+                   coalesce(rg.secondary_types, '{}'::text[])
+                   || case when rel.status = 'Bootleg' then array['Bootleg']::text[] else '{}'::text[] end
+                 ) as s
+               ), '{}'::text[]),
+               f.max_bit_depth,
+               f.max_sample_rate,
+               coalesce(f.is_hi_res, false),
+               coalesce(f.is_dsd, false)
         from local_albums la
+        left join release_groups rg on rg.id = la.release_group_id
+        left join releases rel on rel.id = la.release_id
         left join lateral (
-          -- a track whose losslessness is unknown counts as lossy, as the format filter does
-          select bool_or(af.lossless is true) as has_lossless, bool_or(not coalesce(af.lossless, false)) as has_lossy
+          -- a track whose losslessness is unknown counts as lossy, as the format filter does;
+          -- resolution / bit depth / sample rate / DSD follow Track 4 §2.2 over present files
+          select bool_or(af.lossless is true) as has_lossless,
+                 bool_or(not coalesce(af.lossless, false)) as has_lossy,
+                 max(af.bit_depth) filter (where af.status = 'present')::smallint as max_bit_depth,
+                 max(af.sample_rate) filter (where af.status = 'present')::integer as max_sample_rate,
+                 coalesce(bool_or(
+                   lower(coalesce(af.codec, '')) in ('dsd', 'dsd_lsbf', 'dsd_msbf', 'dsd_lsbf_planar', 'dsd_msbf_planar')
+                   or lower(coalesce(af.container, '')) in ('dsf', 'dff')
+                 ) filter (where af.status = 'present'), false) as is_dsd,
+                 coalesce(bool_or(
+                   (coalesce(af.lossless, false) and (coalesce(af.bit_depth, 0) >= 24 or coalesce(af.sample_rate, 0) > 48000))
+                   or lower(coalesce(af.codec, '')) in ('dsd', 'dsd_lsbf', 'dsd_msbf', 'dsd_lsbf_planar', 'dsd_msbf_planar')
+                   or lower(coalesce(af.container, '')) in ('dsf', 'dff')
+                 ) filter (where af.status = 'present'), false) as is_hi_res
           from local_tracks lt join files af on af.id = lt.audio_file_id
           where lt.local_album_id = la.id) f on true
         left join lateral (
@@ -147,7 +179,10 @@ export async function refreshFilterCounts(
            where la.library_id = ${libraryId}
              and (ci.created_at > ${since}::timestamptz or ci.removed_at > ${since}::timestamptz or ci.mapped_at > ${since}::timestamptz)
         )
-        insert into album_filter_counts (album_id, library_id, release_group_id, state, format, containers, decade, labels, genres, gap_kinds, owned, decided)
+        insert into album_filter_counts (
+          album_id, library_id, release_group_id, state, format, containers, decade, labels, genres, gap_kinds, owned, decided,
+          year_guess, country, primary_type, secondary_types, max_bit_depth, max_sample_rate, is_hi_res, is_dsd
+        )
         select la.id, la.library_id, la.release_group_id, la.state,
                case when f.has_lossless and not coalesce(f.has_lossy, false) then 'lossless'
                     when f.has_lossless then 'mixed'
@@ -159,11 +194,39 @@ export async function refreshFilterCounts(
                coalesce(gp.kinds, '{}'),
                exists (select 1 from collection_items ci where ci.library_id = la.library_id and ci.removed_at is null and ci.push_state is distinct from 'removing'
                          and (ci.release_group_id = la.release_group_id or ci.local_album_id = la.id) and collection_item_shown(ci)),
-               coalesce(dec.decided, '{}')
+               coalesce(dec.decided, '{}'),
+               case when la.year_guess between 1900 and 2100 then la.year_guess end,
+               case when rel.country ~ '^[A-Za-z]{2}$' then upper(rel.country) end,
+               rg.primary_type,
+               coalesce((
+                 select array_agg(distinct s)
+                 from unnest(
+                   coalesce(rg.secondary_types, '{}'::text[])
+                   || case when rel.status = 'Bootleg' then array['Bootleg']::text[] else '{}'::text[] end
+                 ) as s
+               ), '{}'::text[]),
+               f.max_bit_depth,
+               f.max_sample_rate,
+               coalesce(f.is_hi_res, false),
+               coalesce(f.is_dsd, false)
         from affected a
         join local_albums la on la.id = a.id
+        left join release_groups rg on rg.id = la.release_group_id
+        left join releases rel on rel.id = la.release_id
         left join lateral (
-          select bool_or(af.lossless is true) as has_lossless, bool_or(not coalesce(af.lossless, false)) as has_lossy
+          select bool_or(af.lossless is true) as has_lossless,
+                 bool_or(not coalesce(af.lossless, false)) as has_lossy,
+                 max(af.bit_depth) filter (where af.status = 'present')::smallint as max_bit_depth,
+                 max(af.sample_rate) filter (where af.status = 'present')::integer as max_sample_rate,
+                 coalesce(bool_or(
+                   lower(coalesce(af.codec, '')) in ('dsd', 'dsd_lsbf', 'dsd_msbf', 'dsd_lsbf_planar', 'dsd_msbf_planar')
+                   or lower(coalesce(af.container, '')) in ('dsf', 'dff')
+                 ) filter (where af.status = 'present'), false) as is_dsd,
+                 coalesce(bool_or(
+                   (coalesce(af.lossless, false) and (coalesce(af.bit_depth, 0) >= 24 or coalesce(af.sample_rate, 0) > 48000))
+                   or lower(coalesce(af.codec, '')) in ('dsd', 'dsd_lsbf', 'dsd_msbf', 'dsd_lsbf_planar', 'dsd_msbf_planar')
+                   or lower(coalesce(af.container, '')) in ('dsf', 'dff')
+                 ) filter (where af.status = 'present'), false) as is_hi_res
           from local_tracks lt join files af on af.id = lt.audio_file_id
           where lt.local_album_id = la.id) f on true
         left join lateral (
@@ -198,7 +261,15 @@ export async function refreshFilterCounts(
           genres = excluded.genres,
           gap_kinds = excluded.gap_kinds,
           owned = excluded.owned,
-          decided = excluded.decided`;
+          decided = excluded.decided,
+          year_guess = excluded.year_guess,
+          country = excluded.country,
+          primary_type = excluded.primary_type,
+          secondary_types = excluded.secondary_types,
+          max_bit_depth = excluded.max_bit_depth,
+          max_sample_rate = excluded.max_sample_rate,
+          is_hi_res = excluded.is_hi_res,
+          is_dsd = excluded.is_dsd`;
 
       const [countRow] = (await tx`select count(*)::int as n from album_filter_counts where library_id = ${libraryId}`) as unknown as Array<{ n: number }>;
       albums = countRow?.n ?? 0;

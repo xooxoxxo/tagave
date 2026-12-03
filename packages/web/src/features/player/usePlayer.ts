@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type CapabilitiesView, type PlayerAlbumAvailability, type PlayerCapability, type PlayerQuality, type PlayerScanStatus, type PlayerSettingsView, type SavePlayerServer } from '@tagave/shared';
+import { type CapabilitiesView, type NspSyncSettings, type PlayerAlbumAvailability, type PlayerCapability, type PlayerQuality, type PlayerScanStatus, type PlayerSettingsView, type SavePlayerServer } from '@tagave/shared';
 import { api } from '../../lib/api/api';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import { useMe } from '../../lib/auth/useAuth';
@@ -139,6 +139,14 @@ export function useScanPlayer(libraryId: string | undefined) {
   return useMutation({
     mutationFn: () => api.post<unknown>(`/libraries/${libraryId}/player/scan`),
     onSuccess: () => settled(),
+  });
+}
+
+export function useSaveNspSync(libraryId: string | undefined) {
+  const settled = useSettled(libraryId);
+  return useMutation({
+    mutationFn: (body: NspSyncSettings) => api.put<PlayerSettingsView>(`/libraries/${libraryId}/player/nsp-sync`, body),
+    onSuccess: (view) => settled(view),
   });
 }
 

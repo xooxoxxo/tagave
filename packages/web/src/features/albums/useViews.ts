@@ -1,8 +1,17 @@
 /**
- * Album grid facets and saved views (spec BRW-1).
+ * Album grid facets, saved views, playable view queues, and Navidrome .nsp export (BRW-1 + Track 4).
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AlbumFilterCounts, AlbumsQuery, CreateSavedView, SavedView } from '@tagave/shared';
+import type {
+  AlbumFilterCounts,
+  AlbumsQuery,
+  AlbumsQueueRequest,
+  CreateSavedView,
+  PatchSavedView,
+  QueryQueueResponse,
+  SavedView,
+  SavedViewQueueRequest,
+} from '@tagave/shared';
 import { api } from '../../lib/api/api';
 import { apiSearchParams } from './albumsSearch';
 
@@ -41,10 +50,74 @@ export function useCreateSavedView(libraryId: string | undefined) {
   });
 }
 
+export function usePatchSavedView(libraryId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ viewId, body }: { viewId: string; body: PatchSavedView }) =>
+      api.patch<SavedView>(`/saved-views/${viewId}`, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: [...SAVED_VIEWS_KEY, libraryId] }),
+  });
+}
+
 export function useDeleteSavedView(libraryId: string | undefined) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (viewId: string) => api.delete<{ ok: boolean }>(`/saved-views/${viewId}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: [...SAVED_VIEWS_KEY, libraryId] }),
   });
+}
+
+export function useQueueAlbumsQuery(libraryId: string | undefined) {
+  return useMutation({
+    mutationFn: (body: AlbumsQueueRequest) =>
+      api.post<QueryQueueResponse>(`/libraries/${libraryId}/albums/queue`, body),
+  });
+}
+
+export function useQueueSavedView() {
+  return useMutation({
+    mutationFn: ({ viewId, body }: { viewId: string; body: SavedViewQueueRequest }) =>
+      api.post<QueryQueueResponse>(`/saved-views/${viewId}/queue`, body),
+  });
+}
+
+/**
+ * Download a Saved View as a Navidrome `.nsp` file and return any tagave-only
+ * filter warnings reported via `X-Tagave-Nsp-Warnings`.
+ */
+export async function downloadSavedViewNsp(viewId: string): Promise<{ filename: string; warnings: string[] }> {
+  const res = await fetch(`/api/v1/saved-views/${encodeURIComponent(viewId)}/nsp`, {
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    let detail = 'Could not download smart playlist.';
+    try {
+      const err = (await res.json()) as { detail?: string; title?: string };
+      detail = err.detail || err.title || detail;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail);
+  }
+  const cd = res.headers.get('content-disposition') ?? '';
+  const match = /filename="([^"]+)"/i.exec(cd);
+  const filename = match?.[1] ?? 'smart-view.nsp';
+  const rawWarnings = res.headers.get('x-tagave-nsp-warnings') ?? '';
+  const warnings = rawWarnings
+    .split('|')
+    .map((w) => w.trim())
+    .filter(Boolean);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  return { filename, warnings };
 }

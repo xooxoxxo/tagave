@@ -30,6 +30,8 @@ import { baseUrl, ping, streamUrl, SubsonicError } from '@tagave/core/player';
 import {
   can,
   castUrlRequestSchema,
+  DEFAULT_NSP_SYNC_SETTINGS,
+  nspSyncSettingsSchema,
   playEventSchema,
   savePlayerServerSchema,
   streamQuerySchema,
@@ -38,8 +40,9 @@ import {
   type PlayerSettingsView,
   type StreamQuery,
 } from '@tagave/shared';
+import { auditLog } from '@tagave/db';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { getSql } from '../../db.js';
+import { getDb, getSql } from '../../db.js';
 import { getBoss } from '../../boss.js';
 import {
   StreamLimiter,
@@ -53,6 +56,7 @@ import {
   firstLibrary,
   forgetSong,
   libraryById,
+  nspSyncSettingsOf,
   playerScanStatus,
   requestPlayerScan,
   songIdFor,
@@ -134,7 +138,8 @@ async function settingsView(settings: PlayerLibrarySettings, fresh = false): Pro
     // never any part of the password (QA 2026-10-26 Q-36), only that one is saved
     ? { url: settings.playerUrl, username: settings.playerUser, passwordSaved: typeof settings.playerPassword === 'string' }
     : null;
-  return { capability, bundled, external, lastScan: settings.playerLastScan ?? null };
+  const nspSync = nspSyncSettingsOf(settings);
+  return { capability, bundled, external, lastScan: settings.playerLastScan ?? null, nspSync };
 }
 
 /**
@@ -296,7 +301,72 @@ export async function createPlayerRoutes(fastify: FastifyInstance) {
     const lib = await libraryById(getSql(), libraryId);
     if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
     const view = await settingsView(lib.settings, (request.query as { fresh?: string }).fresh === '1');
-    return hasPlayerPermission(user.role, 'system.manage') ? view : { ...view, external: null };
+    if (hasPlayerPermission(user.role, 'system.manage')) return view;
+    return {
+      ...view,
+      external: null,
+      nspSync: { ...DEFAULT_NSP_SYNC_SETTINGS, enabled: view.nspSync?.enabled ?? false },
+    };
+  });
+
+  fastify.put('/libraries/:libraryId/player/nsp-sync', permission('system.manage'), async (request: FastifyRequest) => {
+    sameSite(request);
+    const user = requireOwnerRole(request);
+    await requireFreshStepUp(request);
+    const { libraryId } = request.params as { libraryId: string };
+    const parsed = nspSyncSettingsSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid .nsp sync settings');
+    }
+    const sql = getSql();
+    const lib = await libraryById(sql, libraryId);
+    if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
+
+    const next = parsed.data;
+    if (next.enabled && !next.scanRootId) {
+      throw new ApiError(400, 'Bad Request', 'Choose a writable scan root before enabling .nsp sync');
+    }
+    if (next.scanRootId) {
+      const [root] = await sql<Array<{ id: string; writable: boolean }>>`
+        select id::text as id, writable from scan_roots
+         where id = ${next.scanRootId}::uuid and library_id = ${libraryId}::uuid`;
+      if (!root) throw new ApiError(400, 'Bad Request', 'Scan root not found in this library');
+      if (next.enabled && !root.writable) {
+        throw new ApiError(400, 'Bad Request', 'Scan root must be writable to sync .nsp playlists');
+      }
+    }
+
+    const [updated] = await sql<Array<{ settings: PlayerLibrarySettings }>>`
+      update libraries
+         set settings = jsonb_set(
+               coalesce(settings, '{}'::jsonb),
+               '{player}',
+               coalesce(settings -> 'player', '{}'::jsonb) || jsonb_build_object('nspSync', ${JSON.stringify(next)}::text::jsonb),
+               true
+             )
+       where id = ${libraryId}::uuid
+      returning settings`;
+
+    await getDb().insert(auditLog).values({
+      libraryId,
+      actorUserId: user.id,
+      action: 'player.nsp_sync.update',
+      subjectType: 'library',
+      subjectId: libraryId,
+      payload: next,
+    });
+
+    if (next.enabled) {
+      try {
+        const boss = await getBoss();
+        await boss.createQueue('nsp.sync');
+        await boss.send('nsp.sync', { libraryId, action: 'sync_all' }, { singletonKey: `nsp.sync:lib:${libraryId}` });
+      } catch (err) {
+        request.log.warn({ err, libraryId }, 'could not enqueue nsp.sync after settings update');
+      }
+    }
+
+    return settingsView(updated?.settings ?? { ...lib.settings, player: { ...lib.settings.player, nspSync: next } });
   });
 
   fastify.put('/libraries/:libraryId/player/server', permission('system.manage'), async (request: FastifyRequest) => {
