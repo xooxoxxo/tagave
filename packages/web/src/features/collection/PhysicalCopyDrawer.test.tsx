@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BarcodeLookupView } from '@tagave/shared';
-import { EMPTY_DRAFT, PhysicalCopyForm, addBody, centsOf, draftOf, draftProblem, patchBody } from './PhysicalCopyDrawer';
+import { EMPTY_DRAFT, PhysicalCopyForm, addBody, centsOf, draftOf, draftProblem, formatOf, patchBody } from './PhysicalCopyDrawer';
 import { canGetViaLidarrNow, lidarrActive, lidarrStatusOf, oneEachAlbum } from './CollectionPage';
 
 const noop = () => undefined;
@@ -48,6 +48,11 @@ describe('the copy form', () => {
     expect(patchBody(edited, draft, false)).toEqual({ notes: 'new', shelfLocation: 'A1' });
     expect(patchBody(edited, draft, false, true)).toEqual({ shelfLocation: 'A1' });
     expect(patchBody(edited, draft, true)).toEqual({ notes: 'new', shelfLocation: 'A1', title: 'T2' });
+  });
+
+  it('reads a provider’s medium names as the form’s formats', () => {
+    expect(['12" Vinyl', '2×7" Vinyl', 'Vinyl', 'Enhanced CD', '2×CD', 'Cassette', 'DVD', ''].map((f) => formatOf(f)))
+      .toEqual(['Vinyl', 'Vinyl', 'Vinyl', 'CD', 'CD', 'Cassette', 'Other', 'Vinyl']);
   });
 
   it('sends only what the owner changed, so a field changed meanwhile keeps its new value', () => {

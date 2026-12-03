@@ -61,9 +61,15 @@ export interface PhysicalCopyItem {
   source?: { label: string; relayed: boolean; local?: boolean };
 }
 
-const formatOf = (format: string | null): PhysicalFormat => {
+/** A provider's medium name ("12\" Vinyl", "2×CD", "Enhanced CD", "Cassette") as one of the form's formats. */
+export const formatOf = (format: string | null): PhysicalFormat => {
   const first = (format ?? '').replace(/^\d+×/, '').split(',')[0]!.trim();
-  return (PHYSICAL_FORMATS as readonly string[]).includes(first) ? first as PhysicalFormat : first ? 'Other' : 'Vinyl';
+  if (!first) return 'Vinyl';
+  if ((PHYSICAL_FORMATS as readonly string[]).includes(first)) return first as PhysicalFormat;
+  if (/vinyl|\bLP\b|\d+"/i.test(first)) return 'Vinyl';
+  if (/\bCD\b|compact disc|SACD/i.test(first)) return 'CD';
+  if (/cassette/i.test(first)) return 'Cassette';
+  return 'Other';
 };
 
 /** "12.50" from 1250 cents; '' for none. */
@@ -408,12 +414,15 @@ export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, 
   const lookup = useBarcodeLookup(libraryId);
   const localLookup = useBarcodeLookup(libraryId, { remote: false });
   const [error, setError] = useState<string | null>(null);
+  // the same record was added a moment ago: the owner's next Add is a second copy, not a retry
+  const [secondCopy, setSecondCopy] = useState(false);
   // a fresh form each time it opens (the sheet mounts the form only while open)
   useEffect(() => {
     if (!open) return;
     setError(null);
     lookup.reset();
     localLookup.reset();
+    setSecondCopy(false);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const identityEditable = !item || item.source?.local === true;
@@ -427,8 +436,17 @@ export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, 
       });
       return;
     }
-    add.mutate(addBody(draft, pick), {
-      onSuccess: () => { close(); showToast({ message: `Added ${draft.title.trim() || 'the record'} to your shelf` }); },
+    add.mutate({ ...addBody(draft, pick), ...(secondCopy ? { anotherCopy: true } : {}) }, {
+      onSuccess: (res) => {
+        if (!res.created) {
+          setSecondCopy(true);
+          setError('This record was added a moment ago. Press Add again to keep a second copy with these details.');
+          return;
+        }
+        setSecondCopy(false);
+        close();
+        showToast({ message: `Added ${draft.title.trim() || 'the record'} to your shelf` });
+      },
       onError: (err) => setError(detailOf(err, 'The record could not be added.')),
     });
   };

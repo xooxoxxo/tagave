@@ -56,6 +56,8 @@ const VIEWS: Array<{ key: View; label: string; count?: 'unmapped' | 'duplicates'
 
 /** Get selected: at most this many albums asked of Lidarr at once. */
 export const GET_SELECTED_MAX = 25;
+const PAGE_SIZE = 50;
+const PAGE_MAX = 500;
 
 interface LocalAlbumRef {
   id: string;
@@ -196,7 +198,10 @@ export function CollectionPage() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Shelf without files refreshes while a Lidarr request moves, as the artist page does
   const [lidarrPolling, setLidarrPolling] = useState(false);
-  const collection = useCollection(libraryId, { view }, { polling: source?.status === 'syncing' || lidarrPolling });
+  // a page of 50; "Show more" grows it (the API answers up to 500 at once)
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  useEffect(() => { setPageSize(PAGE_SIZE); }, [view]);
+  const collection = useCollection(libraryId, { view, limit: pageSize }, { polling: source?.status === 'syncing' || lidarrPolling });
   useEffect(() => {
     const items = (collection.data as { items?: CollectionItem[] } | undefined)?.items ?? [];
     setLidarrPolling(view === 'physical_only' && items.some((i) => lidarrActive(i.lidarr)));
@@ -208,7 +213,7 @@ export function CollectionPage() {
   const addItem = useAddCollectionItem(libraryId);
   const hidden = useHiddenRemovals();
 
-  const collectionData = collection.data as { items?: CollectionItem[]; canGetViaLidarr?: boolean } | undefined;
+  const collectionData = collection.data as { items?: CollectionItem[]; canGetViaLidarr?: boolean; nextCursor?: string | null } | undefined;
   const items = collectionData?.items ?? [];
   const canGetViaLidarr = collectionData?.canGetViaLidarr === true;
   const lidarrGet = useLidarrGet(libraryId);
@@ -420,6 +425,12 @@ export function CollectionPage() {
                 />
               ))}
             </ul>
+            {collectionData?.nextCursor && pageSize < PAGE_MAX && (
+              <div className={styles.more}>
+                <Button size="sm" variant="secondary" loading={collection.isFetching}
+                  onClick={() => setPageSize((n) => Math.min(n + PAGE_SIZE, PAGE_MAX))}>Show more</Button>
+              </div>
+            )}
           </div>
 
           <p className={styles.footer}>Data provided by <a href="https://www.discogs.com" target="_blank" rel="noopener noreferrer">Discogs</a>. tagave uses the Discogs API but is not affiliated with, sponsored or endorsed by Discogs. Discogs is a trademark of Zink Media, LLC.</p>
