@@ -345,4 +345,38 @@ describe.skipIf(!adminUrl)('lidarr: connect, Get, Retry, Cancel, the views, who 
     for (let i = 0; i < 12; i++) codes.push((await call(owner, 'POST', '/settings/lidarr/test', { url: lidarr.url, apiKey: KEY })).statusCode);
     expect(codes).toContain(429);
   });
+
+  it('POST /libraries/:libraryId/lidarr/requests accepts releaseGroupMbid, upserts minimal release_groups row, and asks Lidarr', async () => {
+    // Re-enable & reconnect Lidarr cleanly
+    await call(owner, 'PUT', '/settings/lidarr', { enabled: true });
+    await call(owner, 'PUT', '/settings/lidarr/connection', {
+      url: lidarr.url, apiKey: KEY, rootFolderPath: '/music', qualityProfileId: 2, metadataProfileId: 1, useDropPool: false,
+    });
+    const newMbid = randomUUID();
+    const newArtistMbid = randomUUID();
+    lidarr.catalog.set(newMbid, { title: 'Clear Language', artistMbid: newArtistMbid, artistName: 'Balmorhea' });
+
+    const res = await call(owner, 'POST', `/libraries/${libraryId}/lidarr/requests`, {
+      releaseGroupMbid: newMbid,
+      title: 'Clear Language',
+      artist: 'Balmorhea',
+    });
+    expect(res.statusCode).toBe(201);
+    const created = res.json();
+    expect(created).toMatchObject({ state: 'wanted', progress: null });
+
+    const [rg] = await sql<Array<{ id: string; mbid: string; title: string }>>`
+      select id::text as id, mbid, title from release_groups where mbid = ${newMbid}`;
+    expect(rg).toEqual({ id: created.releaseGroupId, mbid: newMbid, title: 'Clear Language' });
+
+    // Second request with the same MBID reuses the upserted release_groups row (no duplicate)
+    const repeat = await call(owner, 'POST', `/libraries/${libraryId}/lidarr/requests`, {
+      releaseGroupMbid: newMbid,
+      title: 'Clear Language',
+      artist: 'Balmorhea',
+    });
+    expect(repeat.statusCode).toBe(201);
+    expect(repeat.json().releaseGroupId).toBe(rg!.id);
+    expect(await sql`select 1 from release_groups where mbid = ${newMbid}`).toHaveLength(1);
+  });
 });

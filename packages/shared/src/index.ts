@@ -627,3 +627,6 @@ export * from './lidarr.js';
 
 // Naming rules, Library care › Organize, the drop pool and its Inbox (0081)
 export * from './naming.js';
+
+// Quiet Listener Home (GET /api/v1/libraries/:libraryId/home)
+export * from './home.js';

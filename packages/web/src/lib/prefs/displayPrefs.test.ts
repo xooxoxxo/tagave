@@ -12,6 +12,7 @@ describe('display preferences', () => {
       albumWidgets: DEFAULT_ALBUM_WIDGETS,
       artistLayout: 'name',
       adaptiveColour: true,
+      homeVaultShelf: true,
       eqGlow: false,
     });
     expect(parseDisplayPrefs(null)).toEqual(DEFAULT_DISPLAY_PREFS);
@@ -25,6 +26,7 @@ describe('display preferences', () => {
       shortAlbumWaves: true,
       artistLayout: 'albums',
       adaptiveColour: false,
+      homeVaultShelf: false,
       eqGlow: true,
     }))).toEqual({
       sidebarMode: 'rail',
@@ -34,6 +36,7 @@ describe('display preferences', () => {
       albumWidgets: DEFAULT_ALBUM_WIDGETS,
       artistLayout: 'albums',
       adaptiveColour: false,
+      homeVaultShelf: false,
       eqGlow: true,
     });
   });
@@ -62,6 +65,7 @@ describe('display preferences', () => {
   it('a browser that stored prefs before adaptive colour existed gets it on, and the glow off', () => {
     const p = parseDisplayPrefs(JSON.stringify({ searchPlacement: 'beside' }));
     expect(p.adaptiveColour).toBe(true);
+    expect(p.homeVaultShelf).toBe(true);
     expect(p.eqGlow).toBe(false);
     expect(p.showSearchBar).toBe(true);
   });
@@ -74,6 +78,7 @@ describe('display preferences', () => {
       sidebarPinned: 1,
       artistLayout: 'grid',
       adaptiveColour: 'yes',
+      homeVaultShelf: 'off',
       eqGlow: 1,
     }))).toEqual(DEFAULT_DISPLAY_PREFS);
     expect(parseDisplayPrefs('{not json')).toEqual(DEFAULT_DISPLAY_PREFS);

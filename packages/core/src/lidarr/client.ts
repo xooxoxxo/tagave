@@ -109,6 +109,14 @@ export const lidarrAlbumSchema = z.object({
     totalTrackCount: z.number().int().nonnegative().optional(),
   }).nullish(),
 });
+export const lidarrAlbumLookupSchema = z.object({
+  foreignAlbumId: text(64),
+  title: text(500).nullish(),
+  artist: z.object({
+    foreignArtistId: text(64),
+    artistName: text(500).nullish(),
+  }).nullish(),
+});
 export const lidarrQueueItemSchema = z.object({
   id: z.number().int(),
   albumId: id.nullish(),
@@ -253,6 +261,19 @@ export class LidarrClient {
   async albumByMbid(mbid: string): Promise<LidarrAlbum | null> {
     const list = await this.call('GET', `/album?foreignAlbumId=${encodeURIComponent(mbid)}`, z.array(lidarrAlbumSchema).max(50));
     return list.find((a) => a.foreignAlbumId === mbid) ?? null;
+  }
+
+  /** Look up a release group by MusicBrainz ID so MBID-only requests can resolve the artist MBID. */
+  async lookupAlbumByMbid(mbid: string): Promise<{ foreignAlbumId: string; title: string | null; artistMbid: string | null; artistName: string | null } | null> {
+    const list = await this.call('GET', `/album/lookup?term=${encodeURIComponent(`lidarr:${mbid}`)}`, z.array(lidarrAlbumLookupSchema).max(20));
+    const hit = list.find((a) => a.foreignAlbumId === mbid) ?? list[0];
+    if (!hit) return null;
+    return {
+      foreignAlbumId: hit.foreignAlbumId,
+      title: hit.title ?? null,
+      artistMbid: hit.artist?.foreignArtistId ?? null,
+      artistName: hit.artist?.artistName ?? null,
+    };
   }
 
   albumsById(ids: readonly number[]): Promise<LidarrAlbum[]> {

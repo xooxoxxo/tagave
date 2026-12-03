@@ -21,6 +21,7 @@ import { createReviewRoutes } from './reviews.js';
 import { createSimilarArtistsRoutes } from './similarArtists.js';
 import { createTagPlansRoutes } from './tagPlans.js';
 import { createViewRoutes } from './views.js';
+import { createHomeRoutes } from './home.js';
 
 /** Updater-signed music-folder internal routes mounted on the root instance. */
 export function registerMusicInternalRoutes(app: FastifyInstance): void {
@@ -64,4 +65,6 @@ export function registerMusicRoutes(instance: FastifyInstance): void {
   instance.register(createAlbumSplitRoutes, { prefix: '/api/v1' });
   instance.register(createAlbumMoveRoutes, { prefix: '/api/v1' });
   instance.register(createNamingRoutes, { prefix: '/api/v1' });
+  // Quiet Listener Home shelves (Track 4 Bet #1B)
+  instance.register(createHomeRoutes, { prefix: '/api/v1' });
 }

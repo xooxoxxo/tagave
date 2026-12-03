@@ -131,6 +131,8 @@ describe('in-app settings links', () => {
       'features/settings/SettingsPage.tsx: /settings/modules/player',
       // Settings cross-scope search surfaces Autotagger only while canCare && autotaggerOn
       'features/settings/settingsIndex.ts: /work?tab=autotagger',
+      // Home Jump back in shows Listening ledger only while the player module is on
+      'features/home/DashboardPage.tsx: /settings/listening',
     ]);
     const exempt = (file: string) => file === join('features', 'settings', 'SettingsModulesPage.tsx') || file === join('features', 'settings', 'personalSections.ts') || file.startsWith('app/routing/');
     const modulePlace = /^\/settings\/(listening|dj|listen-elsewhere|connections)$|^\/settings\/modules\/[^/]+$/;

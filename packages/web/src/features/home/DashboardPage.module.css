@@ -1,72 +1,390 @@
+/*
+ * Quiet Listener Home (Direction A — Uniform 6-Up Cover Shelves + 2-Column
+ * Hairline New from Followed). Calm vertical editorial canvas directly on
+ * --canvas: zero KPI stat cards, zero kiosk height lock, zero gradients.
+ */
+.canvas {
+  --home-pad: clamp(1rem, 3vw, 2rem);
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 3vw, 2rem) var(--home-pad) 3.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2.75rem;
+}
 
-.needsList, .plansList { display: flex; flex-direction: column; }
-.needsItem, .planItem { display: flex; align-items: center; gap: 1rem; border-bottom: 1px solid var(--line); color: inherit; transition: background-color var(--dur) ease; }
-.needsItem:last-child, .planItem:last-child { border-bottom: none; }
-.needsItem:hover, .planItem:hover { background: var(--mist); color: inherit; }
-.needsCount { color: var(--dew); font-variant-numeric: tabular-nums; }
-.planItem { padding: 1.1rem 1.5rem; }
-.planName { flex: 1; font-size: .9375rem; }
-.planState { font-size: .75rem; font-weight: 500; color: var(--ink-2); background: linear-gradient(180deg, var(--surface), var(--mist)); box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px var(--glass-edge); border-radius: var(--r-pill); padding: .3rem .75rem; text-transform: capitalize; }
-.content { display: flex; flex-direction: column; padding: 0; gap: 4.5rem; max-width: none; }
-.sectionHeading { display: flex; align-items: end; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
-.sectionHeading a { font-size: .875rem; font-weight: 500; white-space: nowrap; }
-.eyebrow { font: var(--type-label); text-transform: uppercase; letter-spacing: .14em; color: var(--ink-3); margin-bottom: .6rem; }
-.albumGrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(.8rem, 1.6vw, 1.5rem); }
-.album { min-width: 0; color: var(--ink); }
-.album:hover { color: var(--ink); }
-.artwork { margin-bottom: 1rem; }
-.album h3 { font-size: .9375rem; font-weight: 500; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.album p { font-size: .8125rem; margin-top: .3rem; color: var(--ink-2); }
-.year { display: block; margin-top: .3rem; font-size: .75rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.lowerGrid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 2.5rem; }
-.needsItem { padding: 1.1rem 1.25rem; }
-.needsItem > div { flex: 1; }
-.needsItem h3 { font-size: .9375rem; font-weight: 500; }
-.needsItem p { font-size: .8125rem; color: var(--ink-3); margin-top: .35rem; }
-.needsCount { font-size: 1.25rem; font-weight: 500; min-width: 1.5rem; }
-.empty, .quietEmpty { padding: 2rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); display: flex; align-items: flex-start; flex-direction: column; gap: 1rem; }
-.empty { padding: 3.5rem; }
-.empty h3, .quietEmpty h3 { font: var(--type-title); }
-.empty p, .quietEmpty p, .status { font-size: .875rem; color: var(--ink-2); max-width: 45ch; }
-.quietEmpty { background: transparent; min-height: 190px; }
-.empty a, .quietEmpty a { font-size: .875rem; font-weight: 500; }
-.status { margin-top: 1rem; }
+@media (min-width: 901px) {
+  .canvas {
+    padding-top: 3.75rem;
+  }
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.shelf {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shelfHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.125rem;
+}
+
+.shelfTitle {
+  margin: 0;
+  font: var(--type-title);
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.shelfLink {
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  text-decoration: none;
+  transition: color var(--dur) ease;
+}
+
+@media (hover: hover) {
+  .shelfLink:hover {
+    color: var(--ink);
+  }
+}
+
+/* ---- Uniform 6-up square album cover grid (Jump back in, Recently added, From the vault) ---- */
+.coverGrid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.albumCard {
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (hover: hover) {
+  .albumCard:hover {
+    color: var(--ink);
+  }
+}
+
+.sleeve {
+  border-radius: var(--r-tight);
+  margin-bottom: 0.625rem;
+}
+
+.albumCard h3 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.albumCard p {
+  margin: 0.15rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.caption {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: var(--font-size-xs);
+  line-height: 1.3;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- New from followed artists: 2-column hairline compact feed ---- */
+.followedGrid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 2rem;
+  row-gap: 0;
+}
+
+.followedRow {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.followedThumb {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: var(--r-tight);
+}
+
+.followedMeta {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.followedTitle {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.followedTitleLink {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.followedSub {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.followedArtistLink {
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .followedTitleLink:hover {
+    color: var(--dew);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .followedArtistLink:hover {
+    color: var(--dew);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+.followedActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex: none;
+}
+
+.getBtn {
+  height: var(--h-setting);
+  min-width: 3.25rem;
+  padding: 0 0.875rem;
+  border-radius: var(--r-control);
+  border: 1px solid transparent;
+  background: var(--dew);
+  color: var(--dew-ink);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--dur) ease;
+}
+
+.getBtn:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .getBtn:hover:not(:disabled) {
+    background: var(--dew-lo);
+  }
+}
+
+.getBtn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  flex: none;
+}
+
+.dotOk { background: var(--ok); }
+.dotDew { background: var(--dew); }
+.dotWarn { background: var(--warn); }
+
+/* ---- Owner / Editor Care section below listener shelves ---- */
+.lowerGrid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 2.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.needsList, .plansList {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.needsItem, .planItem {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.9rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color var(--dur) ease;
+}
+
+@media (hover: hover) {
+  .needsItem:hover, .planItem:hover {
+    background: var(--mist);
+    color: inherit;
+  }
+}
+
+.needsItem > div { flex: 1; min-width: 0; }
+.needsItem h3 { margin: 0; font-size: 0.9375rem; font-weight: 500; color: var(--ink); }
+.needsCount { color: var(--dew); font-size: 1.125rem; font-weight: 500; min-width: 1.5rem; text-align: right; font-variant-numeric: tabular-nums; }
+.planName { flex: 1; min-width: 0; font-size: 0.9375rem; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.planState { font-size: var(--font-size-xs); font-weight: 500; color: var(--ink-2); text-transform: capitalize; white-space: nowrap; }
+
+.empty, .quietEmpty {
+  padding: 2rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.quietEmpty { background: transparent; padding: 1.25rem 0; border: none; }
+.empty h3, .quietEmpty h3 { margin: 0; font-size: 1rem; font-weight: 500; color: var(--ink); }
+.empty p, .quietEmpty p, .status { margin: 0; font-size: var(--font-size-sm); color: var(--ink-2); max-width: 45ch; }
+.empty a, .quietEmpty a { font-size: var(--font-size-sm); font-weight: 500; color: var(--dew); }
+.status { margin-top: 0.75rem; }
+
 /* Loading placeholders stay still: nothing pulses at rest. */
-.skeleton { aspect-ratio: .75; border-radius: var(--r-cover); background: var(--mist); }
-@media (max-width: 1200px) { .albumGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .albumGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .lowerGrid { grid-template-columns: 1fr; gap: 2rem; } .sectionHeading { align-items: center; } .empty { padding: 2rem; } }
+.skeleton {
+  aspect-ratio: 1 / 1;
+  border-radius: var(--r-tight);
+  background: var(--mist);
+}
 
-/* ---- Kiosk: on a desktop window Home is exactly the window's height ----
-   The page (Layout: .page:has([data-kiosk-page])) is as tall as the pane;
-   the recently added row takes the room the other sections leave, and its
-   covers are as large as fits both the row's width and that height, so
-   nothing scrolls at 1440x900. A narrow row shows fewer covers rather than
-   tiny ones. Short or narrow windows (and phones) fall back to the natural
-   flow above. */
-@media (min-width: 901px) and (min-height: 640px) {
-  .content { flex: 1; min-height: 0; gap: clamp(1.5rem, 4.5vh, 3rem); }
-  .recent { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .sectionHeading { margin-bottom: clamp(.75rem, 2vh, 1.25rem); }
-  .stage { flex: 1; min-height: 12rem; container: stage / size; }
-  .albumGrid {
-    --cols: 6;
-    --gap: clamp(.8rem, 1.6vw, 1.5rem);
-    /* the title, artist and year under a cover, plus the cover's margin */
-    --meta: 5.4rem;
-    --tile: max(6rem, min((100cqi - (var(--cols) - 1) * var(--gap)) / var(--cols), 100cqb - var(--meta)));
-    grid-template-columns: repeat(var(--cols), var(--tile));
-    gap: var(--gap);
+/* ---- Tablet (641px..1024px) ---- */
+@media (max-width: 1024px) {
+  .coverGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .album h3 { -webkit-line-clamp: 1; line-clamp: 1; }
-  .lowerGrid { flex: none; }
-  .needsItem, .planItem { padding-block: .9rem; }
-  .quietEmpty { min-height: 0; }
-  @container stage (max-width: 760px) {
-    .albumGrid { --cols: 4; }
-    .album:nth-child(n + 5) { display: none; }
+  .followedGrid {
+    grid-template-columns: minmax(0, 1fr);
   }
-  @container stage (max-width: 480px) {
-    .albumGrid { --cols: 3; }
-    .album:nth-child(n + 4) { display: none; }
+}
+
+/* ---- Phone (<=640px, 390px target): horizontal scroll-snap cover carousels ---- */
+@media (max-width: 640px) {
+  .canvas {
+    padding-top: 1rem;
+    gap: 2rem;
+  }
+  .shelfHead {
+    align-items: center;
+    margin-bottom: 0.875rem;
+  }
+  .coverGrid {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    gap: 0.75rem;
+    margin-inline: calc(var(--home-pad) * -1);
+    padding-inline: var(--home-pad);
+    padding-bottom: 0.25rem;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .coverGrid::-webkit-scrollbar {
+    display: none;
+  }
+  .albumCard {
+    flex: 0 0 148px;
+    scroll-snap-align: start;
+  }
+  .skeleton {
+    flex: 0 0 148px;
+    width: 148px;
+    height: 148px;
+  }
+  .followedGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lowerGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem;
+  }
+  .empty {
+    padding: 1.5rem;
   }
 }

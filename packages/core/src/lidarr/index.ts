@@ -80,10 +80,10 @@ export async function flacProfileIssue(client: LidarrClient, id: number): Promis
   return `Lidarr’s “${profile.name}” profile ${why}. Select a FLAC-only profile for this artist in Lidarr, or in Tagave’s Lidarr settings for a new artist, then retry.`;
 }
 
-/** What Get asks for: the album's and its first artist's MusicBrainz ids. */
+/** What Get asks for: the album's and (when known) its first artist's MusicBrainz ids. */
 export interface LidarrWant {
   releaseGroupMbid: string;
-  artistMbid: string;
+  artistMbid: string | null;
   artistName: string;
 }
 
@@ -96,10 +96,11 @@ export interface LidarrGetResult {
 }
 
 /**
- * Get one album: at most four calls.
+ * Get one album: at most five calls.
  *
  *   in Lidarr already   monitor it (only it), then AlbumSearch
- *   not yet             POST /album with its artist: an artist Lidarr has
+ *   not yet             resolve artist MBID via Lidarr lookup if missing, then
+ *                       POST /album with its artist: an artist Lidarr has
  *                       keeps its settings; a new one is added monitored
  *                       for this album alone (addOptions.monitor 'none',
  *                       albumsToMonitor, no search for the rest, new
@@ -114,15 +115,24 @@ export async function getAlbumInLidarr(client: LidarrClient, conn: LidarrConnect
     await client.searchAlbums([found.id]);
     return { albumId: found.id, artistId: found.artistId ?? null, existed: true };
   }
-  const known = await client.artistByMbid(want.artistMbid);
-  const added = await addAlbumInLidarr(client, conn, want, known);
+  let artistMbid = want.artistMbid;
+  let artistName = want.artistName;
+  if (!artistMbid) {
+    const looked = await client.lookupAlbumByMbid(want.releaseGroupMbid);
+    if (!looked?.artistMbid) throw new LidarrError('refused');
+    artistMbid = looked.artistMbid;
+    artistName = artistName || looked.artistName || '';
+  }
+  const resolved = { releaseGroupMbid: want.releaseGroupMbid, artistMbid, artistName };
+  const known = await client.artistByMbid(artistMbid);
+  const added = await addAlbumInLidarr(client, conn, resolved, known);
   if (!added.monitored) await client.setMonitored([added.id], true);
   await client.searchAlbums([added.id]);
   return { albumId: added.id, artistId: added.artistId ?? known?.id ?? null, existed: false };
 }
 
 /** Add to Lidarr without scheduling a search, so callers can verify the resulting location. */
-export function addAlbumInLidarr(client: LidarrClient, conn: LidarrConnection, want: LidarrWant, known: LidarrArtist | null): Promise<LidarrAlbum> {
+export function addAlbumInLidarr(client: LidarrClient, conn: LidarrConnection, want: { releaseGroupMbid: string; artistMbid: string; artistName: string }, known: LidarrArtist | null): Promise<LidarrAlbum> {
   const artist = {
     foreignArtistId: want.artistMbid,
     artistName: known?.artistName ?? want.artistName,

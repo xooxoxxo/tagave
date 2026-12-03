@@ -59,6 +59,17 @@ function DisplaySettings() {
         />
       </SettingsRow>
     </SettingsGroup>
+    <SettingsGroup title="Home" meta="Shelves on the home page">
+      <SettingsRow as="div" label="From the vault">
+        <SegmentedControl
+          size="sm"
+          label="From the vault"
+          value={prefs.homeVaultShelf ? 'on' : 'off'}
+          onChange={(v) => setPrefs({ homeVaultShelf: v === 'on' })}
+          options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
+        />
+      </SettingsRow>
+    </SettingsGroup>
     <SettingsGroup
       id="album-widgets"
       title="Albums"

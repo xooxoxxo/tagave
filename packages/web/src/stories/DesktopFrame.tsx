@@ -133,7 +133,7 @@ export function DesktopFrame({
             />
           )}
         </button>
-        <span className={layout.pageTitle} aria-hidden="true">Albums</span>
+        <span className={layout.pageTitle} aria-hidden="true">{pathname === '/' ? 'Home' : 'Albums'}</span>
         <button type="button" className={layout.barSearch} aria-label="Search your library">
           <svg className={layout.searchIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" />
