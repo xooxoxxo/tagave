@@ -22,6 +22,7 @@ import type { IdentifyStatsResponse, TriageItem } from '../features/care/useIden
 import { COVER_SRC } from './fixtures';
 import { AGREEMENT, BANDS, CHECK, LIBRARY_JEV, LIBRARY_LOCAL, MODELS, MODULE, RUN_DONE } from './autotaggerFixtures';
 import planStyles from '../features/plans/PlanPage.module.css';
+import { LabWorkbench } from './integrityLab';
 
 const noop = () => undefined;
 const counts = { queue: 42, identify: 98, attention: 12, tasks: 5, inbox: 3 };
@@ -562,6 +563,27 @@ export const Editor: Story = { tags: ['viewport-1440'], args: { who: EDITOR, tab
 /** The owner on Genre mapping: every view. */
 export const Owner: Story = { tags: ['viewport-1440'], args: { who: OWNER, tab: 'genres', body: genreMapping } };
 /** Maintenance on. */
+/** Integrity Lab (Track 4 §4.1): a likely transcode, its spectrogram and stacked spectrum comparison (desktop 1280px). */
+export const IntegrityTranscode: Story = {
+  name: 'Integrity Lab · likely transcode',
+  tags: ['viewport-1280'],
+  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: true, body: <LabWorkbench selected="lab-transcode" /> },
+};
+
+/** Integrity Lab: the Duplicate Quality Advisor and its recommendation (desktop 1280px). */
+export const IntegrityDuplicate: Story = {
+  name: 'Integrity Lab · duplicate advisor',
+  tags: ['viewport-1280'],
+  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: true, body: <LabWorkbench selected="lab-duplicate" /> },
+};
+
+/** Integrity Lab: files that fail to decode (desktop 1280px). */
+export const IntegrityCorrupt: Story = {
+  name: 'Integrity Lab · corrupt audio',
+  tags: ['viewport-1280'],
+  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: true, body: <LabWorkbench selected="lab-corrupt" lidarr={false} /> },
+};
+
 export const MaintenanceOn: Story = { name: 'Maintenance on', tags: ['viewport-1440'], args: { who: OWNER, tab: 'review', itemCount: 42, maintenance: true } };
 /** Genre mapping on cardless SettingsGroup. */
 export const GenreMapping: Story = { name: 'Genre mapping', tags: ['viewport-1440'], args: { who: OWNER, tab: 'genres', body: genreMapping } };
@@ -580,6 +602,22 @@ export const PhoneResolveGapsDetail: Story = {
   name: 'Mobile Care · Detail',
   tags: ['phone'],
   args: { who: OWNER, tab: 'attention', itemCount: 12, maintenance: false, body: <ResolveGapsWorkbench initialMobileDetail /> },
+};
+
+/** Integrity Lab on a phone (390px): the transcode detail, spectrogram and spectrum stack. */
+export const PhoneIntegrityTranscode: Story = {
+  ...phone,
+  name: 'Mobile Care · Integrity Lab transcode',
+  tags: ['phone', 'shot-full'],
+  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: false, body: <LabWorkbench selected="lab-transcode" initialMobileDetail /> },
+};
+
+/** Integrity Lab on a phone (390px): the duplicate advisor's three-column table. */
+export const PhoneIntegrityDuplicate: Story = {
+  ...phone,
+  name: 'Mobile Care · Integrity Lab duplicate',
+  tags: ['phone', 'shot-full'],
+  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: false, body: <LabWorkbench selected="lab-duplicate" initialMobileDetail /> },
 };
 
 export const PhoneEditor: Story = { ...phone, name: 'Phone, editor', tags: ['phone'], args: { who: EDITOR, tab: 'activity' } };
