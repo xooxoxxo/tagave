@@ -347,6 +347,17 @@
   .selectAll input { width: 22px; height: 22px; }
 }
 
+/* offline: the pocket index's records, read only */
+.pocketSearch {
+  width: 100%;
+  margin-top: var(--space-sm);
+}
+
+.pocketRow {
+  padding: var(--space-sm) 0;
+  min-height: 40px;
+}
+
 .more {
   display: flex;
   justify-content: center;

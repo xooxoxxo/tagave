@@ -50,6 +50,8 @@ export interface PocketDb {
   applyBuckets(libraryId: string, userId: string, buckets: PocketBucket[], manifest: PocketManifest): Promise<void>;
   findByBarcode(libraryId: string, code: string): Promise<PocketRow[]>;
   search(libraryId: string, words: string, limit?: number): Promise<PocketRow[]>;
+  /** Every row of one kind for a library (the offline Physical collection), in key order. */
+  list(libraryId: string, kind: PocketRowKind): Promise<PocketRow[]>;
   clear(libraryId?: string): Promise<void>;
 }
 
@@ -216,6 +218,18 @@ function connect(factory: IDBFactory): Promise<PocketDb> {
 function pocket(idb: IDBDatabase): PocketDb {
   const cache = new Map<string, PocketRow[]>();
 
+  /** Every row of a library, read once and kept until its buckets change. */
+  async function allRows(libraryId: string): Promise<PocketRow[]> {
+    let rows = cache.get(libraryId);
+    if (!rows) {
+      const tx = idb.transaction(ROWS, 'readonly');
+      const index = tx.objectStore(ROWS).index('byBucket');
+      rows = await request(index.getAll(libraryBuckets(libraryId)) as IDBRequest<PocketRow[]>);
+      cache.set(libraryId, rows);
+    }
+    return rows;
+  }
+
   return {
     async meta(libraryId) {
       const tx = idb.transaction(META, 'readonly');
@@ -276,13 +290,7 @@ function pocket(idb: IDBDatabase): PocketDb {
     async search(libraryId, words, limit = 30) {
       const terms = pocketSearchText(words).split(/\s+/).filter(Boolean);
       if (terms.length === 0) return [];
-      let rows = cache.get(libraryId);
-      if (!rows) {
-        const tx = idb.transaction(ROWS, 'readonly');
-        const index = tx.objectStore(ROWS).index('byBucket');
-        rows = await request(index.getAll(libraryBuckets(libraryId)) as IDBRequest<PocketRow[]>);
-        cache.set(libraryId, rows);
-      }
+      const rows = await allRows(libraryId);
       const out: PocketRow[] = [];
       for (const r of rows) {
         if (terms.every((t) => r.search.includes(t))) {
@@ -291,6 +299,10 @@ function pocket(idb: IDBDatabase): PocketDb {
         }
       }
       return out;
+    },
+
+    async list(libraryId, kind) {
+      return (await allRows(libraryId)).filter((r) => r.kind === kind);
     },
 
     async clear(libraryId) {

@@ -8,6 +8,10 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { groupCopies, mediaOf } from './collectionGroups';
 import { flushRemovals, hiddenRemovals, isPendingRemoval, scheduleRemoval, undoRemoval, UNDO_MS } from './collectionRemoval';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { PocketRow } from '../../lib/offline/pocketDb';
+import { PocketCollectionList, pocketRecordLine } from './CollectionPage';
 
 const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const copy = (id: string, discogsReleaseId: number, duplicateOf: string | null = null, pushState: string | null = 'synced') => ({ id, discogsReleaseId, duplicateOf, pushState });
@@ -123,5 +127,35 @@ describe('the page', () => {
 
   it('the Discogs credit stays', () => {
     expect(tsx).toMatch(/Data provided by <a href="https:\/\/www\.discogs\.com"/);
+  });
+});
+
+describe('offline: the records from the pocket index', () => {
+  const pocket = (fields: Partial<PocketRow> & Pick<PocketRow, 'id'>): PocketRow => ({
+    key: `lib:${fields.id}`, libraryId: 'lib', kind: 'physical', bucket: 0, title: null, artist: null, year: null,
+    releaseGroupId: null, quality: null, formatLabel: null, shelfLocation: null, barcode: null, hasLocal: false, search: '',
+    ...fields,
+  });
+
+  it('a record\'s line is its format and shelf, missing parts dropped', () => {
+    expect(pocketRecordLine(pocket({ id: 'p1', formatLabel: 'Vinyl', shelfLocation: 'B3' }))).toBe('Vinyl · Shelf B3');
+    expect(pocketRecordLine(pocket({ id: 'p2', formatLabel: 'Vinyl' }))).toBe('Vinyl');
+    expect(pocketRecordLine(pocket({ id: 'p3', shelfLocation: 'A1' }))).toBe('Shelf A1');
+    expect(pocketRecordLine(pocket({ id: 'p4' }))).toBe('');
+  });
+
+  it('lists title, artist, format and shelf, and On disk, with no actions', () => {
+    const html = renderToStaticMarkup(createElement(PocketCollectionList, {
+      rows: [
+        pocket({ id: 'p1', title: 'OK Computer', artist: 'Radiohead', formatLabel: 'Vinyl', shelfLocation: 'B3', hasLocal: true }),
+        pocket({ id: 'p2', title: 'Kid A', artist: 'Radiohead', formatLabel: 'CD' }),
+      ],
+    }));
+    expect(html).toContain('OK Computer');
+    expect(html).toContain('Radiohead');
+    expect(html).toContain('Vinyl · Shelf B3');
+    expect(html.match(/On disk/g)).toHaveLength(1);
+    expect(html).not.toMatch(/<button|<a /);
+    expect(html).not.toContain('—');
   });
 });

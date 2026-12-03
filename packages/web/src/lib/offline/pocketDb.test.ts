@@ -117,6 +117,13 @@ describe('pocketDb', () => {
     expect(await db.search(LIB, 'bjork nothing')).toEqual([]);
   });
 
+  it('lists every row of one kind (the offline Physical collection)', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    expect((await db.list(LIB, 'physical')).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect((await db.list(LIB, 'album')).map((r) => r.id)).toEqual([ALBUM]);
+    expect(await db.list('other-lib', 'physical')).toEqual([]);
+  });
+
   it('drops the search cache when buckets change', async () => {
     await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
     expect(await db.search(LIB, 'massive')).toEqual([]);

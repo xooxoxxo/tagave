@@ -2,7 +2,10 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setCurrentRole } from '../lib/auth/usePermissions';
-import { CollectionRow, GetSelectedBar, canGetViaLidarrNow, type CollectionItem } from '../features/collection/CollectionPage';
+import { CollectionRow, GetSelectedBar, PocketCollectionList, canGetViaLidarrNow, type CollectionItem } from '../features/collection/CollectionPage';
+import { PocketStatusLine } from '../lib/offline/PocketStatusLine';
+import type { PocketRow } from '../lib/offline/pocketDb';
+import type { PocketStatus } from '../lib/offline/pocketSync';
 import { groupCopies } from '../features/collection/collectionGroups';
 import { COVER_SRC } from './fixtures';
 import styles from '../features/collection/CollectionPage.module.css';
@@ -139,3 +142,35 @@ export const ShelfWithoutFilesPhone: Story = {
   globals: { viewport: { value: 'phone' } },
   render: () => <ShelfRows items={shelf} />,
 };
+
+/* ---------- Offline: the records in the pocket index ---------- */
+
+const pocketRow = (id: string, title: string, artist: string, formatLabel: string | null, shelfLocation: string | null, hasLocal: boolean): PocketRow => ({
+  key: `l1:${id}`, libraryId: 'l1', id, kind: 'physical', bucket: 0, title, artist, year: null, releaseGroupId: null, quality: null,
+  formatLabel, shelfLocation, barcode: null, hasLocal, search: `${title} ${artist}`.toLowerCase(),
+});
+const pocketRows: PocketRow[] = [
+  pocketRow('p1', 'OK Computer', 'Radiohead', 'Vinyl', 'B3', true),
+  pocketRow('p2', 'Kid A', 'Radiohead', 'CD', 'B3', false),
+  pocketRow('p3', 'Purple', 'Baroness', '2×Vinyl', null, false),
+  pocketRow('p4', 'Tago Mago', 'Can', null, 'Crate 7', true),
+];
+const offlineStatus: PocketStatus = {
+  enabled: true, online: false, syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+  counts: { albums: 812, physical: 4, wantlist: 12 }, syncing: false, libraryId: 'l1',
+};
+
+function OfflineRecords() {
+  return (
+    <>
+      <PocketStatusLine status={offlineStatus} />
+      <input type="search" className={`${styles.formInput} ${styles.pocketSearch}`} aria-label="Search records" placeholder="Title or artist" />
+      <PocketCollectionList rows={pocketRows} />
+    </>
+  );
+}
+
+export const OfflineDesktop: Story = { name: 'Offline, pocket index · Desktop', tags: ['shot-viewport', 'viewport-1280'], render: () => <OfflineRecords /> };
+export const OfflineDesktopDark: Story = { name: 'Offline, pocket index · Desktop, dark', tags: ['shot-viewport', 'viewport-1280'], globals: { theme: 'dark' }, render: () => <OfflineRecords /> };
+export const OfflinePhone: Story = { name: 'Offline, pocket index · Phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <OfflineRecords /> };
+export const OfflinePhoneDark: Story = { name: 'Offline, pocket index · Phone, dark', tags: ['phone'], globals: { viewport: { value: 'phone' }, theme: 'dark' }, render: () => <OfflineRecords /> };

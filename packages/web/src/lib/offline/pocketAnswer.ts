@@ -1,0 +1,139 @@
+/**
+ * Answers from the pocket index (pocketDb.ts) when the network does not: a
+ * phone in a record shop with no signal still says "do I own this?". These
+ * turn pocket rows into what the online pages show, and decide when the
+ * pocket answers instead of the server.
+ */
+import { pocketSearchText, type BarcodeLookupView } from '@tagave/shared';
+import type { Row } from '../../app/shell/SearchModal';
+import type { PocketRow } from './pocketDb';
+import type { PocketStatus } from './pocketSync';
+
+/** How long the network has before the pocket answers. */
+export const POCKET_FALLBACK_MS = 2000;
+
+const browserOnline = () => globalThis.navigator?.onLine ?? true;
+
+/** fetch rejects with a TypeError when there is no network; a server's error answer is not one. */
+export const isNetworkFailure = (err: unknown): boolean => err instanceof TypeError;
+
+/**
+ * The network's answer, or the pocket's when the network is not there: at
+ * once while offline, and after `timeoutMs` (or a network TypeError) while
+ * online. A null pocket answer means "nothing stored": then the network's
+ * own result (or error) stands. A network answer that comes after the pocket
+ * answered is not used for this call.
+ */
+export async function withPocketFallback<T>(
+  online: () => Promise<T>,
+  offline: () => Promise<T | null>,
+  opts: { timeoutMs?: number; isOnline?: () => boolean } = {},
+): Promise<{ value: T; from: 'network' | 'pocket' }> {
+  const isOnline = opts.isOnline ?? browserOnline;
+  const pocket = async (): Promise<T | null> => {
+    try {
+      return await offline();
+    } catch {
+      return null;
+    }
+  };
+
+  if (!isOnline()) {
+    const value = await pocket();
+    if (value !== null) return { value, from: 'pocket' };
+    return { value: await online(), from: 'network' };
+  }
+
+  const network = online();
+  // observed here so a late rejection after the pocket answered is never unhandled
+  network.catch(() => undefined);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), opts.timeoutMs ?? POCKET_FALLBACK_MS);
+  });
+  try {
+    const first = await Promise.race([
+      network.then((value) => ({ value }), (error: unknown) => ({ error })),
+      timedOut,
+    ]);
+    if (first !== 'timeout') {
+      if ('value' in first) return { value: first.value, from: 'network' };
+      if (!isNetworkFailure(first.error)) throw first.error;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const value = await pocket();
+  if (value !== null) return { value, from: 'pocket' };
+  return { value: await network, from: 'network' };
+}
+
+/**
+ * The library whose pocket index this page may read: the stored one, unless
+ * the page knows its library and it is another. Null while the index is off.
+ */
+export function pocketLibraryFor(status: Pick<PocketStatus, 'enabled' | 'libraryId'>, currentLibraryId: string | null | undefined): string | null {
+  if (!status.enabled || !status.libraryId) return null;
+  if (currentLibraryId && currentLibraryId !== status.libraryId) return null;
+  return status.libraryId;
+}
+
+/** A barcode lookup answered from the pocket: no candidates, no remote source asked. */
+export function pocketBarcodeView(code: string, rows: PocketRow[]): BarcodeLookupView {
+  return {
+    code,
+    physical: rows.filter((r) => r.kind === 'physical').map((r) => ({
+      itemId: r.id, title: r.title, artist: r.artist, format: r.formatLabel, shelfLocation: r.shelfLocation,
+    })),
+    digital: rows.filter((r) => r.kind === 'album').map((r) => ({
+      albumId: r.id, title: r.title, artist: r.artist, quality: r.quality,
+    })),
+    candidates: [],
+    remote: { musicbrainz: 'skipped', discogs: 'skipped' },
+  };
+}
+
+/** "Vinyl · Shelf B3": a record's format and shelf, missing parts dropped. */
+export function pocketRecordLine(row: Pick<PocketRow, 'formatLabel' | 'shelfLocation'>): string {
+  return [row.formatLabel, row.shelfLocation ? `Shelf ${row.shelfLocation}` : null].filter(Boolean).join(' · ');
+}
+
+function pocketSecondary(row: PocketRow): string {
+  if (row.kind === 'album') return row.quality ? `On disk · ${row.quality}` : 'On disk';
+  if (row.kind === 'physical') return pocketRecordLine(row);
+  return 'On your wantlist';
+}
+
+/** Search rows from the pocket ("In your pocket"): shown, never opened. */
+export function pocketSearchRows(rows: PocketRow[]): Extract<Row, { type: 'pocket' }>[] {
+  return rows.map((r) => {
+    const title = r.title ?? 'Untitled';
+    return { type: 'pocket', id: r.id, primary: r.artist ? `${r.artist} – ${title}` : title, secondary: pocketSecondary(r) };
+  });
+}
+
+const collator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
+/** Titles equal to the words first, then titles starting with them, then the rest; ties by title. */
+export function rankPocketRows(rows: PocketRow[], words: string): PocketRow[] {
+  const query = pocketSearchText(words).replace(/\s+/g, ' ').trim();
+  const rank = (r: PocketRow) => {
+    const title = pocketSearchText(r.title).replace(/\s+/g, ' ').trim();
+    if (query && title === query) return 0;
+    if (query && title.startsWith(query)) return 1;
+    return 2;
+  };
+  return rows
+    .map((row) => ({ row, rank: rank(row) }))
+    .sort((a, b) => a.rank - b.rank || collator.compare(a.row.title ?? '', b.row.title ?? ''))
+    .map((r) => r.row);
+}
+
+/** The rows holding every word typed (all of them when nothing is typed). */
+export function filterPocketRows(rows: PocketRow[], words: string): PocketRow[] {
+  const terms = pocketSearchText(words).split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return rows;
+  return rows.filter((r) => terms.every((t) => r.search.includes(t)));
+}

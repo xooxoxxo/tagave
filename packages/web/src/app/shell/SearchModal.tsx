@@ -31,6 +31,10 @@ import {
   EMPTY_INPUT, absorb, actDef, apiKind, dropChip, fold, scopeDef, shownKinds, suggestions,
   type ActKind, type GoTarget, type GrammarContext, type ScopeKind, type SearchInput, type Suggestion,
 } from './searchGrammar';
+import { openPocket } from '../../lib/offline/pocketDb';
+import { usePocketStatus } from '../../lib/offline/pocketSync';
+import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
+import { isNetworkFailure, pocketLibraryFor, pocketSearchRows, rankPocketRows } from '../../lib/offline/pocketAnswer';
 import styles from './SearchModal.module.css';
 
 export interface SearchResult {
@@ -51,6 +55,8 @@ export type Row =
   | { type: 'playlist'; id: string; primary: string; secondary: string }
   | { type: 'label'; primary: string; secondary: string }
   | { type: 'credit'; kind: 'person' | 'studio'; artistId: string | null; primary: string; secondary: string }
+  /** from the pocket index while the server cannot answer: shown, never opened */
+  | { type: 'pocket'; id: string; primary: string; secondary: string }
   | Suggestion;
 
 export interface SearchScope {
@@ -132,7 +138,7 @@ export function searchRows(data: SearchResult | undefined, words: string, settle
 }
 
 const SECTION: Partial<Record<Row['type'], string>> = {
-  album: 'Albums', artist: 'Artists', track: 'Songs', playlist: 'Playlists', credit: 'Credits', label: 'Labels',
+  album: 'Albums', artist: 'Artists', track: 'Songs', playlist: 'Playlists', credit: 'Credits', label: 'Labels', pocket: 'In your pocket',
 };
 const ACTABLE = new Set<Row['type']>(['album', 'track', 'playlist']);
 
@@ -197,20 +203,38 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
   const kind = apiKind(input.scope);
   // a kind the server does not search (playlists) asks it nothing
   const asks = suggested === null && input.scope !== 'playlist';
-  const { data, isFetching, isError, refetch } = useQuery({
+  const { data, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['search', libraryId, debounced, kind],
     queryFn: () =>
       api.get<SearchResult>(`/libraries/${libraryId}/search?q=${encodeURIComponent(debounced)}${kind ? `&kind=${kind}` : ''}`),
     enabled: !!libraryId && asks && debounced.trim().length >= 2,
   });
 
+  // offline (or the server out of reach): the pocket index on this device answers
+  const pocketStatus = usePocketStatus();
+  const pocketLib = pocketLibraryFor(pocketStatus, libraryId);
+  const pocketOn = !!pocketLib && !!pocketStatus.syncedAt && asks && (!pocketStatus.online || (isError && isNetworkFailure(error)));
+  const pocket = useQuery({
+    queryKey: ['pocket-search', pocketLib, debounced],
+    queryFn: async () => rankPocketRows(await (await openPocket()).search(pocketLib!, debounced), debounced),
+    enabled: pocketOn && debounced.trim().length >= 2,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+
   const words = q.trim();
   // the page's own list ("In albums"): not with an action, nor a chip of another kind
   const pageScoped = !!scope && !input.act && (!input.scope || input.scope === scope.kind);
   const rows: Row[] = useMemo(
-    () => suggested ?? searchRows(asks ? data : undefined, words, q === debounced, pageScoped, { kinds: shownKinds(input), playlists: playlistList }),
+    () => suggested ?? (pocketOn
+      ? [
+        ...searchRows(undefined, words, q === debounced, pageScoped, { kinds: shownKinds(input), playlists: playlistList }),
+        ...(q === debounced && words.length >= 2 ? pocketSearchRows(pocket.data ?? []) : []),
+      ]
+      : searchRows(asks ? data : undefined, words, q === debounced, pageScoped, { kinds: shownKinds(input), playlists: playlistList })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(suggested), data, q, debounced, pageScoped, input.act, input.scope, words, playlistList, asks],
+    [JSON.stringify(suggested), data, q, debounced, pageScoped, input.act, input.scope, words, playlistList, asks, pocketOn, pocket.data],
   );
 
   useEffect(() => setSelected(0), [rows.length, debounced, input.act, input.scope]);
@@ -232,6 +256,7 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
   };
 
   const open = (row: Row) => {
+    if (row.type === 'pocket') return;
     if (row.type === 'suggest') { accept(row); return; }
     if (row.type === 'command') {
       onClose();
@@ -313,12 +338,13 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
     if (suggested) return [{ label: '', rows: indexed }];
     return [
       { label: scope?.label ?? '', rows: indexed.filter((r) => r.row.type === 'scope') },
-      ...(['album', 'artist', 'track', 'playlist', 'credit', 'label'] as const).map((t) => ({ label: SECTION[t]!, rows: indexed.filter((r) => r.row.type === t) })),
+      ...(['album', 'artist', 'track', 'playlist', 'credit', 'label', 'pocket'] as const).map((t) => ({ label: SECTION[t]!, rows: indexed.filter((r) => r.row.type === t) })),
     ].filter((s) => s.rows.length > 0);
   }, [rows, scope, suggested]);
 
   const chips = [input.act && actDef(input.act).chip, input.scope && scopeDef(input.scope).chip].filter((c): c is string => !!c);
-  const shouldShowResults = !!suggested || (pageScoped && words.length > 0) || (words.length >= 2 && (rows.length > 0 || !isFetching));
+  const fetching = pocketOn ? pocket.isFetching : isFetching;
+  const shouldShowResults = !!suggested || (pageScoped && words.length > 0) || (words.length >= 2 && (rows.length > 0 || !fetching));
   const hasSearched = !suggested && q === debounced && words.length >= 2;
   const found = rows.some((r) => r.type !== 'scope');
   const blank = q === '' && chips.length === 0;
@@ -354,7 +380,8 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
           <div className={styles.escHint}>esc</div>
           {isFetching && <div className={styles.loadingBar} role="status" aria-label="Searching" />}
         </div>
-        {isError && asks && (
+        {(pocketOn || !pocketStatus.online) && !suggested && <div className={styles.pocketLine}><PocketStatusLine status={pocketStatus} /></div>}
+        {isError && asks && !pocketOn && (
           <div className={styles.error} role="alert">
             Search is unavailable. <Button variant="quiet" size="sm" onClick={() => void refetch()}>Retry</Button>
           </div>
@@ -372,7 +399,7 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
                       id={`search-result-${index}`}
                       role="option"
                       aria-selected={index === selected}
-                      className={`${index === selected ? styles.rowSelected : styles.row} ${suggested ? styles.suggestRow : ''}`}
+                      className={`${index === selected ? styles.rowSelected : styles.row} ${suggested ? styles.suggestRow : ''} ${row.type === 'pocket' ? styles.pocketRow : ''}`}
                       onMouseEnter={() => setSelected(index)}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => open(row)}
@@ -404,7 +431,7 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
                 })}
               </div>
             ))}
-            {hasSearched && !found && !isFetching && !(isError && asks) && (
+            {hasSearched && !found && !fetching && !(isError && asks && !pocketOn) && (
               <div className={styles.noResults}>No results for "{debounced}"</div>
             )}
           </div>

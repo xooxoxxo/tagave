@@ -24,10 +24,16 @@
  * purchase, matrix / runout and barcode ("Edit details" in its menu). Shelf
  * without files lists the records with no album on disk; the owner can Get
  * an album through Lidarr from there, one or up to 25 selected at once.
+ *
+ * Offline (or the server out of reach) with a pocket index on this device:
+ * the offline status line and a plain list of the stored records, narrowed
+ * by the search box above it; nothing to edit. Without one, the page's own
+ * loading and error states stay.
  */
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
 import { useCollectionSources, useCollection, useSyncCollection, useRemapCollection, useMapCollectionItem, useUnmapCollectionItem, useCollectionOptions, useAddCollectionItem, useCommitCollectionRemoval, useInvalidatePhysical, useRetryPush, useKeepBothCopies, useCollectionSuggestions, useLinkCollectionItem, isAlreadyOwned } from '../../lib/hooks/useLibrary';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import { useCan } from '../../lib/auth/usePermissions';
@@ -40,7 +46,13 @@ import { useMediaQuery } from '../../lib/hooks/useMediaQuery';
 import { shortDate } from '../../lib/format/time';
 import { groupCopies, mediaOf, type CopyGroup } from './collectionGroups';
 import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './collectionRemoval';
+import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
+import { usePocketStatus } from '../../lib/offline/pocketSync';
+import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
+import { filterPocketRows, isNetworkFailure, pocketLibraryFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
 import styles from './CollectionPage.module.css';
+
+export { pocketRecordLine };
 
 // loaded the first time a copy's details open
 const PhysicalCopyDrawer = lazy(() => import('./PhysicalCopyDrawer').then((m) => ({ default: m.PhysicalCopyDrawer })));
@@ -286,6 +298,39 @@ export function CollectionPage() {
     }
   };
 
+  // offline (or the server out of reach): the records stored in the pocket index
+  const pocketStatus = usePocketStatus();
+  const pocketLib = pocketLibraryFor(pocketStatus, libraryId);
+  const unreachable = !pocketStatus.online || isNetworkFailure(collection.error) || isNetworkFailure(sources.error);
+  const pocketRecords = useQuery({
+    queryKey: ['pocket-records', pocketLib, pocketStatus.syncedAt],
+    queryFn: async () => (await openPocket()).list(pocketLib!, 'physical'),
+    enabled: !!pocketLib && unreachable,
+    retry: false,
+    gcTime: 0,
+  });
+  const [pocketWords, setPocketWords] = useState('');
+
+  if (unreachable && pocketLib && (pocketRecords.data?.length ?? 0) > 0) {
+    const shown = pocketWords.trim()
+      ? rankPocketRows(filterPocketRows(pocketRecords.data!, pocketWords), pocketWords)
+      : pocketRecords.data!;
+    return (
+      <PageShell title="Physical collection">
+        <PocketStatusLine status={pocketStatus} />
+        <input
+          type="search"
+          className={`${styles.formInput} ${styles.pocketSearch}`}
+          aria-label="Search records"
+          placeholder="Title or artist"
+          value={pocketWords}
+          onChange={(e) => setPocketWords(e.target.value)}
+        />
+        {shown.length === 0 ? <p className={styles.empty}>Nothing here.</p> : <PocketCollectionList rows={shown} />}
+      </PageShell>
+    );
+  }
+
   const copyCount = Math.max(0, counts.total - counts.removed);
   const subtitle = hasCollection ? (
     <span className={styles.meta}>
@@ -450,6 +495,29 @@ export function CollectionPage() {
       )}
       <WantlistSection />
     </PageShell>
+  );
+}
+
+/** The offline list: the records stored in the pocket index, read only. */
+export function PocketCollectionList({ rows }: { rows: PocketRow[] }) {
+  return (
+    <ul className={styles.list} data-pocket-records="">
+      {rows.map((row) => {
+        const line = pocketRecordLine(row);
+        return (
+          <li key={row.key} className={`${styles.row} ${styles.pocketRow}`}>
+            <div className={styles.itemInfo}>
+              <div className={styles.itemTitle}>{row.title ?? 'Untitled record'}</div>
+              <div className={styles.details}>
+                <span className={styles.itemArtist}>{row.artist ?? 'Unknown artist'}</span>
+                {line && <span>{line}</span>}
+                {row.hasLocal && <span className={styles.onDisk}><OnDiskIcon /> On disk</span>}
+              </div>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
