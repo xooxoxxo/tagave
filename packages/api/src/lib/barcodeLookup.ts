@@ -17,9 +17,10 @@
  */
 import { sql, type SQL } from 'drizzle-orm';
 import {
-  DiscogsProvider, MusicBrainzProvider, barcodeVariants, isSealed, openSecret, physicalFormatLabel, type CallContext, type CanonicalRelease, type ReleaseQuery,
+  DiscogsProvider, MusicBrainzProvider, ProviderRateLimitError, barcodeVariants, isSealed, openSecret, physicalFormatLabel, type CallContext, type CanonicalRelease, type ReleaseQuery,
 } from '@tagave/core';
 import type { BarcodeCandidate, BarcodeLookupView, BarcodeOwnedDigital, BarcodeOwnedPhysical, BarcodeRemoteState } from '@tagave/shared';
+import { albumLiveSql } from '@tagave/db';
 import type { getDb } from '../db.js';
 
 type Db = ReturnType<typeof getDb>;
@@ -41,6 +42,9 @@ export function qualityLine(formats: readonly string[] | null, bitDepth: number 
   const khz = sampleRate / 1000;
   return `${format} ${bitDepth}/${Number.isInteger(khz) ? khz : khz.toFixed(1)}`;
 }
+
+/** An album still in the library: not every one of its tracks deleted (as the wantlist checks). */
+const LIVE_LA = sql.raw(albumLiveSql('la.id'));
 
 const inList = (values: readonly string[]): SQL => sql.join(values.map((v) => sql`${v}`), sql`, `);
 
@@ -74,7 +78,7 @@ async function localDigital(db: Db, libraryId: string, codes: string[]): Promise
       from local_albums la
       join releases r on r.id = la.release_id
       left join album_filter_counts afc on afc.album_id = la.id
-     where la.library_id = ${libraryId} and la.state != 'ignored' and r.barcode in (${inList(codes)})
+     where la.library_id = ${libraryId} and la.state != 'ignored' and ${LIVE_LA} and r.barcode in (${inList(codes)})
      order by la.created_at
      limit 10`) as unknown as Array<{
       id: string; title: string | null; artist: string | null; formats: string[] | null; max_bit_depth: number | null; max_sample_rate: number | null;
@@ -84,13 +88,14 @@ async function localDigital(db: Db, libraryId: string, codes: string[]): Promise
   }));
 }
 
-/** Claim the provider's next slot (shared with the worker) when it is near; false: skip it this time. */
+/**
+ * Claim the provider's next slot (shared with the worker) when it is near; false: skip it this time.
+ * One atomic statement: the slot is reserved only if it starts within MAX_WAIT_MS (and the
+ * provider is not cooling down), so lookups at once never take a far slot and call early.
+ */
 async function claimNearSlot(db: Db, provider: 'musicbrainz' | 'discogs', intervalMs: number): Promise<boolean> {
-  const [state] = await db.execute(sql`
-    select greatest(coalesce(next_slot_at, now()), coalesce(circuit_open_until, now())) - now() > make_interval(secs => ${MAX_WAIT_MS / 1000}) as far
-      from provider_state where provider = ${provider}`) as unknown as Array<{ far: boolean }>;
-  if (state?.far) return false;
   const secs = intervalMs / 1000;
+  const maxWait = MAX_WAIT_MS / 1000;
   const [slot] = await db.execute(sql`
     insert into provider_state (provider, window_started_at, requests_used, next_slot_at)
     values (${provider}, now(), 1, now() + make_interval(secs => ${secs}))
@@ -98,10 +103,32 @@ async function claimNearSlot(db: Db, provider: 'musicbrainz' | 'discogs', interv
       next_slot_at = greatest(coalesce(provider_state.next_slot_at, now()), now(), coalesce(provider_state.circuit_open_until, now()))
                      + make_interval(secs => ${secs}),
       requests_used = coalesce(provider_state.requests_used, 0) + 1
+    where greatest(coalesce(provider_state.next_slot_at, now()), now(), coalesce(provider_state.circuit_open_until, now()))
+          <= now() + make_interval(secs => ${maxWait})
     returning extract(epoch from (next_slot_at - make_interval(secs => ${secs}) - now())) * 1000 as wait_ms`) as unknown as Array<{ wait_ms: number | string }>;
-  const waitMs = Math.max(0, Math.round(Number(slot?.wait_ms ?? 0)));
-  if (waitMs > 0) await new Promise((r) => setTimeout(r, Math.min(waitMs, MAX_WAIT_MS)));
+  if (!slot) return false;
+  const waitMs = Math.max(0, Math.round(Number(slot.wait_ms ?? 0)));
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
   return true;
+}
+
+/** A provider that said "slow down": its shared cooldown, as the worker's pacer opens one (5 s to 5 min). */
+async function openCooldown(db: Db, provider: 'musicbrainz' | 'discogs', err: unknown): Promise<void> {
+  const retryAfterMs = (err as { retryAfterMs?: unknown }).retryAfterMs;
+  const ms = Math.min(5 * 60_000, Math.max(5_000, typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) ? retryAfterMs : 0));
+  const reason = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+  await db.execute(sql`
+    insert into provider_state (provider, window_started_at, requests_used, circuit_open_until, last_429_at, last_error)
+    values (${provider}, now(), 0, now() + make_interval(secs => ${ms / 1000}), now(), ${reason})
+    on conflict (provider) do update set
+      circuit_open_until = greatest(coalesce(provider_state.circuit_open_until, now()), now() + make_interval(secs => ${ms / 1000})),
+      last_429_at = now(), last_error = ${reason}`);
+}
+
+function isRateLimit(err: unknown): boolean {
+  if (err instanceof ProviderRateLimitError) return true;
+  const status = (err as { status?: unknown } | null)?.status;
+  return status === 429 || status === 503 || (err as { isRateLimit?: unknown } | null)?.isRateLimit === true;
 }
 
 function withTimeout<T>(p: Promise<T>): Promise<T> {
@@ -152,52 +179,78 @@ function candidateOf(r: CanonicalRelease, source: 'musicbrainz' | 'discogs'): Ba
   };
 }
 
-/** Mark each candidate owned on disk, on the shelf, or wanted. */
-async function annotate(db: Db, libraryId: string, codes: string[], candidates: BarcodeCandidate[]): Promise<void> {
+/**
+ * A wantlist entry this person sees (as GET /me/wantlist decides): one with
+ * no owner (a Discogs wantlist, a standalone entry) or their own (a linked
+ * app's suggestion they took, or one added as user:<id>).
+ */
+const WANT_VISIBLE = (userId: string) => sql`(
+  coalesce(
+    (select s.user_id::text from mc_wantlist_suggestions s where s.wantlist_item_id = w.id limit 1),
+    (select ml.user_id::text from mc_links ml where w.origin = 'mc:' || ml.id::text),
+    case when w.origin ~* '^user:[0-9a-f-]{36}$' then lower(substring(w.origin from 6)) end
+  ) is null
+  or coalesce(
+    (select s.user_id::text from mc_wantlist_suggestions s where s.wantlist_item_id = w.id limit 1),
+    (select ml.user_id::text from mc_links ml where w.origin = 'mc:' || ml.id::text),
+    case when w.origin ~* '^user:[0-9a-f-]{36}$' then lower(substring(w.origin from 6)) end
+  ) = lower(${userId}))`;
+
+/**
+ * Mark each candidate owned on disk, on the shelf, or wanted. "On disk" is
+ * the album in any pressing (the music is there); "On the shelf" is this
+ * pressing only: a copy of the same MusicBrainz release (linked, or picked
+ * and kept as release_mbid) or the same Discogs release. A copy known only by
+ * the barcode says so in the headline, not on every pressing.
+ */
+async function annotate(db: Db, libraryId: string, userId: string, candidates: BarcodeCandidate[]): Promise<void> {
   if (candidates.length === 0) return;
   const relMbids = candidates.map((c) => c.releaseMbid).filter((x): x is string => !!x);
   const rgMbids = candidates.map((c) => c.releaseGroupMbid).filter((x): x is string => !!x);
   const discogsIds = candidates.map((c) => c.discogsReleaseId).filter((x): x is number => x != null);
+  const discogsIn = discogsIds.length ? sql.join(discogsIds.map((x) => sql`${x}`), sql`, `) : null;
   const rgs = rgMbids.length ? sql`select id from release_groups where mbid::text in (${inList(rgMbids)})` : sql`select null::uuid where false`;
   const [hit] = await db.execute(sql`
     select
       array(select r.mbid::text from local_albums la join releases r on r.id = la.release_id
-             where la.library_id = ${libraryId} and la.state != 'ignored' and ${relMbids.length ? sql`r.mbid::text in (${inList(relMbids)})` : sql`false`}) as digital_rel,
+             where la.library_id = ${libraryId} and la.state != 'ignored' and ${LIVE_LA}
+               and ${relMbids.length ? sql`r.mbid::text in (${inList(relMbids)})` : sql`false`}) as digital_rel,
       array(select rg.mbid::text from local_albums la join release_groups rg on rg.id = la.release_group_id
-             where la.library_id = ${libraryId} and la.state != 'ignored' and la.release_group_id in (${rgs})) as digital_rg,
+             where la.library_id = ${libraryId} and la.state != 'ignored' and ${LIVE_LA} and la.release_group_id in (${rgs})) as digital_rg,
       array(select r.discogs_release_id::text from local_albums la join releases r on r.id = la.release_id or r.release_group_id = la.release_group_id
-             where la.library_id = ${libraryId} and la.state != 'ignored'
-               and ${discogsIds.length ? sql`r.discogs_release_id in (${sql.join(discogsIds.map((x) => sql`${x}`), sql`, `)})` : sql`false`}) as digital_discogs,
-      array(select rg.mbid::text from collection_items ci join release_groups rg on rg.id = ci.release_group_id
-             where ci.library_id = ${libraryId} and ci.removed_at is null and collection_item_shown(ci) and ci.release_group_id in (${rgs})) as shelf_rg,
+             where la.library_id = ${libraryId} and la.state != 'ignored' and ${LIVE_LA}
+               and ${discogsIn ? sql`r.discogs_release_id in (${discogsIn})` : sql`false`}) as digital_discogs,
+      array(select coalesce(r.mbid::text, ci.release_mbid::text) from collection_items ci left join releases r on r.id = ci.release_id
+             where ci.library_id = ${libraryId} and ci.removed_at is null and collection_item_shown(ci)
+               and ${relMbids.length ? sql`coalesce(r.mbid::text, ci.release_mbid::text) in (${inList(relMbids)})` : sql`false`}) as shelf_rel,
       array(select ci.discogs_release_id::text from collection_items ci
              where ci.library_id = ${libraryId} and ci.removed_at is null and collection_item_shown(ci)
-               and ${discogsIds.length ? sql`ci.discogs_release_id in (${sql.join(discogsIds.map((x) => sql`${x}`), sql`, `)})` : sql`false`}) as shelf_discogs,
-      exists (select 1 from collection_items ci where ci.library_id = ${libraryId} and ci.removed_at is null
-               and collection_item_shown(ci) and ci.barcode in (${inList(codes)})) as shelf_barcode,
+               and ${discogsIn ? sql`ci.discogs_release_id in (${discogsIn})` : sql`false`}) as shelf_discogs,
       array(select coalesce(w.release_group_mbid, rg.mbid::text) from wantlist_items w left join release_groups rg on rg.id = w.release_group_id
-             where w.library_id = ${libraryId} and w.removed_at is null) as want_rg,
+             where w.library_id = ${libraryId} and w.removed_at is null and ${WANT_VISIBLE(userId)}) as want_rg,
       array(select w.discogs_release_id::text from wantlist_items w
-             where w.library_id = ${libraryId} and w.removed_at is null and w.discogs_release_id is not null) as want_discogs`) as unknown as Array<Record<string, string[] | boolean | null>>;
-  const set = (k: string) => new Set(((hit?.[k] as string[] | null) ?? []).filter(Boolean));
+             where w.library_id = ${libraryId} and w.removed_at is null and w.discogs_release_id is not null
+               and ${WANT_VISIBLE(userId)}) as want_discogs`) as unknown as Array<Record<string, string[] | null>>;
+  const set = (k: string) => new Set((hit?.[k] ?? []).filter(Boolean));
   const digitalRel = set('digital_rel');
   const digitalRg = set('digital_rg');
   const digitalDiscogs = set('digital_discogs');
-  const shelfRg = set('shelf_rg');
+  const shelfRel = set('shelf_rel');
   const shelfDiscogs = set('shelf_discogs');
   const wantRg = set('want_rg');
   const wantDiscogs = set('want_discogs');
-  const shelfBarcode = hit?.['shelf_barcode'] === true;
   for (const c of candidates) {
     const d = c.discogsReleaseId != null ? String(c.discogsReleaseId) : null;
     c.ownedDigital = (!!c.releaseMbid && digitalRel.has(c.releaseMbid)) || (!!c.releaseGroupMbid && digitalRg.has(c.releaseGroupMbid)) || (!!d && digitalDiscogs.has(d));
-    c.ownedPhysical = shelfBarcode || (!!c.releaseGroupMbid && shelfRg.has(c.releaseGroupMbid)) || (!!d && shelfDiscogs.has(d));
+    c.ownedPhysical = (!!c.releaseMbid && shelfRel.has(c.releaseMbid)) || (!!d && shelfDiscogs.has(d));
     c.inWantlist = (!!c.releaseGroupMbid && wantRg.has(c.releaseGroupMbid)) || (!!d && wantDiscogs.has(d));
   }
 }
 
 export interface BarcodeLookupOptions {
   remote: boolean;
+  /** whose wantlist marks a pressing "Wanted" */
+  userId: string;
   /** for tests: stand-ins for the two providers */
   providers?: { mb?: Pick<MusicBrainzProvider, 'searchReleases'>; discogs?: Pick<DiscogsProvider, 'searchReleases'> | null };
 }
@@ -221,8 +274,10 @@ export async function lookupBarcode(db: Db, libraryId: string, code: string, opt
         const found = await withTimeout(fn());
         for (const r of found.slice(0, 8)) candidates.push(candidateOf(r, provider));
         remote[provider] = 'ok';
-      } catch {
+      } catch (err) {
         remote[provider] = 'failed';
+        // keep the install's shared budget: the worker waits the cooldown out too
+        if (isRateLimit(err)) await openCooldown(db, provider, err).catch(() => undefined);
       }
     };
     await Promise.all([
@@ -231,7 +286,7 @@ export async function lookupBarcode(db: Db, libraryId: string, code: string, opt
       discogs ? ask('discogs', INTERVAL_MS.discogsAuth, async () =>
         (await discogs.searchReleases(BY_BARCODE(code), INTERACTIVE)).map((c) => c.release)) : undefined,
     ]);
-    await annotate(db, libraryId, codes, candidates);
+    await annotate(db, libraryId, opts.userId, candidates);
   }
   return { code, physical, digital, candidates, remote };
 }

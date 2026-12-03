@@ -152,9 +152,9 @@ function validateAddBody(body: { folderId?: number | undefined; rating?: number 
   }
 }
 
-async function queuePush(libraryId: string, itemId: string) {
+async function queuePush(libraryId: string, itemId: string, fields?: string[]) {
   const boss = await getBoss();
-  await boss.send('collection.push', { libraryId, itemId }, { singletonKey: `collection-push:${itemId}` });
+  await boss.send('collection.push', { libraryId, itemId, ...(fields?.length ? { fields } : {}) }, { singletonKey: `collection-push:${itemId}` });
 }
 
 async function queueRemove(db: Db, item: ItemRow) {
@@ -201,6 +201,7 @@ async function addTagaveCopy(db: Db, lib: string, body: AddBody, collector: Retu
     libraryId: lib,
     link,
     discogsReleaseId: body.discogsReleaseId ?? null,
+    releaseMbid: body.releaseMbid ?? null,
     basicInfo: { title, ...(body.artist ? { artists: [body.artist] } : {}), ...(year ? { year } : {}) },
     format: body.format ?? null,
     collector,
@@ -382,6 +383,11 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
           }>
       : [];
     const lidarrOf = new Map(lidarrRows.map((r) => [r.release_group_id, { state: r.state, progress: r.state === 'downloading' ? r.progress : null }]));
+    // Lidarr is asked by MusicBrainz id: a Discogs-only release group cannot be requested
+    const withMbid = rgIds.length
+      ? new Set((await db.execute(sql`
+          select id from release_groups where mbid is not null and id in (${sql.join(rgIds.map((x) => sql`${x}`), sql`, `)})`) as unknown as Array<{ id: string }>).map((r) => r.id))
+      : new Set<string>();
     const canGetViaLidarr = await canUserGetViaLidarr(getSql(), user.role);
 
     reply.status(200).send({
@@ -429,6 +435,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
           matrixRunout: item.matrixRunout,
           barcode: item.barcode,
           lidarr: item.releaseGroupId ? (lidarrOf.get(item.releaseGroupId) ?? null) : null,
+          lidarrGettable: !!item.releaseGroupId && withMbid.has(item.releaseGroupId),
           copies: twins.length,
           extraCopy: item.extraCopy,
           // an accidental twin of the oldest copy; one the owner meant is not
@@ -777,12 +784,10 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
       ...(body.sleeveCondition ? { sleeveCondition: body.sleeveCondition } : {}),
       ...(body.notes ? { notes: body.notes } : {}),
       ...(body.rating ? { rating: body.rating } : {}),
+      // collector fields stay in tagave: written with the copy, never pushed
+      collector,
     });
-    if (result.kind === 'created') {
-      // collector fields stay in tagave: written beside the Discogs fields, never pushed
-      if (Object.keys(collector).length) await db.update(collectionItems).set(collector).where(eq(collectionItems.id, result.itemId));
-      await queuePush(lib, result.itemId);
-    }
+    if (result.kind === 'created') await queuePush(lib, result.itemId);
     if (result.kind === 'created' || result.kind === 'linked_existing') await markFilterCountsDirty(db, lib);
     sendAddResult(reply, result);
   });
@@ -830,14 +835,13 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
       };
       if (body.format !== undefined) set.formats = [{ name: body.format, qty: '1' }];
     }
-    // a Discogs copy whose Discogs fields changed goes back to Discogs
-    const syncedChanged = provider === 'discogs' && (
-      (body.notes !== undefined && body.notes !== item.notes)
-      || (body.mediaCondition !== undefined && body.mediaCondition !== item.mediaCondition)
-      || (body.sleeveCondition !== undefined && body.sleeveCondition !== item.sleeveCondition));
-    if (syncedChanged && item.pushState !== 'removing') Object.assign(set, { pushState: 'pending', pushError: null });
+    // a Discogs copy whose Discogs fields changed goes back to Discogs (the job learns which, so a clear is sent)
+    const changedFields = provider === 'discogs' ? (['notes', 'mediaCondition', 'sleeveCondition'] as const)
+      .filter((k) => body[k] !== undefined && body[k] !== item[k]) : [];
+    const syncedChanged = changedFields.length > 0 && item.pushState !== 'removing';
+    if (syncedChanged) Object.assign(set, { pushState: 'pending', pushError: null });
     if (Object.keys(set).length) await db.update(collectionItems).set(set).where(eq(collectionItems.id, itemId));
-    if (syncedChanged && item.pushState !== 'removing') await queuePush(lib, itemId);
+    if (syncedChanged) await queuePush(lib, itemId, [...changedFields]);
     const [row] = await db.select().from(collectionItems).where(eq(collectionItems.id, itemId));
     reply.send({
       id: itemId,
@@ -858,17 +862,19 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
   });
 
   // GET /libraries/:lib/collection/barcode/:code — owned? and which pressing (Record Store Mode).
-  // The library first; then MusicBrainz and Discogs unless ?remote=0. 30 a minute per person.
+  // The library first; then MusicBrainz and Discogs unless ?remote=0. 30 provider lookups a minute per person.
   fastify.get('/libraries/:lib/collection/barcode/:code', async (request: FastifyRequest, reply: FastifyReply) => {
     const user = needUser(request);
     const { lib, code } = request.params as { lib: string; code: string };
     const { remote } = request.query as { remote?: string };
     const barcode = normalizeBarcode(decodeURIComponent(code).slice(0, 64));
     if (!barcode) throw new ApiError(400, 'Bad Request', 'Not a barcode');
-    barcodeLimit.check(user.id, Date.now(), 'Too many lookups. Wait a minute and try again.');
+    const askProviders = remote !== '0' && remote !== 'false';
+    // the library alone is cheap and answers first; only a lookup that asks the providers counts
+    if (askProviders) barcodeLimit.check(user.id, Date.now(), 'Too many lookups. Wait a minute and try again.');
     const db = getDb();
     await ownLibrary(db, lib, user.id);
-    reply.send(await lookupBarcode(db, lib, barcode, { remote: remote !== '0' && remote !== 'false' }));
+    reply.send(await lookupBarcode(db, lib, barcode, { remote: askProviders, userId: user.id }));
   });
 
   // DELETE /collection-items/:id — remove a record, from Discogs too (spec COL-3).
@@ -894,6 +900,9 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const { id } = request.params as { id: string };
     const db = getDb();
     const item = await ownItem(db, id, user.id, { changes: true });
+    // only a Discogs copy goes to Discogs: a copy kept in tagave alone stays local
+    const [src] = await db.select({ provider: collectionSources.provider }).from(collectionSources).where(eq(collectionSources.id, item.collectionSourceId));
+    if (src?.provider !== 'discogs') throw new ApiError(409, 'Conflict', 'This record is kept in tagave alone. It is never sent to Discogs.');
     if (item.providerItemId && item.pushError?.startsWith(REMOVE_FAILED_PREFIX)) {
       await queueRemove(db, item);
     } else {

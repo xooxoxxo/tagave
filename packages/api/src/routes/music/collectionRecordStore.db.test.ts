@@ -23,6 +23,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
   let db: ReturnType<typeof import('../../db.js')['getDb']>;
   let client: { end: () => Promise<void> };
   const userId = randomUUID();
+  const otherUserId = randomUUID();
   const libraryId = randomUUID();
   const rgId = randomUUID();
   const rgMbid = randomUUID();
@@ -52,7 +53,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
     const conn = await initDb(dbUrl);
     client = conn.client;
     db = getDb();
-    await db.insert(users).values({ id: userId, email: `rsm-${userId}@test.com`, passwordHash: 'x' });
+    await db.insert(users).values([
+      { id: userId, email: `rsm-${userId}@test.com`, passwordHash: 'x' },
+      { id: otherUserId, email: `rsm-${otherUserId}@test.com`, passwordHash: 'x' },
+    ]);
     await db.insert(libraries).values({ id: libraryId, name: 'Record store test', ownerUserId: userId });
     await db.insert(releaseGroups).values([
       { id: rgId, mbid: rgMbid, title: 'Yellow & Green', primaryType: 'Album' },
@@ -81,7 +85,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
     await db.execute(sql`delete from lidarr_requests where library_id = ${libraryId}`);
     await db.delete(libraries).where(eq(libraries.id, libraryId));
     await db.delete(releaseGroups).where(sql`${releaseGroups.mbid} in (${rgMbid}, ${shelfRgMbid}, ${newRgMbid})`);
-    await db.delete(users).where(eq(users.id, userId));
+    await db.delete(users).where(sql`${users.id} in (${userId}, ${otherUserId})`);
     await client.end();
   });
 
@@ -89,6 +93,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
     boss.send.mockClear();
     role.current = 'owner';
     await db.delete(collectionItems).where(eq(collectionItems.libraryId, libraryId));
+    await db.delete(wantlistItems).where(eq(wantlistItems.libraryId, libraryId));
   });
 
   const add = (payload: Record<string, unknown>) =>
@@ -132,6 +137,79 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       await db.update(collectionItems).set({ createdAt: new Date(Date.now() - 60_000) }).where(eq(collectionItems.id, first.json().itemId));
       const another = await add({ source: 'tagave', title: 'Twice', artist: 'Robin', anotherCopy: true });
       expect(another.statusCode).toBe(202);
+    });
+
+    it('keeps two pressings of one album added a moment apart (Codex P1)', async () => {
+      const cd = await add({ source: 'tagave', title: 'Same Album', artist: 'Robin', format: 'CD', barcode: '5012394144777' });
+      const vinyl = await add({ source: 'tagave', title: 'Same Album', artist: 'Robin', format: 'Vinyl', barcode: '5012394144784' });
+      const noCode = await add({ source: 'tagave', title: 'Same Album', artist: 'Robin', format: 'Cassette' });
+      expect([cd.statusCode, vinyl.statusCode, noCode.statusCode]).toEqual([202, 202, 202]);
+      expect(new Set([cd.json().itemId, vinyl.json().itemId, noCode.json().itemId]).size).toBe(3);
+      // two Discogs pressings of one group, no barcode: two copies too
+      const a = await add({ source: 'tagave', releaseGroupMbid: shelfRgMbid, discogsReleaseId: 111, title: 'Blue Record' });
+      const b = await add({ source: 'tagave', releaseGroupMbid: shelfRgMbid, discogsReleaseId: 222, title: 'Blue Record' });
+      expect(a.json().itemId).not.toBe(b.json().itemId);
+      // the very same pressing twice is still one submit
+      const again = await add({ source: 'tagave', title: 'Same Album', artist: 'Robin', format: 'Vinyl', barcode: '5012394144784' });
+      expect(again.json()).toEqual({ itemId: vinyl.json().itemId, created: false });
+    });
+
+    it('keeps the picked MusicBrainz pressing when tagave has no release row for it', async () => {
+      const picked = randomUUID();
+      const res = await add({ source: 'tagave', releaseMbid: picked, releaseGroupMbid: shelfRgMbid, title: 'Blue Record', format: 'Vinyl' });
+      const item = await row(res.json().itemId);
+      expect(item).toMatchObject({ releaseMbid: picked, releaseGroupId: shelfRgId });
+      // a second pressing of the same group is a second copy
+      const other = await add({ source: 'tagave', releaseMbid: randomUUID(), releaseGroupMbid: shelfRgMbid, title: 'Blue Record', format: 'Vinyl' });
+      expect(other.statusCode).toBe(202);
+    });
+
+    it('keeps one tagave source per library when the first adds race', async () => {
+      const lib2 = randomUUID();
+      await db.insert(libraries).values({ id: lib2, name: 'Race', ownerUserId: userId });
+      try {
+        const { addTagaveItem } = await import('../../lib/physicalCollection.js');
+        const input = { libraryId: lib2, link: null, format: 'Vinyl', collector: {}, basicInfo: { title: 'Race', artists: ['Robin'] } };
+        const [x, y] = await Promise.all([addTagaveItem(db, input), addTagaveItem(db, input)]);
+        expect(x.itemId).toBe(y.itemId);
+        const srcs = await db.select().from(collectionSources).where(eq(collectionSources.libraryId, lib2));
+        expect(srcs.filter((s2) => s2.provider === 'tagave')).toHaveLength(1);
+      } finally {
+        await db.delete(libraries).where(eq(libraries.id, lib2));
+      }
+    });
+
+    it('refuses a day that does not exist, and saves a title longer than an album title may be', async () => {
+      expect((await add({ source: 'tagave', title: 'X', purchaseDate: '2025-02-31' })).statusCode).toBe(400);
+      const long = 'L'.repeat(290);
+      const res = await add({ source: 'tagave', releaseGroupMbid: randomUUID(), title: long, artist: 'Robin' });
+      expect(res.statusCode).toBe(202);
+      const item = await row(res.json().itemId);
+      expect((item.basicInfo as { title: string }).title).toBe(long);
+      const [rg] = await db.select().from(releaseGroups).where(eq(releaseGroups.id, item.releaseGroupId!));
+      expect(rg!.title).toHaveLength(255);
+      await db.delete(collectionItems).where(eq(collectionItems.id, item.id));
+      await db.delete(releaseGroups).where(eq(releaseGroups.id, rg!.id));
+    });
+
+    it('is never sent to Discogs by Retry, even with a Discogs release id (Codex P1)', async () => {
+      const { itemId } = (await add({ source: 'tagave', discogsReleaseId: discogsId + 7, title: 'Local', artist: 'Robin' })).json();
+      await db.update(collectionItems).set({ pushState: 'failed' }).where(eq(collectionItems.id, itemId));
+      const res = await app.inject({ method: 'POST', url: `/api/v1/collection-items/${itemId}/retry-push` });
+      expect(res.statusCode).toBe(409);
+      expect(pushes()).toHaveLength(0);
+    });
+
+    it('does not stand in for a Discogs add of the same release (Codex P1)', async () => {
+      const local = (await add({ source: 'tagave', discogsReleaseId: discogsId + 8, title: 'Local', artist: 'Robin' })).json().itemId as string;
+      boss.send.mockClear();
+      const res = await add({ input: String(discogsId + 8) });
+      expect(res.statusCode).toBe(202);
+      expect(res.json().itemId).not.toBe(local);
+      expect(pushes()).toHaveLength(1);
+      const item = await row(res.json().itemId);
+      const [src] = await db.select().from(collectionSources).where(eq(collectionSources.id, item.collectionSourceId));
+      expect(src!.provider).toBe('discogs');
     });
 
     it('is placed on the album when its MusicBrainz release is known', async () => {
@@ -205,6 +283,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       const notes = await patch(itemId, { notes: 'signed sleeve' });
       expect(notes.json()).toMatchObject({ pushQueued: true, notes: 'signed sleeve' });
       expect(pushes()).toHaveLength(1);
+      // the job learns which Discogs fields changed, so a clear reaches Discogs
+      expect((pushes()[0] as unknown[])[1]).toMatchObject({ itemId, fields: ['notes'] });
       expect((await row(itemId)).pushState).toBe('pending');
     });
 
@@ -238,18 +318,71 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       expect(view.physical.map((p) => p.title)).toEqual(['Upc']);
     });
 
+    it('marks a pressing "Wanted" only from this person’s wantlist (Codex P1)', async () => {
+      const { lookupBarcode } = await import('../../lib/barcodeLookup.js');
+      await add({ source: 'tagave', title: 'Seed', artist: 'Robin' });
+      const [src] = await db.select().from(collectionSources).where(sql`${collectionSources.libraryId} = ${libraryId} and ${collectionSources.provider} = 'tagave'`);
+      const theirs = randomUUID();
+      const mine = randomUUID();
+      const shared = randomUUID();
+      await db.insert(wantlistItems).values([
+        { libraryId, collectionSourceId: src!.id, releaseGroupMbid: theirs, title: 'Theirs', origin: `user:${otherUserId}` },
+        { libraryId, collectionSourceId: src!.id, releaseGroupMbid: mine, title: 'Mine', origin: `user:${userId}` },
+        { libraryId, collectionSourceId: src!.id, releaseGroupMbid: shared, title: 'Shared' },
+      ]);
+      const release = (rg: string, title: string) => ({ release: { id: randomUUID(), releaseGroupId: rg, title, artists: ['Robin'], tracks: [], source: 'musicbrainz' as const }, source: 'mb_search' as const });
+      const mb = { searchReleases: vi.fn(async () => [release(theirs, 'Theirs'), release(mine, 'Mine'), release(shared, 'Shared')]) };
+      const asMe = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, userId, providers: { mb, discogs: null } });
+      expect(asMe.candidates.map((c) => [c.title, c.inWantlist])).toEqual([['Theirs', false], ['Mine', true], ['Shared', true]]);
+      const asThem = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, userId: otherUserId, providers: { mb, discogs: null } });
+      expect(asThem.candidates.map((c) => [c.title, c.inWantlist])).toEqual([['Theirs', true], ['Mine', false], ['Shared', true]]);
+    });
+
+    it('marks "On the shelf" by the pressing, not by a shared barcode or the album', async () => {
+      const { lookupBarcode } = await import('../../lib/barcodeLookup.js');
+      const owned = randomUUID();
+      await add({ source: 'tagave', releaseMbid: owned, releaseGroupMbid: shelfRgMbid, title: 'Blue Record', barcode: '9999999999994' });
+      const release = (id: string) => ({ release: { id, releaseGroupId: shelfRgMbid, title: id === owned ? 'Owned' : 'Other', artists: ['Robin'], tracks: [], source: 'musicbrainz' as const }, source: 'mb_search' as const });
+      const mb = { searchReleases: vi.fn(async () => [release(owned), release(randomUUID())]) };
+      const view = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, userId, providers: { mb, discogs: null } });
+      expect(view.physical).toHaveLength(1);
+      expect(view.candidates.map((c) => [c.title, c.ownedPhysical])).toEqual([['Owned', true], ['Other', false]]);
+    });
+
+    it('does not count a deleted album as on disk', async () => {
+      const rootId = randomUUID();
+      const fileId = randomUUID();
+      await db.execute(sql`insert into scan_roots (id, library_id, path, display_name, validation_status, writable, probe_writable)
+                           values (${rootId}, ${libraryId}, ${`/mnt/rsm-${rootId}`}, 'Music', 'ok', true, true)`);
+      await db.execute(sql`insert into files (id, library_id, scan_root_id, rel_path, container, lossless, duration_ms, size_bytes, status, handler)
+                           values (${fileId}, ${libraryId}, ${rootId}, 'Baroness/01.flac', 'flac', true, 1000, 1000, 'present', 'audio')`);
+      await db.execute(sql`insert into local_tracks (local_album_id, audio_file_id, track_no, title_guess, origin) values (${albumId}, ${fileId}, 1, 'One', 'file')`);
+      try {
+        expect(((await lookup(ean13)).json() as BarcodeLookupView).digital).toHaveLength(1);
+        await db.execute(sql`insert into file_deletions (file_id, library_id, scan_root_id, kind, state, rel_path)
+                             values (${fileId}, ${libraryId}, ${rootId}, 'trash', 'trashed', 'Baroness/01.flac')`);
+        expect(((await lookup(ean13)).json() as BarcodeLookupView).digital).toEqual([]);
+      } finally {
+        await db.execute(sql`delete from file_deletions where file_id = ${fileId}`);
+        await db.execute(sql`delete from local_tracks where audio_file_id = ${fileId}`);
+        await db.execute(sql`delete from files where id = ${fileId}`);
+        await db.execute(sql`delete from scan_roots where id = ${rootId}`);
+      }
+    });
+
     it('refuses what is not a barcode', async () => {
       expect((await lookup('hello world!')).statusCode).toBe(400);
     });
 
     it('marks provider candidates owned on disk, on the shelf, or wanted', async () => {
       const { lookupBarcode } = await import('../../lib/barcodeLookup.js');
-      await add({ source: 'tagave', releaseGroupMbid: shelfRgMbid, title: 'Blue Record' });
+      const blueRel = randomUUID();
+      await add({ source: 'tagave', releaseMbid: blueRel, releaseGroupMbid: shelfRgMbid, title: 'Blue Record' });
       const src = await db.select().from(collectionSources).where(eq(collectionSources.libraryId, libraryId));
       await db.insert(wantlistItems).values({ libraryId, collectionSourceId: src[0]!.id, releaseGroupMbid: wantRgMbid, title: 'Wanted', artist: 'Robin' });
       const release = (id: string, rg: string, title: string) => ({ release: { id, releaseGroupId: rg, title, artists: ['Robin'], tracks: [], source: 'musicbrainz' as const, year: 2001 }, source: 'mb_search' as const });
-      const mb = { searchReleases: vi.fn(async () => [release(relMbid, rgMbid, 'Yellow & Green'), release(randomUUID(), shelfRgMbid, 'Blue Record'), release(randomUUID(), wantRgMbid, 'Wanted')]) };
-      const view = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, providers: { mb, discogs: null } });
+      const mb = { searchReleases: vi.fn(async () => [release(relMbid, rgMbid, 'Yellow & Green'), release(blueRel, shelfRgMbid, 'Blue Record'), release(randomUUID(), wantRgMbid, 'Wanted')]) };
+      const view = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, userId, providers: { mb, discogs: null } });
       expect(mb.searchReleases).toHaveBeenCalledWith(expect.objectContaining({ barcode: '9999999999994' }), expect.anything());
       expect(view.remote).toEqual({ musicbrainz: 'ok', discogs: 'skipped' });
       expect(view.candidates.map((c) => [c.title, c.ownedDigital, c.ownedPhysical, c.inWantlist])).toEqual([
@@ -258,7 +391,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
         ['Wanted', false, false, true],
       ]);
       const failing = { searchReleases: vi.fn(async () => { throw new Error('down'); }) };
-      const failed = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, providers: { mb: failing, discogs: null } });
+      const failed = await lookupBarcode(db, libraryId, '9999999999994', { remote: true, userId, providers: { mb: failing, discogs: null } });
       expect(failed.remote.musicbrainz).toBe('failed');
       expect(failed.candidates).toEqual([]);
     });

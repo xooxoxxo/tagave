@@ -20,7 +20,7 @@
  * add goes to tagave's own Discogs collection, and the relayed copy is then
  * listed once beside it.
  */
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { MC_COLLECTION_PROVIDER, collectionItems, collectionSources } from '@tagave/db';
 import { physicalFormatLabel } from '@tagave/core';
 import type { getDb } from '../db.js';
@@ -50,6 +50,8 @@ export interface AddPhysicalInput {
   rating?: number;
   /** what the row shows until Discogs answers (the push replaces it) */
   basicInfo?: { title?: string; artists?: string[]; year?: number } | null;
+  /** collector fields, written with the copy (they stay in tagave) */
+  collector?: CollectorColumns;
 }
 
 export interface ExistingCopy {
@@ -125,7 +127,9 @@ export async function addPhysicalItem(db: Db, input: AddPhysicalInput): Promise<
          and discogs_release_id = ${input.discogsReleaseId}
          and removed_at is null
          and push_state is distinct from 'removing'
-         and not collection_source_relayed(collection_source_id)
+         -- only tagave's Discogs collection: a copy kept in tagave alone or relayed by a
+         -- linked app never stands in for a Discogs add (it would never be pushed)
+         and collection_source_id = ${sourceId}
        order by created_at desc`) as unknown as ActiveRow[];
 
     const newest = active[0];
@@ -173,6 +177,7 @@ export async function addPhysicalItem(db: Db, input: AddPhysicalInput): Promise<
       ...(input.notes ? { notes: input.notes } : {}),
       ...(input.rating ? { rating: input.rating } : {}),
       ...(input.basicInfo ? { basicInfo: input.basicInfo } : {}),
+      ...(input.collector ?? {}),
       ...(input.link ? linkFields(input.link) : { mappingState: 'unmapped' }),
       // the owner said "Add another copy": two copies they really own
       ...(newest && input.anotherCopy ? { extraCopy: true } : {}),
@@ -240,6 +245,8 @@ export function collectorColumns(b: Loose<CollectorColumns>): CollectorColumns {
 export interface AddTagaveInput {
   libraryId: string;
   link: PhysicalLink | null;
+  /** the MusicBrainz release picked, kept even when tagave has no releases row for it */
+  releaseMbid?: string | null;
   discogsReleaseId?: number | null;
   basicInfo: { title?: string; artists?: string[]; year?: number };
   format: string | null;
@@ -259,26 +266,22 @@ export interface AddTagaveInput {
  */
 export async function addTagaveItem(db: Db, input: AddTagaveInput): Promise<{ kind: 'created' | 'same_request'; itemId: string }> {
   const sourceId = await tagaveSourceId(db, input.libraryId);
-  const key = input.collector.barcode ?? input.link?.releaseId ?? input.link?.releaseGroupId
-    ?? `${(input.basicInfo.artists ?? []).join('|').toLowerCase()}|${(input.basicInfo.title ?? '').toLowerCase()}`;
+  const same = sameCopyWhere(input);
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`collection-add-tagave:${input.libraryId}:${key}`}, 0))`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`collection-add-tagave:${input.libraryId}:${same.key}`}, 0))`);
     const windowMs = input.anotherCopy ? ANOTHER_COPY_WINDOW_MS : DUPLICATE_WINDOW_MS;
     const [recent] = await tx.execute(sql`
       select id from collection_items
        where collection_source_id = ${sourceId} and removed_at is null
          and created_at > now() - make_interval(secs => ${windowMs / 1000})
-         and (${input.collector.barcode ? sql`barcode = ${input.collector.barcode}` : sql`false`}
-              or ${input.link?.releaseId ? sql`release_id = ${input.link.releaseId}` : sql`false`}
-              or ${input.link?.releaseGroupId && !input.link.releaseId ? sql`release_group_id = ${input.link.releaseGroupId}` : sql`false`}
-              or (lower(basic_info->>'title') = ${(input.basicInfo.title ?? '').toLowerCase()}
-                  and lower(coalesce(basic_info->'artists'->>0, '')) = ${(input.basicInfo.artists?.[0] ?? '').toLowerCase()}))
+         and ${same.where}
        order by created_at desc limit 1`) as unknown as Array<{ id: string }>;
     if (recent) return { kind: 'same_request' as const, itemId: recent.id };
     const [row] = await tx.insert(collectionItems).values({
       libraryId: input.libraryId,
       collectionSourceId: sourceId,
       discogsReleaseId: input.discogsReleaseId ?? null,
+      releaseMbid: input.releaseMbid ?? null,
       formats: input.format ? [{ name: input.format, qty: '1' }] : [],
       basicInfo: input.basicInfo,
       dateAdded: new Date(),
@@ -294,12 +297,51 @@ export async function addTagaveItem(db: Db, input: AddTagaveInput): Promise<{ ki
   });
 }
 
+/**
+ * Which earlier copy is this same add arriving twice: the strongest
+ * identifier the add carries decides (barcode, then release, then release
+ * group, then Discogs release), and a copy is only the same when it carries
+ * the same one. Names and format decide only between copies that have none,
+ * so a CD and a vinyl of one album added a minute apart are two copies.
+ */
+function sameCopyWhere(input: AddTagaveInput): { key: string; where: SQL } {
+  const releaseId = input.link?.releaseId ?? null;
+  const groupId = input.link?.releaseGroupId ?? null;
+  const mbid = input.releaseMbid ?? null;
+  const discogs = input.discogsReleaseId ?? null;
+  const fmt = input.format ?? '';
+  const sameRelease = sql`release_id is not distinct from ${releaseId} and release_mbid is not distinct from ${mbid}::uuid
+    and discogs_release_id is not distinct from ${discogs}::int`;
+  const sameFormat = sql`coalesce(formats->0->>'name', '') = ${fmt}`;
+  if (input.collector.barcode) {
+    return { key: `b:${input.collector.barcode}`, where: sql`barcode = ${input.collector.barcode} and ${sameRelease} and ${sameFormat}` };
+  }
+  if (releaseId || mbid || discogs) {
+    return { key: `r:${releaseId ?? mbid ?? discogs}`, where: sql`barcode is null and ${sameRelease} and ${sameFormat}` };
+  }
+  if (groupId) {
+    return { key: `g:${groupId}`, where: sql`barcode is null and release_group_id = ${groupId} and ${sameRelease} and ${sameFormat}` };
+  }
+  const title = (input.basicInfo.title ?? '').toLowerCase();
+  const artist = (input.basicInfo.artists?.[0] ?? '').toLowerCase();
+  return {
+    key: `n:${artist}|${title}`,
+    where: sql`barcode is null and release_group_id is null and ${sameRelease} and ${sameFormat}
+      and lower(basic_info->>'title') = ${title} and lower(coalesce(basic_info->'artists'->>0, '')) = ${artist}`,
+  };
+}
+
 /** tagave's own collection source of a library (provider 'tagave'), made the first time (as wantlist.ts does). */
 async function tagaveSourceId(db: Db, libraryId: string): Promise<string> {
-  const rows = await db.execute(sql`select id from collection_sources where library_id = ${libraryId} and provider = 'tagave' order by created_at limit 1`) as unknown as Array<{ id: string }>;
-  if (rows[0]) return rows[0].id;
-  const [created] = await db.insert(collectionSources).values({ libraryId, provider: 'tagave', status: 'local' }).returning({ id: collectionSources.id });
-  return created!.id;
+  const find = async () => (await db.execute(sql`select id from collection_sources where library_id = ${libraryId} and provider = 'tagave' limit 1`) as unknown as Array<{ id: string }>)[0];
+  const found = await find();
+  if (found) return found.id;
+  // one per library (idx_collection_sources_one_tagave): a concurrent first add takes the other's
+  const [made] = await db.execute(sql`
+    insert into collection_sources (library_id, provider, status) values (${libraryId}, 'tagave', 'local')
+    on conflict (library_id) where provider = 'tagave' do nothing
+    returning id`) as unknown as Array<{ id: string }>;
+  return made?.id ?? (await find())!.id;
 }
 
 /**
@@ -318,7 +360,8 @@ export async function linkForMusicBrainz(
     if (r) { releaseId = r.id; releaseGroupId = r.release_group_id; }
   }
   if (!releaseGroupId && ref.releaseGroupMbid) {
-    const title = ref.title?.trim() || 'Untitled';
+    // release_groups.title is varchar(255); the copy keeps its full title in basic_info
+    const title = (ref.title?.trim() || 'Untitled').slice(0, 255);
     const credit = ref.artist?.trim() ? JSON.stringify([{ name: ref.artist.trim() }]) : null;
     const [rg] = await db.execute(sql`
       insert into release_groups (mbid, title, artist_credit)
