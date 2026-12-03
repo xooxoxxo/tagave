@@ -491,4 +491,26 @@ No errors occurred
     expect(out2[libraryId]).toMatchObject({ imported: 1, inbox: 0 });
     expect(preflightSpy).not.toHaveBeenCalled();
   });
+
+  it('quality.integrity asks gaps.recompute to close the gap when a corrupt file decodes cleanly on a recheck', async () => {
+    sent.length = 0;
+    await client`update file_audio_analysis set integrity_status = 'corrupt', integrity_error = 'frame CRC mismatch' where file_id = ${file2Id}::uuid`;
+    const clean: BinaryRunner = async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: '' });
+    const res = await qualityIntegrityJob(
+      ctx,
+      { libraryId, albumId, force: true },
+      { flacTools: new FlacTools(clean, { flac: 'flac', metaflac: 'metaflac' }), verifyWithFfmpeg: async () => ({ status: 'ok', error: null }) },
+    );
+    expect(res).toMatchObject({ corrupt: 0, truncated: 0, flaggedAlbums: [] });
+    expect(sent.some((s) => s.queue === 'gaps.recompute' && (s.data['albumIds'] as string[])?.includes(albumId))).toBe(true);
+
+    // nothing was bad any more: a further clean check asks for nothing
+    sent.length = 0;
+    await qualityIntegrityJob(
+      ctx,
+      { libraryId, albumId, force: true },
+      { flacTools: new FlacTools(clean, { flac: 'flac', metaflac: 'metaflac' }), verifyWithFfmpeg: async () => ({ status: 'ok', error: null }) },
+    );
+    expect(sent.filter((s) => s.queue === 'gaps.recompute')).toEqual([]);
+  });
 });
