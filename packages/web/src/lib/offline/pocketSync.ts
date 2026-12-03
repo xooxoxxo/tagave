@@ -19,7 +19,7 @@ import {
   type PocketManifest,
   type SessionUser,
 } from '@tagave/shared';
-import { openPocket, type PocketDb } from './pocketDb';
+import { clearPocket, openPocket, type PocketDb } from './pocketDb';
 import { readDisplayPrefs, subscribeDisplayPrefs, type PocketIndexPref } from '../prefs/displayPrefs';
 import { queryClient } from '../api/query-client';
 import { AUTH_QUERY_KEY } from '../auth/useAuth';
@@ -189,6 +189,8 @@ function subscribeStatus(listener: () => void): () => void {
 }
 
 const getStatus = () => status;
+/** The status now, outside React. */
+export const getPocketStatus = (): PocketStatus => status;
 const SERVER_STATUS: PocketStatus = { enabled: false, online: true, syncedAt: null, counts: null, syncing: false, libraryId: null };
 
 export function usePocketStatus(): PocketStatus {
@@ -196,8 +198,9 @@ export function usePocketStatus(): PocketStatus {
 }
 
 /** The later of the stored copy's time and the last "unchanged" check, for one library. */
-async function refreshStatus(db: PocketDb, libraryId: string): Promise<void> {
+async function refreshStatus(db: PocketDb, libraryId: string, stillWanted: () => boolean = () => true): Promise<void> {
   const meta = await db.meta(libraryId);
+  if (!stillWanted()) return;
   const last = readLast();
   const checkedAt = last?.libraryId === libraryId ? last.checkedAt : null;
   const syncedAt = meta ? (checkedAt && checkedAt > meta.syncedAt ? checkedAt : meta.syncedAt) : null;
@@ -209,6 +212,18 @@ export async function turnPocketOff(): Promise<void> {
   setStatus({ enabled: false, syncedAt: null, counts: null });
   const db = await openPocket();
   await db.clear();
+}
+
+/**
+ * Sign-out: nothing of this person's library stays on the device. The status
+ * and the last-library note go first (they cannot fail), then the database.
+ */
+export async function forgetPocket(): Promise<void> {
+  try {
+    globalThis.localStorage?.removeItem(LAST_KEY);
+  } catch { /* storage blocked */ }
+  setStatus({ syncedAt: null, counts: null, syncing: false, libraryId: null });
+  await clearPocket();
 }
 
 // ---------------------------------------------------------------------------
@@ -270,21 +285,31 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   /** The session last seen, and whether the setting was on, so cache chatter is ignored. */
   let seen: string | null | undefined;
   let seenEnabled: boolean | undefined;
-  /** The session and time of the last sync that ended current ('synced' or 'unchanged'). */
+  /**
+   * The session and time of the last attempt, whatever its end: a failure
+   * waits the same 15 minutes as a success, so a server that says no is not
+   * asked again on every `online` or tab switch. One that failed for want of a
+   * network (the device offline) may try again on the next `online`.
+   */
   let lastKey: string | null = null;
-  let lastOkAt = 0;
+  let lastAt = 0;
+  let retryOnOnline = false;
 
   const keyOf = (s: { userId: string; libraryId: string } | null) => (s ? `${s.userId}\n${s.libraryId}` : null);
 
-  async function run(): Promise<void> {
+  async function run(trigger: 'session' | 'online' | 'visible'): Promise<void> {
     const session = deps.session();
     const enabled = deps.enabled();
     setStatus({ enabled });
     if (stopped || running || !session || !enabled || !deps.online()) return;
     const key = keyOf(session);
-    if (key === lastKey && deps.now() - lastOkAt < POCKET_SYNC_INTERVAL_MS) return;
+    const recent = key === lastKey && deps.now() - lastAt < POCKET_SYNC_INTERVAL_MS;
+    if (recent && !(trigger === 'online' && retryOnOnline)) return;
 
     running = true;
+    lastKey = key;
+    lastAt = deps.now();
+    retryOnOnline = false;
     setStatus({ syncing: true, libraryId: session.libraryId });
     try {
       const db = await deps.db();
@@ -302,16 +327,19 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
         checkedAt: result === 'unchanged' ? now : last?.libraryId === session.libraryId ? last.checkedAt : null,
       });
       await refreshStatus(db, session.libraryId);
-      if (result !== 'partial') {
-        lastKey = key;
-        lastOkAt = deps.now();
-        if (!warmed && !stopped) {
+      if (result === 'partial') {
+        retryOnOnline = !deps.online();
+      } else if (!warmed && !stopped) {
+        // no controller yet (the first visit): the next successful sync asks
+        const worker = deps.worker();
+        if (worker) {
+          worker.postMessage({ type: 'pocket-warm' });
           warmed = true;
-          deps.worker()?.postMessage({ type: 'pocket-warm' });
         }
       }
-    } catch {
-      // offline or the server said no: the next trigger tries again
+    } catch (err) {
+      // fetch rejects with a TypeError when there is no network: that one may retry on `online`
+      retryOnOnline = !deps.online() || err instanceof TypeError;
     } finally {
       running = false;
       setStatus({ syncing: false });
@@ -325,10 +353,10 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     seen = key;
     seenEnabled = enabled;
     if (!enabled) lastKey = null; // turning it back on syncs at once
-    void run();
+    void run('session');
   };
-  const onOnline = () => { void run(); };
-  const onVisible = () => { if (deps.visible()) void run(); };
+  const onOnline = () => { void run('online'); };
+  const onVisible = () => { if (deps.visible()) void run('visible'); };
 
   const offSession = deps.onSessionChange(onSession);
   deps.win.addEventListener('online', onOnline);
@@ -336,7 +364,12 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
 
   // offline at start (the shop): show what is stored for the last library
   const last = readLast();
-  if (last) void deps.db().then((db) => refreshStatus(db, last.libraryId)).catch(() => undefined);
+  // (dropped if a sync started meanwhile: its own reading is the newer one)
+  if (last) {
+    void deps.db()
+      .then((db) => refreshStatus(db, last.libraryId, () => lastKey === null && !stopped))
+      .catch(() => undefined);
+  }
   onSession();
 
   return () => {

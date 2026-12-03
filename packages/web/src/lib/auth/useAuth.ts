@@ -9,7 +9,6 @@ import { api } from '../api/api';
 import type { AuthClientError } from './authClient';
 import { SessionUser, SetupRequest, LoginRequest } from '@tagave/shared';
 import { setCurrentRole } from './usePermissions';
-import { clearPocket } from '../offline/pocketDb';
 
 export const AUTH_QUERY_KEY = ['auth', 'me'];
 
@@ -75,8 +74,10 @@ export async function signOut(): Promise<void> {
   const { authClient } = await import('./authClient');
   await authClient().signOut();
   setCurrentRole(null);
-  // the offline pocket index is this person's library: it goes with them (a failure never blocks signing out)
-  await clearPocket().catch(() => undefined);
+  // the offline pocket index is this person's library: it goes with them, the
+  // database, the last-library note and the status (a failure never blocks
+  // signing out). Loaded here, not imported: pocketSync imports this module.
+  await import('../offline/pocketSync').then((m) => m.forgetPocket()).catch(() => undefined);
 }
 
 export function useLogout() {

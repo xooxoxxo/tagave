@@ -56,4 +56,17 @@ describe('sign-in through Better Auth', () => {
     expect(calls[0]).toMatch(/\/api\/auth\/sign-out$/);
     expect(calls.some((c) => c.includes('/api/v1/auth/logout'))).toBe(false);
   });
+
+  it('forgets the offline pocket index on sign-out, and signs out even when that fails', async () => {
+    stubFetch({ success: true });
+    const forgetPocket = vi.fn(async () => { throw new Error('IndexedDB is not available'); });
+    vi.doMock('../offline/pocketSync', () => ({ forgetPocket }));
+    try {
+      const { signOut } = await import('./useAuth');
+      await expect(signOut()).resolves.toBeUndefined();
+      expect(forgetPocket).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock('../offline/pocketSync');
+    }
+  });
 });

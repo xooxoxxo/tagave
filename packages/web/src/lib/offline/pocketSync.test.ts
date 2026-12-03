@@ -8,7 +8,7 @@ import {
   type PocketManifest,
 } from '@tagave/shared';
 import { openPocket, type PocketDb } from './pocketDb';
-import { pocketEnabled, pocketFetch, startPocketSync, syncPocket, type PocketGet } from './pocketSync';
+import { forgetPocket, getPocketStatus, pocketEnabled, pocketFetch, startPocketSync, syncPocket, type PocketGet } from './pocketSync';
 
 vi.stubGlobal('IDBKeyRange', IDBKeyRange);
 
@@ -54,6 +54,8 @@ function server(m: PocketManifest, opts: { failCall?: number } = {}) {
 
 let db: PocketDb;
 beforeEach(async () => {
+  // again each test: unstubAllGlobals (pocketFetch, forgetPocket) takes it away
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
   db = await openPocket(new IDBFactory());
 });
 
@@ -130,23 +132,27 @@ describe('pocketEnabled', () => {
 });
 
 describe('startPocketSync', () => {
-  function harness(session: { userId: string; libraryId: string } | null) {
+  function harness(
+    session: { userId: string; libraryId: string } | null,
+    opts: { get?: PocketGet; controller?: () => boolean; online?: () => boolean } = {},
+  ) {
     const target = new EventTarget();
     const posted: unknown[] = [];
     let current = session;
     const sessionListeners = new Set<() => void>();
     const m = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
     const s = server(m);
+    const get: PocketGet = opts.get ?? s.get;
     let clock = 1_000_000;
     const stop = startPocketSync({
       session: () => current,
       onSessionChange: (cb) => { sessionListeners.add(cb); return () => sessionListeners.delete(cb); },
       enabled: () => true,
-      online: () => true,
+      online: opts.online ?? (() => true),
       visible: () => true,
-      get: s.get,
+      get,
       db: async () => db,
-      worker: () => ({ postMessage: (msg: unknown) => posted.push(msg) }),
+      worker: () => (opts.controller?.() ?? true ? { postMessage: (msg: unknown) => posted.push(msg) } : null),
       now: () => clock,
       win: target,
       doc: target,
@@ -166,6 +172,58 @@ describe('startPocketSync', () => {
     h.signIn({ userId: USER, libraryId: LIB });
     await settle();
     expect(h.s.calls.length).toBeGreaterThan(0);
+    expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.stop();
+  });
+
+  it('a server that says no is asked again only after 15 minutes', async () => {
+    let calls = 0;
+    const refusing: PocketGet = async () => { calls += 1; throw Object.assign(new Error('pocket index: 503'), { status: 503 }); };
+    const h = harness({ userId: USER, libraryId: LIB }, { get: refusing });
+    await settle();
+    expect(calls).toBe(1);
+    h.target.dispatchEvent(new Event('online'));
+    h.target.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(calls).toBe(1);
+    h.advance(15 * 60 * 1000);
+    h.target.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(calls).toBe(2);
+    h.stop();
+  });
+
+  it('a sync cut off by the network tries again on online, not on a tab switch', async () => {
+    let calls = 0;
+    let up = true;
+    const dropping: PocketGet = async () => { calls += 1; up = false; throw new TypeError('Failed to fetch'); };
+    const h = harness({ userId: USER, libraryId: LIB }, { get: dropping, online: () => up });
+    await settle();
+    expect(calls).toBe(1);
+    up = true;
+    h.target.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(calls).toBe(1);
+    h.target.dispatchEvent(new Event('online'));
+    await settle();
+    expect(calls).toBe(2);
+    h.stop();
+  });
+
+  it('warms the service worker only once one controls the page', async () => {
+    let controlled = false;
+    const h = harness({ userId: USER, libraryId: LIB }, { controller: () => controlled });
+    await settle();
+    expect(h.s.calls.length).toBeGreaterThan(0);
+    expect(h.posted).toEqual([]);
+    controlled = true;
+    h.advance(15 * 60 * 1000);
+    h.target.dispatchEvent(new Event('online'));
+    await settle();
+    expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.advance(15 * 60 * 1000);
+    h.target.dispatchEvent(new Event('online'));
+    await settle();
     expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
     h.stop();
   });
@@ -212,5 +270,43 @@ describe('pocketFetch', () => {
   it('throws on an error answer, with its status', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403 })));
     await expect(pocketFetch(BASE)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('forgetPocket', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('leaves nothing of the library: the last-library note, the status, the database', async () => {
+    const store = new Map<string, string>([['tagave-pocket', JSON.stringify({ libraryId: LIB, checkedAt: null })]]);
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+    const factory = new IDBFactory();
+    vi.stubGlobal('indexedDB', factory);
+    const target = new EventTarget();
+    const stop = startPocketSync({
+      session: () => ({ userId: USER, libraryId: LIB }),
+      onSessionChange: () => () => undefined,
+      enabled: () => true,
+      online: () => true,
+      visible: () => true,
+      get: server(manifest('v1', (n) => (n < 2 ? `h${n}` : ''))).get,
+      db: () => openPocket(factory),
+      worker: () => null,
+      now: () => Date.now(),
+      win: target,
+      doc: target,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    stop();
+    expect(getPocketStatus()).toMatchObject({ libraryId: LIB, counts: { albums: 3, physical: 2, wantlist: 1 } });
+    expect(getPocketStatus().syncedAt).not.toBeNull();
+
+    await forgetPocket();
+    expect(store.has('tagave-pocket')).toBe(false);
+    expect(getPocketStatus()).toMatchObject({ libraryId: null, syncedAt: null, counts: null, syncing: false });
+    expect(await (await openPocket(factory)).meta(LIB)).toBeNull();
   });
 });
