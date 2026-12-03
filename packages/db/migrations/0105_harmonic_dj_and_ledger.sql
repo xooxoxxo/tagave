@@ -1,0 +1,26 @@
+-- 0105_harmonic_dj_and_ledger.sql
+-- Track 4 PR 5A: harmonic auto-DJ.
+-- dj_track_analysis gains each track's loudness (integrated LUFS and true peak,
+-- for loudness matching at a mix) and its musical key (the key name, the Camelot
+-- code and how sure the detector is, for "mixes well"). All stay null until the
+-- analyzer fills them; a key under 0.25 confidence is stored as null.
+-- Two indexes serve the listening ledger the mixes read: a person's plays by
+-- start time, and a person's listens per library by time. One more serves the
+-- mixes query: analysed tracks by tempo, keyed ones only.
+--
+-- Safe on a live install: nullable columns with no default (no table rewrite),
+-- every statement is "if not exists" so a second run changes nothing.
+
+alter table dj_track_analysis
+  add column if not exists lufs_integrated real,
+  add column if not exists true_peak_dbtp real,
+  add column if not exists camelot_key varchar(4),
+  add column if not exists musical_key varchar(16),
+  add column if not exists key_confidence real;
+
+create index if not exists idx_dj_analysis_bpm_key
+  on dj_track_analysis (bpm, camelot_key) where camelot_key is not null;
+create index if not exists idx_player_plays_user_started
+  on player_plays (user_id, started_at desc);
+create index if not exists idx_listens_user_lib_at
+  on listens (user_id, library_id, listened_at desc);

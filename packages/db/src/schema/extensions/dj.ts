@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   bigint,
   customType,
@@ -31,9 +32,19 @@ export const djTrackAnalysis = pgTable(
     firstBeatMs: integer('first_beat_ms'),
     trimStartMs: integer('trim_start_ms'),
     trimEndMs: integer('trim_end_ms'),
+    /** Integrated loudness (LUFS) and true peak (dBTP), for loudness matching. */
+    lufsIntegrated: real('lufs_integrated'),
+    truePeakDbtp: real('true_peak_dbtp'),
+    /** Detected key: Camelot code ('8A'), its name ('A minor') and the detector's confidence; null under 0.25. */
+    camelotKey: varchar('camelot_key', { length: 4 }),
+    musicalKey: varchar('musical_key', { length: 16 }),
+    keyConfidence: real('key_confidence'),
     peaks: customType<{ data: Buffer }>({ dataType: () => 'bytea' })('peaks'),
     analyzedAt: tstz('analyzed_at').notNull().defaultNow(),
     error: text(),
   },
-  (table) => ({ hashIdx: index('idx_dj_track_analysis_hash').on(table.audioHash) })
+  (table) => ({
+    hashIdx: index('idx_dj_track_analysis_hash').on(table.audioHash),
+    bpmKeyIdx: index('idx_dj_analysis_bpm_key').on(table.bpm, table.camelotKey).where(sql`camelot_key is not null`),
+  })
 );
