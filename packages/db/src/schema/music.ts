@@ -786,6 +786,8 @@ export const collectionItems = pgTable(
     barcode: varchar({ length: 50 }),
     /** the MusicBrainz release (pressing) the owner picked, kept without a releases row (0104) */
     releaseMbid: uuid('release_mbid'),
+    /** Discogs fields changed in tagave, not yet confirmed by Discogs (0104) */
+    pendingFields: text('pending_fields').array().notNull().default(sql`'{}'::text[]`),
     /** Discogs price suggestions { low, median, high, currency, fetchedAt } (filled by a later collection.sync) */
     marketValue: jsonb('market_value'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

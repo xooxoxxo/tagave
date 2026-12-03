@@ -20,7 +20,11 @@ alter table collection_items
   add column if not exists market_value jsonb,
   -- the MusicBrainz release (pressing) the owner picked, kept even when tagave
   -- has no releases row for it yet, so two pressings of one group stay apart
-  add column if not exists release_mbid uuid;
+  add column if not exists release_mbid uuid,
+  -- Discogs fields (notes, mediaCondition, sleeveCondition) the owner changed in
+  -- tagave and Discogs has not confirmed yet: collection.push sends only these on
+  -- an edit, and a pull never writes over them. Cleared field by field when sent.
+  add column if not exists pending_fields text[] not null default '{}';
 
 create index if not exists idx_collection_items_shelf
   on collection_items (library_id, shelf_location) where shelf_location is not null;
