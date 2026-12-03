@@ -21,7 +21,7 @@ import {
 } from '../logic';
 import { getPlayerQuality } from '../quality';
 import { assignSrc } from './castSink';
-import { cancelMix, djGesture, djPrepare, djTime, endRamp, finishMix, mixTick, swapToIncoming, tickRamp } from './djMix';
+import { cancelMix, djGesture, djLevels, djPrepare, djTime, endRamp, finishMix, mixTick, swapToIncoming, tickRamp } from './djMix';
 import { endOfflineRun, markUnavailable, probe, sendEvent, showError } from './events';
 import { setPlaybackState, setupMediaSession, updateMetadata, updatePositionState, type MediaSessionActions } from './mediaSession';
 import { persistNow, persistSoon } from './queueSync';
@@ -149,6 +149,8 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
   a.playbackRate = 1;
   const g = elementGain(a);
   if (g) setGainNow(g, 1);
+  // its loudness level (0 dB until the analysis is known)
+  djLevels();
   djGesture();
   assignSrc(a, track.localTrackId, format, offset, () => {
     if (format === 'original' && offset > 0) {
@@ -301,6 +303,7 @@ export function advance(early: boolean) {
     set({ index: next, status: 'loading', message: null, retry: null, position: 0, duration: shownDuration(p.format, track.durationMs, b.duration) });
     updateMetadata(track);
     persistSoon();
+    djLevels();
     djPrepare(next);
     startPlayback(b, () => {
       // The preloaded element may not start without a tap (iOS allows play()
@@ -346,6 +349,8 @@ export function preloadNext(startAt = 0) {
   b.src = streamUrl(track.localTrackId, format, getPlayerQuality().bitrate, base);
   try { b.load(); } catch { /* loads on play */ }
   b.playbackRate = 1;
+  // its loudness level, before any fade brings it in
+  djLevels();
   if (format === 'original' && from > 0) {
     b.addEventListener('loadedmetadata', () => {
       if (rt.preloaded !== p || standby() !== b) return;

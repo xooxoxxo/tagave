@@ -1,0 +1,296 @@
+/**
+ * Loudness matching as the engines apply it (loudness.ts › applyLevel), with
+ * fake <audio> elements on a fake audio context: Simple mode sets each
+ * element's level when a track is bound to it (the incoming one before its
+ * fade) and ramps it when the analysis arrives later; Off and the module
+ * turned off ramp the levels to 0 dB; a stopped context resets the
+ * crossfade gains and keeps the levels; the DJ view sets a deck's level when
+ * a track loads into it.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DjTrackInfo, QueueTrack } from '@tagave/shared';
+
+class FakeAudio extends EventTarget {
+  src = '';
+  preload = '';
+  volume = 1;
+  paused = true;
+  ended = false;
+  seeking = false;
+  currentTime = 0;
+  duration = Number.NaN;
+  readyState = 4;
+  playbackRate = 1;
+  get currentSrc() { return this.src; }
+  onPlay: () => void = () => undefined;
+  play() { this.onPlay(); this.paused = false; return Promise.resolve(); }
+  pause() {
+    if (this.paused) return;
+    this.paused = true;
+    this.dispatchEvent(new Event('pause'));
+  }
+  load() { /* nothing to fetch */ }
+  canPlayType() { return 'probably'; }
+  getAttribute(name: string) { return name === 'src' && this.src ? this.src : null; }
+  removeAttribute(name: string) { if (name === 'src') this.src = ''; }
+  setAttribute() { /* AirPlay */ }
+}
+
+type Call = [string, ...number[]];
+type FakeParam = { value: number; calls: Call[] } & Record<string, unknown>;
+type FakeNode = { context: FakeContext; gain: FakeParam; connect(): void; disconnect(): void };
+type FakeContext = { state: string; currentTime: number };
+
+function param(): FakeParam {
+  const p: FakeParam = {
+    value: 1,
+    calls: [],
+    cancelScheduledValues(t: number) { p.calls.push(['cancel', t]); },
+    setValueAtTime(v: number, t: number) { p.calls.push(['set', v, t]); p.value = v; },
+    setTargetAtTime(v: number, t: number, c: number) { p.calls.push(['target', v, t, c]); },
+    setValueCurveAtTime(_curve: Float32Array, t: number, d: number) { p.calls.push(['curve', t, d]); },
+    linearRampToValueAtTime(v: number, t: number) { p.calls.push(['ramp', v, t]); },
+  };
+  return p;
+}
+
+let ctxs: FakeAudioContext[] = [];
+class FakeAudioContext {
+  state = 'running';
+  currentTime = 3;
+  destination = {};
+  listeners: Array<() => void> = [];
+  constructor() { ctxs.push(this); }
+  addEventListener(_t: string, fn: () => void) { this.listeners.push(fn); }
+  async resume() { /* running already */ }
+  createGain(): FakeNode { return { context: this, gain: param(), connect() {}, disconnect() {} }; }
+  createMediaElementSource() { return { connect() {}, disconnect() {} }; }
+}
+
+vi.mock('../deckFx', async (orig) => ({
+  ...(await orig<typeof import('../deckFx')>()),
+  DeckFx: class {
+    input = { connect() {}, disconnect() {} };
+    output = { connect() {}, disconnect() {} };
+    apply() {}
+    bypass() {}
+  },
+}));
+
+const LOUD: Partial<DjTrackInfo> = { lufsIntegrated: -8, truePeakDbtp: -0.5 };
+const MINUS_6 = Math.pow(10, -6 / 20);
+
+function info(id: string, o: Partial<DjTrackInfo> = {}): DjTrackInfo {
+  return {
+    localTrackId: id, bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, durationMs: 100_000,
+    albumKey: `al-${id}`, trackNo: 1, discNo: 1, lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null, ...o,
+  };
+}
+
+function track(id: string): QueueTrack {
+  return {
+    localTrackId: id, discNo: 1, trackNo: 1, title: `Song ${id}`, artist: 'Artist', album: 'Album', albumArtist: 'Artist', durationMs: 100_000,
+    container: 'flac', codec: 'flac', lossless: true, mime: 'audio/flac', available: true, reason: null,
+    albumId: `al-${id}`, coverUrl: null, artists: [], year: null,
+  };
+}
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+
+/** What GET /me/dj/tracks answers, by id; `hold` keeps the answers until release(). */
+let infos = new Map<string, DjTrackInfo>();
+let held: Array<() => void> = [];
+let hold = false;
+const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+  const u = String(url);
+  if (u.includes('/me/dj/tracks')) {
+    const ids = decodeURIComponent(u.split('ids=')[1] ?? '').split(',');
+    const answer = () => json(ids.map((id) => infos.get(id) ?? null));
+    if (!hold) return answer();
+    return new Promise<Response>((resolve) => { held.push(() => resolve(answer())); });
+  }
+  if (u.includes('/me/dj/peaks')) return json({ peaks: [] });
+  return json({ revision: 1, updatedAt: 'now' });
+});
+
+const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+async function boot(settings: Record<string, unknown> = {}) {
+  vi.resetModules();
+  ctxs = [];
+  held = [];
+  hold = false;
+  vi.stubGlobal('Audio', FakeAudio);
+  vi.stubGlobal('AudioContext', FakeAudioContext);
+  vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0.0.0', platform: 'Linux', maxTouchPoints: 0 });
+  vi.stubGlobal('location', { href: 'https://tagave.test/albums/x', origin: 'https://tagave.test' });
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  vi.stubGlobal('fetch', fetchMock);
+  const engine = await import('../engine');
+  const dj = await import('../djSettings');
+  const graph = await import('../audioGraph');
+  dj.setDjModuleOn(true);
+  dj.setDjSettings({ crossfade: 'fixed', lengthSec: 6, ...settings });
+  return { engine, dj, graph };
+}
+
+type Booted = Awaited<ReturnType<typeof boot>>;
+
+function queue(engine: Booted['engine'], ids: string[]) {
+  engine.usePlayerStore.setState({ queue: { context: null, tracks: ids.map((id, i) => ({ ...track(id), origin: 'context' as const, uid: `u${i}` })), scanRequested: false }, index: -1, queueId: 'q1' });
+}
+
+const levelOf = (graph: Booted['graph'], el: FakeAudio) => (graph.elementLevel(el as unknown as HTMLMediaElement) as unknown as FakeNode).gain;
+const gainOf = (graph: Booted['graph'], el: FakeAudio) => (graph.elementGain(el as unknown as HTMLMediaElement) as unknown as FakeNode).gain;
+/** The level the element was last sent to (setTargetAtTime), or null. */
+const lastTarget = (p: FakeParam) => { const t = p.calls.filter((c) => c[0] === 'target').at(-1); return t ? t[1]! : null; };
+
+/** Plays track 0: routed, the analysis answered. */
+async function playFirst(b: Booted, ids: string[]) {
+  queue(b.engine, ids);
+  b.engine.playAt(0);
+  await flush();
+  const [a, n] = b.engine.mediaElements() as unknown as [FakeAudio, FakeAudio];
+  a.dispatchEvent(new Event('playing'));
+  return { a, n };
+}
+
+/** Moves the playing element to `sec` (of 100). */
+function at(a: FakeAudio, sec: number) {
+  a.duration = 100;
+  a.currentTime = sec;
+  a.dispatchEvent(new Event('timeupdate'));
+}
+
+afterEach(() => { vi.unstubAllGlobals(); fetchMock.mockClear(); infos = new Map(); });
+
+describe('loudness matching in Simple mode', () => {
+  it('sets the incoming element to -6 dB before its fade starts', async () => {
+    infos = new Map([['a', info('a', LOUD)], ['b', info('b', LOUD)]]);
+    const b = await boot();
+    const { a, n } = await playFirst(b, ['a', 'b']);
+    expect(lastTarget(levelOf(b.graph, a))).toBeCloseTo(MINUS_6, 6);
+    let levelAtPlay: number | null = null;
+    let gainCurveAtPlay = true;
+    n.onPlay = () => {
+      levelAtPlay = lastTarget(levelOf(b.graph, n));
+      gainCurveAtPlay = gainOf(b.graph, n).calls.some((c) => c[0] === 'curve');
+    };
+    at(a, 80);
+    expect(n.src).toContain('/b');
+    at(a, 93.5);
+    // the incoming track comes in at its start: it starts once that is due
+    at(a, 93.99);
+    await flush();
+    expect(levelAtPlay).not.toBeNull();
+    expect(levelAtPlay!).toBeCloseTo(MINUS_6, 6);
+    expect(gainCurveAtPlay).toBe(false);
+    // the fade itself went on the crossfade gain, the level untouched by it
+    expect(gainOf(b.graph, n).calls.some((c) => c[0] === 'curve')).toBe(true);
+    expect(levelOf(b.graph, n).calls.every((c) => c[0] === 'cancel' || c[0] === 'target')).toBe(true);
+  });
+
+  it('leaves an unmeasured track at 0 dB', async () => {
+    infos = new Map([['a', info('a', LOUD)], ['b', info('b')]]);
+    const b = await boot();
+    const { a, n } = await playFirst(b, ['a', 'b']);
+    at(a, 80);
+    expect(lastTarget(levelOf(b.graph, n))).toBe(1);
+  });
+
+  it('ramps the playing element when its analysis arrives later', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    queue(b.engine, ['a', 'b']);
+    hold = true;
+    b.engine.playAt(0);
+    await flush();
+    const [a] = b.engine.mediaElements() as unknown as [FakeAudio];
+    const level = levelOf(b.graph, a);
+    expect(lastTarget(level)).not.toBeCloseTo(MINUS_6, 6);
+    held.forEach((r) => r());
+    await flush();
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+    expect(level.calls.some((c) => c[0] === 'set')).toBe(false);
+  });
+
+  it('Off: both levels at 0 dB', async () => {
+    infos = new Map([['a', info('a', LOUD)], ['b', info('b', LOUD)]]);
+    const b = await boot({ loudnessMatch: false });
+    const { a, n } = await playFirst(b, ['a', 'b']);
+    at(a, 80);
+    expect(n.src).toContain('/b');
+    expect(lastTarget(levelOf(b.graph, a))).toBe(1);
+    expect(lastTarget(levelOf(b.graph, n))).toBe(1);
+  });
+
+  it('turned off while playing: the playing element ramps back to 0 dB', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b']);
+    const level = levelOf(b.graph, a);
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+    b.dj.setDjSettings({ loudnessMatch: false });
+    expect(lastTarget(level)).toBe(1);
+    expect(level.calls.some((c) => c[0] === 'set')).toBe(false);
+    b.dj.setDjSettings({ loudnessMatch: true });
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+  });
+
+  it('the DJ module turned off ramps every level to 0 dB', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b']);
+    b.dj.setDjModuleOn(false);
+    expect(lastTarget(levelOf(b.graph, a))).toBe(1);
+    expect(levelOf(b.graph, a).calls.some((c) => c[0] === 'set')).toBe(false);
+  });
+
+  it('moving to a track not measured puts the level back to 0 dB', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b']);
+    expect(lastTarget(levelOf(b.graph, a))).toBeCloseTo(MINUS_6, 6);
+    b.engine.playAt(1);
+    expect(b.engine.mediaElements()[0]).toBe(a as unknown as HTMLAudioElement);
+    expect(lastTarget(levelOf(b.graph, a))).toBe(1);
+  });
+
+  it('a stopped context resets the crossfade gains and keeps the levels', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b']);
+    const level = levelOf(b.graph, a);
+    const before = level.calls.length;
+    gainOf(b.graph, a).value = 0.3;
+    const c = ctxs[0]!;
+    c.state = 'suspended';
+    c.listeners.forEach((l) => l());
+    expect(gainOf(b.graph, a).value).toBe(1);
+    expect(level.calls.length).toBe(before);
+  });
+});
+
+describe('loudness matching in the DJ view', () => {
+  it('sets a deck\'s level when a track loads into it, and when its analysis arrives', async () => {
+    infos = new Map([['a', info('a', LOUD)], ['b', info('b', { lufsIntegrated: -20, truePeakDbtp: -3 })], ['c', info('c')]]);
+    const b = await boot();
+    const { a, n } = await playFirst(b, ['a', 'b', 'c']);
+    const decks = await import('../djDecks');
+    expect(decks.openDecks()).toBe(true);
+    await flush();
+    // deck A plays on at its level
+    expect(lastTarget(levelOf(b.graph, a))).toBeCloseTo(MINUS_6, 6);
+    // a track loaded by hand into the free deck: its own level (+2 dB), 0 dB for one not measured
+    b.engine.playAt(1);
+    expect(lastTarget(levelOf(b.graph, n))).toBe(1);
+    await flush();
+    expect(lastTarget(levelOf(b.graph, n))).toBeCloseTo(Math.pow(10, 2 / 20), 6);
+    b.engine.playAt(2);
+    await flush();
+    expect(lastTarget(levelOf(b.graph, n))).toBe(1);
+    b.dj.setDjSettings({ loudnessMatch: false });
+    expect(lastTarget(levelOf(b.graph, a))).toBe(1);
+    decks.closeDecks();
+  });
+});

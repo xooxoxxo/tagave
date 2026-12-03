@@ -22,6 +22,11 @@
  * Leaving the view hands playback back to the engine: the heard deck plays
  * on, the other stops, the effects are bypassed (their settings stay for
  * the page's life, as do the crossfader and Auto mix).
+ *
+ * Loudness matching (loudness.ts): each deck's level follows its track, set
+ * when the track loads (0 dB until its analysis is known) and again when the
+ * analysis arrives; matching or the module turned off, 0 dB. The crossfader
+ * and Auto mix move the gain, never the level.
  */
 import { create } from 'zustand';
 import type { DjPeaks, DjTrackInfo, StreamFormat } from '@tagave/shared';
@@ -33,6 +38,8 @@ import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from
 import { RAMP_BEATS, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
 import { deckClaim, deckEvent, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
+import { djModuleOn, subscribeDj } from './djSettings';
+import { applyLevel } from './loudness';
 
 export type DeckIndex = 0 | 1;
 
@@ -123,6 +130,7 @@ let heard: DeckIndex = 0;
 let auto = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 let isOpen = false;
+let unsubscribeDj: (() => void) | null = null;
 
 const other = (i: DeckIndex): DeckIndex => (i === 0 ? 1 : 0);
 const pos = (d: Deck) => (d.el ? d.base + (d.el.currentTime || 0) : 0);
@@ -177,7 +185,7 @@ function askInfo(ids: readonly string[]) {
   void api.get<Array<DjTrackInfo | null>>(`/me/dj/tracks?ids=${want.map(encodeURIComponent).join(',')}`).then(
     (list) => {
       for (const info of Array.isArray(list) ? list : []) if (info?.localTrackId) infos.set(info.localTrackId, info);
-      for (const i of [0, 1] as const) onInfo(i);
+      for (const i of [0, 1] as const) { onInfo(i); deckLevel(i); }
       refresh();
     },
     (err: ApiError) => { if (err?.status === 404) serverOff = true; },
@@ -205,6 +213,19 @@ const gridOf = (d: Deck) => { const f = factsOf(d); return f ? beatGrid(f) : nul
 const bpmOf = (d: Deck) => { const f = factsOf(d); return f && beatGrid(f) ? f.bpm : null; };
 const cueOf = (d: Deck) => { const f = factsOf(d); return f ? cuePoint(f) : 0; };
 
+/**
+ * The deck's level for the track it holds (0 dB while its analysis is not
+ * known). `knownOnly`: only once the analysis is here, so a track that
+ * plays on into the view keeps the level it has meanwhile.
+ */
+function deckLevel(i: DeckIndex, knownOnly = false) {
+  const d = decks[i];
+  if (!d.el || !d.entry) return;
+  const info = infos.get(d.entry.localTrackId);
+  if (knownOnly && !info) return;
+  applyLevel(d.el, djModuleOn() ? info : null);
+}
+
 /** The analysis arrived: a deck still waiting at its start moves to its cue. */
 function onInfo(i: DeckIndex) {
   const d = decks[i];
@@ -222,6 +243,8 @@ async function ensureGraph(): Promise<boolean> {
   const ok = allRouted(els) ? await startContext() : await routeElements(els);
   if (!ok || !isOpen) return ok;
   decks.forEach((d, i) => deckEffects(d.el)?.apply(fxMemory[i]!));
+  deckLevel(0);
+  deckLevel(1);
   applyCrossfader();
   return true;
 }
@@ -293,6 +316,7 @@ function loadDeck(i: DeckIndex, index: number, opts: { offset?: number; autoplay
   a.src = streamUrl(entry.localTrackId, d.format, getPlayerQuality().bitrate, d.base);
   try { a.load(); } catch { /* loads on play */ }
   a.playbackRate = 1;
+  deckLevel(i);
   const next = queueTracks()[nextPlayable(queueTracks(), index)];
   askInfo([entry.localTrackId, ...(next ? [next.localTrackId] : [])]);
   askPeaks(entry.localTrackId);
@@ -890,8 +914,12 @@ export function openDecks(): boolean {
     onInfo(other(heard));
     if (entry) askPeaks(entry.localTrackId);
   }
+  deckLevel(0, true);
+  deckLevel(1, true);
   askInfo(decks.flatMap((d) => (d.entry ? [d.entry.localTrackId] : [])));
   for (const d of decks) if (d.entry) askPeaks(d.entry.localTrackId);
+  // loudness matching (or the module) turned on or off while the view is open
+  unsubscribeDj ??= subscribeDj(() => { deckLevel(0); deckLevel(1); });
   void ensureGraph();
   if (!timer) timer = setInterval(tick, TICK_MS);
   refresh();
@@ -909,6 +937,8 @@ function close(handBack: boolean) {
   if (trans) cancelTransition();
   isOpen = false;
   if (timer) { clearInterval(timer); timer = null; }
+  unsubscribeDj?.();
+  unsubscribeDj = null;
   const h = decks[heard];
   letGo(other(heard));
   if (!handBack) letGo(heard);

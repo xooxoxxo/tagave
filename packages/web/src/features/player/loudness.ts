@@ -10,6 +10,9 @@
  *
  * A track not measured yet plays as it is (0 dB).
  */
+import type { DjTrackInfo } from '@tagave/shared';
+import { setElementLevel } from './audioGraph';
+import { getDjSettings } from './djSettings';
 
 export const LOUDNESS_TARGET_LUFS = -14;
 export const LOUDNESS_MAX_BOOST_DB = 6;
@@ -31,4 +34,15 @@ export function loudnessGainDb(lufs: number | null | undefined, truePeakDbtp: nu
 /** Decibels as a gain value (0 dB is 1). */
 export function dbToLinear(db: number): number {
   return Math.pow(10, db / 20);
+}
+
+/**
+ * Sets the element's level for the track it holds (`info`: its analysis),
+ * on a short ramp, never a step. Loudness matching Off, or a track not
+ * measured: 0 dB. Nothing when the element is not in the graph.
+ */
+export function applyLevel(el: HTMLMediaElement | null | undefined, info: DjTrackInfo | null | undefined): void {
+  if (!el) return;
+  const db = getDjSettings().loudnessMatch && info ? loudnessGainDb(info.lufsIntegrated, info.truePeakDbtp) : 0;
+  setElementLevel(el, db);
 }

@@ -11,6 +11,11 @@
  * casting) ends a fade at once: the incoming track plays on at full gain.
  * Nothing here may stop playback: without the analysis, the graph, or a
  * started element, the transition is today's gapless handoff.
+ *
+ * Loudness matching (loudness.ts): each element's level follows the track
+ * it holds, set when the track is bound to it (the incoming one before its
+ * fade) and again when the analysis arrives; a track not measured, or the
+ * module or matching off, 0 dB. The fades never touch the level.
  */
 import type { DjTrackInfo } from '@tagave/shared';
 import { api, type ApiError } from '../../../lib/api/api';
@@ -24,6 +29,7 @@ import {
   setGainNow,
   startContext as resumeGraph,
 } from '../audioGraph';
+import { applyLevel } from '../loudness';
 import { equalPowerFrom, expectedIncoming, lockRate, planTransition, preloadAtSec, rampRate, trackFacts, type DjTransition } from '../djPlan';
 import { djWanted, getDjSettings, subscribeDj } from '../djSettings';
 import { heardDelta, nextPlayable, shownDuration, shownPosition } from '../logic';
@@ -61,7 +67,27 @@ export function djOn(): boolean {
 export function djGesture() {
   if (!rt.elements || rt.sink || useLinks()) return;
   if (allRouted(rt.elements)) { void resumeGraph(); return; }
-  if (djWanted()) void routeElements(rt.elements);
+  if (djWanted()) void routeElements(rt.elements).then((ok) => { if (ok) djLevels(); });
+}
+
+/**
+ * Each element's level for the track it holds: the playing one (rt.cur) and
+ * the one waiting (rt.preloaded). An element holding no track keeps its
+ * level (the outgoing one of a fade fades out at it). Not in the DJ view:
+ * the decks set their own.
+ */
+export function djLevels() {
+  if (rt.deckOwner || !rt.elements) return;
+  const wanted = djWanted();
+  const a = el();
+  if (a && rt.cur) applyLevel(a, wanted ? rt.djInfo.get(rt.cur.trackId) : null);
+  const b = standby();
+  if (b && rt.preloaded) applyLevel(b, wanted ? rt.djInfo.get(rt.preloaded.trackId) : null);
+}
+
+/** Every element's level back to 0 dB, on the ramp (matching or the module turned off). */
+function levelsToZero() {
+  for (const e of rt.elements ?? []) applyLevel(e, null);
 }
 
 /** Asks for the analysis of this track and the next two (never waited for; again later while one is not measured yet). */
@@ -79,7 +105,11 @@ export function djPrepare(index: number) {
   if (ids.length === 0) return;
   for (const id of ids) { rt.djAskedAt.set(id, now); if (!rt.djInfo.has(id)) rt.djInfo.set(id, null); }
   void api.get<Array<DjTrackInfo | null>>(`/me/dj/tracks?ids=${ids.map(encodeURIComponent).join(',')}`).then(
-    (list) => { for (const info of Array.isArray(list) ? list : []) if (info?.localTrackId) rt.djInfo.set(info.localTrackId, info); },
+    (list) => {
+      for (const info of Array.isArray(list) ? list : []) if (info?.localTrackId) rt.djInfo.set(info.localTrackId, info);
+      // a track measured since it was bound to its element: its level now, on the ramp
+      djLevels();
+    },
     (err: ApiError) => { if (err?.status === 404) rt.djServerOff = true; },
   );
 }
@@ -269,6 +299,7 @@ export function swapToIncoming() {
   if (track) updateMetadata(track);
   markPlaying();
   persistSoon();
+  djLevels();
   djPrepare(m.nextIndex);
 }
 
@@ -338,16 +369,23 @@ export function syncDjTimer() {
 
 /** Wire DJ settings & AudioContext trouble listeners once on module boot. */
 export function initDjSubscriptions(onPause: () => void) {
-  // DJ turned off (or this device can no longer mix): a fade ends, the gains go back to 1, the graph stays
+  // DJ turned off (or this device can no longer mix): a fade ends, the gains go back to 1, the levels ramp
+  // to 0 dB, the graph stays; loudness matching turned on or off: the levels follow
   subscribeDj(() => {
-    if (djWanted() || rt.deckOwner) return;
-    cancelMix();
-    endRamp();
-    resetGains();
+    if (rt.deckOwner) return;
+    if (!djWanted()) {
+      cancelMix();
+      endRamp();
+      resetGains();
+      levelsToZero();
+      return;
+    }
+    if (!getDjSettings().loudnessMatch) levelsToZero();
+    else djLevels();
   });
 
-  // the browser stopped the context (a call, the lock screen, a Bluetooth switch): nothing stays half faded,
-  // and a player that would be silent is shown paused, so the next Play (a gesture) resumes it
+  // the browser stopped the context (a call, the lock screen, a Bluetooth switch): nothing stays half faded
+  // (the levels stay: they are the tracks' own), and a player that would be silent is shown paused, so the next Play (a gesture) resumes it
   onContextTrouble(() => {
     if (rt.deckOwner) { rt.deckOwner.trouble(); return; }
     cancelMix();
