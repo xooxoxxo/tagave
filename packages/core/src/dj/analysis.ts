@@ -15,12 +15,18 @@
  *                   the first grid beat where the sound starts
  *   trim            first and last 20 ms window above −45 dBFS RMS
  *   peaks           the largest sample per bin, ~900 bins, 0–255
+ *   key             KeyEstimator (camelot.ts): chroma against the 24 key
+ *                   profiles; null when unclear
+ *   loudness        EbuR128Analyzer (audio/ebur128.ts) on the mono signal:
+ *                   integrated LUFS and true peak, null for silence
  *
  * Ported from the DJ Directions prototype's trimSilence, estimateBpm and
  * peaks, and hardened: streaming, an FFT in place of the O(n·lags) loop,
  * the tempo-octave choice, sub-hop phase, a confidence, nulls when there is
  * nothing to measure.
  */
+import { EbuR128Analyzer } from '../audio/ebur128.js';
+import { KeyEstimator } from './camelot.js';
 
 /** What the worker decodes to: mono, this rate, 32-bit float. */
 export const DJ_SAMPLE_RATE = 11025;
@@ -34,6 +40,14 @@ export const DJ_MIN_CONFIDENCE = 0.05;
 export const DJ_MIN_SOUND_S = 6;
 /** The tempo is measured on at most this much of the sound, from where it starts. */
 export const DJ_TEMPO_WINDOW_S = 8 * 60;
+
+/**
+ * Mono loudness plus this estimates the stereo programme loudness (one
+ * channel carrying the same signal as two reads 3.01 dB lower). It is an
+ * estimate at 11,025 Hz mono; Bet 3's full-rate value is preferred where
+ * it exists.
+ */
+export const DJ_MONO_LUFS_OFFSET_DB = 3.01;
 
 export interface DjAnalysis {
   /** decoded length */
@@ -49,6 +63,23 @@ export interface DjAnalysis {
   trimEndMs: number | null;
   /** waveform: the largest |sample| per bin, 0–255 (255 = full scale) */
   peaks: Uint8Array;
+  /** integrated loudness (mono downmix plus DJ_MONO_LUFS_OFFSET_DB), 2 decimals; null: silent */
+  lufsIntegrated: number | null;
+  /** true peak of the mono downmix, dBTP, 2 decimals; null: silent */
+  truePeakDbtp: number | null;
+  /** 'A minor' and its Camelot code '8A'; null with confidence under 0.25 */
+  musicalKey: string | null;
+  camelotKey: string | null;
+  keyConfidence: number | null;
+}
+
+/** The estimators refuse sample rates too low for them; the analyzer then leaves their fields null. */
+function tryCreate<T>(make: () => T): T | null {
+  try {
+    return make();
+  } catch {
+    return null;
+  }
 }
 
 /** A Float32Array that grows: the per-hop summaries. */
@@ -92,6 +123,8 @@ export class DjAnalyzer {
   private readonly energy = new Series();
   private readonly maxAbs = new Series();
   private finished = false;
+  private readonly key: KeyEstimator | null;
+  private readonly loudness: EbuR128Analyzer | null;
 
   constructor(sampleRate = DJ_SAMPLE_RATE) {
     if (!(sampleRate >= 2000)) throw new Error(`sample rate ${sampleRate} is too low`);
@@ -99,6 +132,8 @@ export class DjAnalyzer {
     this.hop = Math.max(1, Math.round(sampleRate * 0.004));
     this.window = Math.max(1, Math.round(sampleRate * 0.02));
     this.threshold = 10 ** (DJ_TRIM_DBFS / 20);
+    this.key = tryCreate(() => new KeyEstimator(sampleRate));
+    this.loudness = tryCreate(() => new EbuR128Analyzer(sampleRate, 1));
   }
 
   push(chunk: Float32Array): void {
@@ -135,6 +170,10 @@ export class DjAnalyzer {
       }
     }
     this.samples += chunk.length;
+    // NaN counts as silence here too
+    const clean = chunk.some((x) => x !== x) ? chunk.map((x) => (x !== x ? 0 : x)) : chunk;
+    this.key?.push(clean);
+    this.loudness?.push(clean);
     Object.assign(this, { hopN, hopEnergy, hopMax, prev, winN, winSq });
   }
 
@@ -156,8 +195,18 @@ export class DjAnalyzer {
     }
     const durationMs = (this.samples / sr) * 1000;
     const peaks = peakBins(this.maxAbs.view(), DJ_PEAK_BINS);
+    const key = this.key?.finish();
+    const loud = this.loudness?.finish();
+    const lufs = loud?.lufsIntegrated;
+    const measured = {
+      lufsIntegrated: lufs != null ? round2(lufs + DJ_MONO_LUFS_OFFSET_DB) : null,
+      truePeakDbtp: loud?.truePeakDbtp != null ? round2(loud.truePeakDbtp) : null,
+      musicalKey: key?.musicalKey ?? null,
+      camelotKey: key?.camelotKey ?? null,
+      keyConfidence: key?.keyConfidence ?? null,
+    };
     if (this.firstLoud < 0) {
-      return { durationMs: round(durationMs), bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, peaks };
+      return { durationMs: round(durationMs), bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, peaks, ...measured };
     }
     const trimStartMs = ((this.firstLoud * this.window) / sr) * 1000;
     const trimEndMs = (Math.min(this.samples, (this.lastLoud + 1) * this.window) / sr) * 1000;
@@ -170,6 +219,7 @@ export class DjAnalyzer {
       trimStartMs: round(trimStartMs),
       trimEndMs: round(trimEndMs),
       peaks,
+      ...measured,
     };
   }
 }
@@ -179,6 +229,10 @@ export function analyzePcm(pcm: Float32Array, sampleRate = DJ_SAMPLE_RATE): DjAn
   const a = new DjAnalyzer(sampleRate);
   a.push(pcm);
   return a.finish();
+}
+
+function round2(x: number): number {
+  return Math.round(x * 100) / 100;
 }
 
 function round(ms: number): number {

@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { DJ_PEAK_BINS, DjAnalyzer, analyzePcm, peaksToUnit } from './analysis.js';
-import { gridError, synthTrack, type SynthSpec } from './testSignals.js';
+import { analyzeEbuR128 } from '../audio/ebur128.js';
+import { DJ_MONO_LUFS_OFFSET_DB, DJ_PEAK_BINS, DjAnalyzer, analyzePcm, peaksToUnit } from './analysis.js';
+import { gridError, synthChords, synthTrack, type SynthSpec } from './testSignals.js';
 
 interface Row { name: string; want: number; bpm: number | null; bpmErr: number; phaseMs: number; phaseMean: number; trimStartErr: number; trimEndErr: number; conf: number | null; msPerMin: number }
 const rows: Row[] = [];
@@ -81,7 +82,10 @@ describe('dj analysis: near the tempo octave', () => {
       'const analysis = analyzePcm(pcm);',
       'setImmediate(() => console.log(JSON.stringify({ bpm: analysis.bpm, durationMs: analysis.durationMs })));',
     ].join('\n');
-    const { stdout } = await promisify(execFile)(process.execPath, ['--eval', script], { timeout: 3_000 });
+    // plain node cannot map the sources' './x.js' imports to './x.ts', so a resolve hook does
+    const hook = 'export async function resolve(s, c, next) { try { return await next(s, c); } catch (e) { if (s.endsWith(".js")) return next(s.slice(0, -3) + ".ts", c); throw e; } }';
+    const register = `import { register } from 'node:module'; register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(hook))});`;
+    const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(register), '--eval', script], { timeout: 3_000 });
     expect(JSON.parse(stdout)).toEqual({ bpm: null, durationMs: 8000 });
   });
 
@@ -217,7 +221,7 @@ describe('dj analysis: streaming and peaks', () => {
     expect(a.durationMs).toBeGreaterThan(3_590_000);
     expect(Math.abs(a.bpm! - 128)).toBeLessThan(0.3); // a 30 s loop: its seam is off-grid, still near
     expect(grownMb).toBeLessThan(120);
-  });
+  }, 30_000); // key and loudness add about 0.15 s per minute of audio
 });
 
 describe('dj analysis: the accuracy table', () => {
@@ -226,5 +230,45 @@ describe('dj analysis: the accuracy table', () => {
     const lines = rows.map((r) => `| ${r.name} | ${r.want} | ${f(r.bpm)} | ${f(r.bpmErr, 3)} | ${f(r.phaseMs, 1)} | ${f(r.phaseMean, 1)} | ${f(r.trimStartErr, 0)} | ${f(r.trimEndErr, 0)} | ${f(r.conf, 2)} | ${f(r.msPerMin, 0)} |`);
     console.log(['| case | BPM | read | BPM err | worst beat err ms | mean beat offset ms | trim start err ms | trim end err ms | confidence | ms per min |', '|---|---|---|---|---|---|---|---|---|---|', ...lines].join('\n'));
     expect(rows.length).toBeGreaterThan(10);
+  });
+});
+
+describe('dj analysis: key and loudness', () => {
+  it('a 1 kHz sine at 0.5 for 20 s: loudness is the mono value plus the stereo offset, peak −6 dBTP', () => {
+    const sr = 11025;
+    const pcm = new Float32Array(20 * sr);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = 0.5 * Math.sin((2 * Math.PI * 1000 * i) / sr);
+    const a = analyzePcm(pcm, sr);
+    const mono = analyzeEbuR128(pcm, sr, 1);
+    expect(DJ_MONO_LUFS_OFFSET_DB).toBe(3.01);
+    expect(Math.abs(a.lufsIntegrated! - (mono.lufsIntegrated! + DJ_MONO_LUFS_OFFSET_DB))).toBeLessThan(0.5);
+    expect(Math.abs(a.truePeakDbtp! - -6.02)).toBeLessThan(0.3);
+  });
+
+  it('an A minor progression has the Camelot key 8A', () => {
+    const pcm = synthChords({ chords: [[57, 60, 64], [50, 53, 57], [52, 56, 59], [57, 60, 64]], chordS: 2, repeat: 2 });
+    const a = analyzePcm(pcm);
+    expect(a.camelotKey).toBe('8A');
+    expect(a.musicalKey).toBe('A minor');
+    expect(a.keyConfidence!).toBeGreaterThanOrEqual(0.25);
+  });
+
+  it('silence has no key and no loudness', () => {
+    const a = analyzePcm(new Float32Array(15 * 11025));
+    expect([a.lufsIntegrated, a.truePeakDbtp, a.musicalKey, a.camelotKey, a.keyConfidence]).toEqual([null, null, null, null, null]);
+  });
+
+  it('a low sample rate skips what it cannot measure instead of throwing', () => {
+    const a = analyzePcm(new Float32Array(5 * 2000).fill(0.1), 2000);
+    expect([a.lufsIntegrated, a.musicalKey]).toEqual([null, null]);
+  });
+
+  it('a 6-minute track analyses in time', () => {
+    const s = synthTrack({ ...BASE, bpm: 124, seconds: 360 });
+    const t0 = performance.now();
+    analyzePcm(s.pcm, s.sampleRate);
+    const ms = performance.now() - t0;
+    console.info(`6-minute track: ${Math.round(ms)} ms`);
+    expect(ms).toBeLessThan(3000); // about 1 s when measured; the margin is for a busy machine
   });
 });
