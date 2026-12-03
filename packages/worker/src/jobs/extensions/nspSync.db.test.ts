@@ -35,7 +35,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('nsp.sync worker job (db)', () =
       ${libraryId},
       ${userId},
       'NSP Sync Test',
-      ${client.json({ player: { nspSync: { enabled: true, scanRootId, relDir: '_Playlists' } } })}
+      ${JSON.stringify({ player: { nspSync: { enabled: true, scanRootId, relDir: '_Playlists' } } })}::text::jsonb
     )`;
     await client`insert into scan_roots (id, library_id, path, display_name, writable, reach) values (
       ${scanRootId}, ${libraryId}, ${rootDir}, 'Temp Music', true, 'online'
@@ -61,7 +61,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('nsp.sync worker job (db)', () =
       ${libraryId},
       ${userId},
       'Late Night Jazz',
-      ${client.json({ genre: ['Jazz'], not_genre: ['Holiday'], resolution: ['hi_res'] })},
+      ${JSON.stringify({ genre: ['Jazz'], not_genre: ['Holiday'], resolution: ['hi_res'] })}::text::jsonb,
       true
     )`;
 

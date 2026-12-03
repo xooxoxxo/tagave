@@ -79,8 +79,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
     'x-test-user': userId,
     'x-test-role': role,
     ...(sessionId ? { 'x-test-session': sessionId } : {}),
-    origin: 'http://localhost:3100',
-    host: 'localhost:3100',
   });
 
   beforeAll(async () => {

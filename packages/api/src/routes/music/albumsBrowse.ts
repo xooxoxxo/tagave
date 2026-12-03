@@ -80,6 +80,7 @@ export function albumQueryParts(
   const anyOf = (parts: ReturnType<typeof sql>[]) => sql`(${sql.join(parts, sql` or `)})`;
   const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : Array.isArray(v) && typeof v[0] === 'string' ? v[0] : undefined);
   const int = (v: unknown): number | undefined => {
+    if (typeof v === 'number') return Number.isInteger(v) ? v : undefined;
     const s = str(v);
     if (!s) return undefined;
     const n = Number(s);

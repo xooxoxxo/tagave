@@ -111,7 +111,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('Focus 2.0 summary vs live parit
       await sql`insert into release_groups (id, mbid, title, primary_type, secondary_types)
         values (${rgId}, ${randomUUID()}, ${opts.title}, ${opts.primaryType ?? null}, ${opts.secondaryTypes ?? []})`;
       await sql`insert into releases (id, release_group_id, mbid, title, country, status, labels)
-        values (${relId}, ${rgId}, ${randomUUID()}, ${opts.title}, ${opts.country ?? null}, ${opts.status ?? 'Official'}, ${sql.json(opts.labels ?? [])})`;
+        values (${relId}, ${rgId}, ${randomUUID()}, ${opts.title}, ${opts.country ?? null}, ${opts.status ?? 'Official'}, ${JSON.stringify(opts.labels ?? [])}::text::jsonb)`;
       for (const tag of opts.genres ?? []) {
         await sql`insert into entity_tags (entity_type, entity_id, tag, kind, source)
           values ('release_group', ${rgId}, ${tag}, 'genre', 'musicbrainz')`;

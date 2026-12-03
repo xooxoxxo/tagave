@@ -130,6 +130,7 @@ export function summaryConds(libraryId: string, rawQuery: Record<string, unknown
   const arr = (v: unknown): string[] => (empty(v) ? [] : (Array.isArray(v) ? v : [v]).map(String).filter((s) => s !== ''));
   const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : Array.isArray(v) && typeof v[0] === 'string' ? v[0] : undefined);
   const int = (v: unknown): number | undefined => {
+    if (typeof v === 'number') return Number.isInteger(v) ? v : undefined;
     const s = str(v);
     if (!s) return undefined;
     const n = Number(s);
