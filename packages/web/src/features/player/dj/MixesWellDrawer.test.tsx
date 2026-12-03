@@ -96,7 +96,7 @@ describe('Mixes well rows', () => {
 
 describe('the Mixes well query', () => {
   const deck = (o: Partial<DeckView> = {}): DeckView => ({
-    uid: 'q1', trackId: 't1', title: 'Undertow', artist: 'Mira', album: 'U', coverUrl: null, durationSec: 30, bpm: 122, firstBeatSec: 0, bpmConfidence: 1,
+    uid: 'q1', trackId: 't1', title: 'Undertow', artist: 'Mira', album: 'U', coverUrl: null, durationSec: 30, bpm: 122, firstBeatSec: 0, bpmConfidence: 1, camelotKey: null,
     rate: 1, sync: false, playing: true, loading: false, cue: 0, peaks: [], fx: cloneFx(FX_DEFAULTS), ...o,
   });
 
@@ -126,7 +126,7 @@ describe('the Mixes well query', () => {
 
 describe('the DJ view with Mixes well', () => {
   const deck = (o: Partial<DeckView> = {}): DeckView => ({
-    uid: 'q1', trackId: 't1', title: 'Undertow', artist: 'Mira', album: 'U', coverUrl: null, durationSec: 30, bpm: 122, firstBeatSec: 0, bpmConfidence: 1,
+    uid: 'q1', trackId: 't1', title: 'Undertow', artist: 'Mira', album: 'U', coverUrl: null, durationSec: 30, bpm: 122, firstBeatSec: 0, bpmConfidence: 1, camelotKey: null,
     rate: 1, sync: false, playing: true, loading: false, cue: 0, peaks: [], fx: cloneFx(FX_DEFAULTS), ...o,
   });
   const props = { state: { x: 0, heard: 0 as const, decks: [deck(), deck()] as [DeckView, DeckView] }, position: () => 0, deck: () => ({ onToggle() {}, onCue() {}, onSync() {}, onPitch() {}, onSeek() {}, onFilter() {}, onBand() {}, onKill() {}, onEcho() {} }), onCrossfader: () => undefined };

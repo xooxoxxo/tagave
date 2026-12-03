@@ -38,7 +38,7 @@ const peaks = (seed: number) => Array.from({ length: 900 }, (_, i) => {
 });
 
 const deck = (o: Partial<DeckView>): DeckView => ({
-  uid: 'q1', trackId: 'u', title: 'Undertow', artist: 'Mira Holloway', album: 'Undertow', coverUrl: null, durationSec: 372, bpm: 122, firstBeatSec: 0.4, bpmConfidence: 0.95,
+  uid: 'q1', trackId: 'u', title: 'Undertow', artist: 'Mira Holloway', album: 'Undertow', coverUrl: null, durationSec: 372, bpm: 122, firstBeatSec: 0.4, bpmConfidence: 0.95, camelotKey: null,
   rate: 1, sync: false, playing: true, loading: false, cue: 0.4, peaks: peaks(1), fx: cloneFx(FX_DEFAULTS), ...o,
 });
 const A = deck({});

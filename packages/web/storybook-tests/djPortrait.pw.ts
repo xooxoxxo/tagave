@@ -53,3 +53,65 @@ test('Mixes well opens on its tab with the heard track as its heading', async ({
   await expect(dialog.getByText('With Grid One · 8A · 120 BPM')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Load deck B: Harbour Line' })).toBeVisible();
 });
+
+test('focus goes back to the control that opened the sheet', async ({ page }) => {
+  await openStory(page, 'components-dj--phone-sheet-closed', 'light');
+  const mixes = page.getByRole('button', { name: /^Mixes well/ });
+  await mixes.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(mixes).toBeFocused();
+});
+
+test('the sheet bar publishes its height as --dj-sheet-h', async ({ page }) => {
+  await openStory(page, 'components-dj--phone-sheet-closed', 'light');
+  const [value, height] = await page.evaluate(() => [
+    document.documentElement.style.getPropertyValue('--dj-sheet-h'),
+    document.querySelector('[data-layout="portrait"] button[aria-label="EQ and mixes well"]')!.parentElement!.getBoundingClientRect().height,
+  ] as const);
+  expect(parseFloat(value)).toBeCloseTo(height, 0);
+  expect(height).toBeGreaterThan(60);
+});
+
+test.describe('a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  /** Every control: the point 19px from its centre each way still hits it (a 40px target, ::before included). */
+  async function small(page: import('@playwright/test').Page, scope: string): Promise<string[]> {
+    return page.evaluate((scope) => {
+      const out: string[] = [];
+      for (const root of document.querySelectorAll(scope)) {
+        for (const el of root.querySelectorAll<HTMLElement>('button, [role="slider"], [role="tab"], a[href]')) {
+          const r = el.getBoundingClientRect();
+          // visually hidden controls (the sheet's screen-reader Close) are not touch targets
+          if (r.width <= 1 || getComputedStyle(el).visibility === 'hidden') continue;
+          el.scrollIntoView({ block: 'center' });
+          const r2 = el.getBoundingClientRect();
+          const x = r2.left + r2.width / 2;
+          const y = r2.top + r2.height / 2;
+          const pts = [[x, y - 19], [x, y + 19], [x - 19, y], [x + 19, y]];
+          const miss = pts.filter(([px, py]) => { const hit = document.elementFromPoint(px!, py!); return !hit || !(hit === el || el.contains(hit)); });
+          if (miss.length) out.push(`${el.getAttribute('aria-label') ?? el.textContent?.trim()} (${Math.round(r2.width)}×${Math.round(r2.height)})`);
+        }
+      }
+      return out;
+    }, scope);
+  }
+
+  test('every control of the phone layout is a 40px target', async ({ page }) => {
+    await openStory(page, 'components-dj--phone-sheet-closed', 'light');
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+    expect(await small(page, '[data-layout="portrait"] section, [data-layout="portrait"] > div')).toEqual([]);
+  });
+
+  test('every control of the sheet is a 40px target', async ({ page }) => {
+    for (const id of ['components-dj--phone-sheet-eq', 'components-dj--phone-sheet-mixes-well']) {
+      await openStory(page, id, 'light');
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await page.waitForTimeout(500);
+      expect(await small(page, '[role="dialog"]'), id).toEqual([]);
+    }
+  });
+});

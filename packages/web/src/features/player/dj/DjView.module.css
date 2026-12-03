@@ -90,6 +90,21 @@
   .heading { font: var(--type-headline); }
 }
 
+/* touch: Sync and Load 40px tall; Kill keeps its look, its hit area 40px around it */
+@media (pointer: coarse) {
+  .toggle { min-height: 40px; }
+  .kill { position: relative; }
+  .kill::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 40px);
+    height: max(100%, 40px);
+    transform: translate(-50%, -50%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .deck, .toggle, .kill { transition: none; }
 }

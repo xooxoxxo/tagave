@@ -56,6 +56,8 @@ export interface DeckView {
   bpm: number | null;
   firstBeatSec: number | null;
   bpmConfidence: number | null;
+  /** the key on the Camelot wheel ('9A'); null when unclear or not yet known */
+  camelotKey: string | null;
   /** the rate set by Pitch or Sync */
   rate: number;
   sync: boolean;
@@ -79,7 +81,7 @@ export interface DecksState {
 }
 
 const emptyView = (fx: DeckFxSettings): DeckView => ({
-  uid: null, trackId: null, title: '', artist: '', album: '', coverUrl: null, durationSec: null, bpm: null, firstBeatSec: null, bpmConfidence: null,
+  uid: null, trackId: null, title: '', artist: '', album: '', coverUrl: null, durationSec: null, bpm: null, firstBeatSec: null, bpmConfidence: null, camelotKey: null,
   rate: 1, sync: false, playing: false, loading: false, cue: 0, peaks: null, fx,
 });
 
@@ -819,6 +821,7 @@ function viewOf(i: DeckIndex): DeckView {
     bpm: f && beatGrid(f) ? f.bpm : null,
     firstBeatSec: f?.firstBeatSec ?? null,
     bpmConfidence: info?.bpmConfidence ?? null,
+    camelotKey: info?.camelotKey ?? null,
     rate: Math.round(d.rate * 1e4) / 1e4,
     sync: d.sync,
     playing: !!d.el && !d.el.paused,
@@ -832,7 +835,7 @@ function viewOf(i: DeckIndex): DeckView {
 let lastKey = '';
 function refresh() {
   const next: DecksState = { open: isOpen, x, heard, auto, mixing: !!trans && trans.phase === 'fading', decks: [viewOf(0), viewOf(1)] };
-  const key = JSON.stringify([next.open, Math.round(next.x * 1000), next.heard, next.auto, next.mixing, next.decks.map((d) => [d.uid, d.durationSec, d.bpm, d.firstBeatSec, d.rate, d.sync, d.playing, d.loading, d.cue, d.peaks?.length ?? -1, d.fx])]);
+  const key = JSON.stringify([next.open, Math.round(next.x * 1000), next.heard, next.auto, next.mixing, next.decks.map((d) => [d.uid, d.durationSec, d.bpm, d.camelotKey, d.firstBeatSec, d.rate, d.sync, d.playing, d.loading, d.cue, d.peaks?.length ?? -1, d.fx])]);
   if (key === lastKey) return;
   lastKey = key;
   useDecks.setState(next);

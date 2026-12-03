@@ -65,7 +65,7 @@ export function Deck({ letter, deck, heard, position, onToggle, onCue, onSync, o
         </div>
         <div className={styles.bpm}>
           <span className={styles.bpmValue}>{bpm != null ? bpm.toFixed(1) : '–'}</span>
-          <span className={styles.bpmLabel}>BPM</span>
+          <span className={styles.bpmLabel}>{deck.camelotKey ? `BPM · ${deck.camelotKey}` : 'BPM'}</span>
         </div>
       </div>
       <Waveform label={`${name} position`} peaks={deck.peaks} durationSec={deck.durationSec} bpm={deck.bpm} firstBeatSec={deck.firstBeatSec} position={position} onSeek={onSeek} height={variant === 'hero' ? 96 : 72} />

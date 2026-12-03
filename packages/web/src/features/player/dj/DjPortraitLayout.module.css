@@ -15,8 +15,10 @@
 }
 .stripHead { display: flex; justify-content: space-between; align-items: center; }
 .stripRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.stripName { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 8rem; }
+.stripName { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; flex: 1 1 100%; }
+.stripNames { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .stripTitle { font: 500 14px / 1.3 var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.stripArtist { font: 400 12.5px / 1.3 var(--font-body); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .stripActs { display: flex; align-items: center; gap: 4px; flex: none; }
 
 /* the crossfader: thumb-sized, the whole width */

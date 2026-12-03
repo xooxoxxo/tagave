@@ -48,3 +48,8 @@
   .notch { background: ButtonText; }
   .knob[data-away] .notch { background: Highlight; }
 }
+
+/* touch: a 40px dial */
+@media (pointer: coarse) {
+  .dial { width: 40px; height: 40px; }
+}

@@ -15,15 +15,15 @@ const peaks = (seed: number) => Array.from({ length: 900 }, (_, i) => {
 });
 
 const deck = (o: Partial<DeckView>): DeckView => ({
-  uid: 'q1', trackId: 't1', title: 'Grid One', artist: 'Metro Nome', album: 'Grid Works', coverUrl: null, durationSec: 214, bpm: 120, firstBeatSec: 1.5, bpmConfidence: 0.95,
+  uid: 'q1', trackId: 't1', title: 'Grid One', artist: 'Metro Nome', album: 'Grid Works', coverUrl: null, durationSec: 214, bpm: 120, firstBeatSec: 1.5, bpmConfidence: 0.95, camelotKey: null,
   rate: 1, sync: false, playing: true, loading: false, cue: 1.5, peaks: peaks(1), fx: cloneFx(FX_DEFAULTS), ...o,
 });
 
 const handlers = () => ({ onToggle() {}, onCue() {}, onSync() {}, onPitch() {}, onSeek() {}, onFilter() {}, onBand() {}, onKill() {}, onEcho() {} });
 
-const A = deck({ fx: { ...cloneFx(FX_DEFAULTS), filter: -0.35, eq: { low: 0, mid: 3, high: 0 } } });
+const A = deck({ camelotKey: '8A', fx: { ...cloneFx(FX_DEFAULTS), filter: -0.35, eq: { low: 0, mid: 3, high: 0 } } });
 const B = deck({
-  uid: 'q2', trackId: 't2', title: 'Near Tempo', artist: 'Clock Ward', album: 'Near Tempo EP', durationSec: 248, bpm: 123, rate: 0.9756, sync: true, peaks: peaks(3),
+  uid: 'q2', trackId: 't2', title: 'Near Tempo', camelotKey: '9A', artist: 'Clock Ward', album: 'Near Tempo EP', durationSec: 248, bpm: 123, rate: 0.9756, sync: true, peaks: peaks(3),
   fx: { ...cloneFx(FX_DEFAULTS), kills: { low: true, mid: false, high: false }, echo: { timeSec: 0.375, feedback: 0.35, mix: 0.3 } },
 });
 
