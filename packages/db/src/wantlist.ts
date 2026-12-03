@@ -19,8 +19,14 @@ type Sql = postgres.Sql<any> | postgres.TransactionSql<any>;
 export async function tagaveCollectionSource(sql: Sql, libraryId: string): Promise<string> {
   const [s] = await sql<Array<{ id: string }>>`select id::text as id from collection_sources where library_id = ${libraryId} and provider = 'tagave' order by created_at limit 1`;
   if (s) return s.id;
-  const [n] = await sql<Array<{ id: string }>>`insert into collection_sources (library_id, provider, status) values (${libraryId}, 'tagave', 'local') returning id::text as id`;
-  return n!.id;
+  // one per library (idx_collection_sources_one_tagave, 0104): a concurrent first add takes the other's
+  const [n] = await sql<Array<{ id: string }>>`
+    insert into collection_sources (library_id, provider, status) values (${libraryId}, 'tagave', 'local')
+    on conflict (library_id) where provider = 'tagave' do nothing
+    returning id::text as id`;
+  if (n) return n.id;
+  const [again] = await sql<Array<{ id: string }>>`select id::text as id from collection_sources where library_id = ${libraryId} and provider = 'tagave' limit 1`;
+  return again!.id;
 }
 
 export interface WantlistEntry {

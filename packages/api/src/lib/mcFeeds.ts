@@ -177,8 +177,10 @@ export async function albumRefs(sql: Sql, libraryId: string, rgIds: string[]): P
     ci_master: number | null; ci_release: number | null; ci_release_mbid: string | null; ci_artists: string | null;
   }>>`
     select rg.id::text as id, rg.mbid, rg.title, rg.discogs_master_id as rg_master, rg.discogs_release_id as rg_release,
+           -- names, or {name} objects as Lidarr Get writes them
            case when jsonb_typeof(rg.artist_credit) = 'array'
-                then (select string_agg(x, ', ') from jsonb_array_elements_text(rg.artist_credit) x) end as credit,
+                then (select string_agg(case when jsonb_typeof(x) = 'object' then x->>'name' else x #>> '{}' end, ', ')
+                        from jsonb_array_elements(rg.artist_credit) x) end as credit,
            la.artist_guess as la_artist, la.release_mbid as la_release_mbid,
            ci.discogs_master_id as ci_master, ci.discogs_release_id as ci_release, ci.release_mbid as ci_release_mbid, ci.artists as ci_artists
       from release_groups rg
