@@ -735,6 +735,8 @@ export const collectionSources = pgTable(
   },
   (table) => ({
     libraryIdx: index('idx_collection_sources_library').on(table.libraryId),
+    /** one tagave source per library (0104) */
+    oneTagave: uniqueIndex('idx_collection_sources_one_tagave').on(table.libraryId).where(sql`provider = 'tagave'`),
   })
 );
 
@@ -782,6 +784,8 @@ export const collectionItems = pgTable(
     purchaseShop: varchar('purchase_shop', { length: 160 }),
     matrixRunout: text('matrix_runout'),
     barcode: varchar({ length: 50 }),
+    /** the MusicBrainz release (pressing) the owner picked, kept without a releases row (0104) */
+    releaseMbid: uuid('release_mbid'),
     /** Discogs price suggestions { low, median, high, currency, fetchedAt } (filled by a later collection.sync) */
     marketValue: jsonb('market_value'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
