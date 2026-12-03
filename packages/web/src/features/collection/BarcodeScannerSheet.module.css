@@ -4,6 +4,8 @@
 .sheet[data-sheet="right"] {
   width: min(440px, 100vw - 48px);
 }
+/* no grab handle on the side sheet: the title gets its room */
+.sheet[data-sheet="right"] .panel { padding-top: 16px; }
 
 .panel {
   display: flex;

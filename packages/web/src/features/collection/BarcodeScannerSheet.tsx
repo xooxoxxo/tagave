@@ -50,6 +50,8 @@ export interface ScannerPanelProps {
   answer: ScannerAnswer;
   /** shown on top while offline (PocketStatusLine) */
   status: PocketStatus | null;
+  /** the time "Synced 2h ago" counts from (stories pin it) */
+  now?: Date | undefined;
   onScanAgain: () => void;
   onAdd: () => void;
   onClose: () => void;
@@ -82,14 +84,14 @@ function CameraOffIcon() {
 
 /** The sheet's content, driven by props (the sheet, stories, tests). */
 export function ScannerPanel({
-  camera, videoRef, stage, locked, field, onFieldChange, onLookUp, torch, onTorch, answer, status, onScanAgain, onAdd, onClose,
+  camera, videoRef, stage, locked, field, onFieldChange, onLookUp, torch, onTorch, answer, status, now, onScanAgain, onAdd, onClose,
 }: ScannerPanelProps) {
   const code = canonicalBarcode(field);
   const noCamera = camera === 'insecure' || camera === 'unsupported';
 
   return (
     <div className={styles.panel}>
-      {status && <PocketStatusLine status={status} />}
+      {status && <PocketStatusLine status={status} {...(now ? { now } : {})} />}
       <header className={styles.head}>
         <span className={styles.title}>Scan a barcode</span>
         <IconButton label="Close" variant="quiet" size="sm" onClick={onClose}><CloseIcon /></IconButton>
@@ -311,6 +313,8 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
   };
 
   const lock = (code: string, fromCamera: boolean) => {
+    // at once, so the camera loop stops reading before the next render
+    lockedRef.current = code;
     setLocked(code);
     setField(code);
     videoRef.current?.pause();
