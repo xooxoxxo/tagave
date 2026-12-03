@@ -5,6 +5,7 @@
  */
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useRef, useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { CreditRoleGroupView, PersonCreditsResponse } from '@tagave/shared';
 import { ArtistNameFirst } from '../features/artists/ArtistNameFirst';
 import { PersonCreditsView } from '../features/artists/PersonCreditsTab';
@@ -61,6 +62,9 @@ const CREDITS: PersonCreditsResponse = {
 };
 
 function ArtistCreditsStory() {
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: { queries: { enabled: false, staleTime: Infinity, retry: false }, mutations: { retry: false } },
+  }));
   const [tab, setTab] = useState<'discography' | 'credits'>('credits');
   const [role, setRole] = useState<CreditRoleGroupView | null>(null);
   const nameRef = useRef<HTMLHeadingElement | null>(null);
@@ -94,36 +98,38 @@ function ArtistCreditsStory() {
   );
 
   return (
-    <DesktopFrame dock={dock} person={OWNER} pathname="/artists">
-      <ArtistNameFirst
-        artist={ARTIST}
-        shelves={shelvesOf(ARTIST.albums)}
-        details="done"
-        maintenance={false}
-        nameRef={nameRef}
-        endRef={endRef}
-        follow={{ pending: false, toggle: noop }}
-        enrich={{ pending: false, run: noop }}
-        onReleaseTypes={noop}
-        reopening={false}
-        canFollow
-        sections={[]}
-        active={null}
-        goTo={noop}
-        creditsTab={{
-          total: CREDITS.total,
-          active: tab,
-          onSelectTab: setTab,
-          content: (
-            <PersonCreditsView
-              data={filteredData}
-              activeRole={role}
-              onSelectRole={setRole}
-            />
-          ),
-        }}
-      />
-    </DesktopFrame>
+    <QueryClientProvider client={client}>
+      <DesktopFrame dock={dock} person={OWNER} pathname="/artists">
+        <ArtistNameFirst
+          artist={ARTIST}
+          shelves={shelvesOf(ARTIST.albums)}
+          details="done"
+          maintenance={false}
+          nameRef={nameRef}
+          endRef={endRef}
+          follow={{ pending: false, toggle: noop }}
+          enrich={{ pending: false, run: noop }}
+          onReleaseTypes={noop}
+          reopening={false}
+          canFollow
+          sections={[]}
+          active={null}
+          goTo={noop}
+          creditsTab={{
+            total: CREDITS.total,
+            active: tab,
+            onSelectTab: setTab,
+            content: (
+              <PersonCreditsView
+                data={filteredData}
+                activeRole={role}
+                onSelectRole={setRole}
+              />
+            ),
+          }}
+        />
+      </DesktopFrame>
+    </QueryClientProvider>
   );
 }
 
