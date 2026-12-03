@@ -28,6 +28,30 @@ function drums(seconds: number, bpm = 124): Float32Array {
   return four.map((x, i) => (x + 0.6 * back[i]!) / 1.6);
 }
 
+/** Seeded noise, −1 dBFS peak: white, pink (−3 dB/oct, Kellet), brown (−6 dB/oct, leaky integrator), red (one-pole low-pass). */
+function noise(colour: 'white' | 'pink' | 'brown' | 'red', seconds: number, seed: number): Float32Array {
+  let s = seed >>> 0 || 1;
+  const out = new Float32Array(Math.round(seconds * SR));
+  let b0 = 0, b1 = 0, b2 = 0, y = 0;
+  let pk = 0;
+  for (let i = 0; i < out.length; i++) {
+    s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+    const w = ((s >>> 0) / 4294967296) * 2 - 1;
+    if (colour === 'white') y = w;
+    else if (colour === 'pink') {
+      b0 = 0.99765 * b0 + w * 0.099046;
+      b1 = 0.963 * b1 + w * 0.2965164;
+      b2 = 0.57 * b2 + w * 1.0526913;
+      y = b0 + b1 + b2 + w * 0.1848;
+    } else if (colour === 'brown') y = 0.995 * y + 0.1 * w;
+    else y = 0.97 * y + 0.03 * w;
+    out[i] = y;
+    pk = Math.max(pk, Math.abs(y));
+  }
+  for (let i = 0; i < out.length; i++) out[i]! *= 0.89 / pk;
+  return out;
+}
+
 describe('toCamelot', () => {
   it('maps tonics and modes onto the wheel', () => {
     expect(toCamelot(0, 'major')).toBe('8B');
@@ -101,6 +125,29 @@ describe('KeyEstimator', () => {
     expect(estimate(synthChords({ chords: [[57]], chordS: 16, sampleRate: SR }))).toEqual({ musicalKey: null, camelotKey: null, keyConfidence: null });
   });
 
+  // every tonic, both modes: i–iv–V–i and I–IV–V–I moved from A by −6…+5
+  const NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  it.each(Array.from({ length: 12 }, (_, i) => i - 6))('hears all 24 keys (A moved by %i)', (shift) => {
+    const up = (ch: number[]) => ch.map((m) => m + shift);
+    const tonic = (9 + shift + 12) % 12;
+    const minor = estimate(synthChords({ chords: [Am, Dm, E, Am].map(up), chordS: 2, sampleRate: SR }));
+    expect(minor.musicalKey).toBe(`${NAMES[tonic]} minor`);
+    expect(minor.camelotKey).toBe(toCamelot(tonic, 'minor'));
+    const major = estimate(synthChords({ chords: [A, D, E, A].map(up), chordS: 2, sampleRate: SR }));
+    expect(major.musicalKey).toBe(`${NAMES[tonic]} major`);
+    expect(major.camelotKey).toBe(toCamelot(tonic, 'major'));
+  });
+
+  it('hears a key at 44.1 kHz too', () => {
+    const k = new KeyEstimator(44100);
+    k.push(synthChords({ chords: [Am, Dm, E, Am], chordS: 2, sampleRate: 44100 }));
+    expect(k.finish().camelotKey).toBe('8A');
+  });
+
+  it('reports nothing for half a second of silence', () => {
+    expect(estimate(new Float32Array(SR / 2))).toEqual(NONE);
+  });
+
   it('chunking does not change the answer', () => {
     const pcm = synthChords({ chords: [Am, Dm, E, Am], chordS: 2, repeat: 2, sampleRate: SR });
     const whole = new KeyEstimator(SR);
@@ -108,20 +155,27 @@ describe('KeyEstimator', () => {
     expect(estimate(pcm, 777)).toEqual(whole.finish());
   });
 
-  // several seeds: a near-flat chroma can still correlate with one profile by chance
-  it.each([12345, 1, 7, 42, 2024])('reports nothing for white noise (seed %i)', (seed) => {
-    let s = seed;
-    const pcm = new Float32Array(20 * SR);
-    for (let i = 0; i < pcm.length; i++) {
-      s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-      pcm[i] = ((s >>> 0) / 4294967296 * 2 - 1) * 0.5;
-    }
-    expect(estimate(pcm)).toEqual({ musicalKey: null, camelotKey: null, keyConfidence: null });
+  // noise of every colour and length: a key on any seed is a false key.
+  // Seeds are spread (k · 2654435761) so they are not neighbours.
+  const NONE = { musicalKey: null, camelotKey: null, keyConfidence: null };
+  const seeds = (n: number) => Array.from({ length: n }, (_, k) => ((k + 1) * 2654435761) >>> 0);
+  const keyed = (make: (seed: number) => Float32Array, n: number) =>
+    seeds(n).filter((seed) => estimate(make(seed), 16384).musicalKey != null);
+
+  it.each([2, 10, 20])('reports nothing for white noise, 40 seeds (%i s)', (seconds) => {
+    expect(keyed((seed) => noise('white', seconds, seed), 40)).toEqual([]);
+  });
+  it.each([['pink', 20], ['brown', 20], ['red', 20], ['pink', 180], ['brown', 180], ['red', 180]] as const)(
+    'reports nothing for %s noise, 20 seeds (%i s)',
+    (colour, seconds) => {
+      expect(keyed((seed) => noise(colour, seconds, seed), 20)).toEqual([]);
+    },
+    30_000,
+  );
+  it('reports nothing for silence', () => {
+    expect(estimate(new Float32Array(20 * SR))).toEqual(NONE);
   });
 
-  it('reports nothing for silence', () => {
-    expect(estimate(new Float32Array(20 * SR))).toEqual({ musicalKey: null, camelotKey: null, keyConfidence: null });
-  });
 
   it('defaults to the DJ sample rate', () => {
     expect(new KeyEstimator().sampleRate).toBe(SR);
