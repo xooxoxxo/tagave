@@ -262,8 +262,35 @@ export async function createIntegrityRoutes(
 
       const ar = summarizeAccurateRip(ripLogs);
 
+      // Album facts the Duplicate Quality Advisor compares beside the measurements
+      const [facts] = (await pgSql`
+        select la.title_guess as title, la.artist_guess as artist, la.release_group_id::text as release_group_id,
+               r.track_count as expected_tracks, coalesce(la.preferred, false) as preferred,
+               (la.dir_paths)[1] as folder,
+               exists (
+                 select 1 from local_tracks lt join files f on f.id = lt.audio_file_id
+                  where lt.local_album_id = la.id and f.status = 'present' and f.has_embedded_art
+               ) as has_embedded_art,
+               (select count(*)::int from player_plays pp where pp.local_album_id = la.id) as play_count
+          from local_albums la
+          left join releases r on r.id = la.release_id
+         where la.id = ${albumId}::uuid
+      `) as unknown as Array<Record<string, unknown>>;
+
       const response: AlbumIntegrityResponse = {
         albumId,
+        ...(facts ? {
+          album: {
+            title: (facts['title'] as string | null) ?? null,
+            artist: (facts['artist'] as string | null) ?? null,
+            releaseGroupId: (facts['release_group_id'] as string | null) ?? null,
+            expectedTracks: toNum(facts['expected_tracks']),
+            hasEmbeddedArt: Boolean(facts['has_embedded_art']),
+            playCount: Number(facts['play_count'] ?? 0),
+            folder: (facts['folder'] as string | null) ?? null,
+            preferred: Boolean(facts['preferred']),
+          },
+        } : {}),
         summary: {
           totalTracks: tracks.length,
           analyzedTracks,

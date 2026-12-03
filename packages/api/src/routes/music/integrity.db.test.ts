@@ -225,6 +225,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('audio integrity routes (db)', (
       accurateRipConfidence: 42,
     });
     expect(body.summary.rgAlbumGainDb).toBeCloseTo(-4.2, 1);
+    // PR 3B: the album facts the Duplicate Quality Advisor compares
+    expect(body.album).toMatchObject({ title: 'Test Album', releaseGroupId: null, expectedTracks: null, hasEmbeddedArt: false, playCount: 0, preferred: false });
     expect(body.tracks).toHaveLength(2);
     expect(body.tracks[0]).toMatchObject({
       fileId: file1Id,

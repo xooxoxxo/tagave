@@ -107,6 +107,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('versions grouping, prefer toggl
       { localAlbumId: hiResAlbum, audioFileId: f2, trackNo: 1, titleGuess: 'Airbag' },
       { localAlbumId: soloAlbum, audioFileId: f3, trackNo: 1, titleGuess: 'Intro' },
     ]);
+    // Track 4 §4.1: the CD copy was measured (DR9, one suspect track); the hi-res copy not yet
+    await client`insert into file_audio_analysis (file_id, library_id, dr_score, album_dr_score, transcode_verdict)
+                  values (${f1}::uuid, ${libraryId}::uuid, 9, 9, 'suspect')`;
 
     await db.insert(collectionItems).values({
       id: physicalItemId,
@@ -161,6 +164,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('versions grouping, prefer toggl
     expect(body.digital).toHaveLength(2);
     expect(body.digital[0]).toMatchObject({ id: cdAlbum, preferred: true, bitDepth: 16, sampleRate: 44100, isCurrent: true });
     expect(body.digital[1]).toMatchObject({ id: hiResAlbum, preferred: false, bitDepth: 24, sampleRate: 96000, isCurrent: false });
+    expect(body.digital[0]).toMatchObject({ drScore: 9, suspectTracks: 1, accurateRipStatus: null });
+    expect(body.digital[1]).toMatchObject({ drScore: null, suspectTracks: 0 });
     expect(body.physical).toHaveLength(1);
     expect(body.physical[0]).toMatchObject({ id: physicalItemId, folder: 'Vinyl', mediaCondition: 'Near Mint (NM or M-)' });
 

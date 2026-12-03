@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { accurateRipStatusSchema } from './audioIntegrity.js';
 
 export const scanKindSchema = z.enum(['back', 'inlay', 'tray', 'disc', 'booklet', 'other']);
 export type ScanKind = z.infer<typeof scanKindSchema>;
@@ -55,6 +56,12 @@ export const ownedDigitalVersionSchema = z.object({
   catalogNumber: z.string().nullable(),
   coverUrl: z.string().nullable(),
   isCurrent: z.boolean(),
+  /** Track 4 §4.1 quiet badges: album DR14 (0..30) once quality.audit measured it */
+  drScore: z.number().int().nullable().optional(),
+  /** best AccurateRip verdict among the album's rip logs */
+  accurateRipStatus: accurateRipStatusSchema.nullable().optional(),
+  /** tracks whose spectrum looks like a lossy transcode */
+  suspectTracks: z.number().int().nonnegative().optional(),
 }).strict();
 export type OwnedDigitalVersion = z.infer<typeof ownedDigitalVersionSchema>;
 

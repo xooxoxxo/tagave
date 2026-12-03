@@ -42,6 +42,18 @@ function firstLabelInfo(rawLabels: unknown): { label: string | null; catalogNumb
   return { label: name, catalogNumber: catno };
 }
 
+const AR_STATUSES = new Set(['verified', 'partial', 'mismatch', 'not_in_db', 'none']);
+
+/** The quiet integrity badges of one digital copy; nothing at all before it was measured. */
+function integrityBadges(r: { dr_score: number | null; suspect_tracks: number; accuraterip_status: string | null } | undefined): Pick<OwnedDigitalVersion, 'drScore' | 'accurateRipStatus' | 'suspectTracks'> {
+  if (!r) return {};
+  return {
+    drScore: r.dr_score == null ? null : Number(r.dr_score),
+    accurateRipStatus: r.accuraterip_status && AR_STATUSES.has(r.accuraterip_status) ? (r.accuraterip_status as OwnedDigitalVersion['accurateRipStatus']) : null,
+    suspectTracks: Number(r.suspect_tracks ?? 0),
+  };
+}
+
 export async function loadOwnedVersions(
   db: Db,
   anchor: AlbumVersionAnchor,
@@ -158,6 +170,25 @@ export async function loadOwnedVersions(
   }
 
   const digitalIds = digitalRows.map((r) => String(r['id']));
+  // Track 4 §4.1 quiet badges: album DR14, the best AccurateRip verdict and
+  // suspect transcodes per copy, once quality.audit and riplog.parse ran
+  const integrityRows = digitalIds.length === 0 ? [] : (await db.execute(sql`
+    select la.id::text as id,
+           (select coalesce(max(faa.album_dr_score), round(avg(faa.dr_score)))::int
+              from local_tracks lt join file_audio_analysis faa on faa.file_id = lt.audio_file_id
+             where lt.local_album_id = la.id) as dr_score,
+           (select count(*)::int
+              from local_tracks lt join file_audio_analysis faa on faa.file_id = lt.audio_file_id
+             where lt.local_album_id = la.id and faa.transcode_verdict = 'suspect') as suspect_tracks,
+           (select srl.accuraterip_status from sidecar_rip_logs srl
+             where srl.local_album_id = la.id and srl.accuraterip_status is not null
+             order by case srl.accuraterip_status when 'verified' then 0 when 'partial' then 1 when 'mismatch' then 2 when 'not_in_db' then 3 else 4 end,
+                      srl.accuraterip_confidence desc nulls last
+             limit 1) as accuraterip_status
+      from local_albums la
+     where la.id in (${sql.join(digitalIds.map((id) => sql`${id}::uuid`), sql`, `)})
+  `)) as unknown as Array<{ id: string; dr_score: number | null; suspect_tracks: number; accuraterip_status: string | null }>;
+  const integrityById = new Map(integrityRows.map((r) => [r.id, r]));
   const physicalRows = (await db.execute(sql`
     select ci.id::text as id,
            ci.folder_name,
@@ -208,6 +239,7 @@ export async function loadOwnedVersions(
       catalogNumber: lbl.catalogNumber,
       coverUrl: r['has_art'] ? `/api/v1/images/album/${id}` : null,
       isCurrent: id === albumId,
+      ...integrityBadges(integrityById.get(id)),
     };
   });
 
