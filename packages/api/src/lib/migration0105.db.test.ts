@@ -42,13 +42,14 @@ describe.skipIf(!url)('0105 harmonic dj and ledger (integration)', () => {
       musical_key: 'character varying(16)',
       key_confidence: 'real',
     });
-    const idx = (await sql`select indexname from pg_indexes where indexname in ('idx_dj_analysis_bpm_key', 'idx_player_plays_user_started', 'idx_listens_user_lib_at')`).map((r) => r['indexname']);
-    const defs = Object.fromEntries((await sql`select indexname, indexdef from pg_indexes where indexname in ('idx_dj_analysis_bpm_key', 'idx_player_plays_user_started', 'idx_listens_user_lib_at')`).map((r) => [r['indexname'] as string, r['indexdef'] as string]));
+    const idx = (await sql`select indexname from pg_indexes where indexname in ('idx_dj_analysis_bpm_key', 'idx_dj_analysis_bpm', 'idx_player_plays_user_started', 'idx_listens_user_lib_at')`).map((r) => r['indexname']);
+    const defs = Object.fromEntries((await sql`select indexname, indexdef from pg_indexes where indexname in ('idx_dj_analysis_bpm_key', 'idx_dj_analysis_bpm', 'idx_player_plays_user_started', 'idx_listens_user_lib_at')`).map((r) => [r['indexname'] as string, r['indexdef'] as string]));
     expect(defs['idx_dj_analysis_bpm_key']).toContain('(camelot_key, bpm) WHERE ((error IS NULL) AND (bpm IS NOT NULL))');
+    expect(defs['idx_dj_analysis_bpm']).toContain('(bpm) WHERE ((error IS NULL) AND (bpm IS NOT NULL))');
     expect(defs['idx_player_plays_user_started']).toContain('(user_id, started_at DESC) WHERE (heard = true)');
     expect(defs['idx_listens_user_lib_at']).toContain('(user_id, library_id, listened_at DESC)');
     expect(defs['idx_listens_user_lib_at']).not.toContain('WHERE');
-    expect(idx.sort()).toEqual(['idx_dj_analysis_bpm_key', 'idx_listens_user_lib_at', 'idx_player_plays_user_started']);
+    expect(idx.sort()).toEqual(['idx_dj_analysis_bpm', 'idx_dj_analysis_bpm_key', 'idx_listens_user_lib_at', 'idx_player_plays_user_started']);
   });
 
   it('runs a second time without error', async () => {

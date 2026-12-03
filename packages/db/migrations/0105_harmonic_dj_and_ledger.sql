@@ -22,6 +22,9 @@ alter table dj_track_analysis
 
 create index if not exists idx_dj_analysis_bpm_key
   on dj_track_analysis (camelot_key, bpm) where error is null and bpm is not null;
+-- serves "mixes well" for tracks with no key
+create index if not exists idx_dj_analysis_bpm
+  on dj_track_analysis (bpm) where error is null and bpm is not null;
 create index if not exists idx_player_plays_user_started
   on player_plays (user_id, started_at desc) where heard = true;
 create index if not exists idx_listens_user_lib_at

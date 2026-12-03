@@ -46,5 +46,6 @@ export const djTrackAnalysis = pgTable(
   (table) => ({
     hashIdx: index('idx_dj_track_analysis_hash').on(table.audioHash),
     bpmKeyIdx: index('idx_dj_analysis_bpm_key').on(table.camelotKey, table.bpm).where(sql`error is null and bpm is not null`),
+    bpmIdx: index('idx_dj_analysis_bpm').on(table.bpm).where(sql`error is null and bpm is not null`),
   })
 );
