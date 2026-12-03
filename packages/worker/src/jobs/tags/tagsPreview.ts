@@ -142,6 +142,9 @@ export function decideField(
  * audio (its hash differs from the file's) does not count; a tag-only change
  * keeps the hash, so a file re-tagged since its audit still has its values.
  */
+/** ReplayGain fields an Opus file cannot carry (tagave_tagwriter.py OPUS_SKIPPED) */
+const OPUS_UNWRITABLE: ReadonlySet<CanonicalField> = new Set(['replaygain_track_peak', 'replaygain_album_peak']);
+
 export async function loudnessForFiles(ctx: WorkerContext, audioFileIds: readonly string[]): Promise<Map<string, ReplayGainMeasurement>> {
   const out = new Map<string, ReplayGainMeasurement>();
   if (audioFileIds.length === 0) return out;
@@ -153,7 +156,10 @@ export async function loudnessForFiles(ctx: WorkerContext, audioFileIds: readonl
       join files f on f.id = faa.file_id
      where faa.file_id = any(${[...audioFileIds]}::uuid[])
        and faa.rg_track_gain_db is not null
-       and (faa.audio_hash is null or f.audio_hash is null or faa.audio_hash = f.audio_hash)`) as unknown as Array<ReplayGainMeasurement & { fileId: string }>;
+       -- fresh only while the file is the one quality.audit measured (its size
+       -- and mtime; its audio hash is a different hash from files.audio_hash).
+       -- Tag writes that keep the audio carry the measurement forward.
+       and faa.file_size_bytes = f.size_bytes and faa.file_mtime = f.mtime`) as unknown as Array<ReplayGainMeasurement & { fileId: string }>;
   for (const { fileId, ...m } of rows) out.set(fileId, m);
   return out;
 }
@@ -425,7 +431,7 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
     const chunkFiles = nonSplitIds.length === 0
       ? []
       : await db
-          .select({ id: files.id, scanRootId: files.scanRootId, relPath: files.relPath, tagsRaw: files.tagsRaw })
+          .select({ id: files.id, scanRootId: files.scanRootId, relPath: files.relPath, tagsRaw: files.tagsRaw, codec: files.codec })
           .from(files)
           .where(inArray(files.id, nonSplitIds));
     const fileById = new Map(chunkFiles.map((f) => [f.id, f]));
@@ -474,8 +480,13 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
             continue;
           }
           const locked = manualLocksMap!.get(audioFileId) ?? new Set<string>();
-          target = (field) => ({
-            canonical: isReplayGainField(field) ? (replayGainTagValue(field, loudness) ?? null) : null,
+          // Opus has no ReplayGain peak tags (its gains go to R128_*_GAIN): the
+          // writer skips peaks there, so asking for them fails verification.
+          const opus = /opus/i.test(file.codec ?? '');
+          target = (field, current) => ({
+            canonical: !isReplayGainField(field) ? null
+              : opus && OPUS_UNWRITABLE.has(field) ? current
+              : (replayGainTagValue(field, loudness) ?? null),
             locked: locked.has(field),
           });
         } else {

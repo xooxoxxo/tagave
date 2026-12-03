@@ -3,8 +3,9 @@
  * real database and the mutagen sidecar: quality.audit's measurements in
  * file_audio_analysis → preview (only the four ReplayGain fields, on an album
  * that is not identified) → apply (audio hash verified) → revert, which
- * removes the tags again. A file with no measurement is skipped, never
- * blanked.
+ * removes the tags again. A file with no measurement, or one measured before
+ * it last changed, is skipped, never blanked. An Opus file gets R128 gains
+ * and no peaks.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -45,9 +46,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
   const albumId = randomUUID();
   const measuredId = randomUUID();
   const unmeasuredId = randomUUID();
+  const opusId = randomUUID();
+  const staleId = randomUUID();
   const dir = 'Burial/2007 - Untrue';
   const measuredPath = `${dir}/01 - Archangel.flac`;
   const unmeasuredPath = `${dir}/02 - Near Dark.flac`;
+  const opusPath = `${dir}/03 - Ghost Hardware.opus`;
+  const stalePath = `${dir}/04 - Endorphin.flac`;
+  const stats = new Map<string, { size: number; mtime: number }>();
 
   const planOf = async (planId: string) => (await db.select().from(tagPlans).where(eq(tagPlans.id, planId)))[0];
 
@@ -65,21 +71,27 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
     await db.insert(localAlbums).values({
       id: albumId, libraryId, clusterKey: `test:${albumId}`, dirPaths: [dir], titleGuess: 'Untrue', artistGuess: 'Burial', trackCount: 2, state: 'unidentified',
     });
-    for (const [id, rel, n] of [[measuredId, measuredPath, 1], [unmeasuredId, unmeasuredPath, 2]] as const) {
+    for (const [id, rel, n] of [[measuredId, measuredPath, 1], [unmeasuredId, unmeasuredPath, 2], [opusId, opusPath, 3], [staleId, stalePath, 4]] as const) {
       const full = path.join(tempDir, rel);
+      const opus = rel.endsWith('.opus');
       await fs.mkdir(path.dirname(full), { recursive: true });
-      execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-y', full], { stdio: 'pipe' });
+      execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1', ...(opus ? ['-c:a', 'libopus'] : []), '-y', full], { stdio: 'pipe' });
       await writer.write(full, { title: `Track ${n}`, album: 'Untrue', artist: 'Burial', tracknumber: String(n) }, { id3Version: '2.4' });
       const stat = await fs.stat(full);
+      const mtime = Math.floor(stat.mtimeMs / 1000);
+      stats.set(id, { size: stat.size, mtime });
       await db.insert(files).values({ handler: 'audio',
-        id, libraryId, scanRootId: rootId, relPath: rel, sizeBytes: stat.size, container: 'FLAC', codec: 'FLAC',
-        lossless: true, durationMs: 1000, status: 'present', tagsRaw: tagSnapshotOf(await parseFile(full)),
+        id, libraryId, scanRootId: rootId, relPath: rel, sizeBytes: stat.size, mtime,
+        container: opus ? 'Ogg' : 'FLAC', codec: opus ? 'Opus' : 'FLAC',
+        lossless: !opus, durationMs: 1000, status: 'present', tagsRaw: tagSnapshotOf(await parseFile(full)),
       });
       await db.insert(localTracks).values({ localAlbumId: albumId, audioFileId: id, trackNo: n, state: 'unmatched' });
     }
-    await client`
-      insert into file_audio_analysis (file_id, library_id, lufs_integrated, true_peak_dbtp, rg_track_gain_db, rg_track_peak, rg_album_gain_db, rg_album_peak, dr_score)
-      values (${measuredId}::uuid, ${libraryId}::uuid, -11.46, -0.05, -6.54, 0.988547, -7.1, 1, 8)`;
+    for (const [id, size] of [[measuredId, stats.get(measuredId)!.size], [opusId, stats.get(opusId)!.size], [staleId, stats.get(staleId)!.size - 1]] as const) {
+      await client`
+        insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, lufs_integrated, true_peak_dbtp, rg_track_gain_db, rg_track_peak, rg_album_gain_db, rg_album_peak, dr_score)
+        values (${id}::uuid, ${libraryId}::uuid, ${size}, ${stats.get(id)!.mtime}, -11.46, -0.05, -6.54, 0.988547, -7.1, 1, 8)`;
+    }
   }, 60_000);
 
   afterAll(async () => {
@@ -109,12 +121,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
     await tagsPreviewJob(ctx, planId);
     const previewed = await planOf(planId);
     expect(previewed.status).toBe('previewed');
-    expect(previewed.stats).toMatchObject({ filesTouched: 1, fieldsModified: 4 });
-    expect(previewed.stats.filesSkipped).toEqual([{ audioFileId: unmeasuredId, reason: 'not_analyzed', message: 'not measured yet' }]);
-    const [item] = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
-    expect((item.diff as Array<{ field: string }>).map((d) => d.field).sort()).toEqual([
-      'replaygain_album_gain', 'replaygain_album_peak', 'replaygain_track_gain', 'replaygain_track_peak',
-    ]);
+    expect(previewed.stats).toMatchObject({ filesTouched: 2, fieldsModified: 6 });
+    expect(new Set(previewed.stats.filesSkipped)).toEqual(new Set([
+      { audioFileId: unmeasuredId, reason: 'not_analyzed', message: 'not measured yet' },
+      { audioFileId: staleId, reason: 'not_analyzed', message: 'not measured yet' },
+    ]));
+    const items = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
+    const fieldsOf = (id: string) => (items.find((i: any) => i.audioFileId === id).diff as Array<{ field: string }>).map((d) => d.field).sort();
+    expect(fieldsOf(measuredId)).toEqual(['replaygain_album_gain', 'replaygain_album_peak', 'replaygain_track_gain', 'replaygain_track_peak']);
+    expect(fieldsOf(opusId)).toEqual(['replaygain_album_gain', 'replaygain_track_gain']);
 
     await tagsApplyJob(ctx, { planId });
     expect((await planOf(planId)).status).toBe('applied');
@@ -124,9 +139,18 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
       replaygain_album_gain: '-7.10 dB', replaygain_album_peak: '1.000000',
       title: 'Track 1', album: 'Untrue',
     });
-    const [applied] = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
+    const appliedItems = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
+    expect(appliedItems.map((i: any) => i.status)).toEqual(['applied', 'applied']);
+    const applied = appliedItems.find((i: any) => i.audioFileId === measuredId);
     expect(applied.audioHashBefore).toBeTruthy();
     expect(applied.audioHashAfter).toBe(applied.audioHashBefore);
+    // Opus: the gains as R128 (Q7.8 against -23 LUFS), no peaks
+    const opusFull = path.join(tempDir, opusPath);
+    const opusTags = await writer.read(opusFull);
+    expect(opusTags).toMatchObject({ replaygain_track_gain: '-6.54 dB', replaygain_album_gain: '-7.10 dB' });
+    expect(opusTags['replaygain_track_peak']).toBeUndefined();
+    const opusNative = (await parseFile(opusFull)).native['vorbis'] ?? [];
+    expect(opusNative.find((t) => t.id === 'R128_TRACK_GAIN')?.value).toBe(String(Math.round((-6.54 - 5) * 256)));
 
     // a second preview finds the file already correct
     const again = randomUUID();
@@ -136,7 +160,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
       policy: { preset: 'replaygain', id3Version: '2.4', multiValueSeparator: '; ', organize: false, split: false },
     });
     await tagsPreviewJob(ctx, again);
-    expect((await planOf(again)).stats).toMatchObject({ filesTouched: 0, filesAlreadyCorrect: 1 });
+    // (the write kept the audio, so the measurement carried over to the new size and mtime)
+    expect((await planOf(again)).stats).toMatchObject({ filesTouched: 0, filesAlreadyCorrect: 2 });
 
     const revertPlanId = randomUUID();
     await tagsRevertJob(ctx, { planId, revertPlanId });

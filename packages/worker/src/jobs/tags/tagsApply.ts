@@ -772,10 +772,21 @@ async function recordApplied(
       appliedAt: new Date(),
     })
     .where(eq(tagPlanItems.id, itemId));
+  const state = fileStateAfterWrite({ size: stats.size, mtimeMs: Number(stats.mtimeMs), dev: stats.dev, ino: stats.ino }, rawTags, audioHash);
+  // The writer verified the audio stream is unchanged, so a loudness / spectral
+  // measurement that matched the file before this write still holds: carry it
+  // to the new size and mtime (quality.audit and the ReplayGain plan judge
+  // freshness by them). A measurement already stale stays stale.
+  await ctx.sql`
+    update file_audio_analysis faa
+       set file_size_bytes = ${state.sizeBytes}, file_mtime = ${state.mtime}
+      from files f
+     where f.id = faa.file_id and faa.file_id = ${audioFileId}::uuid
+       and faa.file_size_bytes = f.size_bytes and faa.file_mtime = f.mtime`;
   // Update files in the walk's units, with fresh digests
   await ctx.db
     .update(files)
-    .set(fileStateAfterWrite({ size: stats.size, mtimeMs: Number(stats.mtimeMs), dev: stats.dev, ino: stats.ino }, rawTags, audioHash))
+    .set(state)
     .where(eq(files.id, audioFileId));
 }
 
