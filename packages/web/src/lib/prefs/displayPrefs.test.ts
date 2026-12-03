@@ -15,6 +15,7 @@ describe('display preferences', () => {
       adaptiveColour: true,
       homeVaultShelf: true,
       eqGlow: false,
+      pocketIndex: 'auto',
     });
     expect(parseDisplayPrefs(null)).toEqual(DEFAULT_DISPLAY_PREFS);
   });
@@ -30,6 +31,7 @@ describe('display preferences', () => {
       adaptiveColour: false,
       homeVaultShelf: false,
       eqGlow: true,
+      pocketIndex: 'on',
     }))).toEqual({
       sidebarMode: 'rail',
       showSearchBar: false,
@@ -41,7 +43,14 @@ describe('display preferences', () => {
       adaptiveColour: false,
       homeVaultShelf: false,
       eqGlow: true,
+      pocketIndex: 'on',
     });
+  });
+
+  it('the pocket index setting is auto until chosen; an unknown value reads as auto', () => {
+    expect(parseDisplayPrefs('{}').pocketIndex).toBe('auto');
+    expect(parseDisplayPrefs(JSON.stringify({ pocketIndex: 'maybe' })).pocketIndex).toBe('auto');
+    expect(parseDisplayPrefs(JSON.stringify({ pocketIndex: 'off' })).pocketIndex).toBe('off');
   });
 
   it('migrates legacy sidebarAutoHide / sidebarPinned and string modes safely', () => {

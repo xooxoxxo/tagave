@@ -1,0 +1,11 @@
+/* The offline hairline at the top of the page content: quiet, one line. */
+.line {
+  margin: 0;
+  padding: var(--space-xs) 0;
+  border-top: 1px solid var(--line);
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -12,6 +12,8 @@ import { Button, SegmentedControl, Select, SettingsGroup, SettingsRow } from '..
 import { useDisplayPrefs } from '../../lib/prefs/displayPrefs';
 import { ALBUM_WIDGETS, DEFAULT_ALBUM_WIDGETS, type WidgetPlacement } from '../../lib/prefs/albumWidgets';
 import { ThemeSetting } from '../../ui/themes/ThemeSetting';
+import { useMediaQuery } from '../../lib/hooks/useMediaQuery';
+import { pocketEnabled, turnPocketOff } from '../../lib/offline/pocketSync';
 
 export function AppearanceSection() {
   return <AppearanceSectionView theme={<ThemeSetting />} />;
@@ -34,10 +36,15 @@ export function AppearanceSectionView({ theme }: { theme: ReactNode }) {
  * desktop sidebar is expanded or collapsed to the slim icon rail, whether
  * the whisper-faint top-center search pill shows, the artwork under short
  * albums and where each detail sits in an album's header (the album page's
- * Customize lands on #album-widgets), the artist page's layout, the equalizer glow.
+ * Customize lands on #album-widgets), the artist page's layout, the equalizer
+ * glow, and whether this device keeps the offline pocket index (shown
+ * resolved: 'auto' reads On on a phone or an installed app).
  */
 function DisplaySettings() {
   const [prefs, setPrefs] = useDisplayPrefs();
+  const standalone = useMediaQuery('(display-mode: standalone)');
+  const coarse = useMediaQuery('(pointer: coarse)');
+  const pocketOn = pocketEnabled(prefs.pocketIndex, { standalone, coarse });
   return <>
     <SettingsGroup title="Navigation" meta="Sidebar and top search">
       <SettingsRow as="div" label="Sidebar">
@@ -109,6 +116,20 @@ function DisplaySettings() {
     <SettingsGroup title="Player">
       <SettingsRow as="div" label="Equalizer glow">
         <SegmentedControl size="sm" label="Equalizer glow" value={prefs.eqGlow ? 'on' : 'off'} onChange={(v) => setPrefs({ eqGlow: v === 'on' })} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
+      </SettingsRow>
+    </SettingsGroup>
+    <SettingsGroup title="Offline">
+      <SettingsRow as="div" label="Offline pocket index">
+        <SegmentedControl
+          size="sm"
+          label="Offline pocket index"
+          value={pocketOn ? 'on' : 'off'}
+          onChange={(v) => {
+            setPrefs({ pocketIndex: v });
+            if (v === 'off') void turnPocketOff().catch(() => undefined);
+          }}
+          options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
+        />
       </SettingsRow>
     </SettingsGroup>
   </>;

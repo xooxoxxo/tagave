@@ -41,7 +41,7 @@ export interface ScanRootWithStatus extends ScanRoot {
 }
 
 const LIBRARY_QUERY_KEY = ['library'];
-const LIBRARIES_QUERY_KEY = ['libraries'];
+export const LIBRARIES_QUERY_KEY = ['libraries'];
 const ALBUMS_QUERY_KEY = ['albums'];
 const SCAN_ROOTS_QUERY_KEY = ['scan-roots'];
 

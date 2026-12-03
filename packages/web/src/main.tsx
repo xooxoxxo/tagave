@@ -30,6 +30,7 @@ import { startDiagnostics } from './lib/api/diagnostics';
 import { installChunkErrorReload } from './lib/api/buildCheck';
 import { NewBuildNotice } from './app/shell/NewBuildNotice';
 import { registerServiceWorker } from './lib/api/serviceWorker';
+import { startPocketSync } from './lib/offline/pocketSync';
 
 applyTheme(readThemePreference());
 // off unless switched on in the console (services/diagnostics.ts)
@@ -38,6 +39,8 @@ startDiagnostics();
 installChunkErrorReload();
 // installable on a phone, the app shell kept for a fast start (built bundles only)
 registerServiceWorker();
+// the offline pocket index: synced once signed in with a library, when the setting is on
+startPocketSync();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) throw new Error('Failed to find the root element');
