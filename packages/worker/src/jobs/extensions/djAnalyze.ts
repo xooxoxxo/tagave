@@ -17,7 +17,9 @@
  * since (a failed one after a week too). A changed file is hashed first
  * (its audio packets, no decode): the same audio keeps its row (a re-tag),
  * another track with that audio lends its row (a copy), only new audio is
- * decoded. Skips when the module is off (Settings › Modules).
+ * decoded. The loudness is the integrity lab's (file_audio_analysis) when
+ * it is current for the file, else the analyzer's. Skips when the module is
+ * off (Settings › Modules).
  */
 import path from 'node:path';
 import { djEnabled, recordDjError, saveDjAnalysis } from '@tagave/db';
@@ -45,6 +47,7 @@ type Result = { skipped: string } | { outcome: Outcome } | { queued: number; mor
 
 interface TrackRow {
   id: string;
+  file_id: string;
   rel_path: string;
   root_path: string;
   root_id: string;
@@ -82,7 +85,7 @@ export async function djAnalyzeJob(ctx: WorkerContext, data: DjAnalyzeJobData = 
 
 async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boolean, decoder: DjDecoder): Promise<Outcome> {
   const [t] = await ctx.sql<TrackRow[]>`
-    select lt.id::text as id, f.rel_path, sr.path as root_path, f.scan_root_id::text as root_id, f.status, f.size_bytes::float8 as size_bytes, f.mtime::float8 as mtime,
+    select lt.id::text as id, f.id::text as file_id, f.rel_path, sr.path as root_path, f.scan_root_id::text as root_id, f.status, f.size_bytes::float8 as size_bytes, f.mtime::float8 as mtime,
            lt.origin, lt.cue_start_ms, lt.duration_ms,
            d.audio_hash as a_hash, d.file_size_bytes::float8 as a_size, d.file_mtime::float8 as a_mtime, d.error as a_error,
            d.local_track_id is not null as has_row
@@ -114,20 +117,35 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
       if (twin) {
         await ctx.sql`
           insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence,
-                                         first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error)
+                                         first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error,
+                                         lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence)
           select ${localTrackId}, audio_hash, ${file.size}, ${file.mtime}, duration_ms, bpm, bpm_confidence,
-                 first_beat_ms, trim_start_ms, trim_end_ms, peaks, now(), null
+                 first_beat_ms, trim_start_ms, trim_end_ms, peaks, now(), null,
+                 lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence
             from dj_track_analysis where local_track_id = ${twin.id}
           on conflict (local_track_id) do update set
             audio_hash = excluded.audio_hash, file_size_bytes = excluded.file_size_bytes, file_mtime = excluded.file_mtime,
             duration_ms = excluded.duration_ms, bpm = excluded.bpm, bpm_confidence = excluded.bpm_confidence,
             first_beat_ms = excluded.first_beat_ms, trim_start_ms = excluded.trim_start_ms, trim_end_ms = excluded.trim_end_ms,
-            peaks = excluded.peaks, analyzed_at = now(), error = null`;
+            peaks = excluded.peaks, analyzed_at = now(), error = null,
+            lufs_integrated = excluded.lufs_integrated, true_peak_dbtp = excluded.true_peak_dbtp, camelot_key = excluded.camelot_key,
+            musical_key = excluded.musical_key, key_confidence = excluded.key_confidence`;
         return 'copied';
       }
     }
     const started = Date.now();
     const a = await decoder.analyze(full, window, t.root_id);
+    // the integrity lab's loudness for this very file, when it is current, is the one shown (a cue track is a window of the file, so never)
+    if (t.origin !== 'cue') {
+      const [lab] = await ctx.sql<Array<{ lufs: number; peak: number | null }>>`
+        select lufs_integrated::float8 as lufs, true_peak_dbtp::float8 as peak from file_audio_analysis
+         where file_id = ${t.file_id} and file_size_bytes is not distinct from ${file.size} and file_mtime is not distinct from ${file.mtime}
+           and lufs_integrated is not null`;
+      if (lab) {
+        a.lufsIntegrated = lab.lufs;
+        a.truePeakDbtp = lab.peak;
+      }
+    }
     await saveDjAnalysis(ctx.sql, localTrackId, { audioHash, fileSizeBytes: file.size, fileMtime: file.mtime, ...a });
     log.debug({ ms: Date.now() - started, bpm: a.bpm, durationMs: a.durationMs }, 'dj analysis done');
     return 'analyzed';

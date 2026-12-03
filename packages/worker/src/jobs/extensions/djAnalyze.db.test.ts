@@ -191,6 +191,75 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !ffmpegAvailable())('dj.analyz
     expect(rb.first_beat_ms).toBe(ra.first_beat_ms);
   }, 60_000);
 
+  describe('key and loudness', () => {
+    /** The real hash with an analysis the test chooses. */
+    const fake = (over: Partial<Awaited<ReturnType<DjDecoder['analyze']>>> = {}): DjDecoder => ({
+      hash: (p, w, rootId) => djAudioHash(p, w, { rootId }),
+      analyze: async () => ({
+        durationMs: 10000, bpm: 120, bpmConfidence: 0.9, firstBeatMs: 100, trimStartMs: 0, trimEndMs: 10000, peaks: new Uint8Array(900),
+        camelotKey: '8A', musicalKey: 'A minor', keyConfidence: 0.6, lufsIntegrated: -9.5, truePeakDbtp: -0.4, ...over,
+      }),
+    });
+    const keyRow = async (trackId: string) => {
+      const [r] = await sql`select lufs_integrated::float8 as lufs, true_peak_dbtp::float8 as tp, camelot_key, musical_key, key_confidence::float8 as kc
+                              from dj_track_analysis where local_track_id = ${trackId}`;
+      return r;
+    };
+    const lab = async (fileId: string, over: { size?: number | null; lufs?: number | null; tp?: number | null } = {}) => {
+      const [f] = await sql`select size_bytes::float8 as size, mtime::float8 as mtime from files where id = ${fileId}`;
+      await sql`insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, lufs_integrated, true_peak_dbtp)
+                values (${fileId}, ${libraryId}, ${over.size === undefined ? f.size : over.size}, ${f.mtime}, ${over.lufs === undefined ? -11.2 : over.lufs}, ${over.tp === undefined ? -1.1 : over.tp})`;
+    };
+
+    it('stores key and loudness from the analysis', async () => {
+      const t = await track('kl-plain', { bpm: 120, seconds: 5, seed: 21 }, { trackNo: 30 });
+      expect(await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake())).toEqual({ outcome: 'analyzed' });
+      const r = await keyRow(t.trackId);
+      expect(r).toMatchObject({ camelot_key: '8A', musical_key: 'A minor', lufs: -9.5 });
+      expect(r.tp).toBeCloseTo(-0.4, 4);
+      expect(r.kc).toBeCloseTo(0.6, 5);
+    }, 60_000);
+
+    it("prefers the file's integrity-lab loudness when current", async () => {
+      const t = await track('kl-lab', { bpm: 120, seconds: 5, seed: 22 }, { trackNo: 31 });
+      await lab(t.fileId);
+      await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake());
+      const r = await keyRow(t.trackId);
+      expect(r.lufs).toBeCloseTo(-11.2, 4);
+      expect(r.tp).toBeCloseTo(-1.1, 4);
+      expect(r).toMatchObject({ camelot_key: '8A', musical_key: 'A minor' });
+    }, 60_000);
+
+    it('ignores stale integrity-lab loudness', async () => {
+      const t = await track('kl-stale', { bpm: 120, seconds: 5, seed: 23 }, { trackNo: 32 });
+      await lab(t.fileId, { size: 1 });
+      await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake());
+      const r = await keyRow(t.trackId);
+      expect(r.lufs).toBeCloseTo(-9.5, 4);
+      expect(r.tp).toBeCloseTo(-0.4, 4);
+    }, 60_000);
+
+    it('cue tracks never take the file\'s loudness', async () => {
+      const t = await track('kl-cue', { bpm: 120, seconds: 5, seed: 24 }, { trackNo: 33 });
+      await lab(t.fileId);
+      await sql`update local_tracks set origin = 'cue', cue_start_ms = 0 where id = ${t.trackId}`;
+      await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake());
+      const r = await keyRow(t.trackId);
+      expect(r.lufs).toBeCloseTo(-9.5, 4);
+      expect(r.tp).toBeCloseTo(-0.4, 4);
+    }, 60_000);
+
+    it('a copy of measured audio carries key and loudness', async () => {
+      const a = await track('kl-twin-a', { bpm: 118, seconds: 5, seed: 9 }, { trackNo: 34, title: 'Twin K' });
+      const b = await track('kl-twin-b', { bpm: 118, seconds: 5, seed: 9 }, { trackNo: 35, title: 'Twin K (b)' });
+      await djAnalyzeJob(ctx, { localTrackId: a.trackId }, fake());
+      expect(await djAnalyzeJob(ctx, { localTrackId: b.trackId }, fake())).toEqual({ outcome: 'copied' });
+      const r = await keyRow(b.trackId);
+      expect(r).toMatchObject({ camelot_key: '8A', musical_key: 'A minor', lufs: -9.5 });
+      expect(r.tp).toBeCloseTo(-0.4, 4);
+    }, 60_000);
+  });
+
   it('a cue image track is measured in its own window', async () => {
     // one file: 20 s at 96 BPM, then 20 s at 150 BPM; the second track starts at 20 s
     const s1 = synthTrack({ sampleRate: 44100, bpm: 96, seconds: 20, pad: 0.1 });
