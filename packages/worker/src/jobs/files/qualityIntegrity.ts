@@ -238,7 +238,9 @@ export async function qualityIntegrityJob(
     checked++;
     if (verdict.status === 'ok') {
       ok++;
-      if (wasBad.has(row.file_id)) clearedFileIds.push(row.file_id);
+      // an explicit album or file check reconciles its gap whatever the file's
+      // last verdict was (corrupt, then 'error' while missing, then ok)
+      if (wasBad.has(row.file_id) || data.albumId || data.fileId) clearedFileIds.push(row.file_id);
     }
     else if (verdict.status === 'corrupt') {
       corrupt++;
