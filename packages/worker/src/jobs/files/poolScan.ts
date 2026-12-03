@@ -37,9 +37,10 @@ import {
   type AcoustIdRecording, type CanonicalRelease, type ReleaseQuery,
 } from '@tagave/core';
 import { tagSnapshotOf } from '@tagave/core/files';
+import { readLibrarySettings, readPoolPreflight } from '@tagave/db';
 import {
   DROP_POOL_STABLE_SECONDS, matchPercent, moveConfidence,
-  type DropPoolState, type PoolCandidate, type PoolFile, type PoolPairing, type PoolScanJobData,
+  type DropPoolState, type PoolCandidate, type PoolFile, type PoolPairing, type PoolPreflightWarning, type PoolScanJobData,
 } from '@tagave/shared';
 import type { WorkerContext } from '../../lib/context.js';
 import { exists, makeDirs, NDIGNORE, unanswered } from '../../lib/deletions.js';
@@ -56,6 +57,8 @@ import { localTrackViews, planTrackLinks } from '../../lib/trackLinks.js';
 import { loadRules } from '../../lib/autoAccept.js';
 import { decideAuto, fastPathOutcome, mbRelease, mbSearch, persistFetched, toScorable } from '../identify/identifyAlbum.js';
 import { queueImport } from './poolImport.js';
+import { decodeAndAuditFile } from './qualityAudit.js';
+import { verifySingleAudioFile } from './qualityIntegrity.js';
 
 /** A file still being written: a download client's part file. */
 const PARTIAL = /\.(?:part|partial|crdownload|download|!qb|!ut|tmp|aria2|opdownload)$/i;
@@ -63,11 +66,102 @@ const MAX_LOOKUPS = 3;
 /** identify's fingerprint rule (IDN-5): a release that explains this share with track parity. */
 const ACOUSTID_ACCEPT_COVERAGE = 0.8;
 
+export interface PoolPreflightFileInfo {
+  relPath: string;
+  absPath: string;
+  rootId: string;
+  container: string | null;
+  lossless: boolean;
+  sampleRate: number | null;
+  channels: number | null;
+}
+
+export interface PoolPreflightResult {
+  ok: boolean;
+  warning: PoolPreflightWarning | null;
+  message: string | null;
+}
+
 export interface PoolDeps {
   /** MusicBrainz search and release fetch; default identify's (cached, paced) */
   search?: (q: ReleaseQuery) => Promise<Array<{ release: { id: string; tracks?: unknown[] } }>>;
   release?: (mbid: string) => Promise<CanonicalRelease>;
+  /** Pre-flight integrity & spectral lossless check for staged Drop Pool albums (default runs flac -t + spectralCutoff). */
+  preflight?: (files: readonly PoolPreflightFileInfo[]) => Promise<PoolPreflightResult>;
   now?: () => Date;
+}
+
+/**
+ * Default Drop Pool pre-flight gate (Track 4 §4.1):
+ * Runs `flac -t` (or `ffmpeg -f null`) + `spectralCutoff` on lossless >= 44.1 kHz
+ * tracks in a staged `_Inbox` album. Returns a structured warning if any file is
+ * corrupt/truncated or flagged as a suspect lossy transcode.
+ */
+export async function runPoolPreflight(
+  files: readonly PoolPreflightFileInfo[],
+): Promise<PoolPreflightResult> {
+  const corruptFiles: PoolPreflightWarning['corruptFiles'] = [];
+  const suspectFiles: PoolPreflightWarning['suspectFiles'] = [];
+
+  for (const f of files) {
+    const integrity = await verifySingleAudioFile(f.absPath, {
+      rootId: f.rootId,
+      container: f.container,
+      relPath: f.relPath,
+    });
+    if (integrity.status === 'corrupt' || integrity.status === 'truncated') {
+      corruptFiles.push({ relPath: f.relPath, error: integrity.error ?? integrity.status });
+      continue;
+    }
+
+    const isLossless = f.lossless || path.posix.extname(f.relPath).toLowerCase() === '.flac';
+    const sr = f.sampleRate ?? 0;
+    if (isLossless && sr >= 44_100) {
+      try {
+        const audit = await decodeAndAuditFile(f.absPath, {
+          rootId: f.rootId,
+          sampleRate: sr,
+          channels: f.channels ?? 2,
+          lossless: true,
+        });
+        if (audit.spectral.verdict === 'suspect') {
+          suspectFiles.push({
+            relPath: f.relPath,
+            cutoffHz: audit.spectral.cutoffHz,
+            confidence: audit.spectral.confidence,
+          });
+        }
+      } catch (err) {
+        if (isOfflineError(err)) throw err;
+        // If spectral decode fails unexpectedly on an already-verified file, do not fabricate a transcode verdict
+      }
+    }
+  }
+
+  if (corruptFiles.length === 0 && suspectFiles.length === 0) {
+    return { ok: true, warning: null, message: null };
+  }
+
+  const kind: PoolPreflightWarning['kind'] =
+    corruptFiles.length > 0 && suspectFiles.length > 0
+      ? 'both'
+      : corruptFiles.length > 0
+        ? 'corrupt_audio'
+        : 'suspect_transcode';
+
+  const parts: string[] = [];
+  if (corruptFiles.length > 0) {
+    parts.push(`${corruptFiles.length} corrupt audio file${corruptFiles.length === 1 ? '' : 's'}`);
+  }
+  if (suspectFiles.length > 0) {
+    parts.push(`${suspectFiles.length} suspect lossy transcode${suspectFiles.length === 1 ? '' : 's'}`);
+  }
+
+  return {
+    ok: false,
+    warning: { kind, corruptFiles, suspectFiles },
+    message: `Pre-flight check halted auto-import: ${parts.join(' and ')}`,
+  };
 }
 
 interface Group {
@@ -272,9 +366,11 @@ async function identifyDrop(ctx: WorkerContext, libraryId: string, scanRoot: { i
   const root = scanRoot.path;
   // the files as their tags read
   const read: Array<PoolFile & { fields: ReturnType<typeof currentFieldsFrom> }> = [];
+  const preflightInputs: PoolPreflightFileInfo[] = [];
   for (const a of g.audio.sort((x, y) => x.relPath.localeCompare(y.relPath))) {
+    const absPath = path.join(root, a.relPath);
     try {
-      const meta = await fileGate().run<IAudioMetadata>(scanRoot.id, { op: 'parseAudio', path: path.join(root, a.relPath), options: { duration: true } });
+      const meta = await fileGate().run<IAudioMetadata>(scanRoot.id, { op: 'parseAudio', path: absPath, options: { duration: true } });
       const fields = currentFieldsFrom(tagSnapshotOf(meta));
       read.push({
         relPath: a.relPath, size: a.size, fields,
@@ -282,9 +378,27 @@ async function identifyDrop(ctx: WorkerContext, libraryId: string, scanRoot: { i
         disc: int(fields.discnumber), track: int(fields.tracknumber),
         durationMs: meta.format.duration ? Math.round(meta.format.duration * 1000) : null,
       });
+      preflightInputs.push({
+        relPath: a.relPath,
+        absPath,
+        rootId: scanRoot.id,
+        container: meta.format.container ?? null,
+        lossless: meta.format.lossless === true,
+        sampleRate: meta.format.sampleRate ?? null,
+        channels: meta.format.numberOfChannels ?? null,
+      });
     } catch (err) {
       if (unanswered(err)) throw err;
       ctx.logger.warn({ file: a.relPath, err: (err as Error).message }, 'pool.scan: unreadable file');
+      preflightInputs.push({
+        relPath: a.relPath,
+        absPath,
+        rootId: scanRoot.id,
+        container: null,
+        lossless: path.posix.extname(a.relPath).toLowerCase() === '.flac',
+        sampleRate: null,
+        channels: null,
+      });
     }
   }
   const files: PoolFile[] = read.map(({ fields: _f, ...f }) => f);
@@ -344,16 +458,44 @@ async function identifyDrop(ctx: WorkerContext, libraryId: string, scanRoot: { i
     for (const x of ranked) { try { take(await release(x.mbid)); } catch { /* skipped */ } }
   }
 
-  const done = async (state: 'inbox', reason: 'unsure' | 'unidentified' | 'in_library', extra: { candidates?: PoolCandidate[]; best?: string | null; percent?: number | null; pairing?: PoolPairing[]; existing?: string | null } = {}) => {
+  const done = async (
+    state: 'inbox',
+    reason: 'unsure' | 'unidentified' | 'in_library' | 'failed',
+    extra: {
+      candidates?: PoolCandidate[];
+      best?: string | null;
+      percent?: number | null;
+      pairing?: PoolPairing[];
+      existing?: string | null;
+      error?: string | null;
+      preflightWarning?: PoolPreflightWarning | null;
+    } = {},
+  ) => {
     await ctx.sql`
       update pool_items set state = ${state}, reason = ${reason}, files = ${JSON.stringify(files)}::jsonb,
              candidates = ${JSON.stringify(extra.candidates ?? [])}::jsonb, best_release_id = ${extra.best ?? null}::uuid,
              best_percent = ${extra.percent ?? null}, pairing = ${JSON.stringify(extra.pairing ?? [])}::jsonb,
-             existing_album_id = ${extra.existing ?? null}::uuid, error = null, updated_at = now()
+             existing_album_id = ${extra.existing ?? null}::uuid, error = ${extra.error ?? null},
+             preflight_warning = ${extra.preflightWarning ? JSON.stringify(extra.preflightWarning) : null}::jsonb,
+             updated_at = now()
        where id = ${itemId}`;
     return 'inbox' as const;
   };
-  if (fetched.length === 0 || read.length === 0) return done('inbox', 'unidentified');
+  if (read.length === 0) {
+    const preflightEnabled = readPoolPreflight(await readLibrarySettings(ctx.sql, libraryId));
+    if (preflightEnabled && preflightInputs.length > 0) {
+      const checkPreflight = deps.preflight ?? runPoolPreflight;
+      const preflightResult = await checkPreflight(preflightInputs);
+      if (!preflightResult.ok) {
+        return done('inbox', 'failed', {
+          error: preflightResult.message ?? 'Pre-flight check failed',
+          preflightWarning: preflightResult.warning,
+        });
+      }
+    }
+    return done('inbox', 'unidentified');
+  }
+  if (fetched.length === 0) return done('inbox', 'unidentified');
 
   const scored = scoreCandidates(local, fetched.map(toScorable));
   const dbIds = new Map<string, string>();
@@ -420,9 +562,29 @@ async function identifyDrop(ctx: WorkerContext, libraryId: string, scanRoot: { i
   if (held) return done('inbox', 'in_library', extra);
   if (!chosen) return done('inbox', 'unsure', extra);
 
+  // Drop Pool pre-flight gate (Track 4 §4.1): configurable via libraries.settings.naming.poolPreflight (default true).
+  // Runs flac -t + spectralCutoff on staged _Inbox albums and halts corrupt/suspect albums in Inbox instead of auto-importing.
+  const preflightEnabled = readPoolPreflight(await readLibrarySettings(ctx.sql, libraryId));
+  if (preflightEnabled && preflightInputs.length > 0) {
+    const checkPreflight = deps.preflight ?? runPoolPreflight;
+    const preflightResult = await checkPreflight(preflightInputs);
+    if (!preflightResult.ok) {
+      ctx.logger.warn(
+        { itemId, warning: preflightResult.warning },
+        'pool.scan: pre-flight integrity/spectral check halted auto-import',
+      );
+      return done('inbox', 'failed', {
+        ...extra,
+        error: preflightResult.message ?? 'Pre-flight check failed',
+        preflightWarning: preflightResult.warning,
+      });
+    }
+  }
+
   await ctx.sql`
     update pool_items set files = ${JSON.stringify(files)}::jsonb, candidates = ${JSON.stringify(candidates)}::jsonb,
-           best_release_id = ${bestDb}, best_percent = ${bestPercent}, pairing = ${JSON.stringify(pairing)}::jsonb, reason = null, updated_at = now()
+           best_release_id = ${bestDb}, best_percent = ${bestPercent}, pairing = ${JSON.stringify(pairing)}::jsonb,
+           reason = null, error = null, preflight_warning = null, updated_at = now()
      where id = ${itemId}`;
   await queueImport(ctx, libraryId, itemId, bestDb);
   ctx.logger.info({ itemId, release: bestMb, percent: bestPercent }, 'pool.scan: confident, importing');

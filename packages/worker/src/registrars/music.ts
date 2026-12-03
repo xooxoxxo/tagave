@@ -16,6 +16,8 @@ import { filesSplitJob } from '../jobs/files/filesSplit.js';
 import { filesUpgradeJob, type FilesUpgradeJobData } from '../jobs/files/filesUpgrade.js';
 import { gapsRecomputeJob, type GapsRecomputeJobData } from '../jobs/files/gapsRecompute.js';
 import { poolScanJob } from '../jobs/files/poolScan.js';
+import { qualityAuditJob, type QualityAuditJobData } from '../jobs/files/qualityAudit.js';
+import { qualityIntegrityJob, type QualityIntegrityJobData } from '../jobs/files/qualityIntegrity.js';
 import { sidecarStageJob, type SidecarStageJobData } from '../jobs/files/sidecarStage.js';
 import { acoustidLookupJob, type AcoustidLookupJobData } from '../jobs/identify/acoustidLookup.js';
 import { addEditionJob, type AddEditionJobData } from '../jobs/identify/addEdition.js';
@@ -31,7 +33,7 @@ import { tagsRevertJob, type TagsRevertJobData } from '../jobs/tags/tagsRevert.j
 import { filesTrashJob, type FilesTrashJobData } from '../lib/deletions.js';
 import { isManualRequest, plainFailure, recordIdentifyOutcome } from '../lib/identifyRuns.js';
 import { libraryIdsFor, pinnedLibraryId } from '../lib/libraries.js';
-import { NO_ROOT, rootOfAlbum, rootOfPlan, rootOfSidecar } from '../lib/parking.js';
+import { NO_ROOT, rootOfAlbum, rootOfFile, rootOfPlan, rootOfSidecar } from '../lib/parking.js';
 import { JobTimeoutError, tracked, withTimeout } from '../lib/watchdog.js';
 import type { QueueRegistration, RegistrarDeps } from './types.js';
 
@@ -331,6 +333,43 @@ export function musicWorkerRegistrations({ ctx }: RegistrarDeps): QueueRegistrat
       park: { rootOf: NO_ROOT, singletonKey: () => null },
       run: async (job) => poolScanJob(ctx, (job.data ?? {}) as PoolScanJobData),
       schedules: [{ cron: '*/2 * * * *', data: {}, options: { singletonKey: 'pool.scan' } }],
+    },
+    // Audiophile Integrity & Mastering Lab (Track 4 §4.1): single streaming ffmpeg PCM pass for EBU R128, DR14 & spectral cutoff
+    {
+      queue: 'quality.audit',
+      gate: 'tags.apply',
+      options: { batchSize: 1 },
+      park: {
+        rootOf: (d: QualityAuditJobData) => (d.fileId ? rootOfFile(ctx, d.fileId) : d.albumId ? rootOfAlbum(ctx, d.albumId) : null),
+        singletonKey: (d: QualityAuditJobData) =>
+          d.fileId
+            ? `quality.audit:file:${d.fileId}`
+            : d.albumId
+              ? `quality.audit:album:${d.albumId}`
+              : d.libraryId
+                ? `quality.audit:sweep:${d.libraryId}`
+                : 'quality.audit:sweep:all',
+      },
+      run: async (job) => qualityAuditJob(ctx, (job.data ?? {}) as QualityAuditJobData),
+    },
+    // Audiophile Integrity & Mastering Lab (Track 4 §4.1): nightly low-priority flac -t / ffmpeg decode check (100 files / 180d)
+    {
+      queue: 'quality.integrity',
+      gate: 'tags.apply',
+      options: { batchSize: 1 },
+      park: {
+        rootOf: (d: QualityIntegrityJobData) => (d.fileId ? rootOfFile(ctx, d.fileId) : d.albumId ? rootOfAlbum(ctx, d.albumId) : null),
+        singletonKey: (d: QualityIntegrityJobData) =>
+          d.fileId
+            ? `quality.integrity:file:${d.fileId}`
+            : d.albumId
+              ? `quality.integrity:album:${d.albumId}`
+              : d.libraryId
+                ? `quality.integrity:sweep:${d.libraryId}`
+                : 'quality.integrity:nightly',
+      },
+      run: async (job) => qualityIntegrityJob(ctx, (job.data ?? {}) as QualityIntegrityJobData),
+      schedules: [{ cron: '45 3 * * *', data: { sweep: true, limit: 100 }, options: { singletonKey: 'quality.integrity:nightly' } }],
     },
     {
       queue: 'tags.revert',
