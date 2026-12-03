@@ -143,7 +143,7 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
            and lufs_integrated is not null`;
       if (lab) {
         a.lufsIntegrated = lab.lufs;
-        a.truePeakDbtp = lab.peak;
+        a.truePeakDbtp = lab.peak ?? a.truePeakDbtp;
       }
     }
     await saveDjAnalysis(ctx.sql, localTrackId, { audioHash, fileSizeBytes: file.size, fileMtime: file.mtime, ...a });

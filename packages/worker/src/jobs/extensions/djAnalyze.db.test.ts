@@ -230,6 +230,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !ffmpegAvailable())('dj.analyz
       expect(r).toMatchObject({ camelot_key: '8A', musical_key: 'A minor' });
     }, 60_000);
 
+    it("keeps the analyzer's true peak when the lab row has none", async () => {
+      const t = await track('kl-nopeak', { bpm: 120, seconds: 5, seed: 31 }, { trackNo: 36 });
+      await lab(t.fileId, { tp: null });
+      await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake());
+      const r = await keyRow(t.trackId);
+      expect(r.lufs).toBeCloseTo(-11.2, 4);
+      expect(r.tp).toBeCloseTo(-0.4, 4);
+    }, 60_000);
+
     it('ignores stale integrity-lab loudness', async () => {
       const t = await track('kl-stale', { bpm: 120, seconds: 5, seed: 23 }, { trackNo: 32 });
       await lab(t.fileId, { size: 1 });
