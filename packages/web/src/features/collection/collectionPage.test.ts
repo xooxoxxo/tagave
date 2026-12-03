@@ -159,3 +159,17 @@ describe('offline: the records from the pocket index', () => {
     expect(html).not.toContain('—');
   });
 });
+
+describe('the Scan button', () => {
+  it('is the barcode icon in the phone header, its word on a desktop', async () => {
+    const { ScanButton, HEADER_PHONE_QUERY } = await import('./CollectionPage');
+    expect(HEADER_PHONE_QUERY).toBe('(max-width: 640px)');
+    const phone = renderToStaticMarkup(createElement(ScanButton, { narrow: true, onClick: () => undefined }));
+    expect(phone).toContain('aria-label="Scan a barcode"');
+    expect(phone).toContain('<svg');
+    expect(phone).not.toMatch(/>Scan</);
+    const desktop = renderToStaticMarkup(createElement(ScanButton, { narrow: false, onClick: () => undefined }));
+    expect(desktop).toMatch(/>Scan</);
+    expect(desktop).not.toContain('<svg');
+  });
+});

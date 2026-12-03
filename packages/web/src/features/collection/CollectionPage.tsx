@@ -30,7 +30,7 @@
  * by the search box above it; nothing to edit. Without one, the page's own
  * loading and error states stay.
  */
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { forwardRef, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BarcodeLookupView, CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,7 +38,7 @@ import { useCollectionSources, useCollection, useSyncCollection, useRemapCollect
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import { useCan } from '../../lib/auth/usePermissions';
 import {
-  Badge, Button, Collapse, CoverArt, EmptyState, LinkButton, Menu, OnDiskIcon, PageShell, Tabs, confirmDialog, showToast, type MenuItem,
+  Badge, Button, Collapse, CoverArt, EmptyState, IconButton, LinkButton, Menu, OnDiskIcon, PageShell, ScanIcon, Tabs, confirmDialog, showToast, type MenuItem,
 } from '../../ui/primitives';
 import { WantlistSection } from './WantlistSection';
 import { useLidarrGet } from '../care/useLidarr';
@@ -59,6 +59,22 @@ export { pocketRecordLine };
 
 // loaded the first time a copy's details open
 const PhysicalCopyDrawer = lazy(() => import('./PhysicalCopyDrawer').then((m) => ({ default: m.PhysicalCopyDrawer })));
+/** The header's phone layout (PageShell.module.css): Scan is an icon there, so the actions keep one row. */
+export const HEADER_PHONE_QUERY = '(max-width: 640px)';
+
+/** Scan: its word on a desktop, the barcode icon on a phone. */
+export const ScanButton = forwardRef<HTMLButtonElement, { narrow: boolean; onClick: () => void }>(({ narrow, onClick }, ref) => (
+  narrow
+    ? <IconButton ref={ref} label="Scan a barcode" title="Scan a barcode" onClick={onClick}><ScanIcon /></IconButton>
+    : <Button ref={ref} variant="secondary" onClick={onClick}>Scan</Button>
+));
+ScanButton.displayName = 'ScanButton';
+
+/** The header's actions: a tighter gap on a phone, so Add a record, Scan, Sync now and more share one row at 390px. */
+export function CollectionActions({ children }: { children: ReactNode }) {
+  return <div className={styles.headerActions}>{children}</div>;
+}
+
 // loaded the first time Scan is pressed (the camera and the barcode reader with it)
 const BarcodeScannerSheet = lazy(() => import('./BarcodeScannerSheet').then((m) => ({ default: m.BarcodeScannerSheet })));
 
@@ -242,7 +258,8 @@ export function CollectionPage() {
       />
     </Suspense>
   );
-  const scanAction = canCare && <Button ref={scanButton} variant="secondary" onClick={openScanner}>Scan</Button>;
+  const narrowHeader = useMediaQuery(HEADER_PHONE_QUERY);
+  const scanAction = canCare && <ScanButton ref={scanButton} narrow={narrowHeader} onClick={openScanner} />;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Shelf without files refreshes while a Lidarr request moves, as the artist page does
   const [lidarrPolling, setLidarrPolling] = useState(false);
@@ -413,7 +430,7 @@ export function CollectionPage() {
       subtitle={subtitle}
       alignActionsWithTitle
       actions={hasCollection && canCare && (
-        <>
+        <CollectionActions>
           {source?.status === 'syncing' && <span className={styles.statusChip} role="status">Syncing…</span>}
           {source
             ? <Button variant="secondary" onClick={() => setShowAddForm(!showAddForm)} aria-expanded={showAddForm}>Add a record</Button>
@@ -425,7 +442,7 @@ export function CollectionPage() {
               { key: 'remap', label: 'Re-run mapping', disabled: remap.isPending || source.status === 'syncing', onSelect: () => remap.mutate() },
             ]} />
           )}
-        </>
+        </CollectionActions>
       )}
     >
       {!hasCollection ? (

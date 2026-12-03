@@ -363,3 +363,15 @@
   justify-content: center;
   padding-block: var(--space-md);
 }
+
+/* the header's actions (CollectionActions): on a phone a tighter gap keeps
+   Add a record, Scan (an icon there), Sync now and more on one row */
+.headerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+@media (max-width: 640px) {
+  .headerActions { gap: var(--space-sm); }
+}

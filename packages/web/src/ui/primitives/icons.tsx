@@ -72,6 +72,16 @@ export function CloseIcon() {
   );
 }
 
+/** A barcode in a viewfinder's corners: scan a barcode. */
+export function ScanIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" />
+      <path d="M8 8.5v7M11 8.5v7M13.5 8.5v7M16 8.5v7" />
+    </svg>
+  );
+}
+
 /** A speaker with one wave: volume. */
 export function VolumeIcon() {
   return (
