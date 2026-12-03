@@ -9,6 +9,7 @@ import { DJ_PRIORITY, djAnalyzeJob, type DjAnalyzeJobData } from '../jobs/extens
 import { lidarrGetJob, lidarrPollJob, type LidarrGetJobData, type LidarrPollJobData } from '../jobs/extensions/lidarr.js';
 import { listenLinksResolveJob, type ListenLinksResolveJobData } from '../jobs/extensions/listenLinksResolve.js';
 import { mcPurgeJob, type McPurgeJobData } from '../jobs/extensions/mcPurge.js';
+import { nspSyncJob, nspSyncRootOf, type NspSyncJobData } from '../jobs/extensions/nspSync.js';
 import { evidenceBackfillJob, type EvidenceBackfillJobData } from '../jobs/identify/evidenceBackfill.js';
 import { libraryIdsFor, pinnedLibraryId } from '../lib/libraries.js';
 import { rootOfTrack } from '../lib/parking.js';
@@ -167,6 +168,17 @@ export function extensionWorkerRegistrations({ ctx }: RegistrarDeps): QueueRegis
       },
       run: async (job) => tracked('dj.analyze', job.id, job.data?.localTrackId ?? 'sweep', () => djAnalyzeJob(ctx, job.data)),
       schedules: [{ cron: '23 * * * *', data: { sweep: true }, options: { singletonKey: 'dj:sweep', priority: DJ_PRIORITY.sweep } }],
+    },
+    // Navidrome .nsp smart playlist writes: rides with tags.apply on the file worker, parks when the root is offline.
+    {
+      queue: 'nsp.sync',
+      gate: 'tags.apply',
+      options: { batchSize: 1, pollingIntervalSeconds: 5 },
+      park: {
+        rootOf: (d: NspSyncJobData) => nspSyncRootOf(ctx, d),
+        singletonKey: (d: NspSyncJobData) => (d?.viewId ? `nsp.sync:${d.viewId}` : d?.libraryId ? `nsp.sync:lib:${d.libraryId}` : null),
+      },
+      run: async (job) => tracked('nsp.sync', job.id, job.data?.viewId ?? job.data?.libraryId ?? 'nsp', () => nspSyncJob(ctx, job.data as NspSyncJobData)),
     },
     // Daily Music Connections tombstone cleanup (90 days), rides with facets.refresh: 04:50.
     {

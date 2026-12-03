@@ -67,6 +67,8 @@ export {
   playAlbum,
   fetchQueueTracks,
   playTracks,
+  playResolvedTracks,
+  enqueueResolvedTracks,
   enqueue,
   playEntry,
   shuffleAlbum,

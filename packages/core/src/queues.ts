@@ -14,6 +14,7 @@ export const WORKER_QUEUES = [
   'fingerprint.album', 'fingerprint.sweep', 'acoustid.lookup', 'tracks.link',
   'cache.purge', 'mc.purge', 'connections.pull', 'listenLinks.resolve', 'similarArtists.fetch', 'files.trash', 'files.split', 'files.upgrade', 'files.move', 'files.embedCover', 'lidarr.poll', 'lidarr.get', 'pool.scan',
   'dj.analyze',
+  'nsp.sync',
   'books.group',
 ] as const;
 
@@ -75,6 +76,8 @@ export const QUEUES_RIDING_WITH: Readonly<Record<string, string>> = {
   'files.move': 'tags.apply',
   // DJ analysis: ffmpeg decodes each file once; on the file worker, with the fingerprints (the other decode of every file)
   'dj.analyze': 'fingerprint.album',
+  // Navidrome .nsp smart playlist writes: writes into a writable scan root, so it runs on the file worker with tags.apply
+  'nsp.sync': 'tags.apply',
 };
 
 /**
@@ -89,7 +92,7 @@ export const QUEUES_RIDING_WITH: Readonly<Record<string, string>> = {
 export const MUSIC_FOLDER_QUEUES: readonly string[] = [
   'scan.root', 'scan.dir', 'scan.sweep', 'roots.validate', 'scan.parse', 'cluster.dir',
   'art.fetch', 'fingerprint.album', 'fingerprint.sweep', 'dj.analyze',
-  'tags.preview', 'tags.apply', 'tags.revert', 'files.trash', 'files.split', 'files.upgrade', 'files.move', 'files.embedCover', 'pool.scan',
+  'tags.preview', 'tags.apply', 'tags.revert', 'files.trash', 'files.split', 'files.upgrade', 'files.move', 'files.embedCover', 'pool.scan', 'nsp.sync',
 ];
 
 /**

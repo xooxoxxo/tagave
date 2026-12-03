@@ -12,6 +12,13 @@
   align-items: center;
 }
 .chip { flex: none; white-space: nowrap; }
+.chipExcluded {
+  flex: none;
+  white-space: nowrap;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--line));
+}
 .clearChips { flex: none; }
 
 .bulkBar {

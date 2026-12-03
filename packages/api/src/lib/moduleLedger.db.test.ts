@@ -33,7 +33,7 @@ import { createScratchDb, migrateAll, migrateUpTo, migrationsBefore } from '../t
 const url = process.env.TEST_DATABASE_URL;
 const STEP2 = ['0065_installed_modules.sql', '0066_migrations_by_module.sql', '0067_filter_counts_rename.sql'];
 /** Core migrations after step 2: they apply on the same upgrade. */
-const AFTER_STEP2 = ['0073_file_deletions.sql', '0074_oidc_sign_in.sql', '0075_lidarr_requests.sql', '0076_listen_primary.sql', '0077_relink_tracks.sql', '0078_album_splits.sql', '0079_playlist_collaborators.sql', '0080_album_moves.sql', '0081_naming_and_pool.sql', '0084_similar_artists.sql', '0085_likes.sql', '0086_dj_analysis.sql', '0087_user_prefs_dj.sql', '0089_split_with_plan.sql', '0090_maintenance_tasks.sql', '0091_embed_cover_task.sql', '0092_matching_evidence.sql', '0093_match_provenance.sql', '0094_identity_facet_provenance.sql', '0095_decider_batches.sql', '0096_libraries_app.sql', '0097_music_folder_reach.sql', '0098_mc_collection.sql', '0099_facet_purge_marks.sql', '0100_scale_indexes_and_unaccent.sql'];
+const AFTER_STEP2 = ['0073_file_deletions.sql', '0074_oidc_sign_in.sql', '0075_lidarr_requests.sql', '0076_listen_primary.sql', '0077_relink_tracks.sql', '0078_album_splits.sql', '0079_playlist_collaborators.sql', '0080_album_moves.sql', '0081_naming_and_pool.sql', '0084_similar_artists.sql', '0085_likes.sql', '0086_dj_analysis.sql', '0087_user_prefs_dj.sql', '0089_split_with_plan.sql', '0090_maintenance_tasks.sql', '0091_embed_cover_task.sql', '0092_matching_evidence.sql', '0093_match_provenance.sql', '0094_identity_facet_provenance.sql', '0095_decider_batches.sql', '0096_libraries_app.sql', '0097_music_folder_reach.sql', '0098_mc_collection.sql', '0099_facet_purge_marks.sql', '0100_scale_indexes_and_unaccent.sql', '0101_focus2_and_nsp.sql'];
 /** App chains (migrations/apps/<id>/): they follow the core chain (the books app, in development). */
 const APP_CHAINS = ['books/0001_books.sql'];
 /** Module chains (migrations/modules/<id>/): they follow the app chains. */
@@ -170,13 +170,18 @@ describe.skipIf(!url)('step 2 upgrade from 0059 with data (old ledger shape)', (
   });
 
   it('the filter rail’s rows are the same under their new names, with their keys and indexes renamed', async () => {
-    expect(await sql`select * from album_filter_counts order by album_id`).toEqual(before.counts);
-    expect(await sql`select * from filter_rail_state order by library_id`).toEqual(before.state);
+    expect(await sql`select album_id, library_id, release_group_id, state, format, containers, decade, labels, genres, gap_kinds, owned, decided from album_filter_counts order by album_id`).toEqual(before.counts);
+    // 0101 stamps filter_rail_state.dirty_at = now() so facets.refresh backfills Focus 2.0 columns
+    expect(await sql`select library_id, computed_at, album_count, duration_ms, artists_at from filter_rail_state order by library_id`).toEqual(
+      (before.state as Array<Record<string, unknown>>).map(({ dirty_at: _dirty, ...rest }) => rest),
+    );
     expect(await sql`select to_regclass('public.album_facets') as a, to_regclass('public.facet_state') as b`).toEqual([{ a: null, b: null }]);
     const idx = await sql`select indexname from pg_indexes where tablename in ('album_filter_counts', 'filter_rail_state') order by 1`;
     expect(idx.map((r) => r['indexname'])).toEqual([
-      'album_filter_counts_pkey', 'filter_rail_state_pkey', 'idx_album_filter_counts_gap_kinds', 'idx_album_filter_counts_genres_lower',
+      'album_filter_counts_pkey', 'filter_rail_state_pkey', 'idx_album_filter_counts_country',
+      'idx_album_filter_counts_gap_kinds', 'idx_album_filter_counts_genres_lower',
       'idx_album_filter_counts_labels', 'idx_album_filter_counts_library',
+      'idx_album_filter_counts_secondary_types', 'idx_album_filter_counts_year',
     ]);
     const cons = await sql`select conname from pg_constraint where conrelid in ('album_filter_counts'::regclass, 'filter_rail_state'::regclass) order by 1`;
     expect(cons.map((r) => r['conname'])).toEqual([

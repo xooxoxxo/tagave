@@ -134,6 +134,32 @@ export async function playTracks(ids: readonly string[], context: QueueContext, 
   begin(fresh, start, context, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: fresh, scanRequested: false }));
 }
 
+/** Play already-resolved QueueTracks immediately (e.g. from /albums/queue or /saved-views/:id/queue). */
+export function playResolvedTracks(tracks: readonly QueueTrack[], context: QueueContext): void {
+  rt.lastRequest = { kind: 'tracks', ids: tracks.map((t) => t.localTrackId), context, startTrackId: null, shuffle: false };
+  resetForNew();
+  set({ loadingAlbumId: null, queueId: randomId(), status: 'loading', message: null, retry: null, position: 0, duration: null });
+  rt.offlinePending = 0;
+  const fresh = tracks.map((t) => entry(t, 'context'));
+  const start = startIndex(fresh, null);
+  begin(fresh, start, context, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: fresh, scanRequested: false }));
+}
+
+/** Enqueue already-resolved QueueTracks right after the playing track or at the end of the queue. */
+export function enqueueResolvedTracks(tracks: readonly QueueTrack[], where: 'next' | 'end'): number {
+  const added = tracks.map((t) => entry(t, 'queued'));
+  if (added.length === 0) return 0;
+  const s = get();
+  if (!s.queue || s.queue.tracks.length === 0 || s.index < 0) {
+    resetForNew();
+    set({ queueId: randomId(), status: 'loading' });
+    begin(added, startIndex(added, null), null, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: added, scanRequested: false }));
+    return added.length;
+  }
+  editQueue((current, index) => insertQueued(current, index, added, where));
+  return added.length;
+}
+
 /**
  * Play next (right after the playing track) or Add to queue (after the
  * other tracks added by hand). With nothing playing, they start playing.

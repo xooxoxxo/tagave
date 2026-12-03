@@ -34,6 +34,28 @@ export interface CapabilitiesView {
   player: PlayerCapability;
 }
 
+/** Opt-in Navidrome .nsp smart playlist auto-sync config stored under libraries.settings.player.nspSync. */
+export const nspSyncSettingsSchema = z.object({
+  enabled: z.boolean(),
+  scanRootId: z.string().uuid().nullable(),
+  relDir: z
+    .string()
+    .trim()
+    .min(1, 'Enter a folder name')
+    .max(160, 'Folder path is too long')
+    .refine((v) => !v.startsWith('/') && !v.startsWith('\\'), 'Folder path must be relative to the scan root')
+    .refine((v) => !v.split(/[\\/]+/).some((seg) => seg === '..' || seg === '.' || seg === ''), 'Folder path cannot contain .. or empty segments')
+    .refine((v) => !/[\0\r\n]/.test(v), 'Folder path contains invalid characters')
+    .default('_Playlists'),
+}).strict();
+export type NspSyncSettings = z.infer<typeof nspSyncSettingsSchema>;
+
+export const DEFAULT_NSP_SYNC_SETTINGS: NspSyncSettings = {
+  enabled: false,
+  scanRootId: null,
+  relDir: '_Playlists',
+};
+
 /**
  * GET /api/v1/libraries/:libraryId/player: the capability plus, for the
  * owner, the settings behind it (never a password).
@@ -50,6 +72,8 @@ export interface PlayerSettingsView {
   } | null;
   /** the last scan tagave asked the server for, and how it went */
   lastScan: { requestedAt: string; state: 'requested' | 'failed'; error: string | null } | null;
+  /** opt-in Navidrome .nsp smart playlist sync target */
+  nspSync?: NspSyncSettings;
 }
 
 /** Last scan's reason while a player scan waits for a music folder (state 'requested'). */

@@ -10,12 +10,27 @@
  * account and scrobbling live in Your settings › Listening.
  */
 import { useEffect, useState, type FormEvent } from 'react';
-import { PLAYER_SCAN_HELD, STREAM_BITRATES, saveLastfmAppSchema, savePlayerServerSchema, type PlayerCapability, type PlayerQuality, type PlayerSettingsView, type SaveLastfmApp, type ScrobblingSettingsView } from '@tagave/shared';
+import {
+  DEFAULT_NSP_SYNC_SETTINGS,
+  PLAYER_SCAN_HELD,
+  STREAM_BITRATES,
+  nspSyncSettingsSchema,
+  saveLastfmAppSchema,
+  savePlayerServerSchema,
+  type NspSyncSettings,
+  type PlayerCapability,
+  type PlayerQuality,
+  type PlayerSettingsView,
+  type SaveLastfmApp,
+  type ScrobblingSettingsView,
+} from '@tagave/shared';
 import { Badge, Banner, Button, Input, SaveStatus, SegmentedControl, Select, SettingsGroup, SettingsRow, SettingsSave, confirmDialog, type BadgeTone } from '../../ui/primitives';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
+import { useScanRoots } from '../../lib/hooks/useLibrary';
 import { useMe } from '../../lib/auth/useAuth';
-import { useCapabilities, usePlayerQuality, usePlayerSettings, useRemovePlayerServer, useSavePlayerServer, useScanPlayer } from '../player/usePlayer';
+import { useCapabilities, usePlayerQuality, usePlayerSettings, useRemovePlayerServer, useSaveNspSync, useSavePlayerServer, useScanPlayer } from '../player/usePlayer';
 import { useRemoveLastfmApp, useSaveLastfmApp, useScrobblingSettings } from '../reviews/useListening';
+import { useStepUpAction } from './users/useStepUpAction';
 import type { ApiError } from '../../lib/api/api';
 import { shortDate } from '../../lib/format/time';
 import styles from './SettingsPlaybackPage.module.css';
@@ -73,9 +88,122 @@ export function SettingsPlaybackContent() {
 
       {owner && settings.data && !settings.data.bundled && <OwnServerForm libraryId={libraryId} settings={settings.data} />}
 
+      {owner && settings.data && <NspSyncSettingsSection libraryId={libraryId} settings={settings.data} />}
+
       {installed && <QualitySetting />}
 
       {owner && installed && <ScrobblingSettings libraryId={libraryId} />}
+    </>
+  );
+}
+
+function NspSyncSettingsSection({ libraryId, settings }: { libraryId: string | undefined; settings: PlayerSettingsView }) {
+  const saved = settings.nspSync ?? DEFAULT_NSP_SYNC_SETTINGS;
+  const { data: scanRoots } = useScanRoots(libraryId);
+  const writableRoots = (scanRoots ?? []).filter((r) => r.writable);
+  const save = useSaveNspSync(libraryId);
+  const { run, dialog } = useStepUpAction();
+
+  const [enabled, setEnabled] = useState(saved.enabled);
+  const [scanRootId, setScanRootId] = useState<string>(saved.scanRootId ?? '');
+  const [relDir, setRelDir] = useState(saved.relDir);
+  const [invalid, setInvalid] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEnabled(saved.enabled);
+    setScanRootId(saved.scanRootId ?? '');
+    setRelDir(saved.relDir);
+  }, [saved.enabled, saved.scanRootId, saved.relDir]);
+
+  const effectiveRootId = scanRootId || (enabled && writableRoots[0] ? writableRoots[0].id : '');
+  const dirty = enabled !== saved.enabled
+    || (effectiveRootId || null) !== saved.scanRootId
+    || relDir.trim() !== saved.relDir;
+
+  const onSave = async () => {
+    if (!dirty || save.isPending) return;
+    const candidate: NspSyncSettings = {
+      enabled,
+      scanRootId: effectiveRootId ? effectiveRootId : null,
+      relDir: relDir.trim() || '_Playlists',
+    };
+    const parsed = nspSyncSettingsSchema.safeParse(candidate);
+    if (!parsed.success) {
+      setInvalid(parsed.error.issues[0]?.message ?? 'Check the folder path.');
+      return;
+    }
+    if (parsed.data.enabled && !parsed.data.scanRootId) {
+      setInvalid('Choose a writable music folder before turning on .nsp sync.');
+      return;
+    }
+    setInvalid(null);
+    await run('Save smart playlist .nsp sync settings', () => save.mutateAsync(parsed.data));
+  };
+
+  const failed = invalid ?? (save.isError ? problem(save.error, 'Could not save .nsp sync settings.') : null);
+
+  return (
+    <>
+      <SettingsGroup
+        title="Smart playlists (.nsp)"
+        help="Write synced saved views as Navidrome .nsp files inside a writable music folder"
+        after={(
+          <div className={`${styles.actions} ${styles.footer}`}>
+            <SettingsSave
+              dirty={dirty}
+              pending={save.isPending}
+              state={failed ? 'failed' : save.isSuccess && !dirty ? 'saved' : null}
+              detail={failed}
+              onSave={() => void onSave()}
+            />
+          </div>
+        )}
+      >
+        <SettingsRow as="div" label="Auto-sync .nsp files">
+          <SegmentedControl
+            size="sm"
+            label="Auto-sync .nsp files"
+            value={enabled ? 'on' : 'off'}
+            onChange={(v) => {
+              const next = v === 'on';
+              setEnabled(next);
+              if (next && !scanRootId && writableRoots[0]) setScanRootId(writableRoots[0].id);
+            }}
+            options={[
+              { value: 'off', label: 'Off' },
+              { value: 'on', label: 'On' },
+            ]}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Music folder"
+          value={writableRoots.length === 0 ? <span className={styles.value}>No writable folder configured</span> : undefined}
+        >
+          <Select
+            dense
+            className={styles.field}
+            disabled={writableRoots.length === 0}
+            value={effectiveRootId}
+            onChange={(e) => setScanRootId(e.currentTarget.value)}
+          >
+            <option value="">Choose a folder</option>
+            {writableRoots.map((r) => (
+              <option key={r.id} value={r.id}>{r.displayName}</option>
+            ))}
+          </Select>
+        </SettingsRow>
+        <SettingsRow label="Relative folder">
+          <Input
+            dense
+            className={styles.field}
+            placeholder="_Playlists"
+            value={relDir}
+            onChange={(e) => setRelDir(e.currentTarget.value)}
+            aria-invalid={invalid ? true : undefined}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      {dialog}
     </>
   );
 }

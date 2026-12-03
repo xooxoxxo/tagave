@@ -16,12 +16,27 @@
  * from a different device pauses and takes the queue over (the web player).
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { queueStateSchema, queueTracksRequestSchema, type PlayHistoryEntry, type QueueStampView, type QueueStateView, type QueueTrack } from '@tagave/shared';
+import { eq } from 'drizzle-orm';
+import { libraries, savedViews } from '@tagave/db';
+import {
+  albumsQuerySchema,
+  albumsQueueRequestSchema,
+  queueStateSchema,
+  queueTracksRequestSchema,
+  savedViewQueueRequestSchema,
+  validateAlbumsYearRange,
+  type PlayHistoryEntry,
+  type QueryQueueResponse,
+  type QueueStampView,
+  type QueueStateView,
+  type QueueTrack,
+} from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { getSql } from '../../db.js';
+import { getDb, getSql } from '../../db.js';
 import { getBoss } from '../../boss.js';
 import { permission, requirePlayer } from '../../lib/playerAccess.js';
 import { PlayerNotInstalled, queueTracks, readQueue, writeQueue } from '../../lib/playQueue.js';
+import { resolveQueryQueue } from '../../lib/queryQueue.js';
 import { SubsonicError } from '@tagave/core/player';
 import { playerPresence } from '../../lib/playerPresence.js';
 
@@ -49,6 +64,58 @@ export async function createPlayerQueueRoutes(fastify: FastifyInstance) {
     if (!parsed.success) throw new ApiError(400, 'Bad Request', 'ids: a list of track ids');
     const sql = getSql();
     return { tracks: await guarded(async () => queueTracks({ sql, boss: await boss() }, parsed.data.ids)) };
+  });
+
+  fastify.post('/libraries/:libraryId/albums/queue', permission('player.use'), async (request: FastifyRequest): Promise<QueryQueueResponse> => {
+    const user = requirePlayer(request);
+    const { libraryId } = request.params as { libraryId: string };
+    const parsed = albumsQueueRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new ApiError(400, 'Bad Request', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'Invalid body');
+    }
+    const yearErr = validateAlbumsYearRange(parsed.data.query);
+    if (yearErr) throw new ApiError(400, 'Bad Request', yearErr);
+    const db = getDb();
+    const lib = await db.select({ id: libraries.id }).from(libraries).where(eq(libraries.id, libraryId)).limit(1);
+    if (lib.length === 0) throw new ApiError(404, 'Not Found', 'Library not found');
+    const sql = getSql();
+    return guarded(async () => resolveQueryQueue({
+      db,
+      sql,
+      boss: await boss(),
+      libraryId,
+      userId: user.id,
+      query: parsed.data.query,
+      mode: parsed.data.mode,
+      maxTracks: parsed.data.maxTracks,
+    }));
+  });
+
+  fastify.post('/saved-views/:viewId/queue', permission('player.use'), async (request: FastifyRequest): Promise<QueryQueueResponse> => {
+    const user = requirePlayer(request);
+    const { viewId } = request.params as { viewId: string };
+    const parsed = savedViewQueueRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new ApiError(400, 'Bad Request', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'Invalid body');
+    }
+    const db = getDb();
+    const row = (await db.select().from(savedViews).where(eq(savedViews.id, viewId)).limit(1))[0];
+    if (!row || row.userId !== user.id) throw new ApiError(404, 'Not Found', 'Saved view not found');
+    const parsedQuery = albumsQuerySchema.safeParse(row.query ?? {});
+    const query = parsedQuery.success ? parsedQuery.data : {};
+    const sql = getSql();
+    return guarded(async () => resolveQueryQueue({
+      db,
+      sql,
+      boss: await boss(),
+      libraryId: row.libraryId,
+      userId: user.id,
+      query,
+      mode: parsed.data.mode,
+      maxTracks: parsed.data.maxTracks,
+    }));
   });
 
   fastify.get('/me/player/queue', permission('player.use'), async (request: FastifyRequest): Promise<QueueStateView> => {

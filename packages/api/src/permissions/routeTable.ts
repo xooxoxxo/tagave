@@ -129,6 +129,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/libraries/:libraryId/settings': 'catalog.read',
   'GET /api/v1/libraries/:libraryId/stats': 'catalog.read',
   'DELETE /api/v1/listens/:listenId': 'catalog.read',
+  'GET /api/v1/saved-views/:viewId/nsp': 'catalog.read',
+  'PATCH /api/v1/saved-views/:viewId': 'catalog.read',
   'DELETE /api/v1/saved-views/:viewId': 'catalog.read',
   // player.use: Listener and up: playing. Playback server settings are system.manage.
   'GET /api/v1/capabilities': 'player.use',
@@ -141,6 +143,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /api/v1/player/cast-url': 'player.use',
   // The play queue per person and their history (routes/playerQueue.ts): the handlers filter by request.user.id.
   'POST /api/v1/player/tracks': 'player.use',
+  'POST /api/v1/libraries/:libraryId/albums/queue': 'player.use',
+  'POST /api/v1/saved-views/:viewId/queue': 'player.use',
   'GET /api/v1/me/player/queue': 'player.use',
   'GET /api/v1/me/player/queue/stamp': 'player.use',
   'PUT /api/v1/me/player/queue': 'player.use',
@@ -279,6 +283,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/backups/:name/download': 'system.manage',
   'PUT /api/v1/backups/settings': 'system.manage',
   'POST /api/v1/libraries/:libraryId/player/scan': 'system.manage',
+  'PUT /api/v1/libraries/:libraryId/player/nsp-sync': 'system.manage',
   'DELETE /api/v1/libraries/:libraryId/player/server': 'system.manage',
   'PUT /api/v1/libraries/:libraryId/player/server': 'system.manage',
   // "Drain faster": the nightly bridge's pace for the library (routes/batches.ts)
