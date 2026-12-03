@@ -3,17 +3,21 @@
  * library that mix with the heard deck's track, best first. 404 while the
  * DJ module is off (the DJ view then shows no Mixes well tab).
  */
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { DjMixesWellView } from '@tagave/shared';
 import { api } from '../../lib/api/api';
 import type { DecksState } from './djDecks';
 
-/** The query's options: by the track, kept a minute, off without a track. */
+/**
+ * The query's options: by the track, kept a minute, off without a track.
+ * When the heard track changes the last list stays until the new one comes.
+ */
 export function mixesWellQuery(localTrackId: string | null) {
   return {
     queryKey: ['dj', 'mixes-well', localTrackId] as const,
     queryFn: () => api.get<DjMixesWellView>(`/me/dj/mixes-well/${encodeURIComponent(localTrackId ?? '')}`),
     staleTime: 60_000,
+    placeholderData: keepPreviousData,
     enabled: localTrackId != null,
     retry: false,
   };

@@ -356,6 +356,8 @@ describe('Mixes well › Load deck', () => {
     const b = await boot();
     const { n } = await playFirst(b, ['a', 'b', 'c']);
     const decks = await import('../djDecks');
+    // the decks' tick and its clock run on fake time; flush() keeps the real setTimeout
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
     expect(decks.openDecks()).toBe(true);
     await flush();
     decks.loadFreeDeck(track('x'));
@@ -364,8 +366,25 @@ describe('Mixes well › Load deck', () => {
     expect(n.src).toContain('/stream/x?');
     expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
     // the free deck keeps it: the autoload does not take it back to b
-    await new Promise((r) => setTimeout(r, 1700));
-    expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
-    decks.closeDecks();
+    try {
+      vi.advanceTimersByTime(1700);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('Play next after Load deck: the free deck keeps the loaded track', async () => {
+    const b = await boot();
+    await playFirst(b, ['a', 'b', 'c']);
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    expect(decks.openDecks()).toBe(true);
+    await flush();
+    try {
+      decks.loadFreeDeck(track('x'));
+      b.engine.enqueueResolvedTracks([track('y')], 'next');
+      expect(b.engine.usePlayerStore.getState().queue!.tracks.map((t) => t.localTrackId)).toEqual(['a', 'y', 'x', 'b', 'c']);
+      vi.advanceTimersByTime(1700);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
 });

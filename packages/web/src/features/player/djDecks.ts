@@ -770,7 +770,8 @@ export function loadFreeDeck(track: QueueTrack): void {
   const d = decks[i];
   if (!d.el || !d.el.paused || trans) return;
   const at = queueTracks().findIndex((t) => !before.has(t.uid));
-  if (at >= 0) loadDeck(i, at);
+  // by hand, as a queue row (playAt): it stays on the deck until it plays, whatever comes in as next after it
+  if (at >= 0) loadDeck(i, at, { byHand: true });
 }
 
 let lastShown = 0;

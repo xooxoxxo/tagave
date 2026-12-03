@@ -7,6 +7,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { keepPreviousData } from '@tanstack/react-query';
 import type { DjMixesWellItem, DjMixesWellView, QueueTrack } from '@tagave/shared';
 import { Button } from '../../../ui/primitives';
 import { MixesWellDrawer, keyRelation, pillText } from './MixesWellDrawer';
@@ -112,6 +113,8 @@ describe('the Mixes well query', () => {
     expect(q.staleTime).toBe(60_000);
     expect(q.enabled).toBe(true);
     expect(mixesWellQuery(null).enabled).toBe(false);
+    // the heard track changes: the last list stays until the new one comes (no Loading in between)
+    expect(q.placeholderData).toBe(keepPreviousData);
   });
 
   it('leaves out what is already in the queue (Play next and Load show at once)', () => {

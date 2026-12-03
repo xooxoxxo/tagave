@@ -5,7 +5,7 @@
  * Mixes well. Auto mix Off/On in the header. Labels and values only.
  * Driven by props (stories); pages/DjPage.tsx connects it.
  */
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { DeckIndex, DecksState } from '../djDecks';
 import { BackIcon, EmbossIconButton, Fader, SegmentedControl, Tabs, tabIdFor } from '../../../ui/primitives';
 import { Deck, type DeckHandlers } from './Deck';
@@ -53,6 +53,14 @@ export function DjHead({ auto, onAuto, onClose }: { auto?: boolean; onAuto?: ((o
 
 /** The decks, the crossfader and the queue (inside the page's PageShell, under DjHead). */
 export function DjView({ state, position, deck, onCrossfader, queue, mixesWell, defaultPanel }: DjViewProps) {
+  // Mixes well's tabs go (the module off, no heard track) while focus is in them: focus goes to the queue's heading
+  const heading = useRef<HTMLHeadingElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (!refocus.current || mixesWell) return;
+    refocus.current = false;
+    heading.current?.focus();
+  }, [mixesWell]);
   return (
     <div className={styles.body}>
       <div className={styles.decks}>
@@ -64,10 +72,10 @@ export function DjView({ state, position, deck, onCrossfader, queue, mixesWell, 
         <Fader label="Crossfader" value={state.x} min={0} max={1} step={0.005} defaultValue={0.5} format={crossfaderText} onChange={onCrossfader} start="A" end="B" />
       </div>
       {mixesWell ? (
-        <QueueTabs queue={queue} mixesWell={mixesWell} defaultPanel={defaultPanel} />
+        <QueueTabs queue={queue} mixesWell={mixesWell} defaultPanel={defaultPanel} onLeaveWithFocus={() => { refocus.current = true; }} />
       ) : queue && (
         <section className={styles.queue} aria-label="Queue">
-          <h2 className={styles.queueTitle}>Queue</h2>
+          <h2 ref={heading} tabIndex={-1} className={styles.queueTitle}>Queue</h2>
           {queue}
         </section>
       )}
@@ -78,11 +86,19 @@ export function DjView({ state, position, deck, onCrossfader, queue, mixesWell, 
 const PANELS = [{ value: 'queue', label: 'Queue' }, { value: 'mixes', label: 'Mixes well' }];
 
 /** Queue | Mixes well, the panel under the tabs. */
-function QueueTabs({ queue, mixesWell, defaultPanel = 'queue' }: { queue: ReactNode; mixesWell: ReactNode; defaultPanel?: QueuePanelTab | undefined }) {
+function QueueTabs({ queue, mixesWell, defaultPanel = 'queue', onLeaveWithFocus }: { queue: ReactNode; mixesWell: ReactNode; defaultPanel?: QueuePanelTab | undefined; onLeaveWithFocus: () => void }) {
   const [tab, setTab] = useState<QueuePanelTab>(defaultPanel);
   const panelId = useId();
+  const section = useRef<HTMLElement>(null);
+  const leave = useRef(onLeaveWithFocus);
+  leave.current = onLeaveWithFocus;
+  // runs before the section leaves the page, while focus is still in it
+  useLayoutEffect(() => {
+    const el = section.current;
+    return () => { if (el && typeof document !== 'undefined' && el.contains(document.activeElement)) leave.current(); };
+  }, []);
   return (
-    <section className={styles.queue} aria-label="Queue and mixes well">
+    <section ref={section} className={styles.queue} aria-label="Queue and mixes well">
       <div className={styles.queueTabs}>
         <Tabs items={PANELS} value={tab} onChange={(v) => setTab(v as QueuePanelTab)} label="Queue and mixes well" panelId={panelId} />
       </div>
