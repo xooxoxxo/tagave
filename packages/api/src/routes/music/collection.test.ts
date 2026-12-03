@@ -406,7 +406,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('physical collection (db)', () =
       }).returning({ id: collectionItems.id });
       const items = await list();
       expect(items.map((i) => i.id)).toEqual([ownCopy!.id]);
-      expect(items[0]!.source).toEqual({ label: 'Discogs', relayed: false });
+      expect(items[0]!.source).toEqual({ label: 'Discogs', relayed: false, local: false });
       expect((await list('both')).map((i) => i.id)).toEqual([ownCopy!.id]);
       // the counts agree: the Discogs source has it, the relayed one adds nothing
       const counts = Object.fromEntries((await sources()).map((s) => [s.label, s.counts['total']]));

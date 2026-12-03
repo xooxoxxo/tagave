@@ -92,8 +92,9 @@ function isUnplaced(r: ActiveRow): boolean {
   return r.mapping_state === 'unmapped' || r.local_album_id == null;
 }
 
-/** A collection source as the page names it: Discogs, or the app a relayed one comes from. */
+/** A collection source as the page names it: Discogs, tagave (a copy kept in tagave alone), or the app a relayed one comes from. */
 export function sourceLabel(provider: string, service: string | null): string {
+  if (provider === 'tagave') return 'tagave';
   if (provider !== MC_COLLECTION_PROVIDER) return 'Discogs';
   if (service === 'music-id') return 'Discogs via Music ID';
   return service ? `Via ${service}` : 'Via a linked app';
@@ -213,4 +214,124 @@ export async function linkForDiscogsRelease(db: Db, libraryId: string, discogsRe
   const r = rows[0];
   if (!r) return null;
   return { releaseId: r.release_id, releaseGroupId: r.release_group_id, localAlbumId: r.local_album_id, mappingSource: 'release_id' };
+}
+
+/** The collector fields as columns: only those the request carries (undefined leaves a column alone). */
+export interface CollectorColumns {
+  shelfLocation?: string | null;
+  purchaseDate?: string | null;
+  purchasePriceCents?: number | null;
+  purchaseCurrency?: string | null;
+  purchaseShop?: string | null;
+  matrixRunout?: string | null;
+  barcode?: string | null;
+}
+
+type Loose<T> = { [K in keyof T]?: T[K] | undefined };
+
+export function collectorColumns(b: Loose<CollectorColumns>): CollectorColumns {
+  const out: CollectorColumns = {};
+  for (const k of ['shelfLocation', 'purchaseDate', 'purchasePriceCents', 'purchaseCurrency', 'purchaseShop', 'matrixRunout', 'barcode'] as const) {
+    if (b[k] !== undefined) (out as Record<string, unknown>)[k] = b[k];
+  }
+  return out;
+}
+
+export interface AddTagaveInput {
+  libraryId: string;
+  link: PhysicalLink | null;
+  discogsReleaseId?: number | null;
+  basicInfo: { title?: string; artists?: string[]; year?: number };
+  format: string | null;
+  collector: CollectorColumns;
+  mediaCondition?: string | null;
+  sleeveCondition?: string | null;
+  notes?: string | null;
+  anotherCopy?: boolean;
+}
+
+/**
+ * A copy kept in tagave alone (Record Store Mode): under tagave's own
+ * collection source (provider 'tagave'), never pushed to Discogs (push_state
+ * 'synced', no provider item). Safe to click twice: the same copy (same
+ * barcode, release or title and artist) added within DUPLICATE_WINDOW_MS is
+ * the same click, unless the owner said "Add another copy".
+ */
+export async function addTagaveItem(db: Db, input: AddTagaveInput): Promise<{ kind: 'created' | 'same_request'; itemId: string }> {
+  const sourceId = await tagaveSourceId(db, input.libraryId);
+  const key = input.collector.barcode ?? input.link?.releaseId ?? input.link?.releaseGroupId
+    ?? `${(input.basicInfo.artists ?? []).join('|').toLowerCase()}|${(input.basicInfo.title ?? '').toLowerCase()}`;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`collection-add-tagave:${input.libraryId}:${key}`}, 0))`);
+    const windowMs = input.anotherCopy ? ANOTHER_COPY_WINDOW_MS : DUPLICATE_WINDOW_MS;
+    const [recent] = await tx.execute(sql`
+      select id from collection_items
+       where collection_source_id = ${sourceId} and removed_at is null
+         and created_at > now() - make_interval(secs => ${windowMs / 1000})
+         and (${input.collector.barcode ? sql`barcode = ${input.collector.barcode}` : sql`false`}
+              or ${input.link?.releaseId ? sql`release_id = ${input.link.releaseId}` : sql`false`}
+              or ${input.link?.releaseGroupId && !input.link.releaseId ? sql`release_group_id = ${input.link.releaseGroupId}` : sql`false`}
+              or (lower(basic_info->>'title') = ${(input.basicInfo.title ?? '').toLowerCase()}
+                  and lower(coalesce(basic_info->'artists'->>0, '')) = ${(input.basicInfo.artists?.[0] ?? '').toLowerCase()}))
+       order by created_at desc limit 1`) as unknown as Array<{ id: string }>;
+    if (recent) return { kind: 'same_request' as const, itemId: recent.id };
+    const [row] = await tx.insert(collectionItems).values({
+      libraryId: input.libraryId,
+      collectionSourceId: sourceId,
+      discogsReleaseId: input.discogsReleaseId ?? null,
+      formats: input.format ? [{ name: input.format, qty: '1' }] : [],
+      basicInfo: input.basicInfo,
+      dateAdded: new Date(),
+      ...(input.mediaCondition ? { mediaCondition: input.mediaCondition } : {}),
+      ...(input.sleeveCondition ? { sleeveCondition: input.sleeveCondition } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+      ...input.collector,
+      ...(input.link ? linkFields(input.link) : { mappingState: 'unmapped' }),
+      ...(input.anotherCopy ? { extraCopy: true } : {}),
+      pushState: 'synced',
+    }).returning({ id: collectionItems.id });
+    return { kind: 'created' as const, itemId: row!.id };
+  });
+}
+
+/** tagave's own collection source of a library (provider 'tagave'), made the first time (as wantlist.ts does). */
+async function tagaveSourceId(db: Db, libraryId: string): Promise<string> {
+  const rows = await db.execute(sql`select id from collection_sources where library_id = ${libraryId} and provider = 'tagave' order by created_at limit 1`) as unknown as Array<{ id: string }>;
+  if (rows[0]) return rows[0].id;
+  const [created] = await db.insert(collectionSources).values({ libraryId, provider: 'tagave', status: 'local' }).returning({ id: collectionSources.id });
+  return created!.id;
+}
+
+/**
+ * Where a MusicBrainz release or release group already sits in the library:
+ * the release, its group and the album on disk. A release group tagave has
+ * never seen is made from the names the request carries (as Lidarr Get does
+ * for the wantlist), so the copy can be asked for in Lidarr.
+ */
+export async function linkForMusicBrainz(
+  db: Db, libraryId: string, ref: { releaseMbid?: string | undefined; releaseGroupMbid?: string | undefined; title?: string | undefined; artist?: string | undefined },
+): Promise<PhysicalLink | null> {
+  let releaseId: string | null = null;
+  let releaseGroupId: string | null = null;
+  if (ref.releaseMbid) {
+    const [r] = await db.execute(sql`select id, release_group_id from releases where mbid::text = ${ref.releaseMbid} limit 1`) as unknown as Array<{ id: string; release_group_id: string }>;
+    if (r) { releaseId = r.id; releaseGroupId = r.release_group_id; }
+  }
+  if (!releaseGroupId && ref.releaseGroupMbid) {
+    const title = ref.title?.trim() || 'Untitled';
+    const credit = ref.artist?.trim() ? JSON.stringify([{ name: ref.artist.trim() }]) : null;
+    const [rg] = await db.execute(sql`
+      insert into release_groups (mbid, title, artist_credit)
+      values (${ref.releaseGroupMbid}, ${title}, ${credit}::jsonb)
+      on conflict (mbid) do update set title = release_groups.title
+      returning id`) as unknown as Array<{ id: string }>;
+    releaseGroupId = rg?.id ?? null;
+  }
+  if (!releaseGroupId) return null;
+  const [album] = await db.execute(sql`
+    select id from local_albums
+     where library_id = ${libraryId} and state != 'ignored'
+       and (release_group_id = ${releaseGroupId} or ${releaseId ? sql`release_id = ${releaseId}` : sql`false`})
+     order by ${releaseId ? sql`(release_id = ${releaseId}) desc nulls last,` : sql``} created_at limit 1`) as unknown as Array<{ id: string }>;
+  return { releaseId, releaseGroupId, localAlbumId: album?.id ?? null, mappingSource: 'owner' };
 }

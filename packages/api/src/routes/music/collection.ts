@@ -6,15 +6,22 @@ import {
 import {
   DiscogsProvider, openSecret, isSealed, parseDiscogsRef, rankPhysicalSuggestions, discogsArtistName, matchTitle,
 } from '@tagave/core';
-import { getDb } from '../../db.js';
+import {
+  normalizeBarcode, physicalAddSchema, physicalPatchSchema, type CollectionLidarrView,
+} from '@tagave/shared';
+import { getDb, getSql } from '../../db.js';
 import { getBoss } from '../../boss.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { containsPattern, textMatches, textSimilar } from '../../lib/textMatch.js';
 import { markFilterCountsDirty } from '../../lib/filterCounts.js';
 import { parseMatchInput } from '../../lib/matchInput.js';
 import {
-  addPhysicalItem, copyFormat, linkFields, linkForDiscogsRelease, sourceLabel, type AddPhysicalResult, type PhysicalLink,
+  addPhysicalItem, addTagaveItem, collectorColumns, copyFormat, linkFields, linkForDiscogsRelease, linkForMusicBrainz, sourceLabel,
+  type AddPhysicalResult, type PhysicalLink,
 } from '../../lib/physicalCollection.js';
+import { lookupBarcode } from '../../lib/barcodeLookup.js';
+import { RateLimiter } from '../../lib/rateLimit.js';
+import { canUserGetViaLidarr } from '../extensions/lidarr.js';
 
 type Db = ReturnType<typeof getDb>;
 type ItemRow = typeof collectionItems.$inferSelect;
@@ -138,7 +145,7 @@ function sendAddResult(reply: FastifyReply, result: AddPhysicalResult) {
   reply.status(result.kind === 'created' ? 202 : 200).send({ itemId: result.itemId, created: result.kind === 'created' });
 }
 
-function validateAddBody(body: { folderId?: number; rating?: number }) {
+function validateAddBody(body: { folderId?: number | undefined; rating?: number | undefined }) {
   if (body.folderId === 0) throw new ApiError(400, 'Bad Request', 'Folder 0 is read-only and cannot be used for collection items');
   if (body.rating !== undefined && (typeof body.rating !== 'number' || body.rating < 0 || body.rating > 5)) {
     throw new ApiError(400, 'Bad Request', 'Rating must be a number between 0 and 5');
@@ -161,6 +168,51 @@ export const NOT_IN_LIBRARY = 'not_in_library';
 
 export const REMOVE_FAILED_PREFIX = 'Removing from Discogs failed';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Barcode lookups, per person: 30 a minute (each may ask MusicBrainz and Discogs). */
+export const barcodeLimit = new RateLimiter(30, 60_000);
+
+type AddBody = ReturnType<typeof physicalAddSchema.parse>;
+
+/**
+ * A copy kept in tagave alone (Record Store Mode). Placed at once when its
+ * release is one tagave knows: a MusicBrainz release or release group (a
+ * group tagave has never seen is made from the names given, so Lidarr can
+ * be asked for it), else a Discogs release. Otherwise it waits in Unmapped,
+ * named by its title and artist.
+ */
+async function addTagaveCopy(db: Db, lib: string, body: AddBody, collector: ReturnType<typeof collectorColumns>, reply: FastifyReply) {
+  let link: PhysicalLink | null = null;
+  if (body.releaseMbid || body.releaseGroupMbid) {
+    link = await linkForMusicBrainz(db, lib, {
+      releaseMbid: body.releaseMbid, releaseGroupMbid: body.releaseGroupMbid, title: body.title, artist: body.artist,
+    });
+  }
+  if (!link && body.discogsReleaseId) link = await linkForDiscogsRelease(db, lib, body.discogsReleaseId);
+  let title = body.title;
+  const year = body.year ?? undefined;
+  if (!title && link?.releaseGroupId) {
+    const [rg] = await db.execute(sql`select title from release_groups where id = ${link.releaseGroupId}`) as unknown as Array<{ title: string }>;
+    title = rg?.title;
+  }
+  if (!title) throw new ApiError(400, 'Bad Request', 'tagave does not know that release yet. Give the record a title.');
+  const result = await addTagaveItem(db, {
+    libraryId: lib,
+    link,
+    discogsReleaseId: body.discogsReleaseId ?? null,
+    basicInfo: { title, ...(body.artist ? { artists: [body.artist] } : {}), ...(year ? { year } : {}) },
+    format: body.format ?? null,
+    collector,
+    mediaCondition: body.mediaCondition ?? null,
+    sleeveCondition: body.sleeveCondition ?? null,
+    notes: body.notes ?? null,
+    anotherCopy: !!body.anotherCopy,
+  });
+  if (result.kind === 'created') await markFilterCountsDirty(db, lib);
+  reply.status(result.kind === 'created' ? 202 : 200).send({ itemId: result.itemId, created: result.kind === 'created' });
+}
+
 export async function createCollectionRoutes(fastify: FastifyInstance) {
   // GET /libraries/:lib/collection-sources — list sources with counts per view
   fastify.get('/libraries/:lib/collection-sources', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -169,12 +221,14 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const db = getDb();
     await ownLibrary(db, lib, user.id);
 
-    // tagave's own source (provider 'tagave') holds wantlist entries only: not a collection to show;
+    // tagave's own source (provider 'tagave') holds the wantlist and the copies kept in tagave
+    // alone (Record Store Mode): a collection to show once it holds a copy;
     // a relayed one shows while Music Connections is on
     const [mc] = await db.execute(sql`select exists (select 1 from installed_modules where id = 'mc' and enabled) as on`) as unknown as Array<{ on: boolean }>;
     const mcOn = mc?.on === true;
     const sources = await db.select().from(collectionSources).where(and(
-      eq(collectionSources.libraryId, lib), ne(collectionSources.provider, 'tagave'),
+      eq(collectionSources.libraryId, lib),
+      sql`(${collectionSources.provider} <> 'tagave' or exists (select 1 from collection_items ci where ci.collection_source_id = ${collectionSources.id}))`,
       ...(mcOn ? [] : [ne(collectionSources.provider, MC_COLLECTION_PROVIDER)]),
     )).orderBy(sql`${collectionSources.provider} = ${MC_COLLECTION_PROVIDER}`, collectionSources.createdAt);
     const counts = sources.length
@@ -260,7 +314,8 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
       const like = containsPattern(q);
       conds.push(sql`
         (${textMatches(sql`(${collectionItems.basicInfo}->>'title')`, like)} or
-         exists (select 1 from jsonb_array_elements_text(${collectionItems.basicInfo}->'artists') as artist where ${textMatches(sql`artist`, like)}))
+         exists (select 1 from jsonb_array_elements_text(${collectionItems.basicInfo}->'artists') as artist where ${textMatches(sql`artist`, like)}) or
+         ${textMatches(sql`${collectionItems.shelfLocation}`, like)} or ${collectionItems.barcode} = ${normalizeBarcode(q) ?? ''})
       `);
     }
 
@@ -318,6 +373,16 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const sourceOf = new Map(sourceRows.map((s) => [s.id, s]));
     const copies = new Map<number, string[]>();
     for (const r of copyRows) copies.set(r.discogs_release_id, [...(copies.get(r.discogs_release_id) ?? []), r.id]);
+    // "Shelf without files": the album's Lidarr request, and whether this person may Get (Record Store Mode)
+    const lidarrRows = rgIds.length
+      ? await db.execute(sql`
+          select release_group_id, state, progress from lidarr_requests
+           where library_id = ${lib} and release_group_id in (${sql.join(rgIds.map((x) => sql`${x}`), sql`, `)})`) as unknown as Array<{
+            release_group_id: string; state: CollectionLidarrView['state']; progress: number | null;
+          }>
+      : [];
+    const lidarrOf = new Map(lidarrRows.map((r) => [r.release_group_id, { state: r.state, progress: r.state === 'downloading' ? r.progress : null }]));
+    const canGetViaLidarr = await canUserGetViaLidarr(getSql(), user.role);
 
     reply.status(200).send({
       items: items.map((item) => {
@@ -331,7 +396,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         const keep = twins[0];
         return {
           id: item.id,
-          source: { label: sourceLabel(src?.provider ?? 'discogs', src?.username ?? null), relayed },
+          source: { label: sourceLabel(src?.provider ?? 'discogs', src?.username ?? null), relayed, local: src?.provider === 'tagave' },
           discogsReleaseId: item.discogsReleaseId,
           discogsMasterId: item.discogsMasterId,
           folderId: item.folderId,
@@ -356,6 +421,14 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
           pushError: item.pushError,
           localAlbumId: item.localAlbumId,
           removedAt: item.removedAt?.toISOString() ?? null,
+          shelfLocation: item.shelfLocation,
+          purchaseDate: item.purchaseDate,
+          purchasePriceCents: item.purchasePriceCents,
+          purchaseCurrency: item.purchaseCurrency,
+          purchaseShop: item.purchaseShop,
+          matrixRunout: item.matrixRunout,
+          barcode: item.barcode,
+          lidarr: item.releaseGroupId ? (lidarrOf.get(item.releaseGroupId) ?? null) : null,
           copies: twins.length,
           extraCopy: item.extraCopy,
           // an accidental twin of the oldest copy; one the owner meant is not
@@ -363,6 +436,7 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
         };
       }),
       nextCursor: items.length === limitN ? String(offsetN + limitN) : null,
+      canGetViaLidarr,
     });
   });
 
@@ -668,34 +742,133 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     sendAddResult(reply, result);
   });
 
-  // POST /libraries/:lib/collection/items — add by Discogs release URL/ID (spec COL-3).
-  // Linked at once when tagave already knows that Discogs release.
+  // POST /libraries/:lib/collection/items — add a record (spec COL-3, Record Store Mode).
+  // source 'discogs' (the default): by Discogs release URL/ID, pushed to Discogs,
+  // linked at once when tagave already knows that release. source 'tagave': a
+  // copy kept in tagave alone, never pushed; linked when its MusicBrainz or
+  // Discogs release names an album tagave knows.
   fastify.post('/libraries/:lib/collection/items', async (request: FastifyRequest, reply: FastifyReply) => {
     const user = needUser(request);
     const { lib } = request.params as { lib: string };
-    const body = (request.body ?? {}) as {
-      input: string; anotherCopy?: boolean; folderId?: number;
-      mediaCondition?: string; sleeveCondition?: string; notes?: string; rating?: number;
-    };
-    if (!body.input) throw new ApiError(400, 'Bad Request', 'input (Discogs release URL/ID) required');
+    const parsed = physicalAddSchema.safeParse(request.body ?? {});
+    if (!parsed.success) throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid record');
+    const body = parsed.data;
     const db = getDb();
     await ownLibrary(db, lib, user.id);
-    const parsed = parseDiscogsRef(body.input);
-    if (!parsed || parsed.kind !== 'release') throw new ApiError(400, 'Bad Request', 'Invalid Discogs release URL or ID');
     validateAddBody(body);
+    const collector = collectorColumns(body);
 
-    const link = await linkForDiscogsRelease(db, lib, parsed.id);
+    if (body.source === 'tagave') {
+      await addTagaveCopy(db, lib, body, collector, reply);
+      return;
+    }
+
+    let discogsReleaseId = body.discogsReleaseId;
+    if (!discogsReleaseId) {
+      const ref = parseDiscogsRef(body.input ?? '');
+      if (!ref || ref.kind !== 'release') throw new ApiError(400, 'Bad Request', 'Invalid Discogs release URL or ID');
+      discogsReleaseId = ref.id;
+    }
+    const link = await linkForDiscogsRelease(db, lib, discogsReleaseId);
     const result = await addPhysicalItem(db, {
-      libraryId: lib, discogsReleaseId: parsed.id, link, anotherCopy: !!body.anotherCopy,
+      libraryId: lib, discogsReleaseId, link, anotherCopy: !!body.anotherCopy,
       ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
       ...(body.mediaCondition ? { mediaCondition: body.mediaCondition } : {}),
       ...(body.sleeveCondition ? { sleeveCondition: body.sleeveCondition } : {}),
       ...(body.notes ? { notes: body.notes } : {}),
       ...(body.rating ? { rating: body.rating } : {}),
     });
-    if (result.kind === 'created') await queuePush(lib, result.itemId);
+    if (result.kind === 'created') {
+      // collector fields stay in tagave: written beside the Discogs fields, never pushed
+      if (Object.keys(collector).length) await db.update(collectionItems).set(collector).where(eq(collectionItems.id, result.itemId));
+      await queuePush(lib, result.itemId);
+    }
     if (result.kind === 'created' || result.kind === 'linked_existing') await markFilterCountsDirty(db, lib);
     sendAddResult(reply, result);
+  });
+
+  // PATCH /libraries/:lib/collection/items/:itemId — a copy's details (Record Store Mode).
+  // Collector fields (shelf, purchase, matrix / runout, barcode) stay in tagave.
+  // Notes and the two grades are Discogs fields on a Discogs copy: changing
+  // them queues collection.push. A copy kept in tagave alone may also change
+  // its title, artist, year and format. A relayed copy (a linked app's)
+  // takes only collector fields: the rest is changed in that app.
+  fastify.patch('/libraries/:lib/collection/items/:itemId', async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = needUser(request);
+    const { lib, itemId } = request.params as { lib: string; itemId: string };
+    if (!UUID_RE.test(itemId)) throw new ApiError(404, 'Not Found', 'This record is no longer in your collection');
+    const parsed = physicalPatchSchema.safeParse(request.body ?? {});
+    if (!parsed.success) throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid details');
+    const body = parsed.data;
+    const db = getDb();
+    const item = await ownItem(db, itemId, user.id);
+    if (item.libraryId !== lib) throw new ApiError(404, 'Not Found', 'This record is no longer in your collection');
+    const [src] = await db.select({ provider: collectionSources.provider }).from(collectionSources).where(eq(collectionSources.id, item.collectionSourceId));
+    const provider = src?.provider ?? 'discogs';
+
+    const synced = {
+      ...(body.notes !== undefined ? { notes: body.notes } : {}),
+      ...(body.mediaCondition !== undefined ? { mediaCondition: body.mediaCondition } : {}),
+      ...(body.sleeveCondition !== undefined ? { sleeveCondition: body.sleeveCondition } : {}),
+    };
+    const identity = body.title !== undefined || body.artist !== undefined || body.year !== undefined || body.format !== undefined;
+    if (provider === MC_COLLECTION_PROVIDER && (Object.keys(synced).length || identity)) {
+      throw new ApiError(409, 'Conflict', 'This record comes from a linked app. Change it there.');
+    }
+    if (provider !== 'tagave' && identity) {
+      throw new ApiError(409, 'Conflict', 'This record’s title and format come from Discogs. Change them there.');
+    }
+
+    const set: Partial<typeof collectionItems.$inferInsert> = { ...collectorColumns(body), ...synced };
+    if (identity) {
+      const info = basicInfoOf(item);
+      set.basicInfo = {
+        ...info,
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        ...(body.artist !== undefined ? { artists: body.artist ? [body.artist] : [] } : {}),
+        ...(body.year !== undefined ? (body.year == null ? { year: undefined } : { year: body.year }) : {}),
+      };
+      if (body.format !== undefined) set.formats = [{ name: body.format, qty: '1' }];
+    }
+    // a Discogs copy whose Discogs fields changed goes back to Discogs
+    const syncedChanged = provider === 'discogs' && (
+      (body.notes !== undefined && body.notes !== item.notes)
+      || (body.mediaCondition !== undefined && body.mediaCondition !== item.mediaCondition)
+      || (body.sleeveCondition !== undefined && body.sleeveCondition !== item.sleeveCondition));
+    if (syncedChanged && item.pushState !== 'removing') Object.assign(set, { pushState: 'pending', pushError: null });
+    if (Object.keys(set).length) await db.update(collectionItems).set(set).where(eq(collectionItems.id, itemId));
+    if (syncedChanged && item.pushState !== 'removing') await queuePush(lib, itemId);
+    const [row] = await db.select().from(collectionItems).where(eq(collectionItems.id, itemId));
+    reply.send({
+      id: itemId,
+      pushQueued: syncedChanged,
+      shelfLocation: row!.shelfLocation,
+      purchaseDate: row!.purchaseDate,
+      purchasePriceCents: row!.purchasePriceCents,
+      purchaseCurrency: row!.purchaseCurrency,
+      purchaseShop: row!.purchaseShop,
+      matrixRunout: row!.matrixRunout,
+      barcode: row!.barcode,
+      notes: row!.notes,
+      mediaCondition: row!.mediaCondition,
+      sleeveCondition: row!.sleeveCondition,
+      basicInfo: row!.basicInfo,
+      formats: row!.formats,
+    });
+  });
+
+  // GET /libraries/:lib/collection/barcode/:code — owned? and which pressing (Record Store Mode).
+  // The library first; then MusicBrainz and Discogs unless ?remote=0. 30 a minute per person.
+  fastify.get('/libraries/:lib/collection/barcode/:code', async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = needUser(request);
+    const { lib, code } = request.params as { lib: string; code: string };
+    const { remote } = request.query as { remote?: string };
+    const barcode = normalizeBarcode(decodeURIComponent(code).slice(0, 64));
+    if (!barcode) throw new ApiError(400, 'Bad Request', 'Not a barcode');
+    barcodeLimit.check(user.id, Date.now(), 'Too many lookups. Wait a minute and try again.');
+    const db = getDb();
+    await ownLibrary(db, lib, user.id);
+    reply.send(await lookupBarcode(db, lib, barcode, { remote: remote !== '0' && remote !== 'false' }));
   });
 
   // DELETE /collection-items/:id — remove a record, from Discogs too (spec COL-3).
