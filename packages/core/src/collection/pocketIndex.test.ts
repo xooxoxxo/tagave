@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bucketOf, canonicalBarcode, parseBucketList, pocketSearchText } from './pocketIndex.js';
+import { bucketOf, canonicalBarcode, parseBucketList, pocketSearchText } from '@tagave/shared';
 
 describe('pocket index contract', () => {
   it('puts an id in the bucket of its first two hex characters', () => {
