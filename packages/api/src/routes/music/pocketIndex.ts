@@ -7,17 +7,55 @@
  *   - `?buckets=00,1f,…` (hex, at most 64): those buckets' rows.
  *
  * Bodies over 1 KiB are gzipped for a client that accepts it.
+ *
+ * A phone syncing asks for the manifest and then a few bucket lists seconds
+ * apart: the computed buckets are kept per library and person for 30 s (at
+ * most 32 entries), so such a burst reads the library once.
  */
 import { gzipSync } from 'node:zlib';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
-import { parseBucketList, type PocketBucketsResponse, type PocketManifest } from '@tagave/shared';
+import { parseBucketList, type PocketBucket, type PocketBucketsResponse, type PocketManifest } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getDb } from '../../db.js';
 import { pocketBuckets, pocketManifest, readPocketRows } from '../../lib/pocketIndex.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GZIP_MIN_BYTES = 1024;
+const CACHE_MAX_ENTRIES = 32;
+let cacheTtlMs = 30_000;
+
+interface PocketComputed { at: number; buckets: PocketBucket[]; manifest: PocketManifest }
+/** Insertion-ordered: the first key is the oldest entry. */
+const cache = new Map<string, PocketComputed>();
+
+/** Forget every computed index (tests; a change that must show at once). */
+export function clearPocketCache(): void {
+  cache.clear();
+}
+
+/** For tests: how long a computed index is kept (0: never). */
+export function setPocketCacheTtl(ms: number): void {
+  cacheTtlMs = ms;
+  cache.clear();
+}
+
+async function computed(db: ReturnType<typeof getDb>, libraryId: string, userId: string): Promise<PocketComputed> {
+  const key = `${libraryId}:${userId}`;
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && now - hit.at < cacheTtlMs) return hit;
+  cache.delete(key);
+  const rows = await readPocketRows(db, libraryId, userId);
+  const buckets = pocketBuckets(rows);
+  const manifest = pocketManifest(buckets, { albums: rows.albums.length, physical: rows.physical.length, wantlist: rows.wantlist.length });
+  const entry = { at: now, buckets, manifest };
+  if (cacheTtlMs > 0) {
+    cache.set(key, entry);
+    while (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
+  }
+  return entry;
+}
 
 function sendJson(request: FastifyRequest, reply: FastifyReply, payload: unknown) {
   const body = JSON.stringify(payload);
@@ -43,9 +81,7 @@ export async function createPocketIndexRoutes(fastify: FastifyInstance) {
     const [lib] = await db.execute(sql`select id from libraries where id = ${libraryId}`) as unknown as Array<{ id: string }>;
     if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
 
-    const rows = await readPocketRows(db, libraryId, user.id);
-    const buckets = pocketBuckets(rows);
-    const manifest = pocketManifest(buckets, { albums: rows.albums.length, physical: rows.physical.length, wantlist: rows.wantlist.length });
+    const { buckets, manifest } = await computed(db, libraryId, user.id);
     reply.header('cache-control', 'private, no-cache');
 
     if (wanted) {

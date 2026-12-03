@@ -74,8 +74,7 @@ async function localPhysical(db: Db, libraryId: string, codes: string[]): Promis
     select ci.id, ci.basic_info, ci.formats, ci.shelf_location
       from collection_items ci
       left join releases r on r.id = ci.release_id
-     where ci.library_id = ${libraryId} and ci.removed_at is null and ci.push_state is distinct from 'removing'
-       and collection_item_shown(ci)
+     where ${SHELF_COPY(libraryId)}
        and (ci.barcode in (${inList(codes)}) or r.barcode in (${inList(codes)}))
      order by ci.created_at
      limit 10`) as unknown as Array<{ id: string; basic_info: Record<string, unknown> | null; formats: unknown; shelf_location: string | null }>;

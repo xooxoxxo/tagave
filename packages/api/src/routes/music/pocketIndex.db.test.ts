@@ -4,7 +4,7 @@
  * disk, copies on the shelf, this person's wantlist), one bucket hash moving
  * when one copy changes, and gzip for a browser that takes it.
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -19,6 +19,11 @@ const boss = vi.hoisted(() => ({
   send: vi.fn(async (): Promise<string | null> => 'boss-job-1'),
 }));
 vi.mock('../../boss.js', () => ({ getBoss: async () => boss }));
+// the real row reader, counted: a burst of requests within the cache's life reads the library once
+vi.mock('../../lib/pocketIndex.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../lib/pocketIndex.js')>();
+  return { ...real, readPocketRows: vi.fn(real.readPocketRows) };
+});
 
 const hex = (n: number) => n.toString(16).padStart(2, '0');
 
@@ -107,6 +112,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     await client.end();
   });
 
+  let clearPocketCache: () => void = () => undefined;
+  beforeEach(async () => {
+    clearPocketCache = (await import('./pocketIndex.js')).clearPocketCache;
+    clearPocketCache();
+  });
+
   const get = (url: string, headers: Record<string, string> = {}) => app.inject({ method: 'GET', url, headers });
   const manifest = async () => {
     const res = await get(`/api/v1/libraries/${lib}/pocket-index`);
@@ -171,10 +182,45 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     const before = await manifest();
     const res = await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: 'C1' } });
     expect(res.statusCode).toBe(200);
+    clearPocketCache();
     const after = await manifest();
     expect(after.version).not.toBe(before.version);
     const changed = after.buckets.flatMap((h, i) => (h !== before.buckets[i] ? [i] : []));
     expect(changed).toEqual([bucketOf(copyId)]);
+  });
+
+  it('reads the library once for a burst of requests, and shows a change once the cache lapses', async () => {
+    const { readPocketRows } = await import('../../lib/pocketIndex.js');
+    const reads = vi.mocked(readPocketRows);
+    reads.mockClear();
+    const shelfOf = async () => {
+      const res = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=${hex(bucketOf(copyId))}`);
+      return (res.json() as PocketBucketsResponse).buckets[0]!.physical.find((r) => r[0] === copyId)![5];
+    };
+    const before = await manifest();
+    const shelf = await shelfOf();
+    expect(reads).toHaveBeenCalledTimes(1);
+    const next = shelf === 'D4' ? 'D5' : 'D4';
+    const res = await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: next } });
+    expect(res.statusCode).toBe(200);
+    // within the 30 s: the same answer, no new read
+    expect(await shelfOf()).toBe(shelf);
+    expect((await manifest()).version).toBe(before.version);
+    expect(reads).toHaveBeenCalledTimes(1);
+    // after the 30 s: read again, the change is there
+    const realNow = Date.now;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 31_000);
+    try {
+      expect(await shelfOf()).toBe(next);
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+    // and after clearing
+    await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: shelf } });
+    clearPocketCache();
+    expect(await shelfOf()).toBe(shelf);
+    expect(reads).toHaveBeenCalledTimes(3);
   });
 
   it('gzips for a browser that accepts it', async () => {
