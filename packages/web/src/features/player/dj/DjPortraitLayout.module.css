@@ -1,0 +1,104 @@
+/* The DJ view on a phone (DjPortraitLayout.tsx, DjPhoneSheet.tsx): direction A "Stacked". Tokens only. */
+
+.body { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px)); }
+
+/* the other deck: a cue strip */
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+.stripHead { display: flex; justify-content: space-between; align-items: center; }
+.stripRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.stripName { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 8rem; }
+.stripTitle { font: 500 14px / 1.3 var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.stripActs { display: flex; align-items: center; gap: 4px; flex: none; }
+
+/* the crossfader: thumb-sized, the whole width */
+.crossfader { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 4px 4px 0; }
+.xfValue { align-self: center; font: 400 12px / 1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink-2); }
+
+.queue { min-width: 0; }
+
+/* the sheet, closed: a handle and the tabs, on the bottom edge of the window (above the player bar) */
+.sheetBar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-sticky);
+  padding: 0 var(--shell-gutter) calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  border-radius: var(--r-popover) var(--r-popover) 0 0;
+  box-shadow: var(--shadow-float);
+}
+.handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.handle:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--r-item); }
+.grab { width: 40px; height: 4px; border-radius: var(--r-pill); background: var(--line-strong); }
+.peeks { display: flex; gap: 8px; }
+.peek {
+  flex: 1 1 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-item);
+  background: transparent;
+  color: var(--ink);
+  font: 500 14px / 1 var(--font-body);
+  cursor: pointer;
+  transition: border-color var(--dur) ease;
+}
+@media (hover: hover) {
+  .peek:hover { border-color: var(--line-strong); }
+}
+.peek:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.count { font: 400 12px / 1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink-3); }
+
+:global(html[data-player-bar]) .sheetBar { bottom: var(--player-bar-h, 0px); padding-bottom: 12px; }
+
+@media (pointer: coarse) {
+  .handle { height: 40px; }
+}
+
+/* the sheet, open */
+.sheet { height: min(560px, 88dvh); }
+.sheetTabs { flex: none; padding: 4px 16px 0; }
+.sheetPanel { flex: 1 1 auto; min-height: 0; overflow-x: hidden; padding: 8px 16px 16px; }
+.subhead { margin: 4px 4px 8px; font: var(--type-label); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mixes { min-width: 0; }
+
+.eqDeck { padding: 12px 0 14px; border-bottom: 1px solid var(--line); }
+.eqDeck:last-child { border-bottom: 0; }
+.eqHead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; min-width: 0; }
+.eqHead [data-on] { color: var(--dew); }
+.eqTitle { font: 500 14px / 1.3 var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .peek { transition: none; }
+}
+@media (forced-colors: active) {
+  .grab { background: CanvasText; }
+  .peek { border-color: ButtonText; }
+}

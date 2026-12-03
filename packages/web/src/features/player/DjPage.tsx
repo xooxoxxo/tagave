@@ -9,6 +9,7 @@
  * Under the decks: Queue | Mixes well (tracks that mix with the heard
  * deck's track; Load deck puts one into the free deck, Play next after the
  * heard one). No Mixes well tab while its API answers 404 (the module off).
+ * On a phone, EQ and Mixes well are in a sheet along the bottom edge.
  *
  * Keys: ←/→ move the crossfader, 1 / 2 / 3 kill the heard deck's low, mid
  * or high, space plays or pauses the heard deck (the player bar's own key).
@@ -104,6 +105,7 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
   const source = mixesWellSource(state);
   const mixes = useMixesWell(source);
   const off = (mixes.error as ApiError | null)?.status === 404;
+  const listed = withoutQueued(mixes.data, queue?.tracks ?? []);
   return (
     <PageShell hero={<DjHead auto={auto} onAuto={setAutoMix} onClose={onClose} />}>
     <DjView
@@ -120,7 +122,7 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
       ) : null}
       mixesWell={source && !off ? (
         <MixesWellDrawer
-          view={withoutQueued(mixes.data, queue?.tracks ?? [])}
+          view={listed}
           freeDeck={state.heard === 0 ? 'B' : 'A'}
           loading={mixes.isPending}
           error={mixes.isError}
@@ -128,6 +130,7 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
           onPlayNext={(track) => { enqueueResolvedTracks([track], 'next'); }}
         />
       ) : null}
+      mixesWellInfo={source && !off ? { count: listed?.items.length, camelotKey: listed?.source.camelotKey ?? null, bpm: listed?.source.bpm ?? null } : undefined}
     />
     </PageShell>
   );

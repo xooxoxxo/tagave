@@ -4,7 +4,8 @@
  * text). Press or drag along it; arrow keys step, Page Up / Page Down step
  * ten times as far, Home and End go to the ends; a double click, Delete or
  * Backspace put it back where it rests. `centred` fills from the middle
- * (Pitch). The DJ view's Pitch and crossfader use it.
+ * (Pitch). The DJ view's Pitch and crossfader use it; `size` "lg" is a
+ * thumb-sized fader with a 44px hit area (the phone's crossfader).
  */
 import { useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { keyValue, snapValue } from './Knob';
@@ -27,6 +28,8 @@ export interface FaderProps {
   /** shown at the ends (the crossfader's A and B) */
   start?: ReactNode;
   end?: ReactNode;
+  /** "lg": a bigger thumb and a 44px hit area */
+  size?: 'md' | 'lg';
 }
 
 /** The fill's transform: from the left (scaleX), or from the middle out to the value. */
@@ -36,7 +39,7 @@ export function faderFill(fraction: number, centred: boolean): string {
   return `translateX(${Math.min(p, 0.5) * 100}%) scaleX(${Math.abs(p - 0.5)})`;
 }
 
-export function Fader({ label, value, min, max, step, defaultValue, format, onChange, centred = false, disabled = false, className, start, end }: FaderProps) {
+export function Fader({ label, value, min, max, step, defaultValue, format, onChange, centred = false, disabled = false, className, start, end, size = 'md' }: FaderProps) {
   const unit = step ?? (max - min) / 100;
   const rest = defaultValue ?? (centred ? (min + max) / 2 : min);
   const railRef = useRef<HTMLDivElement>(null);
@@ -71,10 +74,11 @@ export function Fader({ label, value, min, max, step, defaultValue, format, onCh
     set(next);
   };
   return (
-    <div className={[styles.wrap, className].filter(Boolean).join(' ')} data-disabled={disabled ? '' : undefined}>
+    <div className={[styles.wrap, size === 'lg' ? styles.lg : undefined, className].filter(Boolean).join(' ')} data-disabled={disabled ? '' : undefined}>
       {start != null && <span className={styles.end} aria-hidden="true">{start}</span>}
       <div
         className={styles.fader}
+        data-size={size === 'lg' ? 'lg' : undefined}
         role="slider"
         tabIndex={disabled ? -1 : 0}
         aria-label={label}

@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Fader, Knob, faderFill, keyValue, knobAngle } from '../../../ui/primitives';
 import { DjHead, DjUnavailable, DjView, crossfaderText } from './DjView';
 import { deckState } from './Deck';
+import { DjPhoneSheetLazy, DjPortraitLayout, mixesWithText, type DjPortraitLayoutProps } from './DjPortraitLayout';
 import { viewKey } from '../DjPage';
 import { djUnavailableText, djViewAvailability } from '../useDj';
 import { EMPTY_INPUT, suggestions, type GrammarContext } from '../../../app/shell/searchGrammar';
@@ -139,5 +141,71 @@ describe('⌘K /dj', () => {
     expect(suggestions({ ...EMPTY_INPUT, text: '/d' }, ctx)).toEqual([{ type: 'command', primary: '/dj', secondary: 'DJ', command: 'dj' }]);
     expect(suggestions({ ...EMPTY_INPUT, text: '/d' }, { ...ctx, dj: false })).toEqual([]);
     expect(suggestions({ ...EMPTY_INPUT, text: '/', scope: 'song' }, ctx)!.map((s) => s.primary)).not.toContain('/dj');
+  });
+});
+
+describe('the DJ view on a phone (portrait)', () => {
+  const mixes = <ul aria-label="Mixes well"><li>Harbour Line</li></ul>;
+  const props = (o: Partial<DjPortraitLayoutProps> = {}): DjPortraitLayoutProps => ({
+    state: { x: 0.7, heard: 1, decks: [deck({ title: 'Glass Stairs', bpm: 121 }), deck({ uid: 'q2', title: 'Undertow', playing: true, bpm: 122 })] },
+    position: () => 4, deck: handlers, onCrossfader: () => undefined, ...o,
+  });
+
+  it('puts the heard deck on top, the other as a cue strip, then the crossfader', () => {
+    const html = renderToStaticMarkup(<DjPortraitLayout {...props()} />);
+    expect(html).toContain('data-layout="portrait"');
+    const heard = html.indexOf('aria-label="Deck B"');
+    const strip = html.indexOf('aria-label="Deck A"');
+    const fader = html.indexOf('aria-label="Crossfader"');
+    expect(heard).toBeGreaterThan(-1);
+    expect(strip).toBeGreaterThan(heard);
+    expect(fader).toBeGreaterThan(strip);
+    // the heard deck: a tall waveform, Play, Cue, Sync, Pitch; its EQ lives in the sheet
+    expect(html).toContain('style="height:96px"');
+    expect(html).toContain('aria-label="Pause Deck B"');
+    expect(html).toContain('aria-label="Cue Deck B"');
+    expect(html).toContain('aria-label="Sync Deck B"');
+    expect(html).toContain('aria-label="Deck B pitch"');
+    expect(html).not.toContain('aria-label="Kill Deck B low"');
+    // the cue strip: a thin waveform, the name, the tempo, Cue
+    expect(html).toContain('style="height:28px"');
+    expect(html).toContain('Glass Stairs');
+    expect(html).toContain('121 BPM');
+    expect(html).toContain('aria-label="Cue Deck A"');
+    expect(html).not.toContain('aria-label="Deck A pitch"');
+  });
+
+  it('gives the crossfader a 44px hit area', () => {
+    const html = renderToStaticMarkup(<DjPortraitLayout {...props()} />);
+    expect(html).toMatch(/data-size="lg"[^>]*role="slider"[^>]*aria-label="Crossfader"|role="slider"[^>]*aria-label="Crossfader"[^>]*data-size="lg"/);
+    const css = readFileSync(new URL('../../../ui/primitives/Fader.module.css', import.meta.url), 'utf8');
+    const lg = /\.lg \.fader\s*\{[^}]*height:\s*(\d+)px/.exec(css);
+    expect(Number(lg?.[1])).toBeGreaterThanOrEqual(44);
+  });
+
+  it('has the sheet closed, with a handle and EQ and Mixes well N', () => {
+    const html = renderToStaticMarkup(<DjPortraitLayout {...props({ mixesWell: mixes, mixesWellInfo: { count: 6, camelotKey: '8A', bpm: 122 } })} />);
+    expect(html).toMatch(/<button[^>]*aria-label="EQ and mixes well"[^>]*aria-expanded="false"|<button[^>]*aria-expanded="false"[^>]*aria-label="EQ and mixes well"/);
+    expect(html).toMatch(/>EQ</);
+    expect(html).toMatch(/>Mixes well<\/span><span[^>]*>6</);
+    expect(html).not.toContain('role="dialog"');
+    expect(html).not.toContain('Harbour Line');
+    // the count unknown: no number
+    const loading = renderToStaticMarkup(<DjPortraitLayout {...props({ mixesWell: mixes })} />);
+    expect(loading).toMatch(/>Mixes well<\/span><\/button>/);
+    // no Mixes well (the module off): EQ only
+    const off = renderToStaticMarkup(<DjPortraitLayout {...props()} />);
+    expect(off).toMatch(/>EQ</);
+    expect(off).not.toContain('Mixes well');
+  });
+
+  it('loads the sheet lazily', () => {
+    expect((DjPhoneSheetLazy as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for('react.lazy'));
+  });
+
+  it('heads Mixes well with the heard track, its key and tempo', () => {
+    expect(mixesWithText('Undertow', '8A', 122.4)).toBe('With Undertow · 8A · 122 BPM');
+    expect(mixesWithText('Undertow', null, 122)).toBe('With Undertow · 122 BPM');
+    expect(mixesWithText('Undertow', null, null)).toBe('With Undertow');
   });
 });

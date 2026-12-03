@@ -13,6 +13,10 @@
   -webkit-user-select: none;
   outline: none;
   -webkit-tap-highlight-color: transparent;
+  /* the runner moves by transform and its box runs past the end: keep it
+     from widening the page (the thumb and its ring stay inside the margin) */
+  overflow: clip;
+  overflow-clip-margin: 4px;
 }
 
 /* the rail runs between the thumb's centres at either end */
@@ -43,6 +47,13 @@
   box-shadow: 0 0 0 1px var(--line-strong), 0 1px 3px rgba(var(--shadow-tint), 0.3);
 }
 .fader:focus-visible .thumb { box-shadow: 0 0 0 2px var(--ring); }
+
+/* lg: a thumb-sized fader, its whole 44px height a hit area (the phone's crossfader) */
+.lg .fader { height: 44px; }
+.lg .rail { left: 12px; right: 12px; top: 20px; }
+.lg .tick { top: 14px; height: 16px; }
+.lg .runway { left: 12px; right: 12px; height: 44px; }
+.lg .thumb { left: -12px; top: 10px; width: 24px; height: 24px; }
 
 .wrap[data-disabled] { opacity: var(--opacity-disabled, 0.45); }
 .wrap[data-disabled] .fader { cursor: not-allowed; }

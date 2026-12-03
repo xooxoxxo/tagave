@@ -2,13 +2,17 @@
  * The DJ view (Advanced mode, vault "tagave - DJ Module"; direction B of the
  * prototype): two decks side by side (stacked on a phone), the crossfader,
  * then the queue; given Mixes well, the queue's section is two tabs, Queue |
- * Mixes well. Auto mix Off/On in the header. Labels and values only.
+ * Mixes well. Auto mix Off/On in the header. Labels and values only. On a
+ * phone (≤ 720px) it is DjPortraitLayout instead: the heard deck on top,
+ * the other as a cue strip, EQ and Mixes well in a sheet.
  * Driven by props (stories); pages/DjPage.tsx connects it.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { DeckIndex, DecksState } from '../djDecks';
 import { BackIcon, EmbossIconButton, Fader, SegmentedControl, Tabs, tabIdFor } from '../../../ui/primitives';
+import { useMediaQuery, PHONE_QUERY } from '../../../lib/hooks/useMediaQuery';
 import { Deck, type DeckHandlers } from './Deck';
+import { DjPortraitLayout, type MixesWellInfo, type PhoneSheetTab } from './DjPortraitLayout';
 import styles from './DjView.module.css';
 
 export interface DjViewProps {
@@ -22,6 +26,10 @@ export interface DjViewProps {
   mixesWell?: ReactNode;
   /** the tab shown first (stories) */
   defaultPanel?: QueuePanelTab | undefined;
+  /** Mixes well's count and the heard track's key and tempo (the phone's sheet) */
+  mixesWellInfo?: MixesWellInfo | undefined;
+  /** the phone's sheet open on this tab at first (stories) */
+  defaultSheet?: PhoneSheetTab | undefined;
 }
 
 export type QueuePanelTab = 'queue' | 'mixes';
@@ -52,7 +60,13 @@ export function DjHead({ auto, onAuto, onClose }: { auto?: boolean; onAuto?: ((o
 }
 
 /** The decks, the crossfader and the queue (inside the page's PageShell, under DjHead). */
-export function DjView({ state, position, deck, onCrossfader, queue, mixesWell, defaultPanel }: DjViewProps) {
+export function DjView(props: DjViewProps) {
+  const phone = useMediaQuery(PHONE_QUERY);
+  return phone ? <DjPortraitLayout {...props} /> : <DjWideLayout {...props} />;
+}
+
+/** Wider than a phone: the decks side by side (stacked under 900px), the crossfader, the queue. */
+function DjWideLayout({ state, position, deck, onCrossfader, queue, mixesWell, defaultPanel }: DjViewProps) {
   // Mixes well's tabs go (the module off, no heard track) while focus is in them: focus goes to the queue's heading
   const heading = useRef<HTMLHeadingElement>(null);
   const refocus = useRef(false);
