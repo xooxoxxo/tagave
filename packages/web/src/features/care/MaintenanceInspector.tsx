@@ -251,7 +251,8 @@ export function MaintenanceInspector(p: MaintenanceInspectorProps) {
       ))}
 
       {p.integrity && group('integrity', 'Integrity', (<>
-        {p.integrity.note ? <p className={styles.note}>{p.integrity.note}</p> : p.integrity.badges}
+        {p.integrity.badges}
+        {p.integrity.note && <p className={styles.note}>{p.integrity.note}</p>}
         {p.integrity.facts.length > 0 && (
           <dl className={styles.facts}>
             {p.integrity.facts.map(([label, value]) => (
