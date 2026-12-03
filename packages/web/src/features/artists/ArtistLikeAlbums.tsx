@@ -75,16 +75,48 @@ export function ArtistLikeAlbums(p: ArtistLayoutProps) {
       <span className={styles.aWhen}>{detailsWhen(artist, details)}</span>
     </div>}
 
+    {p.creditsTab && (
+      <nav className={styles.artistTabBar} aria-label="Artist sections" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={p.creditsTab.active === 'discography'}
+          className={p.creditsTab.active === 'discography' ? styles.artistTabActive : styles.artistTab}
+          onClick={() => p.creditsTab?.onSelectTab('discography')}
+        >
+          Discography
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={p.creditsTab.active === 'credits'}
+          className={p.creditsTab.active === 'credits' ? styles.artistTabActive : styles.artistTab}
+          onClick={() => p.creditsTab?.onSelectTab('credits')}
+        >
+          Credits <span className={styles.artistTabCount}>({p.creditsTab.total})</span>
+        </button>
+      </nav>
+    )}
+
     <div className={styles.aBody}>
-      {groups.map(([k, list]) => <Group key={k} label={heads ? KIND_HEADINGS[k] : null}><AlbumGrid albums={list} artistOrigin={artist} /></Group>)}
-      {s.owned.length === 0 && <p className={styles.empty}>Nothing in your library</p>}
-      {s.missing.length > 0 && <Group label={`Not in your library · ${s.missing.length}`} action={<MissingHeadingMenu />}><AlbumGrid albums={s.missing} /></Group>}
-      {maintenance && s.skipped.length > 0 && <Group label={`Skipped · ${s.skipped.length}`}>
-        <AlbumGrid albums={s.skipped} onReopen={p.onReopen} reopening={p.reopening} />
-      </Group>}
-      {p.similar && <Group label={similarN > 0 ? `Similar artists · ${similarN}` : 'Similar artists'}><SimilarArtistsView {...p.similar} /></Group>}
-      {about && <Group label="About"><ArtistAbout artist={artist} details={details} owned={ownedLine(artist.owned)} /></Group>}
-      <div ref={p.endRef} aria-hidden="true" />
+      {p.creditsTab?.active === 'credits' ? (
+        <>
+          {p.creditsTab.content}
+          <div ref={p.endRef} aria-hidden="true" />
+        </>
+      ) : (
+        <>
+          {groups.map(([k, list]) => <Group key={k} label={heads ? KIND_HEADINGS[k] : null}><AlbumGrid albums={list} artistOrigin={artist} /></Group>)}
+          {s.owned.length === 0 && <p className={styles.empty}>Nothing in your library</p>}
+          {s.missing.length > 0 && <Group label={`Not in your library · ${s.missing.length}`} action={<MissingHeadingMenu />}><AlbumGrid albums={s.missing} /></Group>}
+          {maintenance && s.skipped.length > 0 && <Group label={`Skipped · ${s.skipped.length}`}>
+            <AlbumGrid albums={s.skipped} onReopen={p.onReopen} reopening={p.reopening} />
+          </Group>}
+          {p.similar && <Group label={similarN > 0 ? `Similar artists · ${similarN}` : 'Similar artists'}><SimilarArtistsView {...p.similar} /></Group>}
+          {about && <Group label="About"><ArtistAbout artist={artist} details={details} owned={ownedLine(artist.owned)} /></Group>}
+          <div ref={p.endRef} aria-hidden="true" />
+        </>
+      )}
     </div>
   </div>;
 }

@@ -15,6 +15,8 @@ const ProtectAccountPage = lazyRouteComponent(() => import('../features/onboardi
 const AlbumsPage = lazyRouteComponent(() => import('../features/albums/AlbumsPage'), 'AlbumsPage');
 const ArtistsPage = lazyRouteComponent(() => import('../features/artists/ArtistsPage'), 'ArtistsPage');
 const ArtistPage = lazyRouteComponent(() => import('../features/artists/ArtistPage'), 'ArtistPage');
+const LabelsIndexPage = lazyRouteComponent(() => import('../features/labels/LabelsIndexPage'), 'LabelsIndexPage');
+const LabelPage = lazyRouteComponent(() => import('../features/labels/LabelPage'), 'LabelPage');
 const AlbumDetailPage = lazyRouteComponent(() => import('../features/albums/detail/AlbumDetailPage'), 'AlbumDetailPage');
 const PlansPage = lazyRouteComponent(() => import('../features/plans/PlansPage'), 'PlansPage');
 const PlanPage = lazyRouteComponent(() => import('../features/plans/PlanPage'), 'PlanPage');
@@ -150,6 +152,20 @@ const artistDetailRoute = new Route({
   getParentRoute: () => layoutRoute,
   path: '/artists/$artistId',
   component: ArtistPage,
+  validateSearch: (search: Record<string, unknown>): { tab?: 'credits' } =>
+    search['tab'] === 'credits' ? { tab: 'credits' } : {},
+});
+
+const labelsRoute = new Route({
+  getParentRoute: () => layoutRoute,
+  path: '/labels',
+  component: LabelsIndexPage,
+});
+
+const labelDetailRoute = new Route({
+  getParentRoute: () => layoutRoute,
+  path: '/labels/$labelId',
+  component: LabelPage,
 });
 
 // Playlists (the playlists module): each person's own lists
@@ -342,6 +358,8 @@ const routeTree = rootRoute.addChildren([
     albumsRoute,
     artistsRoute,
     artistDetailRoute,
+    labelsRoute,
+    labelDetailRoute,
     playlistsRoute,
     playlistRoute,
     booksRoute,

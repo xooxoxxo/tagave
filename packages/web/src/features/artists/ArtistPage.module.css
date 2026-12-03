@@ -448,3 +448,72 @@
   .about { grid-template-columns: minmax(0, 1fr); }
   .about .row:nth-child(2) { padding-top: 12px; }
 }
+
+/* ---------- Calm hairline Discography | Credits (N) tab bar ---------- */
+
+.artistTabBar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 0 var(--a-gutter);
+  border-bottom: 1px solid var(--line);
+}
+
+.artistTab,
+.artistTabActive {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  font: 500 14.5px / 1 var(--font-body);
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.artistTabActive {
+  color: var(--ink);
+}
+
+.artistTabActive::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--dew);
+}
+
+@media (hover: hover) {
+  .artistTab:hover {
+    color: var(--ink);
+  }
+}
+
+.artistTab:focus-visible,
+.artistTabActive:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--r-tight);
+}
+
+.artistTabCount {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.creditsPane {
+  padding: 28px var(--a-gutter) 72px;
+  max-width: 960px;
+}
+
+@media (max-width: 900px) {
+  .creditsPane {
+    padding: 20px var(--a-gutter) 48px;
+  }
+}

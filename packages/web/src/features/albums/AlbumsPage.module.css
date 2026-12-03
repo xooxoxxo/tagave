@@ -429,6 +429,22 @@
   flex: none;
 }
 
+.editionsCaption {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.editionsTag {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  font: 500 11.5px / 1.2 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
 .listArtist {
   flex: 2 1 0;
   min-width: 0;

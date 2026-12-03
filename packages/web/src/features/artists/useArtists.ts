@@ -3,6 +3,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import type { CreditRoleGroupView, PersonCreditsResponse } from '@tagave/shared';
 import { api } from '../../lib/api/api';
 
 export interface ArtistListItem {
@@ -386,5 +387,28 @@ export function useResetArtistFollowRules(
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['artist', libraryId, artistId] });
     },
+  });
+}
+
+/**
+ * Credited albums in the library for this artist/person (Living Liner §3.3).
+ */
+export function usePersonCredits(
+  libraryId: string | undefined,
+  artistId: string | undefined,
+  roleGroup?: CreditRoleGroupView | null,
+) {
+  return useQuery({
+    queryKey: ['person-credits', libraryId, artistId, roleGroup ?? 'all'],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '200' });
+      if (roleGroup) params.set('roleGroup', roleGroup);
+      return api.get<PersonCreditsResponse>(
+        `/libraries/${libraryId}/people/${artistId}/credits?${params.toString()}`,
+      );
+    },
+    enabled: !!libraryId && !!artistId,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
   });
 }

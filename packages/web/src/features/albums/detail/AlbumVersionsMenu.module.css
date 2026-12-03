@@ -1,0 +1,256 @@
+/* Compact inline editions dropdown pill + flat matte popover (Living Liner §3.6). */
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.trigger,
+.triggerOpen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 12.5px / 1.2 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.triggerOpen {
+  border-color: var(--dew);
+  background: var(--dew-tint);
+  color: var(--chip-on-ink);
+}
+
+@media (hover: hover) {
+  .trigger:hover {
+    border-color: var(--ink-3);
+    background: var(--mist);
+    color: var(--ink);
+  }
+}
+
+.trigger:focus-visible,
+.triggerOpen:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.triggerSummary {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.triggerDot {
+  color: var(--ink-3);
+}
+
+.triggerCount {
+  color: inherit;
+}
+
+.chevron,
+.chevronOpen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.chevron svg,
+.chevronOpen svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+  color: currentColor;
+}
+
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: var(--z-dropdown);
+  width: min(360px, calc(100vw - 32px));
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-popover);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  text-align: left;
+}
+
+.group + .group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.groupLabel {
+  padding: 4px 10px 6px;
+  font: 500 11px / 1.2 var(--font-body);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.item,
+.itemCurrent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--r-item);
+}
+
+.itemCurrent {
+  background: var(--mist);
+}
+
+.rowMain,
+.rowLink {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-item);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+  font: inherit;
+}
+
+.rowLink {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .rowLink:hover {
+    background: var(--mist);
+    text-decoration: none;
+  }
+}
+
+.rowLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.rowTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rowTitle {
+  font: 500 13.5px / 1.3 var(--font-body);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.rowMeta {
+  font: 400 12px / 1.35 var(--font-body);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preferredTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 11.5px / 1 var(--font-body);
+  color: var(--ok);
+}
+
+.preferredDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--ok);
+  flex: none;
+}
+
+.currentTag,
+.physicalTag {
+  font: 500 11.5px / 1 var(--font-body);
+  color: var(--ink-3);
+}
+
+.preferBtn {
+  flex: none;
+  margin-right: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 12px / 1.1 var(--font-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .preferBtn:hover:not(:disabled) {
+    border-color: var(--dew);
+    color: var(--dew);
+    background: var(--dew-tint);
+  }
+}
+
+.preferBtn:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+.preferBtn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .popover {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .triggerOpen,
+  .chevron,
+  .chevronOpen {
+    transition: none;
+  }
+}

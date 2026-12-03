@@ -1,5 +1,5 @@
 /** The album detail as GET /libraries/:id/albums/:albumId returns it. */
-import type { IdentifyRequestView, MaintenanceTaskView } from '@tagave/shared';
+import type { IdentifyRequestView, MaintenanceTaskView, OwnedVersionsResponse } from '@tagave/shared';
 
 /** another album with this title that fits together with this one */
 export interface MergeCandidateView {
@@ -146,7 +146,7 @@ export interface AlbumDetail {
     date: string | null;
     country: string | null;
     status: string | null;
-    labels: { name: string; catno?: string }[] | null;
+    labels: { name: string; catno?: string; catalogNumber?: string | null }[] | null;
     trackCount: number | null;
     artistCredit: string[] | string | null;
     discogsReleaseId: number | null;
@@ -205,5 +205,9 @@ export interface AlbumDetail {
     state: string;
     dirPaths: string[] | null;
   }[];
+  /** Preferred digital version among siblings sharing this release group. */
+  preferred?: boolean;
+  /** Owned digital + physical versions sharing this work (Living Liner §3.6). */
+  versions?: OwnedVersionsResponse;
 }
 

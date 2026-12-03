@@ -42,9 +42,10 @@ describe('the ⌘K chips', () => {
 
 describe('the ⌘K suggestions', () => {
   it('@ lists the kinds, narrowing as letters follow', () => {
-    expect(suggestions(typed('@'), all)!.map((s) => s.primary)).toEqual(['@artist', '@album', '@song', '@playlist', '@label']);
+    expect(suggestions(typed('@'), all)!.map((s) => s.primary)).toEqual(['@artist', '@album', '@song', '@playlist', '@label', '@credit']);
     expect(suggestions(typed('@a'), all)!.map((s) => s.primary)).toEqual(['@artist', '@album']);
     expect(suggestions(typed('@tr'), all)!.map((s) => s.primary)).toEqual(['@song']);
+    expect(suggestions(typed('@cr'), all)!.map((s) => s.primary)).toEqual(['@credit']);
     expect(suggestions(typed('@'), bare)!.map((s) => s.primary)).not.toContain('@playlist');
   });
 
@@ -75,12 +76,16 @@ describe('the ⌘K results', () => {
     artists: [{ id: 'r1', name: 'Fiona Apple', albumCount: 5 }],
     tracks: [{ id: 't1', title: 'Criminal', albumId: 'a1', albumTitle: 'Tidal', artist: 'Fiona Apple' }],
     labels: [{ name: 'Clean Slate', albumCount: 3 }],
+    credits: [{ kind: 'person', artistId: 'p-1', placeMbid: null, name: 'Nigel Godrich', roleGroups: ['producer', 'mixing'], albumCount: 4 }],
   };
   const playlists = [{ id: 'p1', name: 'Fiona mornings', tracks: 12, durationMs: 0, covers: [], updatedAt: '', mine: true, collaborative: false }];
 
   it('shows only the chip\'s kind', () => {
     expect(searchRows(data, 'fiona', true, false, { kinds: shownKinds({ act: null, scope: 'artist' }) }).map((r) => r.type)).toEqual(['artist']);
     expect(searchRows(data, 'clean', true, false, { kinds: shownKinds({ act: null, scope: 'label' }) }).map((r) => r.type)).toEqual(['label']);
+    expect(searchRows(data, 'nigel', true, false, { kinds: shownKinds({ act: null, scope: 'credit' }) })).toEqual([
+      { type: 'credit', kind: 'person', artistId: 'p-1', primary: 'Nigel Godrich', secondary: 'Producer, Mixing · 4 albums' },
+    ]);
   });
 
   it('matches playlists by name here, accents and case aside', () => {
@@ -98,6 +103,7 @@ describe('the ⌘K results', () => {
   it('asks the server for one kind only when a chip says so', () => {
     expect(apiKind('song')).toBe('tracks');
     expect(apiKind('label')).toBe('labels');
+    expect(apiKind('credit')).toBe('credits');
     expect(apiKind('playlist')).toBeNull();
     expect(apiKind(null)).toBeNull();
   });
