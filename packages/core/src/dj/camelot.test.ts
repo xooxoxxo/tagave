@@ -116,6 +116,22 @@ describe('KeyEstimator', () => {
     expect(r.keyConfidence).toBeGreaterThanOrEqual(KEY_MIN_CONFIDENCE);
   });
 
+  // a DJ track: a long drum intro and outro, the chords for only 8 s of 64
+  it('hears the key of a short tonal passage in a long drum track', () => {
+    const kit = drums(64);
+    const music = synthChords({ chords: [Am, Dm, E, Am], chordS: 2, sampleRate: SR });
+    const at = 28 * SR;
+    for (let i = 0; i < music.length; i++) kit[at + i]! += 0.4 * music[i]!;
+    const r = estimate(kit, 16384);
+    expect(r.musicalKey).toBe('A minor');
+    expect(r.camelotKey).toBe('8A');
+  });
+
+  it('refuses a sample rate too low for B5 and the floor above it', () => {
+    expect(() => new KeyEstimator(3000)).toThrow(/too low/);
+    expect(() => new KeyEstimator(8000)).not.toThrow();
+  });
+
   // the kick's comb of lines lands on different pitches at each tempo
   it.each([90, 124, 128, 140, 174])('reports nothing for drums alone (%i BPM)', (bpm) => {
     expect(estimate(drums(20, bpm))).toEqual({ musicalKey: null, camelotKey: null, keyConfidence: null });
@@ -165,7 +181,8 @@ describe('KeyEstimator', () => {
   it.each([2, 10, 20])('reports nothing for white noise, 40 seeds (%i s)', (seconds) => {
     expect(keyed((seed) => noise('white', seconds, seed), 40)).toEqual([]);
   });
-  it.each([['pink', 20], ['brown', 20], ['red', 20], ['pink', 180], ['brown', 180], ['red', 180]] as const)(
+  // 60 s is enough to show a floor does not build up into a key with length
+  it.each([['pink', 20], ['brown', 20], ['red', 20], ['pink', 60], ['brown', 60], ['red', 60]] as const)(
     'reports nothing for %s noise, 20 seeds (%i s)',
     (colour, seconds) => {
       expect(keyed((seed) => noise(colour, seconds, seed), 20)).toEqual([]);

@@ -22,9 +22,10 @@
  *               profiles turned to all 24 keys; the best one wins
  *   confidence  the best correlation, scaled by how far it beats the best key
  *               on another tonic; below KEY_MIN_CONFIDENCE nothing is reported
- *   no key      nothing is reported with too few peaks per frame (noise,
- *               drums) or with the peaks on fewer than ~3 pitch classes (a
- *               snare's tone, one note, a power chord)
+ *   no key      only tonal frames (three peaks or more) are summed; nothing
+ *               is reported with under 4 s of them (noise, drums) or with
+ *               the peaks on fewer than ~3 pitch classes (a snare's tone,
+ *               one note, a power chord)
  *
  * The Camelot wheel's helpers (which keys mix) are in @tagave/shared's dj.ts:
  * the api and the web read them too.
@@ -77,13 +78,27 @@ const RANGE_LOG = 6 * Math.LN10;
  */
 const MARGIN_FULL = 0.1;
 /**
- * The least number of peaks per frame, on average, for a key. Measured
- * (100 seeds each): white, pink, brown and red noise 0.006–0.013 (a 2 s
- * file has two frames, so one stray peak reads 0.5); the drum kits
- * 0–0.02; one held note 3; chord progressions 6.6–8.6, also 26 dB under a
- * drum kit.
+ * A frame is tonal with at least this many peaks; only tonal frames go
+ * into the chroma. Measured peaks per frame (100 seeds each): white, pink,
+ * brown and red noise 0.006–0.013 on average, so three in one frame is
+ * vanishingly rare; the drum kits 0–0.02; one held note 3; chord
+ * progressions 6.6–8.6, also 26 dB under a drum kit.
  */
-const MIN_PEAKS_PER_FRAME = 1.5;
+const TONAL_FRAME_PEAKS = 3;
+/**
+ * The least tonal sound, in seconds of tonal frames, for a key. Counted,
+ * not averaged over the track, so a long drum intro and outro do not hide
+ * a short passage of chords.
+ */
+const MIN_TONAL_S = 4;
+/** The band's top (MIDI 89, 1,397 Hz) must sit well under Nyquist: below this rate it aliases. */
+const MIN_SAMPLE_RATE = 4000;
+/*
+ * Tuning is A4 = 440 Hz. A recording 20+ cents off moves its notes between
+ * the Goertzel pitches and can read a confident wrong key. Estimating the
+ * offset needs the frames twice (once to find it, once to measure at it)
+ * or three banks at once (3x the work), so it is left out for now.
+ */
 /**
  * The least number of pitch classes the chroma spreads over, (Σc)² / Σc².
  * A key needs several: a snare's body tone gives 2.4–2.5, one held note
@@ -140,8 +155,7 @@ export class KeyEstimator {
   private readonly frame: Float32Array;
   private fill = 0;
   private pushed = 0;
-  private frames = 0;
-  private peaks = 0;
+  private tonalFrames = 0;
   private readonly chroma = new Float64Array(12);
   // scratch, reused every frame
   private readonly windowed: Float32Array;
@@ -149,10 +163,11 @@ export class KeyEstimator {
   private readonly levels = new Float64Array(BAND_N);
   private readonly win = new Float64Array(2 * FLOOR_HALF + 1);
   private readonly above = new Float64Array(MIDI_HI - MIDI_LO + 1);
+  private readonly frameChroma = new Float64Array(12);
   private finished = false;
 
   constructor(sampleRate = DJ_SAMPLE_RATE) {
-    if (!(sampleRate >= 2000)) throw new Error(`sample rate ${sampleRate} is too low`);
+    if (!(sampleRate >= MIN_SAMPLE_RATE)) throw new Error(`sample rate ${sampleRate} is too low`);
     // the Goertzel loop takes four pitches per pass
     if (BAND_N % 4 !== 0) throw new Error('KeyEstimator: the band must be a multiple of four pitches');
     this.sampleRate = sampleRate;
@@ -251,13 +266,18 @@ export class KeyEstimator {
     // up and a kick has next to nothing there, so a bass pitch counts only
     // as far as the pitch an octave above it does.
     for (let k = 0; k < 12; k++) above[k] = Math.min(above[k]!, above[k + 12]!);
+    const fc = this.frameChroma;
+    fc.fill(0);
+    let peaks = 0;
     for (let k = 0; k < n; k++) {
       if (above[k]! > 0) {
-        this.chroma[(k + MIDI_LO) % 12]! += above[k]!;
-        this.peaks++;
+        fc[(k + MIDI_LO) % 12]! += above[k]!;
+        peaks++;
       }
     }
-    this.frames++;
+    if (peaks < TONAL_FRAME_PEAKS) return;
+    for (let i = 0; i < 12; i++) this.chroma[i]! += fc[i]!;
+    this.tonalFrames++;
   }
 
   finish(): KeyResult {
@@ -269,8 +289,9 @@ export class KeyEstimator {
       this.analyseFrame();
     }
     const none: KeyResult = { musicalKey: null, camelotKey: null, keyConfidence: null };
-    if (this.frames === 0) return none;
-    if (!(this.peaks >= MIN_PEAKS_PER_FRAME * this.frames)) return none;
+    // a track shorter than a frame has one frame: its own length counts
+    const tonalS = (this.tonalFrames * Math.min(this.pushed, this.hop)) / this.sampleRate;
+    if (!(tonalS >= MIN_TONAL_S)) return none;
     const c = this.chroma;
     let sum = 0;
     let sum2 = 0;
