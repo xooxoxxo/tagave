@@ -37,7 +37,7 @@ const LAB_COUNTS = { quality: 2, duplicate: 1, incomplete_album: 4, one_file_alb
 const spectrogramSrc = () => SPECTROGRAM_SUSPECT_SRC;
 
 /** AttentionView with the lab wired to fixtures; `selected` picks the gap shown on the right. */
-export function LabWorkbench({ selected = 'lab-transcode', initialMobileDetail = false, lidarr = true }: { selected?: string; initialMobileDetail?: boolean; lidarr?: boolean }) {
+export function LabWorkbench({ selected = 'lab-transcode', initialMobileDetail = false }: { selected?: string; initialMobileDetail?: boolean }) {
   const [kind, setKind] = useState('all');
   const [selectedId, setSelectedId] = useState<string | null>(selected);
   const items = kind === 'all' ? LAB_GAPS : LAB_GAPS.filter((g) => g.kind === kind);
@@ -57,7 +57,7 @@ export function LabWorkbench({ selected = 'lab-transcode', initialMobileDetail =
         if (g.flag === 'suspect_transcode') {
           return frame(
             <IntegrityPane flag="suspect_transcode" data={SUSPECT_ALBUM} spectrogramSrc={spectrogramSrc} />,
-            <TranscodeGapActions {...decide} onUpgrade={lidarr ? noop : undefined} />,
+            <TranscodeGapActions {...decide} />,
           );
         }
         if (g.flag === 'corrupt_audio') {
@@ -69,7 +69,13 @@ export function LabWorkbench({ selected = 'lab-transcode', initialMobileDetail =
           const rec = recommendCopy(a, b);
           return frame(
             <DuplicateAdvisor copies={[a, b]} recommendation={rec} />,
-            <DuplicateGapActions {...decide} keep={rec.keep?.letter ?? 'A'} other={rec.other?.letter ?? 'B'} trashLabel="Trash" onKeep={noop} onKeepBoth={noop} />,
+            <DuplicateGapActions
+              {...decide}
+              choices={rec.keep && rec.other ? [{ keep: rec.keep.letter, other: rec.other.letter, onKeep: noop }] : [{ keep: 'A', other: 'B', onKeep: noop }, { keep: 'B', other: 'A', onKeep: noop }]}
+              recommended={!!rec.keep}
+              trashLabel="Trash"
+              onKeepBoth={noop}
+            />,
           );
         }
         return null;

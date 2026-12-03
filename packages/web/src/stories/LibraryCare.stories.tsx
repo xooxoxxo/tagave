@@ -581,7 +581,7 @@ export const IntegrityDuplicate: Story = {
 export const IntegrityCorrupt: Story = {
   name: 'Integrity Lab · corrupt audio',
   tags: ['viewport-1280'],
-  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: true, body: <LabWorkbench selected="lab-corrupt" lidarr={false} /> },
+  args: { who: OWNER, tab: 'attention', itemCount: 3, maintenance: true, body: <LabWorkbench selected="lab-corrupt" /> },
 };
 
 export const MaintenanceOn: Story = { name: 'Maintenance on', tags: ['viewport-1440'], args: { who: OWNER, tab: 'review', itemCount: 42, maintenance: true } };

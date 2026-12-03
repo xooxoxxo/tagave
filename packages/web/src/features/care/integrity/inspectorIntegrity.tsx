@@ -16,17 +16,20 @@ import { useAlbumIntegrity, useIntegrityCheck, useWriteReplayGain } from './useI
 /** The group's content from an album's measurements (pure; stories use it too). */
 export function inspectorIntegrityOf(data: AlbumIntegrityResponse | undefined, tools: InspectorTool[]): InspectorIntegrity {
   const s = data?.summary;
-  if (!s || s.analyzedTracks === 0) {
-    return { badges: null, facts: [], tools, note: data ? 'Not measured yet.' : 'Loading measurements…' };
-  }
-  const facts: Array<[string, string]> = [
-    ['Loudness', lufs(s.avgLufsIntegrated)],
-    ['True peak', dbtp(s.maxTruePeakDbtp)],
-    ['Album gain', gainDb(s.rgAlbumGainDb)],
-  ];
-  if (s.analyzedTracks < s.totalTracks) facts.push(['Measured', `${s.analyzedTracks} of ${s.totalTracks} tracks`]);
+  if (!s) return { badges: null, facts: [], tools, note: 'Loading measurements…' };
+  // decode checks and rip logs stand on their own: they show before any loudness audit
+  const measured = s.analyzedTracks > 0;
+  const hasMarks = measured || s.corruptTracks > 0 || s.accurateRipStatus != null;
+  const facts: Array<[string, string]> = measured
+    ? [
+      ['Loudness', lufs(s.avgLufsIntegrated)],
+      ['True peak', dbtp(s.maxTruePeakDbtp)],
+      ['Album gain', gainDb(s.rgAlbumGainDb)],
+      ...(s.analyzedTracks < s.totalTracks ? [['Measured', `${s.analyzedTracks} of ${s.totalTracks} tracks`] as [string, string]] : []),
+    ]
+    : [];
   return {
-    badges: (
+    badges: hasMarks ? (
       <IntegrityBadges
         drScore={s.albumDrScore}
         accurateRipStatus={s.accurateRipStatus}
@@ -34,9 +37,10 @@ export function inspectorIntegrityOf(data: AlbumIntegrityResponse | undefined, t
         suspectTracks={s.suspectTranscodeTracks}
         corruptTracks={s.corruptTracks}
       />
-    ),
+    ) : null,
     facts,
     tools,
+    ...(measured ? {} : { note: 'Loudness not measured yet.' }),
   };
 }
 

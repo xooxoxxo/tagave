@@ -85,12 +85,34 @@ export function accurateRipTone(status: AudioAccurateRipStatus | null | undefine
 }
 
 /** The suspect tracks of an album, in album order; the ones with a stored spectrogram first. */
-export function suspectTracks(tracks: readonly TrackIntegrityView[]): TrackIntegrityView[] {
-  return tracks.filter((t) => t.transcodeVerdict === 'suspect').sort((a, b) => Number(b.hasSpectrogram) - Number(a.hasSpectrogram));
+/**
+ * Measurements belong to files, and cue-sheet tracks share one file: one entry
+ * per file, its first track standing for it, with how many tracks it holds.
+ */
+export function perFile(tracks: readonly TrackIntegrityView[]): Array<TrackIntegrityView & { trackCount: number }> {
+  const out = new Map<string, TrackIntegrityView & { trackCount: number }>();
+  for (const t of tracks) {
+    const seen = out.get(t.fileId);
+    if (seen) seen.trackCount++;
+    else out.set(t.fileId, { ...t, trackCount: 1 });
+  }
+  return [...out.values()];
 }
 
-export function corruptTracks(tracks: readonly TrackIntegrityView[]): TrackIntegrityView[] {
-  return tracks.filter((t) => t.integrityStatus === 'corrupt' || t.integrityStatus === 'truncated');
+/** Files judged likely transcodes, those with a stored picture first. */
+export function suspectTracks(tracks: readonly TrackIntegrityView[]) {
+  return perFile(tracks).filter((t) => t.transcodeVerdict === 'suspect').sort((a, b) => Number(b.hasSpectrogram) - Number(a.hasSpectrogram));
+}
+
+/** Files that fail to decode. */
+export function corruptTracks(tracks: readonly TrackIntegrityView[]) {
+  return perFile(tracks).filter((t) => t.integrityStatus === 'corrupt' || t.integrityStatus === 'truncated');
+}
+
+/** A file's name in the lists: its track, or for a whole-album file its file name and track count. */
+export function fileLabel(t: Pick<TrackIntegrityView, 'discNo' | 'trackNo' | 'title' | 'relPath'> & { trackCount?: number }): string {
+  if ((t.trackCount ?? 1) <= 1) return trackLabel(t);
+  return `${t.relPath.slice(t.relPath.lastIndexOf('/') + 1)} · ${t.trackCount} tracks`;
 }
 
 export function trackLabel(t: Pick<TrackIntegrityView, 'discNo' | 'trackNo' | 'title' | 'relPath'>): string {
@@ -129,16 +151,24 @@ export interface AdvisorCopy {
   /** "A" or "B" */
   letter: string;
   folder: string | null;
+  /** the codec, or "Mixed" when the copy's files use more than one */
   format: string;
   lossless: boolean;
+  /** the one bit depth / sample rate every file shares; null when unknown or mixed */
   bitDepth: number | null;
   sampleRate: number | null;
+  /** the files differ in codec or resolution: nothing to rank on */
+  mixedFormat: boolean;
   tracks: number;
   expectedTracks: number | null;
   drScore: number | null;
+  /** tracks with a spectral verdict of any kind, and those judged lossless / suspect */
+  spectralChecked: number;
+  losslessVerdicts: number;
   suspectTracks: number;
+  /** tracks a decode check passed, and those it failed (corrupt or truncated) */
+  decodeOk: number;
   corruptTracks: number;
-  analyzedTracks: number;
   accurateRip: AudioAccurateRipStatus | null;
   accurateRipConfidence: number | null;
   embeddedArt: boolean;
@@ -155,23 +185,30 @@ function formatName(t: TrackIntegrityView | undefined): string {
 }
 
 export function advisorCopy(letter: string, r: AlbumIntegrityResponse): AdvisorCopy {
-  const first = r.tracks[0];
-  const max = (pick: (t: TrackIntegrityView) => number | null) =>
-    r.tracks.reduce<number | null>((m, t) => { const v = pick(t); return v == null ? m : m == null ? v : Math.max(m, v); }, null);
+  // cue-sheet tracks share one file: judge files, not tracks, for the format
+  const byFile = new Map(r.tracks.map((t) => [t.fileId, t]));
+  const files = [...byFile.values()];
+  const formats = new Set(files.map(formatName));
+  const resolutions = new Set(files.map((t) => `${t.bitDepth ?? '?'}/${t.sampleRate ?? '?'}`));
+  const mixedFormat = formats.size > 1 || resolutions.size > 1;
+  const one = !mixedFormat ? files[0] : undefined;
   return {
     albumId: r.albumId,
     letter,
     folder: r.album?.folder ?? null,
-    format: formatName(first),
-    lossless: r.tracks.length > 0 && r.tracks.every((t) => t.lossless === true),
-    bitDepth: max((t) => t.bitDepth),
-    sampleRate: max((t) => t.sampleRate),
+    format: formats.size > 1 ? 'Mixed' : formatName(files[0]),
+    lossless: files.length > 0 && files.every((t) => t.lossless === true),
+    bitDepth: one?.bitDepth ?? null,
+    sampleRate: one?.sampleRate ?? null,
+    mixedFormat,
     tracks: r.summary.totalTracks,
     expectedTracks: r.album?.expectedTracks ?? null,
     drScore: r.summary.albumDrScore,
-    suspectTracks: r.summary.suspectTranscodeTracks,
-    corruptTracks: r.summary.corruptTracks,
-    analyzedTracks: r.summary.analyzedTracks,
+    spectralChecked: r.tracks.filter((t) => t.transcodeVerdict != null).length,
+    losslessVerdicts: r.tracks.filter((t) => t.transcodeVerdict === 'lossless').length,
+    suspectTracks: r.tracks.filter((t) => t.transcodeVerdict === 'suspect').length,
+    decodeOk: r.tracks.filter((t) => t.integrityStatus === 'ok').length,
+    corruptTracks: r.tracks.filter((t) => t.integrityStatus === 'corrupt' || t.integrityStatus === 'truncated').length,
     accurateRip: r.summary.accurateRipStatus,
     accurateRipConfidence: r.summary.accurateRipConfidence,
     embeddedArt: r.album?.hasEmbeddedArt ?? false,
@@ -179,8 +216,9 @@ export function advisorCopy(letter: string, r: AlbumIntegrityResponse): AdvisorC
   };
 }
 
-/** `FLAC 24/96`, `FLAC 16/44.1`, `MP3` */
-export function resolutionLabel(c: Pick<AdvisorCopy, 'format' | 'bitDepth' | 'sampleRate' | 'lossless'>): string {
+/** `FLAC 24/96`, `FLAC 16/44.1`, `MP3`, `FLAC, mixed resolution` */
+export function resolutionLabel(c: Pick<AdvisorCopy, 'format' | 'bitDepth' | 'sampleRate' | 'lossless' | 'mixedFormat'>): string {
+  if (c.mixedFormat) return c.format === 'Mixed' ? 'Mixed formats' : `${c.format}, mixed resolution`;
   if (c.lossless && c.bitDepth && c.sampleRate) return `${c.format} ${c.bitDepth}/${Math.round(c.sampleRate / 100) / 10}`;
   return c.format;
 }
@@ -189,39 +227,55 @@ export function completenessLabel(c: Pick<AdvisorCopy, 'tracks' | 'expectedTrack
   return c.expectedTracks ? `${c.tracks} of ${c.expectedTracks}` : `${c.tracks} ${c.tracks === 1 ? 'track' : 'tracks'}`;
 }
 
-export function spectralLabel(c: Pick<AdvisorCopy, 'lossless' | 'suspectTracks' | 'analyzedTracks'>): string {
-  if (c.analyzedTracks === 0) return 'Not measured';
-  if (!c.lossless) return 'Lossy source';
+export function spectralLabel(c: Pick<AdvisorCopy, 'lossless' | 'tracks' | 'spectralChecked' | 'losslessVerdicts' | 'suspectTracks'>): string {
   if (c.suspectTracks > 0) return `${c.suspectTracks} likely ${c.suspectTracks === 1 ? 'transcode' : 'transcodes'}`;
-  return 'Verified lossless';
+  if (c.spectralChecked === 0) return 'Not measured';
+  if (!c.lossless) return 'Lossy source';
+  if (c.tracks > 0 && c.losslessVerdicts === c.tracks) return 'Verified lossless';
+  if (c.spectralChecked < c.tracks) return `${c.spectralChecked} of ${c.tracks} measured`;
+  return 'Inconclusive';
 }
 
-/** A copy whose lossless files hold their full spectrum (measured, none suspect, none corrupt). */
-const verifiedLossless = (c: AdvisorCopy) => c.lossless && c.analyzedTracks > 0 && c.suspectTracks === 0 && c.corruptTracks === 0;
-const complete = (c: AdvisorCopy) => c.expectedTracks == null || c.tracks >= c.expectedTracks;
+/** Every track measured, decode-checked and given a spectral verdict: enough to recommend deleting the other copy. */
+export const fullyMeasured = (c: AdvisorCopy) =>
+  c.tracks > 0 && c.spectralChecked === c.tracks && c.decodeOk + c.corruptTracks === c.tracks && c.drScore != null;
+/** Lossless files with a positive spectral verdict on every track, all decoding cleanly. */
+const verifiedLossless = (c: AdvisorCopy) => c.lossless && c.losslessVerdicts === c.tracks && c.decodeOk === c.tracks;
+/** Complete only against a known track count. */
+const complete = (c: AdvisorCopy) => c.expectedTracks != null && c.tracks >= c.expectedTracks;
+const incomplete = (c: AdvisorCopy) => c.expectedTracks != null && c.tracks < c.expectedTracks;
 
 export interface AdvisorRecommendation {
-  /** the copy to keep, or null when the two are too close to call */
+  /** the copy to keep, or null when the two are too close to call or not measured enough */
   keep: AdvisorCopy | null;
   other: AdvisorCopy | null;
   /** short reasons, most decisive first: "Higher dynamic range · DR12 vs DR6" */
   reasons: string[];
+  /** no recommendation because a copy is not fully measured yet */
+  unmeasured?: boolean;
 }
 
 /**
- * The deterministic recommendation. Each rule either decides or passes to the
- * next; the first copy that wins a rule is kept, and the reasons that also
- * favour it are listed after the deciding one.
+ * The deterministic recommendation. It never names a keeper from partial or
+ * unknown evidence: both copies have to be fully measured first. Then each
+ * rule either decides or passes to the next; the first copy that wins a rule
+ * is kept, and the reasons that also favour it are listed after the deciding
+ * one.
  */
 export function recommendCopy(a: AdvisorCopy, b: AdvisorCopy): AdvisorRecommendation {
+  if (!fullyMeasured(a) || !fullyMeasured(b)) return { keep: null, other: null, reasons: [], unmeasured: true };
   type Rule = (x: AdvisorCopy, y: AdvisorCopy) => string | null;
   const rules: Rule[] = [
     (x, y) => (x.corruptTracks === 0 && y.corruptTracks > 0 ? 'Decodes cleanly' : null),
-    (x, y) => (complete(x) && !complete(y) ? `Complete · ${completenessLabel(x)} tracks` : null),
+    (x, y) => (complete(x) && incomplete(y) ? `Complete · ${completenessLabel(x)} tracks` : null),
     (x, y) => (verifiedLossless(x) && !verifiedLossless(y) ? 'Verified lossless' : null),
     (x, y) => (x.drScore != null && y.drScore != null && x.drScore - y.drScore >= 2 ? `Higher dynamic range · DR${x.drScore} vs DR${y.drScore}` : null),
-    (x, y) => (x.accurateRip === 'verified' && y.accurateRip !== 'verified' ? 'AccurateRip verified' : null),
-    (x, y) => ((x.bitDepth ?? 0) > (y.bitDepth ?? 0) || (x.bitDepth === y.bitDepth && (x.sampleRate ?? 0) > (y.sampleRate ?? 0)) ? `Higher resolution · ${resolutionLabel(x)}` : null),
+    (x, y) => (x.accurateRip === 'verified' && y.accurateRip !== 'verified' && y.accurateRip !== null ? 'AccurateRip verified' : null),
+    (x, y) => {
+      if (x.mixedFormat || y.mixedFormat || !x.lossless || !y.lossless || !x.bitDepth || !x.sampleRate || !y.bitDepth || !y.sampleRate) return null;
+      const higher = x.bitDepth > y.bitDepth ? x.sampleRate >= y.sampleRate : x.bitDepth === y.bitDepth && x.sampleRate > y.sampleRate;
+      return higher ? `Higher resolution · ${resolutionLabel(x)}` : null;
+    },
     (x, y) => (x.embeddedArt && !y.embeddedArt ? 'Cover embedded' : null),
   ];
   for (const rule of rules) {

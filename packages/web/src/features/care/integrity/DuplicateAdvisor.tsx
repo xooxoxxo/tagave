@@ -47,7 +47,9 @@ export function DuplicateAdvisor({ copies, recommendation, loading = false, fail
             ? 'Comparing the copies…'
             : keep
               ? (<><span className={styles.keepTag}>Keep {recommendation.keep!.letter}</span><span>{recommendation.reasons.join(' · ')}</span></>)
-              : 'Too close to call. Keep both as versions, or pick one yourself.'}
+              : recommendation.unmeasured
+                ? 'Not measured enough to recommend one. Measure both copies, or pick one yourself.'
+                : 'Too close to call. Keep both as versions, or pick one yourself.'}
       </p>
       <div className={styles.scroll} role="region" aria-label="Copies compared" tabIndex={0}>
         <table className={styles.table}>
@@ -77,7 +79,11 @@ export function DuplicateAdvisor({ copies, recommendation, loading = false, fail
           </tbody>
         </table>
       </div>
-      {moreCopies > 0 && <p className={styles.hint}>{moreCopies === 1 ? 'One more copy' : `${moreCopies} more copies`} not shown. Open the album to see every copy.</p>}
+      {moreCopies > 0 && (
+        <p className={styles.hint}>
+          {moreCopies === 1 ? 'One more copy' : `${moreCopies} more copies`} not shown. Keeping one of these two leaves the rest for the next comparison.
+        </p>
+      )}
     </div>
   );
 }

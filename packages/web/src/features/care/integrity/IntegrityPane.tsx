@@ -9,11 +9,13 @@
  *                      with the decoder's words
  *
  * A pure view: AttentionPage's container fetches GET …/albums/:id/integrity.
+ * Measurements are per file, so the lists show one row per file (a cue-sheet
+ * album's single file once, with its track count).
  */
 import { useId, useState } from 'react';
 import type { AlbumIntegrityResponse, TrackIntegrityView } from '@tagave/shared';
 import {
-  accurateRipLabel, corruptTracks, dbtp, drLabel, gainDb, integrityLabel, khz, lufs, suspectTracks, trackLabel,
+  accurateRipLabel, corruptTracks, dbtp, drLabel, fileLabel, gainDb, integrityLabel, khz, lufs, perFile, suspectTracks,
 } from './integrityModel';
 import { SpectrogramPreview } from './SpectrogramPreview';
 import styles from './IntegrityPane.module.css';
@@ -70,12 +72,12 @@ export function IntegrityPane({ flag, data, loading = false, failed = false, spe
         <section className={styles.section} aria-labelledby={`${id}-corrupt`}>
           <div className={styles.sectionHead}>
             <h3 id={`${id}-corrupt`} className={styles.sectionLabel}>Files that fail to decode</h3>
-            <span className={styles.sectionMeta}>{bad.length} of {data.summary.totalTracks}</span>
+            <span className={styles.sectionMeta}>{bad.length} of {perFile(data.tracks).length}</span>
           </div>
           <ul className={styles.list}>
             {bad.map((t) => (
               <li key={t.fileId} className={styles.corruptRow}>
-                <span className={styles.rowTitle}>{trackLabel(t)}</span>
+                <span className={styles.rowTitle}>{fileLabel(t)}</span>
                 <span className={styles.rowMeta}>{integrityLabel(t.integrityStatus)}</span>
                 {t.integrityError && <code className={styles.error}>{t.integrityError}</code>}
               </li>
@@ -97,7 +99,7 @@ export function IntegrityPane({ flag, data, loading = false, failed = false, spe
         <section className={styles.section} aria-labelledby={`${id}-spectrum`}>
           <div className={styles.sectionHead}>
             <h3 id={`${id}-spectrum`} className={styles.sectionLabel}>Spectrum</h3>
-            <span className={styles.sectionMeta}>{trackLabel(active)}</span>
+            <span className={styles.sectionMeta}>{fileLabel(active)}</span>
           </div>
           <SpectrogramPreview
             key={active.fileId}
@@ -105,7 +107,7 @@ export function IntegrityPane({ flag, data, loading = false, failed = false, spe
             sampleRate={active.sampleRate}
             cutoffHz={active.spectralCutoffHz}
             confidence={active.spectralConfidence}
-            trackLabel={trackLabel(active)}
+            trackLabel={fileLabel(active)}
           />
         </section>
       )}
@@ -114,7 +116,7 @@ export function IntegrityPane({ flag, data, loading = false, failed = false, spe
         <section className={styles.section} aria-labelledby={`${id}-suspects`}>
           <div className={styles.sectionHead}>
             <h3 id={`${id}-suspects`} className={styles.sectionLabel}>Likely transcodes</h3>
-            <span className={styles.sectionMeta}>{suspects.length} of {data.summary.totalTracks}</span>
+            <span className={styles.sectionMeta}>{suspects.length} of {perFile(data.tracks).length}</span>
           </div>
           <ul className={styles.list}>
             {suspects.map((t) => (
@@ -125,7 +127,7 @@ export function IntegrityPane({ flag, data, loading = false, failed = false, spe
                   aria-pressed={t.fileId === active?.fileId}
                   onClick={() => setPicked(t.fileId)}
                 >
-                  <span className={styles.rowTitle}>{trackLabel(t)}</span>
+                  <span className={styles.rowTitle}>{fileLabel(t)}</span>
                   <span className={styles.rowMeta}>stops at {khz(t.spectralCutoffHz)}</span>
                 </button>
               </li>

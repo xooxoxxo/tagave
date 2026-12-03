@@ -77,6 +77,15 @@ export const AdvisorTie: Story = {
   render: () => <Pane width={720}><DuplicateAdvisor copies={[B, { ...B, letter: 'B', albumId: 'b2', folder: 'Burial/Untrue (copy)' }]} recommendation={{ keep: null, other: null, reasons: [] }} /></Pane>,
 };
 
+export const AdvisorUnmeasured: Story = {
+  name: 'Duplicate advisor · not measured enough',
+  render: () => {
+    // copy A was only partly measured: no keeper is named from that
+    const partial = { ...A, spectralChecked: 4, losslessVerdicts: 2, decodeOk: 0 };
+    return <Pane width={720}><DuplicateAdvisor copies={[partial, B]} recommendation={recommendCopy(partial, B)} /></Pane>;
+  },
+};
+
 export const Badges: Story = {
   name: 'Quiet marks',
   render: () => (
