@@ -5,13 +5,15 @@
  *
  * Clicking opens a flat matte popover comparing all owned digital (`local_albums`)
  * and physical (`collection_items`) editions with format, year, label/catalog #,
- * `Preferred ✓` indicator, one-click digital switching, and an editor/owner
- * `Set preferred` action.
+ * `Preferred ✓` indicator, one-click digital switching, an editor/owner
+ * `Set preferred` action, and quiet DR14 / AccurateRip marks once a copy was
+ * measured (Track 4 §4.1).
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { OwnedDigitalVersion, OwnedPhysicalVersion, OwnedVersionsResponse } from '@tagave/shared';
 import { Link } from '@tanstack/react-router';
 import { ChevronDownIcon } from '../../../ui/primitives';
+import { IntegrityBadges, hasIntegrityBadges } from '../../care/integrity/IntegrityBadges';
 import styles from './AlbumVersionsMenu.module.css';
 
 export interface AlbumVersionsMenuProps {
@@ -181,6 +183,11 @@ export function AlbumVersionsMenu({
                         )}
                       </span>
                       <span className={styles.rowMeta}>{digitalEditionMeta(v)}</span>
+                      {hasIntegrityBadges(v) && (
+                        <span className={styles.rowBadges}>
+                          <IntegrityBadges drScore={v.drScore} accurateRipStatus={v.accurateRipStatus} suspectTracks={v.suspectTracks} />
+                        </span>
+                      )}
                     </>
                   );
 

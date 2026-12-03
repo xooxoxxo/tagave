@@ -9,6 +9,7 @@
  *              body in place. A fixed or dismissed issue ticks off
  *              (utils/maintenanceInspector.ts). The manual match and the
  *              passing status note live here too.
+ *   Integrity  quiet DR14 / AccurateRip marks, loudness, the lab's tools
  *   Selection  only while songs are picked
  *   Tools      Tag…, Move songs…, Match to a release, the folder tools
  *   Sections   Tracks, Editions, About, Activity: shown in the main column
@@ -51,6 +52,15 @@ export interface InspectorSelection {
   onClear: () => void;
 }
 
+/** Integrity Lab (Track 4 §4.1): quiet DR14 / AccurateRip marks, a few measurements and the lab's tools. */
+export interface InspectorIntegrity {
+  badges: ReactNode;
+  facts: Array<[label: string, value: string]>;
+  tools: InspectorTool[];
+  /** "Not measured yet", while nothing was measured */
+  note?: string | null | undefined;
+}
+
 export interface InspectorSections {
   value: AlbumTab;
   onChange: (tab: AlbumTab) => void;
@@ -76,6 +86,7 @@ export interface MaintenanceInspectorProps {
   tools: InspectorTool[];
   upgrade?: ReactNode;
   embedCover?: ReactNode;
+  integrity?: InspectorIntegrity | null | undefined;
   sections: InspectorSections;
   /** a row a deep link opened: brought into view */
   reveal?: string | null | undefined;
@@ -238,6 +249,24 @@ export function MaintenanceInspector(p: MaintenanceInspectorProps) {
           </div>
         </div>
       ))}
+
+      {p.integrity && group('integrity', 'Integrity', (<>
+        {p.integrity.note ? <p className={styles.note}>{p.integrity.note}</p> : p.integrity.badges}
+        {p.integrity.facts.length > 0 && (
+          <dl className={styles.facts}>
+            {p.integrity.facts.map(([label, value]) => (
+              <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+            ))}
+          </dl>
+        )}
+        {p.integrity.tools.length > 0 && (
+          <div className={styles.list}>
+            {p.integrity.tools.map((t) => (
+              <button key={t.key} type="button" className={styles.item} disabled={t.disabled} onClick={t.onSelect}>{t.label}</button>
+            ))}
+          </div>
+        )}
+      </>))}
 
       {p.upgrade && group('flac-upgrade', 'Upgrade to FLAC', p.upgrade)}
       {p.embedCover && group('embed-cover', 'Embed cover art', p.embedCover)}

@@ -497,3 +497,24 @@
   .liveDot,
   .mark[data-mark="live"] .markRing { animation: none; }
 }
+
+/* ---- Integrity: label and value per line, tabular ---- */
+.facts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+.facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+.facts dt { color: var(--ink-3); }
+.facts dd {
+  margin: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}

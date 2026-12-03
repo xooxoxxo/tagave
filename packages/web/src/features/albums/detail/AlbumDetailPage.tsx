@@ -70,6 +70,7 @@ import { albumPlayWait, offlineLine, rescanHint } from './albumOffline';
 import { AlbumSections, ReviewsSection } from './AlbumSections';
 import { AlbumTracks } from './AlbumTracks';
 import { AlbumVersionsMenu } from './AlbumVersionsMenu';
+import { useInspectorIntegrity } from '../../care/integrity/inspectorIntegrity';
 import { BookletViewerModal } from './BookletViewerModal';
 import { SleeveGallery } from './SleeveGallery';
 import { useAlbumFlow } from './useAlbumFlow';
@@ -160,6 +161,10 @@ export function AlbumDetailPage() {
   const creditsQuery = useAlbumCredits(libraryId, album?.id);
   const sidecarsQuery = useAlbumSidecars(libraryId, album?.id);
   const preferAlbum = usePreferAlbum(libraryId, albumId);
+  const integrity = useInspectorIntegrity({
+    libraryId, albumId, enabled: maintenance, canEdit: canCare,
+    title: album ? album.release?.title ?? album.title ?? 'Untitled' : 'Untitled',
+  });
   const primaryLabel = album?.release?.labels?.[0] ?? null;
   const primaryLabelId = useResolveLabelId(libraryId, primaryLabel?.name).data ?? null;
   const [activeBooklet, setActiveBooklet] = useState<SidecarBooklet | null>(null);
@@ -760,6 +765,7 @@ export function AlbumDetailPage() {
     tools: inspectorTools,
     upgrade: upgradeTask && libraryId ? <MaintenanceTaskStatus task={upgradeTask} libraryId={libraryId} /> : null,
     embedCover: m.embed.view.data?.task && libraryId ? <MaintenanceTaskStatus task={m.embed.view.data.task} libraryId={libraryId} /> : null,
+    integrity,
     sections: { value: tab, onChange: (next) => openSection(next), live: requestLive },
     reveal,
   };
