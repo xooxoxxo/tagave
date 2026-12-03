@@ -223,7 +223,70 @@ TAG_MAPPING = {
         "vorbis": "DISCOGS_MASTER_ID",
         "mp4": "----:com.apple.iTunes:DISCOGS_MASTER_ID",
     },
+    # ReplayGain 2.0 (Track 4 §4.1): written only by the opt-in replaygain plan
+    # preset. Opus files take R128_TRACK_GAIN / R128_ALBUM_GAIN instead (below).
+    "replaygain_track_gain": {
+        "id3v24": "TXXX:REPLAYGAIN_TRACK_GAIN",
+        "id3v23": "TXXX:REPLAYGAIN_TRACK_GAIN",
+        "vorbis": "REPLAYGAIN_TRACK_GAIN",
+        "mp4": "----:com.apple.iTunes:replaygain_track_gain",
+    },
+    "replaygain_track_peak": {
+        "id3v24": "TXXX:REPLAYGAIN_TRACK_PEAK",
+        "id3v23": "TXXX:REPLAYGAIN_TRACK_PEAK",
+        "vorbis": "REPLAYGAIN_TRACK_PEAK",
+        "mp4": "----:com.apple.iTunes:replaygain_track_peak",
+    },
+    "replaygain_album_gain": {
+        "id3v24": "TXXX:REPLAYGAIN_ALBUM_GAIN",
+        "id3v23": "TXXX:REPLAYGAIN_ALBUM_GAIN",
+        "vorbis": "REPLAYGAIN_ALBUM_GAIN",
+        "mp4": "----:com.apple.iTunes:replaygain_album_gain",
+    },
+    "replaygain_album_peak": {
+        "id3v24": "TXXX:REPLAYGAIN_ALBUM_PEAK",
+        "id3v23": "TXXX:REPLAYGAIN_ALBUM_PEAK",
+        "vorbis": "REPLAYGAIN_ALBUM_PEAK",
+        "mp4": "----:com.apple.iTunes:replaygain_album_peak",
+    },
 }
+
+# Opus (RFC 7845) keeps gains as R128_*_GAIN: a Q7.8 integer against -23 LUFS,
+# so 5 dB below the ReplayGain 2.0 (-18 LUFS) value, and has no peak tags.
+OPUS_R128_GAIN = {
+    "replaygain_track_gain": "R128_TRACK_GAIN",
+    "replaygain_album_gain": "R128_ALBUM_GAIN",
+}
+OPUS_SKIPPED = {"replaygain_track_peak", "replaygain_album_peak"}
+
+
+def _gain_db(text: Any) -> float | None:
+    """'-6.54 dB' -> -6.54; None when the text is not a number of decibels."""
+    if text is None:
+        return None
+    t = str(text[0] if isinstance(text, list) and text else text).strip()
+    if t.lower().endswith("db"):
+        t = t[:-2].strip()
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+
+def r128_from_gain_db(db: float) -> int:
+    """ReplayGain 2.0 dB -> Opus R128 Q7.8, clamped to int16."""
+    return max(-32768, min(32767, int(round((db - 5.0) * 256))))
+
+
+def gain_text_from_r128(q78: int) -> str:
+    """Opus R128 Q7.8 -> the ReplayGain 2.0 text tagave writes elsewhere ('-6.54 dB')."""
+    text = f"{q78 / 256.0 + 5.0:.2f}"
+    return f"{'0.00' if text == '-0.00' else text} dB"
+
+
+def is_opus(path: str) -> bool:
+    return get_container_type(path) == "opus"
 
 # Multi-valued fields that should be repeated or separated, not concatenated
 MULTI_VALUE_FIELDS = {
@@ -467,6 +530,15 @@ def read_tags(path: str) -> dict[str, Any]:
             else:
                 canonical[field] = "; ".join(values) if len(values) > 1 else values[0]
 
+        if key == "vorbis" and is_opus(path):
+            for field, r128 in OPUS_R128_GAIN.items():
+                if r128 in native:
+                    seen.add(r128)
+                    try:
+                        canonical[field] = gain_text_from_r128(int(str(native[r128][0]).strip()))
+                    except ValueError:
+                        pass
+
         unknown = {k: (v if len(v) > 1 else v[0]) for k, v in native.items() if k not in seen}
         if unknown:
             canonical["__unknown__"] = unknown
@@ -524,7 +596,15 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
 
     native: dict[str, list[str]] = {}
     number_fields = ("tracknumber", "totaltracks", "discnumber", "totaldiscs")
+    opus = family == "vorbis" and is_opus(path)
     for field, value in requested.items():
+        if opus and field in OPUS_R128_GAIN:
+            db = _gain_db(value)
+            if db is not None:
+                native[OPUS_R128_GAIN[field]] = [str(r128_from_gain_db(db))]
+            continue
+        if opus and field in OPUS_SKIPPED:
+            continue
         if field in number_fields:
             if family == "vorbis":
                 # Vorbis comments keep numbers in separate keys (TRACKNUMBER +
@@ -565,6 +645,11 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
     for field in deletes:
         if field in number_fields and family != "vorbis":
             continue  # handled through the shared pair tag above
+        if opus and field in OPUS_R128_GAIN:
+            remove.add(OPUS_R128_GAIN[field])
+            continue
+        if opus and field in OPUS_SKIPPED:
+            continue
         names = TAG_MAPPING[field].get(key)
         if not names:
             continue
@@ -577,6 +662,8 @@ def write_tags(path: str, tags: dict[str, Any], options: dict[str, Any]) -> None
         n = mapping.get(key)
         if n:
             mapped_names.update(n if isinstance(n, list) else [n])
+    if opus:
+        mapped_names.update(OPUS_R128_GAIN.values())
 
     if family == "id3":
         from mutagen.id3 import Frames, TXXX, UFID
