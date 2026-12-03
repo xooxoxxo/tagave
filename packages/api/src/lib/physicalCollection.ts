@@ -20,8 +20,8 @@
  * add goes to tagave's own Discogs collection, and the relayed copy is then
  * listed once beside it.
  */
-import { sql } from 'drizzle-orm';
-import { MC_COLLECTION_PROVIDER, collectionItems, collectionSources } from '@tagave/db';
+import { sql, type SQL } from 'drizzle-orm';
+import { MC_COLLECTION_PROVIDER, albumLiveSql, collectionItems, collectionSources } from '@tagave/db';
 import { physicalFormatLabel } from '@tagave/core';
 import type { getDb } from '../db.js';
 
@@ -50,6 +50,8 @@ export interface AddPhysicalInput {
   rating?: number;
   /** what the row shows until Discogs answers (the push replaces it) */
   basicInfo?: { title?: string; artists?: string[]; year?: number } | null;
+  /** collector fields, written with the copy (they stay in tagave) */
+  collector?: CollectorColumns;
 }
 
 export interface ExistingCopy {
@@ -92,8 +94,9 @@ function isUnplaced(r: ActiveRow): boolean {
   return r.mapping_state === 'unmapped' || r.local_album_id == null;
 }
 
-/** A collection source as the page names it: Discogs, or the app a relayed one comes from. */
+/** A collection source as the page names it: Discogs, tagave (a copy kept in tagave alone), or the app a relayed one comes from. */
 export function sourceLabel(provider: string, service: string | null): string {
+  if (provider === 'tagave') return 'tagave';
   if (provider !== MC_COLLECTION_PROVIDER) return 'Discogs';
   if (service === 'music-id') return 'Discogs via Music ID';
   return service ? `Via ${service}` : 'Via a linked app';
@@ -124,7 +127,9 @@ export async function addPhysicalItem(db: Db, input: AddPhysicalInput): Promise<
          and discogs_release_id = ${input.discogsReleaseId}
          and removed_at is null
          and push_state is distinct from 'removing'
-         and not collection_source_relayed(collection_source_id)
+         -- only tagave's Discogs collection: a copy kept in tagave alone or relayed by a
+         -- linked app never stands in for a Discogs add (it would never be pushed)
+         and collection_source_id = ${sourceId}
        order by created_at desc`) as unknown as ActiveRow[];
 
     const newest = active[0];
@@ -172,6 +177,7 @@ export async function addPhysicalItem(db: Db, input: AddPhysicalInput): Promise<
       ...(input.notes ? { notes: input.notes } : {}),
       ...(input.rating ? { rating: input.rating } : {}),
       ...(input.basicInfo ? { basicInfo: input.basicInfo } : {}),
+      ...(input.collector ?? {}),
       ...(input.link ? linkFields(input.link) : { mappingState: 'unmapped' }),
       // the owner said "Add another copy": two copies they really own
       ...(newest && input.anotherCopy ? { extraCopy: true } : {}),
@@ -203,7 +209,7 @@ export async function linkForDiscogsRelease(db: Db, libraryId: string, discogsRe
   const rows = await db.execute(sql`
     select r.id as release_id, r.release_group_id,
            (select la.id from local_albums la
-             where la.library_id = ${libraryId} and la.state != 'ignored'
+             where la.library_id = ${libraryId} and la.state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
                and (la.release_id = r.id or la.release_group_id = r.release_group_id)
              order by (la.release_id = r.id) desc, la.created_at
              limit 1) as local_album_id
@@ -213,4 +219,169 @@ export async function linkForDiscogsRelease(db: Db, libraryId: string, discogsRe
   const r = rows[0];
   if (!r) return null;
   return { releaseId: r.release_id, releaseGroupId: r.release_group_id, localAlbumId: r.local_album_id, mappingSource: 'release_id' };
+}
+
+/** The collector fields as columns: only those the request carries (undefined leaves a column alone). */
+export interface CollectorColumns {
+  shelfLocation?: string | null;
+  purchaseDate?: string | null;
+  purchasePriceCents?: number | null;
+  purchaseCurrency?: string | null;
+  purchaseShop?: string | null;
+  matrixRunout?: string | null;
+  barcode?: string | null;
+}
+
+type Loose<T> = { [K in keyof T]?: T[K] | undefined };
+
+export function collectorColumns(b: Loose<CollectorColumns>): CollectorColumns {
+  const out: CollectorColumns = {};
+  for (const k of ['shelfLocation', 'purchaseDate', 'purchasePriceCents', 'purchaseCurrency', 'purchaseShop', 'matrixRunout', 'barcode'] as const) {
+    if (b[k] !== undefined) (out as Record<string, unknown>)[k] = b[k];
+  }
+  return out;
+}
+
+export interface AddTagaveInput {
+  libraryId: string;
+  link: PhysicalLink | null;
+  /** the MusicBrainz release picked, kept even when tagave has no releases row for it */
+  releaseMbid?: string | null;
+  discogsReleaseId?: number | null;
+  basicInfo: { title?: string; artists?: string[]; year?: number };
+  format: string | null;
+  collector: CollectorColumns;
+  mediaCondition?: string | null;
+  sleeveCondition?: string | null;
+  notes?: string | null;
+  anotherCopy?: boolean;
+}
+
+/**
+ * A copy kept in tagave alone (Record Store Mode): under tagave's own
+ * collection source (provider 'tagave'), never pushed to Discogs (push_state
+ * 'synced', no provider item). Safe to click twice: the same copy (same
+ * barcode, release or title and artist) added within DUPLICATE_WINDOW_MS is
+ * the same click, unless the owner said "Add another copy".
+ */
+export async function addTagaveItem(db: Db, input: AddTagaveInput): Promise<{ kind: 'created' | 'same_request'; itemId: string }> {
+  const sourceId = await tagaveSourceId(db, input.libraryId);
+  const same = sameCopyWhere(input);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`collection-add-tagave:${input.libraryId}:${same.key}`}, 0))`);
+    const windowMs = input.anotherCopy ? ANOTHER_COPY_WINDOW_MS : DUPLICATE_WINDOW_MS;
+    const [recent] = await tx.execute(sql`
+      select id from collection_items
+       where collection_source_id = ${sourceId} and removed_at is null
+         and created_at > now() - make_interval(secs => ${windowMs / 1000})
+         and ${same.where}
+       order by created_at desc limit 1`) as unknown as Array<{ id: string }>;
+    if (recent) return { kind: 'same_request' as const, itemId: recent.id };
+    const [row] = await tx.insert(collectionItems).values({
+      libraryId: input.libraryId,
+      collectionSourceId: sourceId,
+      discogsReleaseId: input.discogsReleaseId ?? null,
+      releaseMbid: input.releaseMbid ?? null,
+      formats: input.format ? [{ name: input.format, qty: '1' }] : [],
+      basicInfo: input.basicInfo,
+      dateAdded: new Date(),
+      ...(input.mediaCondition ? { mediaCondition: input.mediaCondition } : {}),
+      ...(input.sleeveCondition ? { sleeveCondition: input.sleeveCondition } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+      ...input.collector,
+      ...(input.link ? linkFields(input.link) : { mappingState: 'unmapped' }),
+      ...(input.anotherCopy ? { extraCopy: true } : {}),
+      pushState: 'synced',
+    }).returning({ id: collectionItems.id });
+    return { kind: 'created' as const, itemId: row!.id };
+  });
+}
+
+/**
+ * Which earlier copy is this same add arriving twice: the strongest
+ * identifier the add carries decides (barcode, then release, then release
+ * group, then Discogs release), and a copy is only the same when it carries
+ * the same one. Names and format decide only between copies that have none,
+ * so a CD and a vinyl of one album added a minute apart are two copies.
+ */
+function sameCopyWhere(input: AddTagaveInput): { key: string; where: SQL } {
+  const releaseId = input.link?.releaseId ?? null;
+  const groupId = input.link?.releaseGroupId ?? null;
+  const mbid = input.releaseMbid ?? null;
+  const discogs = input.discogsReleaseId ?? null;
+  const fmt = input.format ?? '';
+  const sameRelease = sql`release_id is not distinct from ${releaseId} and release_mbid is not distinct from ${mbid}::uuid
+    and discogs_release_id is not distinct from ${discogs}::int`;
+  const sameFormat = sql`coalesce(formats->0->>'name', '') = ${fmt}`;
+  if (input.collector.barcode) {
+    return { key: `b:${input.collector.barcode}`, where: sql`barcode = ${input.collector.barcode} and ${sameRelease} and ${sameFormat}` };
+  }
+  if (releaseId || mbid || discogs) {
+    return { key: `r:${releaseId ?? mbid ?? discogs}`, where: sql`barcode is null and ${sameRelease} and ${sameFormat}` };
+  }
+  if (groupId) {
+    return { key: `g:${groupId}`, where: sql`barcode is null and release_group_id = ${groupId} and ${sameRelease} and ${sameFormat}` };
+  }
+  const title = (input.basicInfo.title ?? '').toLowerCase();
+  const artist = (input.basicInfo.artists?.[0] ?? '').toLowerCase();
+  return {
+    key: `n:${artist}|${title}`,
+    where: sql`barcode is null and release_group_id is null and ${sameRelease} and ${sameFormat}
+      and lower(basic_info->>'title') = ${title} and lower(coalesce(basic_info->'artists'->>0, '')) = ${artist}`,
+  };
+}
+
+/** tagave's own collection source of a library (provider 'tagave'), made the first time (as wantlist.ts does). */
+async function tagaveSourceId(db: Db, libraryId: string): Promise<string> {
+  const find = async () => (await db.execute(sql`select id from collection_sources where library_id = ${libraryId} and provider = 'tagave' limit 1`) as unknown as Array<{ id: string }>)[0];
+  const found = await find();
+  if (found) return found.id;
+  // one per library (idx_collection_sources_one_tagave): a concurrent first add takes the other's
+  const [made] = await db.execute(sql`
+    insert into collection_sources (library_id, provider, status) values (${libraryId}, 'tagave', 'local')
+    on conflict (library_id) where provider = 'tagave' do nothing
+    returning id`) as unknown as Array<{ id: string }>;
+  return made?.id ?? (await find())!.id;
+}
+
+/**
+ * Where a MusicBrainz release or release group already sits in the library:
+ * the release, its group and the album on disk. A release group tagave has
+ * never seen is made from the names the request carries (as Lidarr Get does
+ * for the wantlist), so the copy can be asked for in Lidarr.
+ */
+export async function linkForMusicBrainz(
+  db: Db, libraryId: string, ref: { releaseMbid?: string | undefined; releaseGroupMbid?: string | undefined; title?: string | undefined; artist?: string | undefined },
+): Promise<PhysicalLink | null> {
+  let releaseId: string | null = null;
+  let releaseGroupId: string | null = null;
+  if (ref.releaseMbid) {
+    const [r] = await db.execute(sql`select id, release_group_id from releases where mbid::text = ${ref.releaseMbid} limit 1`) as unknown as Array<{ id: string; release_group_id: string }>;
+    if (r) { releaseId = r.id; releaseGroupId = r.release_group_id; }
+  }
+  if (!releaseGroupId && ref.releaseGroupMbid) {
+    const [known] = await db.execute(sql`select id from release_groups where mbid::text = ${ref.releaseGroupMbid} limit 1`) as unknown as Array<{ id: string }>;
+    releaseGroupId = known?.id ?? null;
+  }
+  // a group tagave has never seen is made only with a real title (never "Untitled"):
+  // without one the add asks the owner for it
+  if (!releaseGroupId && ref.releaseGroupMbid && ref.title?.trim()) {
+    // release_groups.title is varchar(255); the copy keeps its full title in basic_info.
+    // artist_credit in the catalogue's shape: an array of names.
+    const title = ref.title.trim().slice(0, 255);
+    const credit = ref.artist?.trim() ? JSON.stringify([ref.artist.trim()]) : null;
+    const [rg] = await db.execute(sql`
+      insert into release_groups (mbid, title, artist_credit)
+      values (${ref.releaseGroupMbid}, ${title}, ${credit}::jsonb)
+      on conflict (mbid) do update set title = release_groups.title
+      returning id`) as unknown as Array<{ id: string }>;
+    releaseGroupId = rg?.id ?? null;
+  }
+  if (!releaseGroupId) return null;
+  const [album] = await db.execute(sql`
+    select id from local_albums la
+     where library_id = ${libraryId} and state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
+       and (release_group_id = ${releaseGroupId} or ${releaseId ? sql`release_id = ${releaseId}` : sql`false`})
+     order by ${releaseId ? sql`(release_id = ${releaseId}) desc nulls last,` : sql``} created_at limit 1`) as unknown as Array<{ id: string }>;
+  return { releaseId, releaseGroupId, localAlbumId: album?.id ?? null, mappingSource: 'owner' };
 }

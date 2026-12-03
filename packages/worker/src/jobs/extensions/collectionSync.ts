@@ -1,7 +1,7 @@
 /**
  * Sync Discogs collection and map items to canonical releases (spec COL-1, GAP-3).
  */
-import { eq, and, notInArray, sql as dsql, sql, lt } from 'drizzle-orm';
+import { eq, and, notInArray, sql as dsql, sql, lt, type SQL } from 'drizzle-orm';
 import {
   libraries, collectionSources, collectionItems, releases, releaseGroups,
 } from '@tagave/db';
@@ -163,7 +163,7 @@ export async function collectionSyncJob(ctx: WorkerContext, data: CollectionSync
         if (existing.length === 0) {
           await ctx.db.insert(collectionItems).values({ id: randomUUID(), ...baseData, mappingState: 'unmapped' });
         } else {
-          await ctx.db.update(collectionItems).set(baseData)
+          await ctx.db.update(collectionItems).set(pullSet(baseData))
             .where(and(eq(collectionItems.collectionSourceId, sourceId), eq(collectionItems.providerItemId, providerItemId)));
         }
       }
@@ -345,15 +345,43 @@ async function doMapping(ctx: WorkerContext, jobRunId: string | null, libraryId:
   });
 }
 
+/** The Discogs fields an owner edits in tagave; pending_fields holds their names. */
+export const DISCOGS_FIELDS = ['notes', 'mediaCondition', 'sleeveCondition'] as const;
+export type DiscogsField = typeof DISCOGS_FIELDS[number];
+const FIELD_COLUMN: Record<DiscogsField, string> = { notes: 'notes', mediaCondition: 'media_condition', sleeveCondition: 'sleeve_condition' };
+
+/**
+ * What a pull writes over a copy it already has. A field the owner changed in
+ * tagave and Discogs has not confirmed (in pending_fields) keeps its value:
+ * the check runs in the UPDATE itself, so an edit committed after the pull
+ * read the row is still kept, and the push sends it.
+ */
+export function pullSet<T extends Record<DiscogsField, string | null>>(pulled: T): Omit<T, DiscogsField> & Record<DiscogsField, SQL> {
+  const keep = (f: DiscogsField) =>
+    sql`case when ${f} = any(pending_fields) then ${sql.raw(FIELD_COLUMN[f])} else ${pulled[f]} end`;
+  return { ...pulled, notes: keep('notes'), mediaCondition: keep('mediaCondition'), sleeveCondition: keep('sleeveCondition') };
+}
+
 export interface CollectionPushJobData {
   libraryId: string;
   itemId: string;
+  /** older jobs named the changed fields here; pending_fields on the item is the record now */
+  fields?: DiscogsField[];
 }
 
 /**
- * Push collection item to Discogs (spec COL-3).
+ * Push collection item to Discogs (spec COL-3). One job per item at a time
+ * (an advisory lock held for the whole job), so an edit saved while the copy
+ * is still being added waits and then finds the instance: never a second add.
  */
 export async function collectionPushJob(ctx: WorkerContext, data: CollectionPushJobData): Promise<void> {
+  await ctx.db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`collection-push:${data.itemId}`}, 0))`);
+    await pushItem(ctx, data);
+  });
+}
+
+async function pushItem(ctx: WorkerContext, data: CollectionPushJobData): Promise<void> {
   const { libraryId, itemId } = data;
   const logger = ctx.logger.child({ jobType: 'collection.push', libraryId, itemId });
 
@@ -368,7 +396,15 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
 
     const item = itemRows[0]!;
 
-    // Get library and settings
+    // Only a Discogs copy goes to Discogs: a copy kept in tagave alone (provider
+    // 'tagave') or relayed by a linked app never does, whatever queued it.
+    const [itemSource] = await ctx.db.select({ provider: collectionSources.provider }).from(collectionSources)
+      .where(eq(collectionSources.id, item.collectionSourceId));
+    if (itemSource?.provider !== 'discogs') {
+      logger.warn({ provider: itemSource?.provider ?? null }, 'Not a Discogs copy; not pushing it');
+      return;
+    }
+
     const libRows = await ctx.db.select().from(libraries)
       .where(eq(libraries.id, libraryId));
 
@@ -380,22 +416,12 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
     const settings = await libraryProviderSettings(ctx, libraryId);
     const providers = getProviders(settings);
 
-    // Get identity and ensure fields are cached in collection_sources
     const identity = await discogsCall(ctx, providers, () => providers.discogs.getIdentity(bg));
 
-    // Get or update source fields
-    const sources = await ctx.db.select().from(collectionSources)
-      .where(eq(collectionSources.id, item.collectionSourceId));
-
-    if (sources.length === 0) {
-      throw new Error('Collection source not found');
-    }
-
-    const source = sources[0]!;
+    const source = (await ctx.db.select().from(collectionSources).where(eq(collectionSources.id, item.collectionSourceId)))[0]!;
     const fieldsList = await discogsCall(ctx, providers, () =>
       providers.discogs.getCollectionFields(identity.username, bg));
 
-    // Update source with fields
     const fields = source.fields || [];
     if (Array.isArray(fields) && fields.length === 0) {
       await ctx.db.update(collectionSources)
@@ -403,9 +429,15 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
         .where(eq(collectionSources.id, item.collectionSourceId));
     }
 
-    // Add to Discogs collection — once. An item that already has an instance
-    // (a retry after a field error, a second job for the same item) reuses
-    // it instead of adding a second copy on Discogs.
+    // An edit of a copy already on Discogs sends only the fields the owner
+    // changed (pending_fields), a cleared one as empty: a grade changed on
+    // Discogs meanwhile is left alone. A new copy sends everything it has.
+    const editing = !!item.providerItemId;
+    const pending = new Set((item.pendingFields ?? []).filter((f): f is DiscogsField => (DISCOGS_FIELDS as readonly string[]).includes(f)));
+    const toSend: DiscogsField[] = editing
+      ? DISCOGS_FIELDS.filter((f) => pending.has(f))
+      : DISCOGS_FIELDS.filter((f) => !!item[f] || pending.has(f));
+
     let instanceId: number;
     if (item.providerItemId) {
       instanceId = parseInt(item.providerItemId, 10);
@@ -436,94 +468,32 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
       }
     }
 
-    // Set custom fields
-    let fieldErrors: string[] = [];
-    if (item.mediaCondition || item.sleeveCondition || item.notes) {
-      // Find field IDs by name (case-insensitive)
-      const fieldMap = new Map(fieldsList.map(f => [f.name.toLowerCase(), f]));
-
-      if (item.mediaCondition) {
-        const mediaField = Array.from(fieldMap.values()).find(f =>
-          f.name.toLowerCase().includes('media condition')
-        );
-        if (mediaField) {
-          // Validate dropdown value is in options
-          if (mediaField.type === 'dropdown' && mediaField.options && !mediaField.options.includes(item.mediaCondition)) {
-            fieldErrors.push(`Invalid media condition "${item.mediaCondition}": not in available options`);
-          } else {
-            try {
-              await discogsCall(ctx, providers, () =>
-                providers.discogs.setCollectionField(
-                  identity.username,
-                  item.folderId || 1,
-                  item.discogsReleaseId!,
-                  instanceId,
-                  mediaField.id,
-                  item.mediaCondition!,
-                  bg
-                )
-              );
-            } catch (err: any) {
-              fieldErrors.push(`Failed to set media condition: ${err?.message || String(err)}`);
-            }
-          }
-        }
+    const fieldErrors: string[] = [];
+    const failed = new Set<DiscogsField>();
+    const fieldMap = Array.from(new Map(fieldsList.map(f => [f.name.toLowerCase(), f])).values());
+    const label: Record<DiscogsField, string> = { notes: 'notes', mediaCondition: 'media condition', sleeveCondition: 'sleeve condition' };
+    const discogsField = (f: DiscogsField) => fieldMap.find((d) =>
+      f === 'notes' ? d.name.toLowerCase() === 'notes' : d.name.toLowerCase().includes(label[f]));
+    for (const f of toSend) {
+      const target = discogsField(f);
+      if (!target) continue;
+      const value = item[f] ?? '';
+      if (value && target.type === 'dropdown' && target.options && !target.options.includes(value)) {
+        fieldErrors.push(`Invalid ${label[f]} "${value}": not in available options`);
+        failed.add(f);
+        continue;
       }
-
-      if (item.sleeveCondition) {
-        const sleeveField = Array.from(fieldMap.values()).find(f =>
-          f.name.toLowerCase().includes('sleeve condition')
-        );
-        if (sleeveField) {
-          // Validate dropdown value is in options
-          if (sleeveField.type === 'dropdown' && sleeveField.options && !sleeveField.options.includes(item.sleeveCondition)) {
-            fieldErrors.push(`Invalid sleeve condition "${item.sleeveCondition}": not in available options`);
-          } else {
-            try {
-              await discogsCall(ctx, providers, () =>
-                providers.discogs.setCollectionField(
-                  identity.username,
-                  item.folderId || 1,
-                  item.discogsReleaseId!,
-                  instanceId,
-                  sleeveField.id,
-                  item.sleeveCondition!,
-                  bg
-                )
-              );
-            } catch (err: any) {
-              fieldErrors.push(`Failed to set sleeve condition: ${err?.message || String(err)}`);
-            }
-          }
-        }
-      }
-
-      if (item.notes) {
-        const notesField = Array.from(fieldMap.values()).find(f =>
-          f.name.toLowerCase() === 'notes'
-        );
-        if (notesField) {
-          try {
-            await discogsCall(ctx, providers, () =>
-              providers.discogs.setCollectionField(
-                identity.username,
-                item.folderId || 1,
-                item.discogsReleaseId!,
-                instanceId,
-                notesField.id,
-                item.notes!,
-                bg
-              )
-            );
-          } catch (err: any) {
-            fieldErrors.push(`Failed to set notes: ${err?.message || String(err)}`);
-          }
-        }
+      try {
+        await discogsCall(ctx, providers, () =>
+          providers.discogs.setCollectionField(identity.username, item.folderId || 1, item.discogsReleaseId!, instanceId, target.id, value, bg));
+      } catch (err: any) {
+        fieldErrors.push(`Failed to set ${label[f]}: ${err?.message || String(err)}`);
+        failed.add(f);
       }
     }
 
-    // Set rating if provided
-    if (item.rating && item.rating > 0) {
+    // a new copy's rating; an edit never changes it
+    if (!editing && item.rating && item.rating > 0) {
       await discogsCall(ctx, providers, () =>
         providers.discogs.setCollectionRating(
           identity.username,
@@ -536,46 +506,60 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
       );
     }
 
-    // Fetch release basic info
     let basicInfo: Record<string, unknown> | undefined;
-    try {
-      const release = await discogsRelease(ctx, providers, item.discogsReleaseId!);
-      basicInfo = {
-        title: release.title,
-        artists: release.artists,
-        year: release.year,
-        formats: release.mediaList,
-        thumb: release.images?.find(i => i.primary)?.url,
-        thumbUrl: release.images?.find(i => i.primary)?.url,
-      };
-    } catch (err) {
-      logger.warn({ err }, 'Failed to fetch basic info');
+    if (!editing) {
+      try {
+        const release = await discogsRelease(ctx, providers, item.discogsReleaseId!);
+        basicInfo = {
+          title: release.title,
+          artists: release.artists,
+          year: release.year,
+          formats: release.mediaList,
+          thumb: release.images?.find(i => i.primary)?.url,
+          thumbUrl: release.images?.find(i => i.primary)?.url,
+        };
+      } catch (err) {
+        logger.warn({ err }, 'Failed to fetch basic info');
+      }
     }
 
-    // Mark as synced or failed based on field errors
-    const hasFatalErrors = fieldErrors.length > 0;
-    const pushError = hasFatalErrors ? fieldErrors.join('; ') : null;
+    // A field Discogs confirmed leaves pending_fields, unless the owner changed
+    // it again since this job read it (that newer value waits for its own job).
+    // A field that failed stays, so Retry sends it again.
+    const sentValues: Record<string, string | null> = Object.fromEntries(toSend.filter((f) => !failed.has(f)).map((f) => [f, item[f] ?? null]));
+    const confirmed = (f: DiscogsField) => f in sentValues
+      ? sql`(${f} = any(pending_fields) and ${sql.raw(FIELD_COLUMN[f])} is not distinct from ${sentValues[f]})`
+      : sql`false`;
+    const stillPending = sql`array(select x from unnest(pending_fields || ${failed.size ? sql`array[${sql.join([...failed].map((f) => sql`${f}`), sql`, `)}]::text[]` : sql`'{}'::text[]`}) x
+      where not (x = 'notes' and ${confirmed('notes')})
+        and not (x = 'mediaCondition' and ${confirmed('mediaCondition')})
+        and not (x = 'sleeveCondition' and ${confirmed('sleeveCondition')})
+      group by x order by x)`;
 
-    // a removal queued meanwhile keeps its 'removing' state
-    await ctx.db.update(collectionItems)
-      .set({
-        pushState: hasFatalErrors ? 'failed' : 'synced',
-        pushError,
-        dateAdded: new Date(),
-        lastSeenAt: new Date(),
-        ...(basicInfo ? { basicInfo } : {}),
-      })
-      .where(and(eq(collectionItems.id, itemId), dsql`push_state is distinct from 'removing'`));
+    const hasFatalErrors = fieldErrors.length > 0;
+    // a removal queued meanwhile keeps its 'removing' state; an edit saved
+    // meanwhile keeps 'pending' (its own job is waiting behind this one)
+    await ctx.db.execute(sql`
+      update collection_items set
+        pending_fields = ${stillPending},
+        push_state = case
+          when ${hasFatalErrors} then 'failed'
+          when cardinality(${stillPending}) > 0 then 'pending'
+          else 'synced' end,
+        push_error = ${hasFatalErrors ? fieldErrors.join('; ') : null},
+        ${editing ? sql`` : sql`date_added = now(),`}
+        ${basicInfo ? sql`basic_info = ${JSON.stringify(basicInfo)}::jsonb,` : sql``}
+        last_seen_at = now()
+      where id = ${itemId} and push_state is distinct from 'removing'`);
 
     if (hasFatalErrors) {
       logger.warn({ instanceId, errors: fieldErrors }, 'Item pushed with field errors');
     } else {
-      logger.info({ instanceId }, 'Item pushed to Discogs');
+      logger.info({ instanceId, fields: toSend }, editing ? 'Edit sent to Discogs' : 'Item pushed to Discogs');
     }
   } catch (err: any) {
     logger.error({ err }, 'Push failed');
 
-    // Set error state
     let errorMsg = err?.message || 'Unknown error';
     if (err?.retryAfterMs) {
       // Rate limit — let pg-boss retry

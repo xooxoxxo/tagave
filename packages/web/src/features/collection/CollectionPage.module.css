@@ -274,3 +274,81 @@
     flex-wrap: wrap;
   }
 }
+
+/* Record Store Mode: the empty page's two ways in */
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+}
+
+/* Shelf without files: select, then Get selected (at most 25) */
+.getBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  margin-top: var(--space-md);
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--line);
+}
+.selectAll {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.getCap {
+  color: var(--ink-3);
+  font-size: var(--font-size-sm);
+}
+.getBar > :last-child { margin-left: auto; }
+.selectCell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 56px;
+}
+.select,
+.selectAll input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--dew);
+}
+.lidarrStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.statusDot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--r-pill);
+}
+.dotOk { background: var(--ok); }
+.dotDew { background: var(--dew); }
+.dotWarn { background: var(--warn); }
+
+@media (pointer: coarse) {
+  .selectAll { min-height: 44px; }
+  .selectCell { width: 44px; }
+  .select,
+  .selectAll input { width: 22px; height: 22px; }
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--space-md);
+}

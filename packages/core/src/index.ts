@@ -231,7 +231,7 @@ export { DEFAULT_NAMING, namingOf, folderNaming, describeNaming, movedFileName, 
 export type { NamingPattern, NameInput } from './audio/moveNaming.js';
 
 // Physical collection: format lines and one-click album suggestions
-export { physicalFormatLabel, discogsArtistName, matchTitle, scoreSuggestion, rankPhysicalSuggestions } from './collection/index.js';
+export { physicalFormatLabel, discogsArtistName, matchTitle, scoreSuggestion, rankPhysicalSuggestions, gtinCheckDigitOk, barcodeVariants } from './collection/index.js';
 export type { PhysicalRecordInfo, LibraryAlbumCandidate, RankedSuggestion } from './collection/index.js';
 
 // Worker queues and the work each serves

@@ -735,6 +735,8 @@ export const collectionSources = pgTable(
   },
   (table) => ({
     libraryIdx: index('idx_collection_sources_library').on(table.libraryId),
+    /** one tagave source per library (0104) */
+    oneTagave: uniqueIndex('idx_collection_sources_one_tagave').on(table.libraryId).where(sql`provider = 'tagave'`),
   })
 );
 
@@ -774,10 +776,26 @@ export const collectionItems = pgTable(
     localAlbumId: uuid('local_album_id').references(() => localAlbums.id, { onDelete: 'set null' }),
     /** the owner said they own this copy on top of an earlier one of the same release: not a duplicate */
     extraCopy: boolean('extra_copy').notNull().default(false),
+    /** Record Store Mode collector fields (0104): local to tagave, never pushed to Discogs */
+    shelfLocation: varchar('shelf_location', { length: 120 }),
+    purchaseDate: date('purchase_date', { mode: 'string' }),
+    purchasePriceCents: integer('purchase_price_cents'),
+    purchaseCurrency: char('purchase_currency', { length: 3 }),
+    purchaseShop: varchar('purchase_shop', { length: 160 }),
+    matrixRunout: text('matrix_runout'),
+    barcode: varchar({ length: 50 }),
+    /** the MusicBrainz release (pressing) the owner picked, kept without a releases row (0104) */
+    releaseMbid: uuid('release_mbid'),
+    /** Discogs fields changed in tagave, not yet confirmed by Discogs (0104) */
+    pendingFields: text('pending_fields').array().notNull().default(sql`'{}'::text[]`),
+    /** Discogs price suggestions { low, median, high, currency, fetchedAt } (filled by a later collection.sync) */
+    marketValue: jsonb('market_value'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     libraryIdx: index('idx_collection_items_library').on(table.libraryId),
+    shelfIdx: index('idx_collection_items_shelf').on(table.libraryId, table.shelfLocation).where(sql`shelf_location is not null`),
+    barcodeIdx: index('idx_collection_items_barcode').on(table.libraryId, table.barcode).where(sql`barcode is not null`),
     mappingStateIdx: index('idx_collection_items_mapping_state').on(table.libraryId, table.mappingState),
     releaseGroupIdx: index('idx_collection_items_release_group').on(table.libraryId, table.releaseGroupId),
     localAlbumIdx: index('idx_collection_items_local_album').on(table.localAlbumId).where(sql`local_album_id is not null`),

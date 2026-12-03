@@ -98,8 +98,9 @@ describe('removing a record: Undo, then gone', () => {
 describe('the page', () => {
   const tsx = source('./CollectionPage.tsx');
 
-  it('lists every record, Unmapped and (while any) Duplicates: no Physical only, Both or Removed', () => {
+  it('lists every record, Shelf without files (Record Store Mode), Unmapped and (while any) Duplicates: no Both or Removed', () => {
     expect(tsx).toMatch(/\{ key: 'active', label: 'All' \}/);
+    expect(tsx).toMatch(/key: 'physical_only', label: 'Shelf without files'/);
     expect(tsx).toMatch(/key: 'unmapped', label: 'Unmapped'/);
     expect(tsx).not.toMatch(/Physical only'|label: 'Both'|label: 'Removed'/);
   });

@@ -644,3 +644,6 @@ export * from './audioIntegrity.js';
 
 // Quiet Personal Listening Ledger (Track 4 Bet #5)
 export * from './listeningLedger.js';
+
+// Record Store Mode (Track 4 Bet #4): physical copies, collector fields, barcode lookup
+export * from './collection.js';

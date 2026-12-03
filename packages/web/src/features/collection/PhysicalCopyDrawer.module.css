@@ -1,0 +1,203 @@
+/* A physical copy's details (PhysicalCopyDrawer.tsx): one flat surface,
+   label-style group heads divided by hairlines, a sticky footer with the
+   one primary action. A phone gets the sheet from the bottom. */
+.sheet[data-sheet="right"] {
+  /* the side sheet is wide enough for two fields side by side */
+  width: min(480px, 100vw - 48px);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 20px 12px;
+}
+.title {
+  font: 600 16px / 1.25 var(--font-body);
+  color: var(--ink);
+}
+.subtitle {
+  font: 400 13px / 1.35 var(--font-body);
+  color: var(--ink-3);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--line);
+}
+.groupHead {
+  margin: 0;
+  font: var(--type-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+.label {
+  color: var(--ink-2);
+  font: 500 13px / 1.2 var(--font-body);
+}
+.hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-normal);
+  color: var(--ink-2);
+}
+
+/* two fields on one line, stacking on a narrow phone */
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: start;
+}
+.price {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px;
+  gap: var(--space-sm);
+}
+.currency { text-transform: uppercase; }
+.short { max-width: var(--field-sm); }
+.formatField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+.mono { font-family: var(--font-mono); font-size: 14px; }
+
+/* the barcode and its Look up button on one line */
+.lookupRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm);
+  align-items: end;
+}
+.lookupButton { min-height: var(--h-control); }
+
+.lookup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 500 14px / 1.4 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--ink-3);
+}
+.dotOk { background: var(--ok); }
+.note {
+  margin: 0;
+  font: 400 13px / 1.4 var(--font-body);
+  color: var(--ink-2);
+}
+
+.candidates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.candidate {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.candidateText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.candidateTitle {
+  font: 500 15px / 1.3 var(--font-body);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.candidateMeta {
+  font: 400 13px / 1.35 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.candidateMarks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* a Discogs copy's title and format: shown, changed on Discogs */
+.fixed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+
+.foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.error {
+  margin: 0;
+  font: 400 13px / 1.4 var(--font-body);
+  color: var(--danger);
+}
+
+@media (max-width: 420px) {
+  .pair { grid-template-columns: minmax(0, 1fr); }
+  .short { max-width: none; }
+}
+
+@media (pointer: coarse) {
+  .candidate { min-height: 64px; }
+  .lookupButton { min-height: 44px; }
+}
