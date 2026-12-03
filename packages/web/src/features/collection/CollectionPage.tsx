@@ -70,6 +70,15 @@ export const ScanButton = forwardRef<HTMLButtonElement, { narrow: boolean; onCli
 ));
 ScanButton.displayName = 'ScanButton';
 
+/**
+ * The page and its two sheets, the sheets always at the same place in the
+ * tree: the pocket list and the full page swap as the network comes and goes,
+ * and an open scanner or a half-typed record must not be mounted again.
+ */
+export function withSheets(page: ReactNode, drawer: ReactNode, scanner: ReactNode) {
+  return <>{page}{drawer}{scanner}</>;
+}
+
 /** The header's actions: a tighter gap on a phone, so Add a record, Scan, Sync now and more share one row at 390px. */
 export function CollectionActions({ children }: { children: ReactNode }) {
   return <div className={styles.headerActions}>{children}</div>;
@@ -388,7 +397,7 @@ export function CollectionPage() {
     const shown = pocketWords.trim()
       ? rankPocketRows(filterPocketRows(pocketRecords, pocketWords), pocketWords)
       : pocketRecords;
-    return (
+    return withSheets(
       <PageShell title="Physical collection" alignActionsWithTitle actions={scanAction}>
         {/* while the app is down, the app-wide line says it (AppDownHost) */}
         {!down && <PocketStatusLine status={{ ...pocketStatus, online: false }} />}
@@ -401,9 +410,9 @@ export function CollectionPage() {
           onChange={(e) => setPocketWords(e.target.value)}
         />
         {shown.length === 0 ? <p className={styles.empty}>Nothing here.</p> : <PocketCollectionList rows={shown} />}
-        {copyDrawer}
-        {scanner}
-      </PageShell>
+      </PageShell>,
+      copyDrawer,
+      scanner,
     );
   }
 
@@ -418,13 +427,13 @@ export function CollectionPage() {
   ) : undefined;
 
   if (sources.isLoading) {
-    return <PageShell title="Physical collection" subtitle={subtitle}><p className={styles.loading}>Loading…</p></PageShell>;
+    return withSheets(<PageShell title="Physical collection" subtitle={subtitle}><p className={styles.loading}>Loading…</p></PageShell>, copyDrawer, scanner);
   }
 
   const visibleViews = VIEWS.filter((v) => v.key !== 'duplicates' || duplicates > 0 || view === 'duplicates');
   const current = VIEWS.find((v) => v.key === view)!;
 
-  return (
+  return withSheets(
     <PageShell
       title="Physical collection"
       subtitle={subtitle}
@@ -451,6 +460,7 @@ export function CollectionPage() {
           action={(canCare || canConnect) ? (
             <div className={styles.emptyActions}>
               {canCare && <Button ref={addButton} onClick={() => openDrawer(null)}>Add a record</Button>}
+              {canCare && <ScanButton ref={scanButton} narrow={false} onClick={openScanner} />}
               {canConnect && <LinkButton variant="secondary" to="/settings/$section" params={{ section: 'modules' }} hash="integrations">Connect Discogs</LinkButton>}
             </div>
           ) : undefined}
@@ -558,10 +568,10 @@ export function CollectionPage() {
           <p className={styles.footer}>Data provided by <a href="https://www.discogs.com" target="_blank" rel="noopener noreferrer">Discogs</a>. tagave uses the Discogs API but is not affiliated with, sponsored or endorsed by Discogs. Discogs is a trademark of Zink Media, LLC.</p>
         </>
       )}
-      {copyDrawer}
-      {scanner}
       <WantlistSection />
-    </PageShell>
+    </PageShell>,
+    copyDrawer,
+    scanner,
   );
 }
 

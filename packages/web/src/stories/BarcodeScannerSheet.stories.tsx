@@ -86,9 +86,9 @@ const BASE: ScannerPanelProps = {
 
 const STATES: Record<string, Partial<ScannerPanelProps>> = {
   scanning: {},
-  owned: { locked: CODE, field: CODE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
-  offlineOwned: { locked: CODE, field: CODE, status: OFFLINE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
-  notOwned: { locked: CODE, field: CODE, answer: { state: 'answer', view: NOT_OWNED, wanted: true, remotePending: false } },
+  owned: { torch: null, locked: CODE, field: CODE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
+  offlineOwned: { torch: null, locked: CODE, field: CODE, status: OFFLINE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
+  notOwned: { torch: null, locked: CODE, field: CODE, answer: { state: 'answer', view: NOT_OWNED, wanted: true, remotePending: false } },
   insecure: { camera: 'insecure', stage: undefined, torch: null },
 };
 

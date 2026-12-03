@@ -21,6 +21,7 @@ import {
 } from '@tagave/shared';
 import { clearPocket, openPocket, type PocketDb } from './pocketDb';
 import { forgetPocketSession, rememberPocketSession } from './pocketSession';
+import { nativeReadsEan13 } from './barcodeSupport';
 import { readDisplayPrefs, subscribeDisplayPrefs, type PocketIndexPref } from '../prefs/displayPrefs';
 import { queryClient } from '../api/query-client';
 import { AUTH_QUERY_KEY } from '../auth/useAuth';
@@ -255,8 +256,10 @@ export interface PocketSyncDeps {
 
 /** Without the browser's own BarcodeDetector the scanner needs ZXing's wasm: fetched now, cached for offline. */
 function warmScanner(): void {
-  if ('BarcodeDetector' in globalThis) return;
-  void import('./barcodeDetect').then((m) => m.warmZxing()).catch(() => undefined);
+  // the same test the scanner makes (createDetector): ZXing only where the browser cannot read EAN-13
+  void nativeReadsEan13()
+    .then((native) => (native ? undefined : import('./barcodeDetect').then((m) => m.warmZxing())))
+    .catch(() => undefined);
 }
 
 function defaultDeps(): PocketSyncDeps {

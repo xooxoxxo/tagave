@@ -10,6 +10,7 @@
  */
 import { canonicalBarcode, gtinCheckDigitOk } from '@tagave/shared';
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
+import { nativeReadsEan13 } from './barcodeSupport';
 
 /** The formats a record sleeve carries, as BarcodeDetector names them. */
 export const SCAN_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] as const;
@@ -81,10 +82,9 @@ interface NativeDetectorClass {
 
 async function nativeReader(): Promise<BarcodeReader | null> {
   const Native = (globalThis as { BarcodeDetector?: NativeDetectorClass }).BarcodeDetector;
-  if (!Native) return null;
+  if (!Native || !(await nativeReadsEan13())) return null;
   try {
     const supported = await Native.getSupportedFormats();
-    if (!supported.includes('ean_13')) return null;
     const detector = new Native({ formats: SCAN_FORMATS.filter((f) => supported.includes(f)) });
     return {
       kind: 'native',
@@ -122,8 +122,10 @@ export async function warmZxing(): Promise<void> {
   } catch { /* the scanner tries again when it opens */ }
 }
 
-/** The video's middle band (what the strip shows), at most 960 px wide. */
-function middleBand(video: HTMLVideoElement): ImageData | null {
+type FrameCanvas = OffscreenCanvas | HTMLCanvasElement;
+
+/** The video's middle band (what the strip shows), at most 960 px wide, drawn on the detector's one canvas. */
+function middleBand(video: HTMLVideoElement, canvas: { current: FrameCanvas | null }): ImageData | null {
   const w = video.videoWidth;
   const h = video.videoHeight;
   if (!w || !h) return null;
@@ -131,8 +133,15 @@ function middleBand(video: HTMLVideoElement): ImageData | null {
   const bandH = Math.round(h * 0.5);
   const outW = Math.round(w * scale);
   const outH = Math.round(bandH * scale);
-  const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(outW, outH) : Object.assign(document.createElement('canvas'), { width: outW, height: outH });
-  const ctx = canvas.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+  if (!canvas.current) {
+    canvas.current = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(outW, outH) : Object.assign(document.createElement('canvas'), { width: outW, height: outH });
+  }
+  const c = canvas.current;
+  if (c.width !== outW || c.height !== outH) {
+    c.width = outW;
+    c.height = outH;
+  }
+  const ctx = c.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return null;
   ctx.drawImage(video, 0, Math.round((h - bandH) / 2), w, bandH, 0, 0, outW, outH);
   return ctx.getImageData(0, 0, outW, outH);
@@ -143,10 +152,11 @@ export async function createDetector(): Promise<BarcodeReader> {
   const native = await nativeReader();
   if (native) return native;
   const m = await loadZxing();
+  const canvas: { current: FrameCanvas | null } = { current: null };
   return {
     kind: 'zxing',
     detect: async (video) => {
-      const frame = middleBand(video);
+      const frame = middleBand(video, canvas);
       if (!frame) return null;
       const results = await m.readBarcodes(frame, { formats: [...ZXING_FORMATS], tryHarder: true, maxNumberOfSymbols: 1 });
       return firstGood(results.filter((r) => r.isValid).map((r) => ({ raw: r.text, format: FROM_ZXING[r.format] ?? 'code_128' })));

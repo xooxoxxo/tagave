@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BarcodeLookupView } from '@tagave/shared';
-import { ScannerPanel, scannerTitleLine, type ScannerPanelProps } from './BarcodeScannerSheet';
+import { ScannerPanel, scannerStatus, scannerTitleLine, type ScannerPanelProps } from './BarcodeScannerSheet';
 import type { PocketStatus } from '../../lib/offline/pocketSync';
 
 const noop = () => undefined;
@@ -114,5 +114,22 @@ describe('scannerTitleLine', () => {
     expect(scannerTitleLine(OWNED)).toBe('Kid A · Radiohead');
     expect(scannerTitleLine(NOT_OWNED)).toBe('Kid A · Radiohead');
     expect(scannerTitleLine({ ...NOT_OWNED, candidates: [] })).toBeNull();
+  });
+});
+
+describe('scannerStatus', () => {
+  it('the line only with the pocket index on and the device offline', () => {
+    expect(scannerStatus(OFFLINE)).toBe(OFFLINE);
+    expect(scannerStatus({ ...OFFLINE, enabled: false })).toBeNull();
+    expect(scannerStatus({ ...OFFLINE, online: true })).toBeNull();
+    // with the index off nothing renders on top
+    const html = render({ status: scannerStatus({ ...OFFLINE, enabled: false }) });
+    expect(html).not.toContain('Offline');
+  });
+
+  it('looking up shows no line of its own (the button spins)', () => {
+    const html = render({ answer: { state: 'looking', code: OWNED.code } });
+    expect(html).not.toContain('Looking up');
+    expect(html).not.toContain('Line the barcode up');
   });
 });

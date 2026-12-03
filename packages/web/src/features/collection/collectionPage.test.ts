@@ -173,3 +173,21 @@ describe('the Scan button', () => {
     expect(desktop).not.toContain('<svg');
   });
 });
+
+describe('the sheets', () => {
+  it('stay at the same place whether the pocket list or the full page shows', async () => {
+    const { withSheets } = await import('./CollectionPage');
+    const drawer = createElement('i', { id: 'drawer' });
+    const scanner = createElement('i', { id: 'scanner' });
+    const pocket = withSheets(createElement('section', null, 'pocket'), drawer, scanner);
+    const full = withSheets(createElement('section', null, 'full'), drawer, scanner);
+    const kids = (el: ReturnType<typeof withSheets>) => (el.props as { children: unknown[] }).children;
+    expect(kids(pocket)).toHaveLength(3);
+    expect(kids(pocket)[1]).toBe(drawer);
+    expect(kids(full)[1]).toBe(drawer);
+    expect(kids(pocket)[2]).toBe(scanner);
+    expect(kids(full)[2]).toBe(scanner);
+    // not opened yet: the place is still held
+    expect((withSheets('page', false, false).props as { children: unknown[] }).children).toEqual(['page', false, false]);
+  });
+});

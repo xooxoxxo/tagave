@@ -14,16 +14,14 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { barcodeOwnedLine, canonicalBarcode, type BarcodeLookupView } from '@tagave/shared';
 import { Badge, Button, CloseIcon, IconButton, Input, SegmentedControl } from '../../ui/primitives';
 import { Sheet } from '../../ui/primitives/Sheet';
-import { acceptScan, cameraProblem, createDetector, type BarcodeReader } from '../../lib/offline/barcodeDetect';
+import { cameraProblem } from '../../lib/offline/barcodeDetect';
+import { defaultCameraDeps, startScannerCamera } from './scannerCamera';
 import { openPocket } from '../../lib/offline/pocketDb';
 import { pocketBarcodeView, pocketHasRows, pocketLibraryFor, withPocketFallback } from '../../lib/offline/pocketAnswer';
 import { usePocketStatus, type PocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
 import { useBarcodeLookup } from './usePhysicalCopies';
 import styles from './BarcodeScannerSheet.module.css';
-
-/** At most one detection per this many ms. */
-export const SCAN_INTERVAL_MS = 120;
 
 export type ScannerCamera = 'starting' | 'live' | 'insecure' | 'unsupported';
 
@@ -63,6 +61,11 @@ const CAMERA_LINE: Record<'insecure' | 'unsupported', string> = {
 };
 
 const TORCH_OPTIONS = [{ value: 'off' as const, label: 'Off' }, { value: 'on' as const, label: 'On' }];
+
+/** The pocket status line's status: only with the pocket index on and the device offline. */
+export function scannerStatus(status: PocketStatus): PocketStatus | null {
+  return status.enabled && !status.online ? status : null;
+}
 
 /** "Kid A · Radiohead": the owned record, else the first pressing; null when there is neither. */
 export function scannerTitleLine(view: BarcodeLookupView): string | null {
@@ -121,7 +124,7 @@ export function ScannerPanel({
       {torch !== null && !noCamera && (
         <div className={styles.torchRow}>
           <span className={styles.torchLabel} aria-hidden="true">Torch</span>
-          <SegmentedControl size="sm" label="Torch" options={TORCH_OPTIONS} value={torch ? 'on' : 'off'} onChange={(v) => onTorch(v === 'on')} />
+          <SegmentedControl label="Torch" options={TORCH_OPTIONS} value={torch ? 'on' : 'off'} onChange={(v) => onTorch(v === 'on')} />
         </div>
       )}
 
@@ -134,7 +137,8 @@ function ScannerAnswerView({ answer, camera, onScanAgain, onAdd }: Pick<ScannerP
   if (answer.state === 'scanning') {
     return camera === 'live' || camera === 'starting' ? <p className={styles.hint}>Line the barcode up with the line</p> : null;
   }
-  if (answer.state === 'looking') return <p className={styles.hint} role="status">Looking up {answer.code}</p>;
+  // the Look up button spins meanwhile
+  if (answer.state === 'looking') return null;
   if (answer.state === 'error') {
     return (
       <div className={styles.answer}>
@@ -212,7 +216,6 @@ export function ScannerSheetView({ open, onOpenChange, side, returnFocus, panel 
 // The live scanner.
 
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-const pageVisible = () => globalThis.document?.visibilityState !== 'hidden';
 
 function initialCamera(): ScannerCamera {
   const problem = cameraProblem({
@@ -244,7 +247,6 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
   const fullLookup = useBarcodeLookup(libraryId);
 
   const [camera, setCamera] = useState<ScannerCamera>(initialCamera);
-  const [visible, setVisible] = useState(pageVisible);
   const [field, setField] = useState('');
   const [locked, setLocked] = useState<string | null>(null);
   const [answer, setAnswer] = useState<ScannerAnswer>({ state: 'scanning' });
@@ -267,12 +269,6 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
     setTorch(null);
     lookupSeq.current += 1;
   }, [open]);
-
-  useEffect(() => {
-    const onVisibility = () => setVisible(pageVisible());
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, []);
 
   const lookUp = async (code: string) => {
     const seq = ++lookupSeq.current;
@@ -317,82 +313,34 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
     lockedRef.current = code;
     setLocked(code);
     setField(code);
-    videoRef.current?.pause();
     if (fromCamera && !reducedMotion()) globalThis.navigator?.vibrate?.(30);
     void lookUp(code);
   };
 
-  // the camera loop reads the newest lock through this (the lookup changes with every render)
+  // the camera reads the newest lock through this (the lookup changes with every render)
   const lockRef = useRef(lock);
   lockRef.current = lock;
 
-  // the camera: on while the sheet is open and the page is shown; stopped on close and when hidden
-  const cameraWanted = open && visible && (camera === 'starting' || camera === 'live');
+  // the camera: on while the sheet is open and nothing is locked (scannerCamera also stops it while
+  // the page is hidden); a lock, a close and an unmount stop its tracks
+  const cameraWanted = open && !locked && (camera === 'starting' || camera === 'live');
   useEffect(() => {
     if (!cameraWanted) return;
-    let stopped = false;
-    let stream: MediaStream | null = null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let reader: BarcodeReader | null = null;
-    let prev: { code: string; hits: number } | null = null;
-
-    /** The stream into the video (it may mount after the camera answers). */
-    const attach = () => {
-      const video = videoRef.current;
-      if (!video || !stream || video.srcObject === stream) return;
-      video.srcObject = stream;
-      if (!lockedRef.current) void video.play().catch(() => undefined);
-    };
-
-    const tick = async () => {
-      attach();
-      const video = videoRef.current;
-      if (!stopped && reader && video && !lockedRef.current && video.readyState >= 2) {
-        try {
-          const code = await reader.detect(video);
-          if (code && !stopped && !lockedRef.current) {
-            const next = acceptScan(prev, code);
-            prev = next.locked ? null : next;
-            if (next.locked) lockRef.current(next.code, true);
-          }
-        } catch { /* a frame the detector could not read */ }
-      }
-      if (!stopped) timer = setTimeout(() => { void tick(); }, SCAN_INTERVAL_MS);
-    };
-
-    void (async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-      } catch {
-        // permission refused, or no camera
-        if (!stopped) setCamera('unsupported');
-        return;
-      }
-      if (stopped) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      const track = stream.getVideoTracks()[0];
-      trackRef.current = track ?? null;
-      setTorch(hasTorch(track) ? false : null);
-      attach();
-      setCamera('live');
-      try {
-        reader = await createDetector();
-      } catch {
-        // no detector here (the wasm did not load): the field still works
-        if (!stopped) setCamera('unsupported');
-        return;
-      }
-      if (!stopped) void tick();
-    })();
-
+    const cam = startScannerCamera({
+      ...defaultCameraDeps(),
+      video: () => videoRef.current,
+      onLive: (track) => {
+        trackRef.current = track ?? null;
+        setTorch(hasTorch(track) ? false : null);
+        setCamera('live');
+      },
+      onProblem: () => setCamera('unsupported'),
+      onLock: (code) => lockRef.current(code, true),
+    });
     return () => {
-      stopped = true;
-      clearTimeout(timer);
-      stream?.getTracks().forEach((t) => t.stop());
+      // a typed lookup locks too: the strip keeps the frame it showed
+      cam.stop({ freeze: !!lockedRef.current });
       trackRef.current = null;
-      if (videoRef.current) videoRef.current.srcObject = null;
       setTorch(null);
     };
   }, [cameraWanted]);
@@ -402,7 +350,6 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
     setLocked(null);
     setField('');
     setAnswer({ state: 'scanning' });
-    void videoRef.current?.play().catch(() => undefined);
   };
 
   const switchTorch = (on: boolean) => {
@@ -433,14 +380,13 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
             lookupSeq.current += 1;
             setLocked(null);
             setAnswer({ state: 'scanning' });
-            void videoRef.current?.play().catch(() => undefined);
           }
         },
         onLookUp: (code) => lock(code, false),
         torch,
         onTorch: switchTorch,
         answer,
-        status: status.online ? null : status,
+        status: scannerStatus(status),
         onScanAgain: scanAgain,
         onAdd: add,
         onClose: close,
