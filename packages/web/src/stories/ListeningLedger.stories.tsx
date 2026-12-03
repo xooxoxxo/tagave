@@ -77,7 +77,7 @@ const ZERO: ListeningLedgerView = {
   topAlbums: [], topArtists: [], topLabels: [], releaseYearHistogram: [], timeline: [], nextCursor: null,
 };
 
-function LedgerStory({ data, open: initialOpen = false }: { data: ListeningLedgerView; open?: boolean }) {
+function LedgerStory({ data, open: initialOpen = false, busy = false, moreError = false }: { data: ListeningLedgerView; open?: boolean; busy?: boolean; moreError?: boolean }) {
   const [window, setWindow] = useState('month');
   const [open, setOpen] = useState(initialOpen);
   const phone = useMediaQuery(PHONE_QUERY);
@@ -100,6 +100,8 @@ function LedgerStory({ data, open: initialOpen = false }: { data: ListeningLedge
         loadingMore={false}
         onShowMore={noop}
         sheetSide={phone ? 'bottom' : 'right'}
+        busy={busy}
+        moreError={moreError}
       />
     </DesktopFrame>
   );
@@ -128,3 +130,5 @@ export const TimelineDesktop: Story = { name: 'Timeline, desktop 1440', tags: ['
 export const TimelinePhone: Story = { name: 'Timeline, phone 390', tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { open: true } };
 export const EmptyDesktop: Story = { name: 'Empty window, desktop 1280', tags: ['viewport-1280', 'shot-full'], args: { data: ZERO } };
 export const EmptyPhone: Story = { name: 'Empty window, phone 390', tags: ['phone', 'shot-full'], globals: { viewport: { value: 'phone' } }, args: { data: ZERO } };
+export const SwitchingWindow: Story = { name: 'Switching the window, desktop 1280', tags: ['viewport-1280'], args: { busy: true } };
+export const ShowMoreFailed: Story = { name: 'Timeline, Show more failed, phone 390', tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { open: true, moreError: true } };

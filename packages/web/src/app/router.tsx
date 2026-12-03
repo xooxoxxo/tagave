@@ -39,7 +39,7 @@ import { parseArtistsSearch } from '../features/artists/artistsView';
 import { albumSearchRedirect, parseAlbumSearch } from '../features/albums/albumAttention';
 import { redirectFor, WORK_OTHERWISE } from './routing/redirects';
 import { parseWorkSearch } from '../features/care/workTabs';
-import { parseListeningSearch } from '../features/listening/useListeningLedger';
+import { parseListeningSearch } from '../features/listening/listeningSearch';
 
 /**
  * A moved settings address (routing/redirects.ts, spec §8) goes to its new

@@ -24,7 +24,8 @@ import { Banner, Button, CoverArt, PageShell, SegmentedControl, Select, Table, T
 import { Sheet } from '../../ui/primitives/Sheet';
 import { PHONE_QUERY, useMediaQuery } from '../../lib/hooks/useMediaQuery';
 import type { ApiError } from '../../lib/api/api';
-import { mergeLedgerPages, searchForWindow, useListeningLedger, windowChoice, type LedgerSegment, type ListeningSearch } from './useListeningLedger';
+import { mergeLedgerPages, useListeningLedger } from './useListeningLedger';
+import { searchForWindow, timelineNavigation, windowChoice, type LedgerSegment, type ListeningSearch } from './listeningSearch';
 import styles from './ListeningLedgerPage.module.css';
 
 const SEGMENTS: SegmentedOption<LedgerSegment>[] = [
@@ -127,10 +128,14 @@ export interface ListeningLedgerPageViewProps {
   /** the sheet's edge: right on a desktop, bottom on a phone */
   sheetSide?: 'right' | 'bottom';
   error?: string | null;
+  /** the previous window's numbers still show while the new one loads */
+  busy?: boolean;
+  /** the last Show more failed */
+  moreError?: boolean;
 }
 
 export function ListeningLedgerPageView(props: ListeningLedgerPageViewProps) {
-  const { data, window, onWindowChange, timelineOpen, onTimelineOpenChange, hasMore, loadingMore, onShowMore, sheetSide = 'right', error = null } = props;
+  const { data, window, onWindowChange, timelineOpen, onTimelineOpenChange, hasMore, loadingMore, onShowMore, sheetSide = 'right', error = null, busy = false, moreError = false } = props;
   const pill = useRef<HTMLButtonElement>(null);
   const days = useMemo(() => groupTimelineByDay((data?.timeline ?? []).flatMap((d) => d.items)), [data]);
   const choice = windowChoice(window);
@@ -151,7 +156,7 @@ export function ListeningLedgerPageView(props: ListeningLedgerPageViewProps) {
   );
   return (
     <PageShell title="Listening" subtitle={picker}>
-      <div className={styles.page} data-listening-ledger="">
+      <div className={busy ? `${styles.page} ${styles.busy}` : styles.page} data-listening-ledger="" aria-busy={busy || undefined}>
         {error && <Banner tone="danger">{error}</Banner>}
         {!data && !error && <p className={styles.muted}>Loading…</p>}
         {data && (
@@ -166,8 +171,8 @@ export function ListeningLedgerPageView(props: ListeningLedgerPageViewProps) {
           </>
         )}
       </div>
-      <Sheet open={timelineOpen && !!data} onOpenChange={onTimelineOpenChange} title="Timeline" side={sheetSide} returnFocus={pill} className={styles.sheet}>
-        <LedgerTimeline days={days} windowLabel={windowLabel(window)} hasMore={hasMore} loadingMore={loadingMore} onShowMore={onShowMore} onClose={() => onTimelineOpenChange(false)} />
+      <Sheet open={timelineOpen && !!data} onOpenChange={onTimelineOpenChange} title="Timeline" labelledBy={TIMELINE_TITLE_ID} srClose={false} side={sheetSide} returnFocus={pill} className={styles.sheet}>
+        <LedgerTimeline days={days} windowLabel={windowLabel(window)} hasMore={hasMore} loadingMore={loadingMore} moreError={moreError} onShowMore={onShowMore} onClose={() => onTimelineOpenChange(false)} />
       </Sheet>
     </PageShell>
   );
@@ -229,7 +234,14 @@ function RankTable<T extends Ranked>({ title, column, rows, link }: { title: str
       <SectionHead id={id} title={title} />
       {rows.length === 0 ? <p className={styles.none}>None</p> : (
         <Table className={styles.rankTable}>
-          <thead>
+          {/* the widths live on the columns: the header row is screen-reader only on a desktop */}
+          <colgroup>
+            <col className={styles.colRank} />
+            <col />
+            <col className={styles.colNum} />
+            <col className={styles.colMinutes} />
+          </colgroup>
+          <thead className={styles.rankHead}>
             <tr>
               <Th className={styles.rankCol}><span className={styles.srOnly}>Rank</span></Th>
               <Th>{column}</Th>
@@ -283,16 +295,21 @@ export interface LedgerTimelineProps {
   windowLabel: string;
   hasMore: boolean;
   loadingMore: boolean;
+  /** the last Show more failed: Not loaded, and the button reads Try again */
+  moreError?: boolean;
   onShowMore: () => void;
   onClose: () => void;
 }
 
-export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore, onShowMore, onClose }: LedgerTimelineProps) {
+/** The timeline's visible heading, which also names the sheet. */
+export const TIMELINE_TITLE_ID = 'ledger-timeline-title';
+
+export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore, moreError = false, onShowMore, onClose }: LedgerTimelineProps) {
   return (
     <div className={styles.timeline}>
       <div className={styles.timelineHead}>
         <div className={styles.timelineTitleBlock}>
-          <h2 className={styles.sectionTitle}>Timeline</h2>
+          <h2 id={TIMELINE_TITLE_ID} className={styles.sectionTitle}>Timeline</h2>
           <span className={styles.sectionMeta}>{label} · {plural(days.length, 'day', 'days')}</span>
         </div>
         <Button variant="secondary" size="sm" onClick={onClose}>Close</Button>
@@ -305,16 +322,10 @@ export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore,
           </h3>
           <ul className={styles.rows}>
             {day.items.map((item) => (
-              <li key={item.id} className={styles.row}>
-                <span className={styles.time}>{clock(item.occurredAt)}</span>
-                <span className={styles.thumb}><CoverArt src={item.coverUrl} title={item.album ?? item.title} compact fill /></span>
-                <span className={styles.rowText}>
-                  {item.localAlbumId
-                    ? <Link to="/albums/$albumId" params={{ albumId: item.localAlbumId }} className={styles.rowTitle} dir="auto">{item.title}</Link>
-                    : <span className={styles.rowTitle} dir="auto">{item.title}</span>}
-                  <span className={styles.rowArtist} dir="auto">{item.artist ?? 'Unknown artist'}</span>
-                </span>
-                <span className={styles.format}>{rowFormat(item)}</span>
+              <li key={item.id}>
+                {item.localAlbumId
+                  ? <Link to="/albums/$albumId" params={{ albumId: item.localAlbumId }} className={`${styles.row} ${styles.rowLinked}`}><TimelineRow item={item} /></Link>
+                  : <div className={styles.row}><TimelineRow item={item} /></div>}
               </li>
             ))}
           </ul>
@@ -322,10 +333,26 @@ export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore,
       ))}
       {hasMore && (
         <div className={styles.more}>
-          <Button variant="secondary" loading={loadingMore} onClick={onShowMore}>Show more</Button>
+          {moreError && <span className={styles.moreError} role="alert">Not loaded</span>}
+          <Button variant="secondary" loading={loadingMore} onClick={onShowMore}>{moreError ? 'Try again' : 'Show more'}</Button>
         </div>
       )}
     </div>
+  );
+}
+
+/** One timeline row's cells: time, cover, title and artist, format. */
+function TimelineRow({ item }: { item: ListeningLedgerTimelineItem }) {
+  return (
+    <>
+      <span className={styles.time}>{clock(item.occurredAt)}</span>
+      <span className={styles.thumb}><CoverArt src={item.coverUrl} title={item.album ?? item.title} compact fill /></span>
+      <span className={styles.rowText}>
+        <span className={styles.rowTitle} dir="auto">{item.title}</span>
+        <span className={styles.rowArtist} dir="auto">{item.artist ?? 'Unknown artist'}</span>
+      </span>
+      <span className={styles.format}>{rowFormat(item)}</span>
+    </>
   );
 }
 
@@ -351,12 +378,14 @@ export function ListeningLedgerPage() {
       window={window}
       onWindowChange={(w) => go(searchForWindow(w, search.view), true)}
       timelineOpen={open}
-      onTimelineOpenChange={(next) => go(searchForWindow(window, next ? 'timeline' : undefined), false)}
+      onTimelineOpenChange={(next) => { const nav = timelineNavigation(window, next); go(nav.search, nav.replace); }}
       hasMore={!!ledger.hasNextPage}
       loadingMore={ledger.isFetchingNextPage}
       onShowMore={() => void ledger.fetchNextPage()}
       sheetSide={phone ? 'bottom' : 'right'}
       error={ledger.isError && !data ? problem(ledger.error) : null}
+      busy={ledger.isPlaceholderData}
+      moreError={ledger.isFetchNextPageError}
     />
   );
 }

@@ -10,7 +10,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import type { ListeningLedgerTimelineItem, ListeningLedgerView } from '@tagave/shared';
 import { formatHours, groupTimelineByDay, LedgerTimeline, ListeningLedgerPageView, summaryItems, timelinePillLabel, type ListeningLedgerPageViewProps } from './ListeningLedgerPage';
-import { ledgerPath, mergeLedgerPages, nextLedgerCursor, parseListeningSearch, searchForWindow, windowChoice } from './useListeningLedger';
+import { ledgerPath, mergeLedgerPages, nextLedgerCursor } from './useListeningLedger';
+import { parseListeningSearch, searchForWindow, timelineNavigation, windowChoice } from './listeningSearch';
 
 const noop = () => undefined;
 
@@ -18,6 +19,9 @@ const item = (id: string, occurredAt: string, over: Partial<ListeningLedgerTimel
   id, kind: 'play', occurredAt, title: `Song ${id}`, artist: 'Mira Holloway', album: 'Salt Archive', localAlbumId: 'a1', coverUrl: null,
   durationMs: 200_000, tracksHeard: null, tracksTotal: null, format: null, source: 'web', ...over,
 });
+
+/** A local wall-clock time on a December 2026 day, as the API's ISO instant: the day groups hold in any time zone. */
+const local = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).toISOString();
 
 const FULL: ListeningLedgerView = {
   window: 'month',
@@ -32,8 +36,8 @@ const FULL: ListeningLedgerView = {
   topLabels: [{ id: 'l1', name: 'Fernhill Records', plays: 58, minutes: 240 }],
   releaseYearHistogram: [{ year: 1975, count: 4 }, { year: 1976, count: 0 }, { year: 2012, count: 2 }],
   timeline: [
-    { date: '2026-12-03', items: [item('e1', '2026-12-03T12:42:00Z'), item('e2', '2026-12-03T11:06:00Z', { kind: 'album_listen', format: 'digital' })] },
-    { date: '2026-12-02', items: [item('e3', '2026-12-02T12:15:00Z', { kind: 'manual_listen', format: 'Vinyl', localAlbumId: null })] },
+    { date: '2026-12-03', items: [item('e1', local(3, 21, 42)), item('e2', local(3, 0, 6), { kind: 'album_listen', format: 'digital' })] },
+    { date: '2026-12-02', items: [item('e3', local(2, 23, 59), { kind: 'manual_listen', format: 'Vinyl', localAlbumId: null })] },
   ],
   nextCursor: 'c1',
 };
@@ -78,6 +82,12 @@ describe('the window and its address', () => {
     expect(searchForWindow('month')).toEqual({});
     expect(searchForWindow('all')).toEqual({ window: 'all' });
     expect(searchForWindow('2025', 'timeline')).toEqual({ window: '2025', view: 'timeline' });
+  });
+
+  it('opening the timeline adds a history entry; closing replaces it, so Back never reopens it', () => {
+    expect(timelineNavigation('month', true)).toEqual({ search: { view: 'timeline' }, replace: false });
+    expect(timelineNavigation('month', false)).toEqual({ search: {}, replace: true });
+    expect(timelineNavigation('2024', false)).toEqual({ search: { window: '2024' }, replace: true });
   });
 
   it('a segment for month, year and all; the select for a calendar year', () => {
@@ -150,6 +160,11 @@ describe('top albums, artists and labels', () => {
     expect(text(html)).toContain('Unknown artist');
   });
 
+  it('the ranked lists keep their column names for screen readers only (shown on a phone)', async () => {
+    const html = await withRouter(<ListeningLedgerPageView {...props(FULL)} />);
+    expect(html.match(/<thead class="[^"]*rankHead/g)).toHaveLength(2);
+  });
+
   it('artists link to the artist page, labels to the label page', async () => {
     const html = await withRouter(<ListeningLedgerPageView {...props(FULL)} />);
     expect(html).toContain('href="/artists/ar1"');
@@ -185,7 +200,7 @@ describe('the timeline', () => {
   it('groups the items by their day, newest first, each day keeping its order', () => {
     const days = groupTimelineByDay(FULL.timeline.flatMap((d) => d.items));
     expect(days.map((d) => d.items.map((i) => i.id))).toEqual([['e1', 'e2'], ['e3']]);
-    expect(days[0]!.key > days[1]!.key).toBe(true);
+    expect(days.map((d) => d.key)).toEqual(['2026-12-03', '2026-12-02']);
   });
 
   it('lists each day with its rows, and Show more while there is more', async () => {
@@ -202,6 +217,29 @@ describe('the timeline', () => {
     expect(html).toMatch(/>Close</);
   });
 
+  it('a row with an album is one link, the whole row', async () => {
+    const days = groupTimelineByDay(FULL.timeline.flatMap((d) => d.items));
+    const html = await withRouter(<LedgerTimeline days={days} windowLabel="This month" hasMore={false} loadingMore={false} onShowMore={noop} onClose={noop} />);
+    const row = /<a[^>]*href="\/albums\/a1"[^>]*>([\s\S]*?)<\/a>/.exec(html)?.[1] ?? '';
+    expect(row).toContain('Song e1');
+    expect(row).toContain('Mira Holloway');
+    // the logged record has no album page: a plain row
+    expect(html.match(/href="\/albums\//g)).toHaveLength(2);
+  });
+
+  it('a failed Show more says Not loaded and offers Try again', async () => {
+    const days = groupTimelineByDay(FULL.timeline.flatMap((d) => d.items));
+    const html = await withRouter(<LedgerTimeline days={days} windowLabel="This month" hasMore loadingMore={false} moreError onShowMore={noop} onClose={noop} />);
+    expect(html).toMatch(/role="alert"[^>]*>Not loaded</);
+    expect(html).toMatch(/>Try again</);
+    expect(html).not.toMatch(/>Show more</);
+  });
+
+  it('names the sheet by its visible heading', async () => {
+    const html = await withRouter(<LedgerTimeline days={[]} windowLabel="All time" hasMore={false} loadingMore={false} onShowMore={noop} onClose={noop} />);
+    expect(html).toMatch(/<h2 id="ledger-timeline-title"/);
+  });
+
   it('no Show more at the end of the timeline; None when the window is empty', async () => {
     const done = await withRouter(<LedgerTimeline days={groupTimelineByDay(FULL.timeline[1]!.items)} windowLabel="All time" hasMore={false} loadingMore={false} onShowMore={noop} onClose={noop} />);
     expect(done).not.toContain('Show more');
@@ -214,16 +252,25 @@ describe('the timeline', () => {
     expect(nextLedgerCursor(ZERO)).toBeUndefined();
     const second: ListeningLedgerView = {
       ...FULL,
-      timeline: [{ date: '2026-12-02', items: [item('e4', '2026-12-02T10:00:00Z')] }, { date: '2026-11-30', items: [item('e5', '2026-11-30T12:00:00Z')] }],
+      timeline: [{ date: '2026-12-02', items: [item('e4', local(2, 10, 0))] }, { date: '2026-11-30', items: [item('e5', local(30, 12, 0))] }],
       nextCursor: null,
     };
     const merged = mergeLedgerPages([FULL, second])!;
     expect(merged.summary).toEqual(FULL.summary);
-    expect(merged.timeline.map((d) => [d.date, d.items.map((i) => i.id)])).toEqual([
-      ['2026-12-03', ['e1', 'e2']], ['2026-12-02', ['e3', 'e4']], ['2026-11-30', ['e5']],
-    ]);
+    expect(merged.timeline.flatMap((d) => d.items.map((i) => i.id))).toEqual(['e1', 'e2', 'e3', 'e4', 'e5']);
+    // a day split across two pages is one day again once grouped
+    expect(groupTimelineByDay(merged.timeline.flatMap((d) => d.items)).map((d) => d.items.map((i) => i.id))).toEqual([['e1', 'e2'], ['e3', 'e4'], ['e5']]);
     expect(merged.nextCursor).toBeNull();
     expect(mergeLedgerPages([])).toBeNull();
+  });
+});
+
+describe('switching the window', () => {
+  it('marks the page busy and dims it while the previous window still shows', async () => {
+    const html = await withRouter(<ListeningLedgerPageView {...props(FULL, { window: 'all', busy: true })} />);
+    expect(html).toMatch(/data-listening-ledger=""[^>]*aria-busy="true"|aria-busy="true"[^>]*data-listening-ledger=""/);
+    const idle = await withRouter(<ListeningLedgerPageView {...props(FULL)} />);
+    expect(idle).not.toContain('aria-busy="true"');
   });
 });
 
