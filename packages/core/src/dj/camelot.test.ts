@@ -1,7 +1,7 @@
 import { camelotCompatible, camelotNeighbours, CAMELOT_RE } from '@tagave/shared';
 import { describe, expect, it } from 'vitest';
 import { KEY_MIN_CONFIDENCE, KeyEstimator, toCamelot, type KeyResult } from './camelot.js';
-import { synthChords } from './testSignals.js';
+import { synthChords, synthTrack } from './testSignals.js';
 
 const SR = 11025;
 
@@ -19,6 +19,14 @@ const E = [52, 56, 59];
 const G = [55, 59, 62];
 const C = [48, 52, 55];
 const D = [50, 54, 57];
+const A = [57, 61, 64];
+
+/** A kick on every beat, a snare on 2 and 4, eighth-note hats (−1 dBFS peak). */
+function drums(seconds: number, bpm = 124): Float32Array {
+  const four = synthTrack({ bpm, seconds, hats: 0.3, seed: 3 }).pcm;
+  const back = synthTrack({ bpm, seconds, pattern: 'backbeat', seed: 5 }).pcm;
+  return four.map((x, i) => (x + 0.6 * back[i]!) / 1.6);
+}
 
 describe('toCamelot', () => {
   it('maps tonics and modes onto the wheel', () => {
@@ -71,6 +79,26 @@ describe('KeyEstimator', () => {
     expect(r.musicalKey).toBe('G major');
     expect(r.camelotKey).toBe('9B');
     expect(r.keyConfidence).toBeGreaterThanOrEqual(KEY_MIN_CONFIDENCE);
+  });
+
+  it('hears A major under a drum kit', () => {
+    const music = synthChords({ chords: [A, D, E, A], chordS: 2, repeat: 2, sampleRate: SR });
+    const kit = drums(16);
+    // the chords about 20 dB under the kit, as a pad under DJ drums
+    const pcm = music.map((x, i) => 0.1 * x + kit[i]!);
+    const r = estimate(pcm);
+    expect(r.musicalKey).toBe('A major');
+    expect(r.camelotKey).toBe('11B');
+    expect(r.keyConfidence).toBeGreaterThanOrEqual(KEY_MIN_CONFIDENCE);
+  });
+
+  // the kick's comb of lines lands on different pitches at each tempo
+  it.each([90, 124, 128, 140, 174])('reports nothing for drums alone (%i BPM)', (bpm) => {
+    expect(estimate(drums(20, bpm))).toEqual({ musicalKey: null, camelotKey: null, keyConfidence: null });
+  });
+
+  it('reports nothing for one held note (no third, no key)', () => {
+    expect(estimate(synthChords({ chords: [[57]], chordS: 16, sampleRate: SR }))).toEqual({ musicalKey: null, camelotKey: null, keyConfidence: null });
   });
 
   it('chunking does not change the answer', () => {

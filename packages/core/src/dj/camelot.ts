@@ -6,15 +6,22 @@
  *
  *   chroma      Hann-windowed frames of 8,192 samples, hop 4,096; Goertzel
  *               power at the 48 equal-tempered pitches C2–B5 (65–988 Hz,
- *               A4 = 440 Hz); log(1 + 1000 · power) summed into the twelve
- *               pitch classes; frames with no power (silence) are skipped
+ *               A4 = 440 Hz); log(1 + 1000 · power); frames with no power
+ *               (silence) are skipped
+ *   drums       each pitch less the median of the octave around it (drums
+ *               spread over neighbouring pitches, notes are lone peaks); a
+ *               bass-octave pitch counts only as far as its octave above
+ *               (the kick has no second harmonic); what is left is summed
+ *               into the twelve pitch classes
  *   key         Pearson correlation of the chroma with the Krumhansl-Kessler
  *               profiles turned to all 24 keys; the best one wins
  *   confidence  the best correlation, scaled by how far it beats the best key
  *               on another tonic; below KEY_MIN_CONFIDENCE nothing is reported
- *   flatness    a chroma with almost no contrast (noise) reports nothing at
- *               all: Pearson ignores scale, so a flat chroma's tiny ripples
- *               can still match a profile well
+ *   no key      nothing is reported for a chroma with almost no contrast
+ *               (noise: Pearson ignores scale, so a flat chroma's ripples can
+ *               still match a profile), with almost nothing above the floor
+ *               (drums), or on fewer than ~3 pitch classes (a snare's tone, a
+ *               single note)
  *
  * The Camelot wheel's helpers (which keys mix) are in @tagave/shared's dj.ts:
  * the api and the web read them too.
@@ -45,6 +52,8 @@ const HOP = 4096;
 /** C2 to B5: the bass line and the chords, under most of the melody's harmonics. */
 const MIDI_LO = 36;
 const MIDI_HI = 83;
+/** The percussive floor under a pitch is the median of this many semitones either side (13: an octave). */
+const FLOOR_HALF = 6;
 /** A frame quieter than this (normalised power over all 48 pitches) is silence. */
 const SILENT_POWER = 1e-8;
 /**
@@ -60,6 +69,20 @@ const MARGIN_FULL = 0.1;
  * level), drums with no pitch 0.44, held chords 0.9 and up.
  */
 const MIN_CHROMA_CONTRAST = 0.2;
+/**
+ * The least share of the log levels that stands above the percussive
+ * floor. Measured on the synthetic kits (kick, snare, hats, 90–180 BPM):
+ * 0.0003–0.011, the most at 174 BPM, where the kick's comb of lines lands
+ * on both C2 and C3; chords 30 dB under the kit keep 0.019–0.03, chords
+ * alone 0.98.
+ */
+const MIN_TONAL_SHARE = 0.015;
+/**
+ * The least number of pitch classes the chroma spreads over, (Σc)² / Σc².
+ * A key needs several: a snare's body tone gives 2.4–2.5, one held note
+ * 1.6, a power chord (no third) 2.3; one triad 3.0–3.7, a progression 5.5–7.
+ */
+const MIN_PITCH_CLASSES = 2.75;
 
 /** The wheel number of a major tonic pc, from C = 8B: each fifth up is one step. */
 function camelotNumber(majorPc: number): number {
@@ -108,9 +131,15 @@ export class KeyEstimator {
   private fill = 0;
   private frames = 0;
   private readonly chroma = new Float64Array(12);
+  /** what of the log levels stood above the floor, and all of them */
+  private tonal = 0;
+  private mass = 0;
   // scratch, reused every frame
   private readonly windowed = new Float32Array(FRAME);
   private readonly powers = new Float64Array(MIDI_HI - MIDI_LO + 1);
+  private readonly levels = new Float64Array(MIDI_HI - MIDI_LO + 1);
+  private readonly win = new Float64Array(2 * FLOOR_HALF + 1);
+  private readonly above = new Float64Array(MIDI_HI - MIDI_LO + 1);
   private finished = false;
 
   constructor(sampleRate = DJ_SAMPLE_RATE) {
@@ -177,7 +206,35 @@ export class KeyEstimator {
       total += pa + pb + pc + pd;
     }
     if (!(total >= SILENT_POWER)) return;
-    for (let k = 0; k < powers.length; k++) this.chroma[(k + MIDI_LO) % 12]! += Math.log(1 + 1e3 * powers[k]!);
+    // log-compress, then take away the percussive floor: each pitch less
+    // the median of the octave around it. Drums spread their energy over
+    // neighbouring pitches (a kick is a smooth hump over the bass octave, a
+    // hat is level everywhere) and fall below it; a note is a lone peak
+    // above it and survives.
+    const levels = this.levels;
+    const n = levels.length;
+    for (let k = 0; k < n; k++) levels[k] = Math.log(1 + 1e3 * powers[k]!);
+    const win = this.win;
+    const above = this.above;
+    for (let k = 0; k < n; k++) {
+      // a full octave window, slid inwards at the ends of the range
+      const lo = Math.min(Math.max(0, k - FLOOR_HALF), n - win.length);
+      for (let j = 0; j < win.length; j++) win[j] = levels[lo + j]!;
+      win.sort();
+      const v = levels[k]! - win[FLOOR_HALF]!;
+      above[k] = v > 0 ? v : 0;
+    }
+    // the bass octave (C2–B2) is where the kick lives: its pitched sweep and,
+    // at a steady tempo, a comb of lines (every bpm/60 Hz) that lands on some
+    // pitches and not others. A bass note has its second harmonic an octave
+    // up and a kick has next to nothing there, so a bass pitch counts only
+    // as far as the pitch an octave above it does.
+    for (let k = 0; k < 12; k++) above[k] = Math.min(above[k]!, above[k + 12]!);
+    for (let k = 0; k < n; k++) {
+      this.chroma[(k + MIDI_LO) % 12]! += above[k]!;
+      this.tonal += above[k]!;
+      this.mass += levels[k]!;
+    }
     this.frames++;
   }
 
@@ -198,6 +255,10 @@ export class KeyEstimator {
     let sq = 0;
     for (let i = 0; i < 12; i++) sq += (c[i]! - mean) ** 2;
     if (!(Math.sqrt(sq / 12) >= MIN_CHROMA_CONTRAST * mean)) return none;
+    if (!(this.tonal >= MIN_TONAL_SHARE * this.mass)) return none;
+    let sum2 = 0;
+    for (let i = 0; i < 12; i++) sum2 += c[i]! * c[i]!;
+    if (!((mean * 12) ** 2 >= MIN_PITCH_CLASSES * sum2)) return none;
 
     // score[tonic] for major (0–11) and minor (12–23)
     const scores = new Float64Array(24);
