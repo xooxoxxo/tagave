@@ -242,6 +242,7 @@ describe('file classification', () => {
     expect(sidecarKind('album.cue')).toBe('cue');
     expect(sidecarKind('rip.log')).toBe('log');
     expect(sidecarKind('info.nfo')).toBe('text');
+    expect(sidecarKind('booklet.pdf')).toBe('pdf');
     expect(sidecarKind('a.flac')).toBeNull();
     expect(extOf('noext')).toBe('');
   });

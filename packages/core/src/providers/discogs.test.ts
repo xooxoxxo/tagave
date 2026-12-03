@@ -580,3 +580,106 @@ describe('getCollectionFields', () => {
     ]);
   });
 });
+
+describe('mapDiscogsRelease: Living Liner credits and label IDs', () => {
+  it('extracts release extraartists, track extraartists, studio companies, and label discogsId', () => {
+    const mapped = mapDiscogsRelease({
+      id: 987654,
+      title: 'Kind of Blue',
+      resource_url: 'https://api.discogs.com/releases/987654',
+      artists: [{ id: 23755, name: 'Miles Davis' }],
+      labels: [{ id: 1866, name: 'Columbia', catno: 'CL 1355' }],
+      extraartists: [
+        { id: 4001, name: 'Teo Macero (2)', role: 'Producer, Mixed By' },
+        { id: 4002, name: 'Mark Wilder', role: 'Remastered By, Lacquer Cut By' },
+      ],
+      companies: [
+        { id: 9001, name: 'Columbia 30th Street Studio', entity_type_name: 'Recorded At' },
+        { id: 9002, name: 'Sony Music', entity_type_name: 'Phonographic Copyright (p)' },
+      ],
+      tracklist: [
+        {
+          position: 'A1',
+          title: 'So What',
+          duration: '9:22',
+          extraartists: [
+            { id: 5001, name: 'John Coltrane', role: 'Saxophone [Tenor]' },
+          ],
+        },
+        {
+          position: 'A2',
+          title: 'Freddie Freeloader',
+          duration: '9:46',
+          extraartists: [
+            { id: 5002, name: 'Wynton Kelly', role: 'Piano' },
+          ],
+        },
+      ],
+    });
+
+    expect(mapped.labels).toEqual([
+      { name: 'Columbia', catalogNumber: 'CL 1355', discogsId: 1866 },
+    ]);
+
+    expect(mapped.credits).toEqual([
+      {
+        entityType: 'release',
+        artistDiscogsId: 4001,
+        creditedName: 'Teo Macero',
+        role: 'Producer',
+        roleGroup: 'producer',
+        source: 'discogs',
+      },
+      {
+        entityType: 'release',
+        artistDiscogsId: 4001,
+        creditedName: 'Teo Macero',
+        role: 'Mixed By',
+        roleGroup: 'mixing',
+        source: 'discogs',
+      },
+      {
+        entityType: 'release',
+        artistDiscogsId: 4002,
+        creditedName: 'Mark Wilder',
+        role: 'Remastered By',
+        roleGroup: 'mastering',
+        source: 'discogs',
+      },
+      {
+        entityType: 'release',
+        artistDiscogsId: 4002,
+        creditedName: 'Mark Wilder',
+        role: 'Lacquer Cut By',
+        roleGroup: 'mastering',
+        source: 'discogs',
+      },
+      {
+        entityType: 'release',
+        placeName: 'Columbia 30th Street Studio',
+        role: 'Recorded At',
+        roleGroup: 'studio',
+        source: 'discogs',
+      },
+      {
+        entityType: 'release',
+        artistDiscogsId: 5001,
+        creditedName: 'John Coltrane',
+        role: 'Saxophone',
+        roleGroup: 'musician',
+        attributes: ['Tenor'],
+        trackPosition: 1,
+        source: 'discogs',
+      },
+      {
+        entityType: 'release',
+        artistDiscogsId: 5002,
+        creditedName: 'Wynton Kelly',
+        role: 'Piano',
+        roleGroup: 'musician',
+        trackPosition: 2,
+        source: 'discogs',
+      },
+    ]);
+  });
+});

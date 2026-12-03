@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import {
-  libraries, localAlbums, notOnlineRoots,
+  albumDeletedSql, libraries, localAlbums, notOnlineRoots,
   scanRoots as scanRootRows, files as audioFileRows, localTracks as localTrackRows,
 } from '@tagave/db';
 import type { AlbumRescanResponse } from '@tagave/shared';
@@ -12,6 +12,7 @@ import { markFilterCountsDirty } from '../../lib/filterCounts.js';
 import { splitAlbumByFormat, mergeSplitAlbum, SplitError } from '../../lib/splitByFormat.js';
 import { mergeAlbums, unmergeAlbum, MergeError, MERGE_MAX_ALBUMS } from '../../lib/mergeAlbums.js';
 import { albumsChanged } from '../../lib/albumCare.js';
+import { loadOwnedVersions } from '../../lib/albumVersions.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { bustFilterCountsCache } from './albumsBrowse.js';
 
@@ -50,6 +51,86 @@ export async function createAlbumMutationRoutes(fastify: FastifyInstance) {
     }
     throw err;
   };
+
+  /**
+   * Mark an album as the preferred digital version among siblings sharing its
+   * release_group_id (or fallback artist+title key when unmatched) (Track 4 §3.6).
+   */
+  fastify.patch('/libraries/:libraryId/albums/:albumId/prefer', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!request.user) throw new ApiError(401, 'Unauthorized', 'Authentication required');
+    const { libraryId, albumId } = request.params as { libraryId: string; albumId: string };
+    const db = getDb();
+
+    const lib = await db.select({ id: libraries.id }).from(libraries).where(eq(libraries.id, libraryId));
+    if (lib.length === 0) throw new ApiError(404, 'Not Found', 'Library not found');
+
+    const [album] = await db
+      .select({
+        id: localAlbums.id,
+        libraryId: localAlbums.libraryId,
+        releaseGroupId: localAlbums.releaseGroupId,
+        artistGuess: localAlbums.artistGuess,
+        titleGuess: localAlbums.titleGuess,
+        state: localAlbums.state,
+      })
+      .from(localAlbums)
+      .where(and(eq(localAlbums.id, albumId), eq(localAlbums.libraryId, libraryId)))
+      .limit(1);
+    if (!album) throw new ApiError(404, 'Not Found', 'Album not found');
+
+    const [gone] = (await db.execute(sql`
+      select ${sql.raw(albumDeletedSql(`'${album.id}'::uuid`))} as deleted
+    `)) as unknown as Array<{ deleted: boolean }>;
+    if (gone?.deleted) throw new ApiError(404, 'Not Found', 'Album not found');
+
+    // Clear siblings FIRST inside one transaction so idx_local_albums_one_preferred holds atomically
+    await db.transaction(async (tx) => {
+      if (album.releaseGroupId) {
+        await tx.execute(sql`
+          update local_albums
+             set preferred = false, updated_at = now()
+           where library_id = ${libraryId}::uuid
+             and release_group_id = ${album.releaseGroupId}::uuid
+             and id <> ${albumId}::uuid
+             and preferred = true
+        `);
+      } else if (album.titleGuess?.trim()) {
+        await tx.execute(sql`
+          update local_albums
+             set preferred = false, updated_at = now()
+           where library_id = ${libraryId}::uuid
+             and release_group_id is null
+             and id <> ${albumId}::uuid
+             and preferred = true
+             and tagave_display_artist(coalesce(artist_guess, '')) = tagave_display_artist(${album.artistGuess ?? ''}::text)
+             and lower(trim(coalesce(title_guess, ''))) = lower(trim(${album.titleGuess}::text))
+        `);
+      }
+      await tx.execute(sql`
+        update local_albums
+           set preferred = true, updated_at = now()
+         where id = ${albumId}::uuid and library_id = ${libraryId}::uuid
+      `);
+    });
+
+    bustFilterCountsCache(libraryId);
+    await markFilterCountsDirty(db, libraryId);
+
+    const versions = await loadOwnedVersions(db, {
+      id: album.id,
+      libraryId: album.libraryId,
+      releaseGroupId: album.releaseGroupId ?? null,
+      artistGuess: album.artistGuess ?? null,
+      titleGuess: album.titleGuess ?? null,
+      state: album.state,
+    });
+
+    reply.send({
+      albumId: album.id,
+      preferred: true,
+      versions,
+    });
+  });
 
   /**
    * Rescan the album's folder(s): one scan.dir per (root, directory) holding

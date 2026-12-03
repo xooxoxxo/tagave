@@ -1892,7 +1892,7 @@
    },
    {
     "id": "sidecar:<root0>/Books/booklet.pdf",
-    "kind": "other",
+    "kind": "pdf",
     "last_seen_at": "<time>",
     "library_id": "<library>",
     "mtime": "1760000000",
@@ -4991,7 +4991,7 @@
    },
    {
     "id": "sidecar:<root0>/Books/booklet.pdf",
-    "kind": "other",
+    "kind": "pdf",
     "last_seen_at": "<time>",
     "library_id": "<library>",
     "mtime": "1760000000",

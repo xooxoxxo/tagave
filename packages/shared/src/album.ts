@@ -69,6 +69,8 @@ export const albumSummarySchema = z.object({
   lastListenedAt: z.string().datetime().nullish().describe('Most recent listen entry (REV-3)'),
   isPhysicallyOwned: z.boolean().optional().describe('In the Discogs collection'),
   isDuplicate: z.boolean().optional().describe('Another local album matched to the same release group'),
+  preferred: z.boolean().optional().describe('Preferred digital version for its release group'),
+  versionCount: z.number().int().positive().optional().describe('Number of owned digital versions sharing this release group'),
   qualityFlags: z.array(qualityFlagSchema).optional().describe('Lint/quality issues'),
   matchId: z.string().uuid().optional().describe('Album match ID'),
   releaseId: z.string().uuid().optional().describe('Matched release ID'),

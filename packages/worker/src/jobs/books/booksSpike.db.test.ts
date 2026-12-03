@@ -137,7 +137,7 @@ describe.skipIf(!url)('the books app: plug in, scan, unplug, purge (integration)
       expect(await sql`select rel_path, handler, media_type, status from files where library_id = ${ids.music} order by rel_path`)
         .toEqual([{ rel_path: 'Artist/Album/01 One.flac', handler: 'audio', media_type: 'audio/flac', status: 'present' }]);
       expect((await sql`select rel_path, kind from sidecar_files where library_id = ${ids.music} order by rel_path`).map((r: any) => `${r.rel_path} ${r.kind}`))
-        .toEqual(['Artist/Album/booklet.pdf other']);
+        .toEqual(['Artist/Album/booklet.pdf pdf']);
       expect(ran).toContain('cluster.dir');
       expect(ran).not.toContain('books.group');
       expect(await sql`select count(*)::int as n from local_albums where library_id = ${ids.music}`).toEqual([{ n: 1 }]);

@@ -159,13 +159,13 @@ describe('credentials stay out of argv and errors', () => {
 });
 
 describe('rebuildable tables stay out of the dumps', () => {
-  it('cover_thumbs leaves every kind; provider_cache only nightly and manual (rollback dumps keep it)', async () => {
+  it('cover_thumbs and sidecar_cache leave every kind; provider_cache only nightly and manual (rollback dumps keep it)', async () => {
     const { excludedTableData, EXCLUDED_TABLE_DATA } = await import('./backup.js');
-    expect([...EXCLUDED_TABLE_DATA]).toEqual(['public.cover_thumbs', 'public.provider_cache']);
-    expect(excludedTableData('nightly')).toEqual(['public.cover_thumbs', 'public.provider_cache']);
-    expect(excludedTableData('manual')).toEqual(['public.cover_thumbs', 'public.provider_cache']);
-    expect(excludedTableData('pre-migration')).toEqual(['public.cover_thumbs']);
-    expect(excludedTableData('pre-restore')).toEqual(['public.cover_thumbs']);
+    expect([...EXCLUDED_TABLE_DATA]).toEqual(['public.cover_thumbs', 'public.sidecar_cache', 'public.provider_cache']);
+    expect(excludedTableData('nightly')).toEqual(['public.cover_thumbs', 'public.sidecar_cache', 'public.provider_cache']);
+    expect(excludedTableData('manual')).toEqual(['public.cover_thumbs', 'public.sidecar_cache', 'public.provider_cache']);
+    expect(excludedTableData('pre-migration')).toEqual(['public.cover_thumbs', 'public.sidecar_cache']);
+    expect(excludedTableData('pre-restore')).toEqual(['public.cover_thumbs', 'public.sidecar_cache']);
   });
 
   it('runBackup passes them to pg_dump as --exclude-table-data', async () => {
@@ -186,9 +186,11 @@ describe('rebuildable tables stay out of the dumps', () => {
       const nightly = await argvFor('nightly');
       expect(nightly).toContain('--format=custom');
       expect(nightly).toContain('--exclude-table-data=public.cover_thumbs');
+      expect(nightly).toContain('--exclude-table-data=public.sidecar_cache');
       expect(nightly).toContain('--exclude-table-data=public.provider_cache');
       const pre = await argvFor('pre-migration');
       expect(pre).toContain('--exclude-table-data=public.cover_thumbs');
+      expect(pre).toContain('--exclude-table-data=public.sidecar_cache');
       expect(pre).not.toContain('--exclude-table-data=public.provider_cache');
     } finally {
       await rm(dir, { recursive: true, force: true });

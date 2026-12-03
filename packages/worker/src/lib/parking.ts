@@ -127,3 +127,9 @@ export async function rootOfTrack(ctx: WorkerContext, trackId: string): Promise<
     select f.scan_root_id::text as root from local_tracks t join files f on f.id = t.audio_file_id where t.id = ${trackId}`;
   return row?.root ?? null;
 }
+
+/** The root of a sidecar file. */
+export async function rootOfSidecar(ctx: WorkerContext, sidecarFileId: string): Promise<string | null> {
+  const [row] = await ctx.sql<{ root: string }[]>`select scan_root_id::text as root from sidecar_files where id = ${sidecarFileId}`;
+  return row?.root ?? null;
+}

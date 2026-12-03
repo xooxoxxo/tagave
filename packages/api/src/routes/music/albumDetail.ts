@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { eq, and } from 'drizzle-orm';
-import { libraries, localAlbums, fieldLocks, auditLog } from '@tagave/db';
+import { eq, and, sql } from 'drizzle-orm';
+import { albumDeletedSql, libraries, localAlbums, fieldLocks, auditLog } from '@tagave/db';
 import { getDb } from '../../db.js';
 import { loadAlbumDetail } from '../../lib/albumDetailQuery.js';
+import { loadOwnedVersions } from '../../lib/albumVersions.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 
 export async function createAlbumDetailRoutes(fastify: FastifyInstance) {
@@ -16,6 +17,49 @@ export async function createAlbumDetailRoutes(fastify: FastifyInstance) {
       const { libraryId, albumId } = request.params as { libraryId: string; albumId: string };
       const detail = await loadAlbumDetail(libraryId, albumId);
       reply.status(200).send(detail);
+    }
+  );
+
+  // Get owned digital + physical versions for an album (Track 4 §3.6)
+  fastify.get(
+    '/libraries/:libraryId/albums/:albumId/versions',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      if (!request.user) {
+        throw new ApiError(401, 'Unauthorized', 'Authentication required');
+      }
+      const { libraryId, albumId } = request.params as { libraryId: string; albumId: string };
+      const db = getDb();
+      const lib = await db.select({ id: libraries.id }).from(libraries).where(eq(libraries.id, libraryId));
+      if (lib.length === 0) throw new ApiError(404, 'Not Found', 'Library not found');
+
+      const [album] = await db
+        .select({
+          id: localAlbums.id,
+          libraryId: localAlbums.libraryId,
+          releaseGroupId: localAlbums.releaseGroupId,
+          artistGuess: localAlbums.artistGuess,
+          titleGuess: localAlbums.titleGuess,
+          state: localAlbums.state,
+        })
+        .from(localAlbums)
+        .where(and(eq(localAlbums.id, albumId), eq(localAlbums.libraryId, libraryId)))
+        .limit(1);
+      if (!album) throw new ApiError(404, 'Not Found', 'Album not found');
+
+      const [gone] = (await db.execute(sql`
+        select ${sql.raw(albumDeletedSql(`'${album.id}'::uuid`))} as deleted
+      `)) as unknown as Array<{ deleted: boolean }>;
+      if (gone?.deleted) throw new ApiError(404, 'Not Found', 'Album not found');
+
+      const versions = await loadOwnedVersions(db, {
+        id: album.id,
+        libraryId: album.libraryId,
+        releaseGroupId: album.releaseGroupId ?? null,
+        artistGuess: album.artistGuess ?? null,
+        titleGuess: album.titleGuess ?? null,
+        state: album.state,
+      });
+      reply.status(200).send(versions);
     }
   );
 

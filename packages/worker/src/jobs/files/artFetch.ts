@@ -458,7 +458,50 @@ export async function artFetchJob(ctx: WorkerContext, data: ArtFetchJobData, che
   });
 
   await settleCoverGap(ctx, album.libraryId, album.id);
+  await prestageSecondaryScans(ctx, fileRows, sidecarFileId);
   return 'found';
+}
+
+const PRESTAGE_SCAN_LIMIT = 8;
+
+/**
+ * Optionally pre-stage up to 8 secondary sleeve images (`back`, `inlay`, `disc`, etc.)
+ * on `sidecar.stage` so sleeve galleries open instantaneously (Track 4 §3.5).
+ */
+async function prestageSecondaryScans(
+  ctx: WorkerContext,
+  fileRows: Array<{ scanRootId: string; relPath: string }>,
+  frontSidecarId: string | null,
+): Promise<void> {
+  const anyFile = fileRows[0];
+  if (!anyFile) return;
+  try {
+    const dirs = [...new Set(fileRows.map((f) => relDirname(f.relPath)))];
+    const dirPredicates = dirs.map((d) => {
+      if (d === '') return dsql`strpos(${sidecarFiles.relPath}, '/') = 0`;
+      const prefix = d + '/';
+      return and(
+        like(sidecarFiles.relPath, `${likeEscape(prefix)}%`),
+        dsql`strpos(substring(${sidecarFiles.relPath} from length(${prefix}) + 1), '/') = 0`,
+      );
+    });
+    const candidates = await ctx.db
+      .select({ id: sidecarFiles.id, relPath: sidecarFiles.relPath })
+      .from(sidecarFiles)
+      .where(and(
+        eq(sidecarFiles.scanRootId, anyFile.scanRootId),
+        eq(sidecarFiles.kind, 'image'),
+        dirPredicates.length === 1 ? dirPredicates[0] : or(...dirPredicates),
+      ));
+    const extras = candidates
+      .filter((s) => s.id !== frontSidecarId && dirs.includes(relDirname(s.relPath)))
+      .slice(0, PRESTAGE_SCAN_LIMIT);
+    for (const s of extras) {
+      await ctx.boss.send('sidecar.stage', { sidecarFileId: s.id }, { singletonKey: `sidecar:${s.id}` });
+    }
+  } catch (err) {
+    ctx.logger.debug({ err: err instanceof Error ? err.message : String(err) }, 'art.fetch: pre-staging secondary scans skipped');
+  }
 }
 
 /**

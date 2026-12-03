@@ -16,6 +16,7 @@ import { sourceLabel } from './physicalCollection.js';
 import { albumFolders } from './folderLinks.js';
 import { artFetchState } from './artFetchState.js';
 import { filesOfflineFields } from './filesOffline.js';
+import { loadOwnedVersions } from './albumVersions.js';
 import { ApiError } from '../middleware/errorHandler.js';
 
 export async function loadAlbumDetail(libraryId: string, albumId: string) {
@@ -511,7 +512,7 @@ export async function loadAlbumDetail(libraryId: string, albumId: string) {
   const [
     trackRows, { release, canonicalTrackRows }, { liveMatch, editions, provenance }, art, gapRows,
     { candRows, candTracksByRelease }, duplicateRows, physicalRows, { artists, genres },
-    idStates, [mix], mergeCandidates, artFetch, folders, offlineOf,
+    idStates, [mix], mergeCandidates, artFetch, folders, offlineOf, versions,
   ] = await Promise.all([
     tracksP, releaseP, matchP, artP, gapsP,
     candidatesP, duplicatesP, physicalP, artistsGenresP,
@@ -522,6 +523,14 @@ export async function loadAlbumDetail(libraryId: string, albumId: string) {
     artFetchState(album.id, album.libraryId),
     albumFolders(db, album.id, album.dirPaths ?? [], lib[0]?.settings),
     filesOfflineFields([album.id]),
+    loadOwnedVersions(db, {
+      id: album.id,
+      libraryId: album.libraryId,
+      releaseGroupId: album.releaseGroupId ?? null,
+      artistGuess: album.artistGuess ?? null,
+      titleGuess: album.titleGuess ?? null,
+      state: album.state,
+    }),
   ]);
 
   const discogsCollectionItems = physicalRows.map((r) => ({
@@ -678,6 +687,8 @@ export async function loadAlbumDetail(libraryId: string, albumId: string) {
     artists,
     genres,
     duplicates: duplicateRows,
+    preferred: Boolean(album.preferred),
+    versions,
     physicalOwnershipState: discogsCollectionItems.length > 0 ? 'owned' : 'not_owned',
     discogsCollectionItems,
   };

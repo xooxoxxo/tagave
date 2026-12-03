@@ -294,6 +294,9 @@ export function pgConnection(databaseUrl: string): { dbname: string; env: NodeJS
  * cover_thumbs, from every dump: worker-files regenerates each thumbnail
  * from the original on its cache volume (art.thumb, a few minutes).
  *
+ * sidecar_cache, from every dump: transient staged PDF booklets and extra
+ * sleeve scans, re-staged on demand from the music folder (sidecar.stage).
+ *
  * provider_cache, from nightly and manual dumps: answers from MusicBrainz,
  * Discogs, AcoustID and the rest, asked again as they are needed. The
  * pre-migration dumps (the app's, and the updater's `--kind before-update`,
@@ -306,14 +309,14 @@ export function pgConnection(databaseUrl: string): { dbname: string; env: NodeJS
  * cache; the manual dump commands in the docs and the in-app guide leave both
  * out.
  */
-export const EXCLUDED_TABLE_DATA = ['public.cover_thumbs', 'public.provider_cache'] as const;
+export const EXCLUDED_TABLE_DATA = ['public.cover_thumbs', 'public.sidecar_cache', 'public.provider_cache'] as const;
 
 /** Rollback dumps: they keep the provider cache. */
 const KEEPS_PROVIDER_CACHE: ReadonlySet<BackupKind> = new Set(['pre-migration', 'pre-restore']);
 
 /** The tables a dump of this kind leaves the rows out of. */
 export function excludedTableData(kind: BackupKind): string[] {
-  return KEEPS_PROVIDER_CACHE.has(kind) ? ['public.cover_thumbs'] : [...EXCLUDED_TABLE_DATA];
+  return KEEPS_PROVIDER_CACHE.has(kind) ? ['public.cover_thumbs', 'public.sidecar_cache'] : [...EXCLUDED_TABLE_DATA];
 }
 
 /** The pg_dump arguments that leave those rows out. */

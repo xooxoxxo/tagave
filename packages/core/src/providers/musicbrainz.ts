@@ -19,6 +19,7 @@ import type {
   ArtistCredit,
   WeightedTag,
 } from './types.js';
+import { extractMbLabels, extractMbReleaseCredits } from './musicbrainzMappers.js';
 
 /**
  * Edition: a release in a release group, without track detail.
@@ -117,9 +118,22 @@ export function mbHttpError(message: string, status: number): Error {
 const RelationSchema = z.object({
   type: z.string().nullish(),
   'target-type': z.string().nullish(),
+  'target-credit': z.string().nullish(),
+  attributes: z.array(z.string()).optional(),
+  'attribute-credits': z.record(z.string(), z.string()).optional(),
   url: z.object({
     resource: z.string().nullish(),
     id: z.string().nullish(),
+  }).nullish(),
+  artist: z.object({
+    id: z.string(),
+    name: z.string(),
+    'sort-name': z.string().nullish(),
+  }).nullish(),
+  place: z.object({
+    id: z.string(),
+    name: z.string(),
+    type: z.string().nullish(),
   }).nullish(),
 });
 
@@ -164,6 +178,7 @@ const RecordingSchema = z.object({
       })
     )
     .optional(),
+  relations: z.array(RelationSchema).optional(),
 });
 
 const NumStr = z.union([z.string(), z.number()]).transform((v) => String(v));
@@ -197,6 +212,10 @@ const LabelSchema = z.object({
   id: z.string().nullish(),
   name: z.string(),
   'catalog-number': z.string().nullish(),
+  country: z.string().nullish(),
+  area: z.object({
+    'iso-3166-1-codes': z.array(z.string()).optional(),
+  }).nullish(),
 });
 
 const WeightedTagSchema = z.object({
@@ -451,7 +470,8 @@ function mbReleaseToCanonical(mbRelease: z.infer<typeof ReleaseSchema>): Canonic
     }
   }
 
-  // Extract label info
+  // Extract label info (including MBID & country for Living Liner normalized labels)
+  const labels = extractMbLabels(mbRelease['label-info']);
   let label: string | undefined;
   let catalogNumber: string | undefined;
   if (mbRelease['label-info'] && mbRelease['label-info'].length > 0) {
@@ -464,6 +484,9 @@ function mbReleaseToCanonical(mbRelease: z.infer<typeof ReleaseSchema>): Canonic
 
   // Extract URL relations
   const urlRelations = extractUrlRelations(mbRelease.relations);
+
+  // Extract artist/place release & recording credits (Track 4 §3.3)
+  const credits = extractMbReleaseCredits(mbRelease);
 
   // Extract artist credits with MusicBrainz IDs (spec ENR-7)
   const artistCredits = mbArtistCreditsToCanonical(mbRelease['artist-credit']);
@@ -489,11 +512,13 @@ function mbReleaseToCanonical(mbRelease: z.infer<typeof ReleaseSchema>): Canonic
     source: 'musicbrainz',
     sourceId: mbRelease.id,
     urlRelations: urlRelations.length > 0 ? urlRelations : undefined,
+    labels: labels.length > 0 ? labels : undefined,
     artistCredits: artistCredits.length > 0 ? artistCredits : undefined,
     mbGenres: genres?.length ? genres : undefined,
     mbTags: tags?.length ? tags : undefined,
     primaryType: rg?.['primary-type'] || undefined,
     secondaryTypes: rg?.['secondary-types']?.length ? rg['secondary-types'] : undefined,
+    credits: credits.length > 0 ? credits : undefined,
   };
 }
 
@@ -595,7 +620,10 @@ export class MusicBrainzProvider implements MetadataProvider {
   async getRelease(id: string, ctx: CallContext): Promise<CanonicalRelease> {
     const url = new URL(`${MB_BASE_URL}/release/${id}`, 'https://musicbrainz.org');
     url.searchParams.set('fmt', 'json');
-    url.searchParams.set('inc', 'recordings+artist-credits+labels+media+release-groups+url-rels+genres+tags');
+    url.searchParams.set(
+      'inc',
+      'recordings+artist-credits+labels+media+release-groups+url-rels+genres+tags+artist-rels+recording-level-rels+place-rels',
+    );
 
     const response = await this.mbFetch(url, `Failed to fetch MusicBrainz release ${id}`);
 

@@ -95,6 +95,10 @@ export {
   extractUrlRelations,
   discogsIdsFromUrlRelations,
   wikidataQidFromUrlRelations,
+  extractMbReleaseCredits,
+  extractMbLabels,
+  mergeCanonicalCredits,
+  extractDiscogsReleaseCredits,
   parseWikidataBindings,
   pickIdentityBinding,
   CritiqueBrainzClient,
@@ -121,6 +125,8 @@ export type {
   ExternalId,
   ReleaseQuery,
   CanonicalRelease,
+  CanonicalLabel,
+  CanonicalCredit,
   CanonicalTrack,
   ReleaseCandidate,
   Fingerprint,
@@ -272,3 +278,15 @@ export type {
 } from './naming/rules.js';
 export { currentFieldsFrom } from './naming/currentFields.js';
 export type { CanonicalValue } from './naming/currentFields.js';
+
+// Living Liner credits role normalizer (Track 4 §3.3)
+export {
+  CREDIT_ROLE_GROUPS,
+  ROLE_GROUP_PRIORITY,
+  ROLE_GROUP_LABELS,
+  normalizeRoleGroup,
+  splitDiscogsRole,
+  stripDiscogsDisambiguation,
+  compareRoleGroups,
+} from './credits/normalize.js';
+export type { CreditRoleGroup } from './credits/normalize.js';

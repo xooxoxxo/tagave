@@ -3,6 +3,7 @@ import { artistRefreshJob, type ArtistRefreshJobData } from '../jobs/enrich/arti
 import { artistsEnrichJob, type ArtistsEnrichJobData } from '../jobs/enrich/artistsEnrich.js';
 import { artistsRefreshSweepJob, type ArtistsRefreshSweepJobData } from '../jobs/enrich/artistsRefreshSweep.js';
 import { artistsResolveJob, type ArtistsResolveJobData } from '../jobs/enrich/artistsResolve.js';
+import { creditsBackfillJob, type CreditsBackfillJobData } from '../jobs/enrich/creditsBackfill.js';
 import { editionsFetchJob, type EditionsFetchJobData } from '../jobs/enrich/editionsFetch.js';
 import { enrichReleaseJob, type EnrichReleaseJobData } from '../jobs/enrich/enrichRelease.js';
 import { enrichSweepJob, type EnrichSweepJobData } from '../jobs/enrich/enrichSweep.js';
@@ -15,6 +16,7 @@ import { filesSplitJob } from '../jobs/files/filesSplit.js';
 import { filesUpgradeJob, type FilesUpgradeJobData } from '../jobs/files/filesUpgrade.js';
 import { gapsRecomputeJob, type GapsRecomputeJobData } from '../jobs/files/gapsRecompute.js';
 import { poolScanJob } from '../jobs/files/poolScan.js';
+import { sidecarStageJob, type SidecarStageJobData } from '../jobs/files/sidecarStage.js';
 import { acoustidLookupJob, type AcoustidLookupJobData } from '../jobs/identify/acoustidLookup.js';
 import { addEditionJob, type AddEditionJobData } from '../jobs/identify/addEdition.js';
 import { fingerprintAlbumJob, type FingerprintAlbumJobData } from '../jobs/identify/fingerprintAlbum.js';
@@ -29,7 +31,7 @@ import { tagsRevertJob, type TagsRevertJobData } from '../jobs/tags/tagsRevert.j
 import { filesTrashJob, type FilesTrashJobData } from '../lib/deletions.js';
 import { isManualRequest, plainFailure, recordIdentifyOutcome } from '../lib/identifyRuns.js';
 import { libraryIdsFor, pinnedLibraryId } from '../lib/libraries.js';
-import { NO_ROOT, rootOfAlbum, rootOfPlan } from '../lib/parking.js';
+import { NO_ROOT, rootOfAlbum, rootOfPlan, rootOfSidecar } from '../lib/parking.js';
 import { JobTimeoutError, tracked, withTimeout } from '../lib/watchdog.js';
 import type { QueueRegistration, RegistrarDeps } from './types.js';
 
@@ -103,6 +105,14 @@ export function musicWorkerRegistrations({ ctx }: RegistrarDeps): QueueRegistrat
       options: { batchSize: 1 },
       run: async (job) => editionsFetchJob(ctx, job.data as EditionsFetchJobData),
     },
+    // Living Liner (Track 4 §3.3): gently paced credits backfill riding with enrich.release
+    {
+      queue: 'credits.backfill',
+      gate: 'enrich.release',
+      options: { batchSize: 1 },
+      run: async (job) => creditsBackfillJob(ctx, (job.data ?? {}) as CreditsBackfillJobData),
+      schedules: [{ cron: '*/15 * * * *', data: { limit: 25 }, options: { singletonKey: 'credits.backfill' } }],
+    },
     {
       queue: 'enrich.sweep',
       options: { batchSize: 1 },
@@ -119,6 +129,18 @@ export function musicWorkerRegistrations({ ctx }: RegistrarDeps): QueueRegistrat
         singletonKey: (d: ArtFetchJobData) => (d.maintenance ? null : d.refresh ? artRefreshKey(d.localAlbumId) : `art:${d.localAlbumId}`),
       },
       run: async (job) => artFetchTask(ctx, job.data),
+    },
+    // Living Liner (Track 4 §3.5): stage PDF booklets & secondary sleeve scans on worker-files
+    {
+      queue: 'sidecar.stage',
+      gate: 'art.fetch',
+      options: { batchSize: 2, pollingIntervalSeconds: 1 },
+      settle: true,
+      park: {
+        rootOf: (d: SidecarStageJobData) => rootOfSidecar(ctx, d.sidecarFileId),
+        singletonKey: (d: SidecarStageJobData) => `sidecar:${d.sidecarFileId}`,
+      },
+      run: async (job) => sidecarStageJob(ctx, job.data as SidecarStageJobData),
     },
     // Cover thumbnails are not in backups (0046): rebuild missing ones from originals on this worker's cache volume.
     {
