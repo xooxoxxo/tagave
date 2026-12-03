@@ -70,3 +70,51 @@ describe('sign-in through Better Auth', () => {
     }
   });
 });
+
+describe('/auth/me offline: the person the pocket index belongs to', () => {
+  const USER = { id: '01890000-0000-7000-8000-000000000001', email: 'a@example.test', displayName: 'A', role: 'owner' as const, createdAt: '2026-01-01T00:00:00.000Z' };
+
+  it('a network failure keeps the remembered person signed in (no /login)', async () => {
+    const { fetchMe } = await import('./useAuth');
+    await expect(fetchMe({
+      get: () => Promise.reject(new TypeError('Failed to fetch')), session: () => USER, isOnline: () => true,
+    })).resolves.toEqual(USER);
+  });
+
+  it('offline at the start answers with the remembered person at once', async () => {
+    const get = vi.fn(async () => ({ user: USER }));
+    const { fetchMe } = await import('./useAuth');
+    await expect(fetchMe({ get, session: () => USER, isOnline: () => false })).resolves.toEqual(USER);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('never invents a session: without a pocket index the network error stands', async () => {
+    const err = new TypeError('Failed to fetch');
+    const { fetchMe } = await import('./useAuth');
+    await expect(fetchMe({ get: () => Promise.reject(err), session: () => null, isOnline: () => true })).rejects.toBe(err);
+  });
+
+  it('a 401 signs out even with a pocket index', async () => {
+    const err = { status: 401 };
+    const { fetchMe } = await import('./useAuth');
+    await expect(fetchMe({ get: () => Promise.reject(err), session: () => USER, isOnline: () => true })).rejects.toBe(err);
+  });
+
+  it('a hanging /auth/me answers with the remembered person after 2 s; the late answer is handed on', async () => {
+    vi.useFakeTimers();
+    try {
+      const fresh = { ...USER, displayName: 'B' };
+      const onLate = vi.fn();
+      const { fetchMe } = await import('./useAuth');
+      const pending = fetchMe({
+        get: () => new Promise((resolve) => setTimeout(() => resolve({ user: fresh }), 5000)), session: () => USER, isOnline: () => true, onLate,
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(pending).resolves.toEqual(USER);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(onLate).toHaveBeenCalledWith(fresh);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -8,6 +8,7 @@ import {
   type PocketManifest,
 } from '@tagave/shared';
 import { openPocket, type PocketDb } from './pocketDb';
+import { pocketSession } from './pocketSession';
 import { forgetPocket, getPocketStatus, pocketEnabled, pocketFetch, startPocketSync, syncPocket, type PocketGet } from './pocketSync';
 
 vi.stubGlobal('IDBKeyRange', IDBKeyRange);
@@ -293,6 +294,7 @@ describe('forgetPocket', () => {
       online: () => true,
       visible: () => true,
       get: server(manifest('v1', (n) => (n < 2 ? `h${n}` : ''))).get,
+      user: () => ({ id: USER, email: 'a@example.test', displayName: 'A', role: 'owner', createdAt: '2026-01-01T00:00:00.000Z' }),
       db: () => openPocket(factory),
       worker: () => null,
       now: () => Date.now(),
@@ -303,9 +305,12 @@ describe('forgetPocket', () => {
     stop();
     expect(getPocketStatus()).toMatchObject({ libraryId: LIB, counts: { albums: 3, physical: 2, wantlist: 1 } });
     expect(getPocketStatus().syncedAt).not.toBeNull();
+    // the person the copy belongs to is remembered for an offline /auth/me
+    expect(pocketSession()?.id).toBe(USER);
 
     await forgetPocket();
     expect(store.has('tagave-pocket')).toBe(false);
+    expect(pocketSession()).toBeNull();
     expect(getPocketStatus()).toMatchObject({ libraryId: null, syncedAt: null, counts: null, syncing: false });
     expect(await (await openPocket(factory)).meta(LIB)).toBeNull();
   });

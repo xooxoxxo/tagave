@@ -20,6 +20,7 @@ import {
   type SessionUser,
 } from '@tagave/shared';
 import { clearPocket, openPocket, type PocketDb } from './pocketDb';
+import { forgetPocketSession, rememberPocketSession } from './pocketSession';
 import { readDisplayPrefs, subscribeDisplayPrefs, type PocketIndexPref } from '../prefs/displayPrefs';
 import { queryClient } from '../api/query-client';
 import { AUTH_QUERY_KEY } from '../auth/useAuth';
@@ -209,6 +210,7 @@ async function refreshStatus(db: PocketDb, libraryId: string, stillWanted: () =>
 
 /** Settings › Appearance turned the pocket index Off: the copy goes from this device. */
 export async function turnPocketOff(): Promise<void> {
+  forgetPocketSession();
   setStatus({ enabled: false, syncedAt: null, counts: null });
   const db = await openPocket();
   await db.clear();
@@ -222,6 +224,7 @@ export async function forgetPocket(): Promise<void> {
   try {
     globalThis.localStorage?.removeItem(LAST_KEY);
   } catch { /* storage blocked */ }
+  forgetPocketSession();
   setStatus({ syncedAt: null, counts: null, syncing: false, libraryId: null });
   await clearPocket();
 }
@@ -232,6 +235,8 @@ export async function forgetPocket(): Promise<void> {
 export interface PocketSyncDeps {
   /** Signed in with a current library, or null. */
   session: () => { userId: string; libraryId: string } | null;
+  /** The signed-in person, remembered with the copy for an offline /auth/me (pocketSession). */
+  user?: () => SessionUser | undefined;
   /** Calls back when the session, the library or the setting may have changed. */
   onSessionChange: (cb: () => void) => () => void;
   enabled: () => boolean;
@@ -253,6 +258,7 @@ function defaultDeps(): PocketSyncDeps {
       const libraryId = musicLibraryId(queryClient.getQueryData<Library[]>(LIBRARIES_QUERY_KEY));
       return user?.id && libraryId ? { userId: user.id, libraryId } : null;
     },
+    user: () => queryClient.getQueryData<SessionUser>(AUTH_QUERY_KEY),
     onSessionChange: (cb) => {
       const offCache = queryClient.getQueryCache().subscribe(cb);
       const offPrefs = subscribeDisplayPrefs(cb);
@@ -317,9 +323,12 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
       if (!deps.enabled()) {
         // turned Off while this ran: what it wrote goes too
         await db.clear();
+        forgetPocketSession();
         setStatus({ syncedAt: null, counts: null });
         return;
       }
+      const person = deps.user?.();
+      if (person?.id === session.userId) rememberPocketSession(person);
       const now = new Date(deps.now()).toISOString();
       const last = readLast();
       writeLast({

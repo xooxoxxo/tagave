@@ -71,6 +71,38 @@ export async function withPocketFallback<T>(
 }
 
 /**
+ * withPocketFallback for a query: when the pocket answered and the network
+ * answers after all, `onLate` gets the network's value (the caller puts it in
+ * place of the pocket's on the next render). A late failure changes nothing.
+ */
+export async function answerWithPocket<T>(
+  online: () => Promise<T>,
+  offline: () => Promise<T | null>,
+  onLate: (value: T) => void,
+  opts: { timeoutMs?: number; isOnline?: () => boolean } = {},
+): Promise<{ value: T; from: 'network' | 'pocket' }> {
+  let network: Promise<T> | null = null;
+  const result = await withPocketFallback(() => (network = online()), offline, opts);
+  if (result.from === 'pocket' && network) (network as Promise<T>).then(onLate, () => undefined);
+  return result;
+}
+
+/** A stored pocket index with something in it. */
+export function pocketHasRows(status: Pick<PocketStatus, 'enabled' | 'syncedAt' | 'counts'>): boolean {
+  const c = status.counts;
+  return status.enabled && !!status.syncedAt && !!c && c.albums + c.physical + c.wantlist > 0;
+}
+
+/**
+ * While the app is down: the full down screen, or (with a pocket index that
+ * has rows, so the pages still answer) only the offline status line.
+ */
+export function pocketCover(down: boolean, status: Pick<PocketStatus, 'enabled' | 'syncedAt' | 'counts'>): 'screen' | 'line' | null {
+  if (!down) return null;
+  return pocketHasRows(status) ? 'line' : 'screen';
+}
+
+/**
  * The library whose pocket index this page may read: the stored one, unless
  * the page knows its library and it is another. Null while the index is off.
  */

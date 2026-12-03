@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { barcodeOwnedLine } from '@tagave/shared';
 import type { PocketRow } from './pocketDb';
 import {
-  filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
+  answerWithPocket, pocketCover, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
 } from './pocketAnswer';
 
 const LIB = 'lib-1';
@@ -127,5 +127,68 @@ describe('pocket answers', () => {
     expect(pocketLibraryFor(status, 'other')).toBeNull();
     expect(pocketLibraryFor({ enabled: false, libraryId: LIB }, LIB)).toBeNull();
     expect(pocketLibraryFor({ enabled: true, libraryId: null }, LIB)).toBeNull();
+  });
+});
+
+describe('answerWithPocket', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('a hanging request shows the pocket after 2 s, then the late network answer replaces it', async () => {
+    vi.useFakeTimers();
+    const late = vi.fn();
+    const pending = answerWithPocket(
+      () => new Promise<string>((resolve) => setTimeout(() => resolve('network'), 5000)),
+      async () => 'pocket',
+      late,
+      { isOnline: () => true },
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(pending).resolves.toEqual({ value: 'pocket', from: 'pocket' });
+    expect(late).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(late).toHaveBeenCalledWith('network');
+  });
+
+  it('a late network failure changes nothing', async () => {
+    vi.useFakeTimers();
+    const late = vi.fn();
+    const pending = answerWithPocket(
+      () => new Promise<string>((_, reject) => setTimeout(() => reject(new TypeError('x')), 5000)),
+      async () => 'pocket',
+      late,
+      { isOnline: () => true },
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(pending).resolves.toEqual({ value: 'pocket', from: 'pocket' });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it('offline at the start asks no network and has nothing late', async () => {
+    const online = vi.fn(async () => 'network');
+    const late = vi.fn();
+    await expect(answerWithPocket(online, async () => 'pocket', late, { isOnline: () => false })).resolves.toEqual({ value: 'pocket', from: 'pocket' });
+    expect(online).not.toHaveBeenCalled();
+    expect(late).not.toHaveBeenCalled();
+  });
+});
+
+describe('pocketCover: the app-down screen or the pocket line', () => {
+  const base = { enabled: true, online: true, syncedAt: '2026-12-03T10:00:00.000Z', counts: { albums: 3, physical: 1, wantlist: 0 }, syncing: false, libraryId: LIB };
+
+  it('nothing while the app is up', () => {
+    expect(pocketCover(false, base)).toBeNull();
+  });
+
+  it('down with a pocket index that has rows: the line, not the screen', () => {
+    expect(pocketCover(true, base)).toBe('line');
+    expect(pocketHasRows(base)).toBe(true);
+  });
+
+  it('down with no pocket index (or an empty one): the down screen as before', () => {
+    expect(pocketCover(true, { ...base, enabled: false })).toBe('screen');
+    expect(pocketCover(true, { ...base, syncedAt: null })).toBe('screen');
+    expect(pocketCover(true, { ...base, counts: { albums: 0, physical: 0, wantlist: 0 } })).toBe('screen');
+    expect(pocketCover(true, { ...base, counts: null })).toBe('screen');
   });
 });

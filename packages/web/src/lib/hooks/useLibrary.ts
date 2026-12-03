@@ -45,15 +45,18 @@ export const LIBRARIES_QUERY_KEY = ['libraries'];
 const ALBUMS_QUERY_KEY = ['albums'];
 const SCAN_ROOTS_QUERY_KEY = ['scan-roots'];
 
+/** The libraries query, for useLibraries and for asking it outside a hook (the offline fallback). */
+export const librariesQuery = () => ({
+  queryKey: LIBRARIES_QUERY_KEY,
+  queryFn: async () => {
+    const response = await api.get<{ data: Library[] }>('/libraries');
+    return response.data;
+  },
+  staleTime: 1000 * 60 * 5, // 5 minutes
+});
+
 export function useLibraries() {
-  return useQuery({
-    queryKey: LIBRARIES_QUERY_KEY,
-    queryFn: async () => {
-      const response = await api.get<{ data: Library[] }>('/libraries');
-      return response.data;
-    },
-    staleTime: 1000 * 60 * 5, // 5 minutes
-  });
+  return useQuery(librariesQuery());
 }
 
 export function useLibrary(libraryId?: string) {
@@ -340,24 +343,29 @@ export function useCollectionSources(libraryId: string | undefined, opts?: { pol
   });
 }
 
+/** The collection list query, for useCollection and for asking it outside a hook (the offline fallback). */
+export const collectionQuery = (libraryId: string | undefined, filters: CollectionFilters = {}) => ({
+  queryKey: [...COLLECTION_QUERY_KEY, 'items', libraryId, filters],
+  queryFn: () => {
+    const params = new URLSearchParams();
+    if (filters.view) params.set('view', filters.view);
+    if (filters.folder) params.set('folder', filters.folder);
+    if (filters.q) params.set('q', filters.q);
+    if (filters.limit !== undefined) params.set('limit', String(filters.limit));
+    if (filters.offset !== undefined) params.set('offset', String(filters.offset));
+    return api.get<unknown>(`/libraries/${libraryId}/collection?${params}`);
+  },
+  staleTime: 1000 * 30, // 30 seconds
+});
+
 export function useCollection(
   libraryId: string | undefined,
   filters: CollectionFilters = {},
   opts?: { polling?: boolean },
 ) {
   return useQuery({
-    queryKey: [...COLLECTION_QUERY_KEY, 'items', libraryId, filters],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (filters.view) params.set('view', filters.view);
-      if (filters.folder) params.set('folder', filters.folder);
-      if (filters.q) params.set('q', filters.q);
-      if (filters.limit !== undefined) params.set('limit', String(filters.limit));
-      if (filters.offset !== undefined) params.set('offset', String(filters.offset));
-      return api.get(`/libraries/${libraryId}/collection?${params}`);
-    },
+    ...collectionQuery(libraryId, filters),
     enabled: !!libraryId,
-    staleTime: 1000 * 30, // 30 seconds
     refetchInterval: (query) => {
       if (opts?.polling) return 3000;
       const data = query.state.data as { items?: Array<{ pushState?: string | null }> } | undefined;

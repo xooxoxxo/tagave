@@ -33,7 +33,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCollectionSources, useCollection, useSyncCollection, useRemapCollection, useMapCollectionItem, useUnmapCollectionItem, useCollectionOptions, useAddCollectionItem, useCommitCollectionRemoval, useInvalidatePhysical, useRetryPush, useKeepBothCopies, useCollectionSuggestions, useLinkCollectionItem, isAlreadyOwned } from '../../lib/hooks/useLibrary';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import { useCan } from '../../lib/auth/usePermissions';
@@ -49,7 +49,10 @@ import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './coll
 import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
 import { usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
-import { filterPocketRows, isNetworkFailure, pocketLibraryFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
+import { answerWithPocket, filterPocketRows, pocketHasRows, pocketLibraryFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
+import { useAppDown } from '../../lib/api/appDown';
+import { collectionQuery, librariesQuery } from '../../lib/hooks/useLibrary';
+import { musicLibraryId } from '../../lib/hooks/useCurrentLibrary';
 import styles from './CollectionPage.module.css';
 
 export { pocketRecordLine };
@@ -301,23 +304,44 @@ export function CollectionPage() {
   // offline (or the server out of reach): the records stored in the pocket index
   const pocketStatus = usePocketStatus();
   const pocketLib = pocketLibraryFor(pocketStatus, libraryId);
-  const unreachable = !pocketStatus.online || isNetworkFailure(collection.error) || isNetworkFailure(sources.error);
-  const pocketRecords = useQuery({
-    queryKey: ['pocket-records', pocketLib, pocketStatus.syncedAt],
-    queryFn: async () => (await openPocket()).list(pocketLib!, 'physical'),
-    enabled: !!pocketLib && unreachable,
+  // With records in it, the server has 2 s (none offline or while the app is
+  // down) to answer the list before the pocket does; a later server answer
+  // then takes its place on the next render (answerWithPocket).
+  const queryClient = useQueryClient();
+  const { down } = useAppDown();
+  const hasIndex = !!pocketLib && pocketHasRows(pocketStatus) && (pocketStatus.counts?.physical ?? 0) > 0;
+  const reachable = pocketStatus.online && !down;
+  const pocketAnswer = useQuery({
+    queryKey: ['pocket-collection', pocketLib, view, pageSize, pocketStatus.syncedAt, reachable],
+    queryFn: async ({ queryKey }) => (await answerWithPocket<PocketRow[] | 'network'>(
+      async () => {
+        // the same requests the page makes (shared while in flight): the libraries, then this list
+        const lib = musicLibraryId(await queryClient.fetchQuery(librariesQuery()));
+        if (lib && lib === pocketLib) await queryClient.fetchQuery(collectionQuery(lib, { view, limit: pageSize }));
+        return 'network';
+      },
+      async () => {
+        const rows = await (await openPocket()).list(pocketLib!, 'physical');
+        return rows.length > 0 ? rows : null;
+      },
+      () => queryClient.setQueryData(queryKey, 'network'),
+      { isOnline: () => reachable },
+    )).value,
+    enabled: hasIndex,
     retry: false,
     gcTime: 0,
   });
+  const pocketRecords = Array.isArray(pocketAnswer.data) ? pocketAnswer.data : null;
   const [pocketWords, setPocketWords] = useState('');
 
-  if (unreachable && pocketLib && (pocketRecords.data?.length ?? 0) > 0) {
+  if (hasIndex && pocketRecords) {
     const shown = pocketWords.trim()
-      ? rankPocketRows(filterPocketRows(pocketRecords.data!, pocketWords), pocketWords)
-      : pocketRecords.data!;
+      ? rankPocketRows(filterPocketRows(pocketRecords, pocketWords), pocketWords)
+      : pocketRecords;
     return (
       <PageShell title="Physical collection">
-        <PocketStatusLine status={pocketStatus} />
+        {/* while the app is down, the app-wide line says it (AppDownHost) */}
+        {!down && <PocketStatusLine status={{ ...pocketStatus, online: false }} />}
         <input
           type="search"
           className={`${styles.formInput} ${styles.pocketSearch}`}

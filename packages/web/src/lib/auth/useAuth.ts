@@ -9,17 +9,49 @@ import { api } from '../api/api';
 import type { AuthClientError } from './authClient';
 import { SessionUser, SetupRequest, LoginRequest } from '@tagave/shared';
 import { setCurrentRole } from './usePermissions';
+import { answerWithPocket } from '../offline/pocketAnswer';
+import { pocketSession } from '../offline/pocketSession';
 
 export const AUTH_QUERY_KEY = ['auth', 'me'];
 
+/**
+ * The signed-in person. Offline, or when /auth/me fails for want of a
+ * network or takes over 2 s, the person this device's pocket index belongs to
+ * (pocketSession) stands in, so a shop with no signal is not sent to /login.
+ * Never invented: without a pocket index the request's own result stands, and
+ * a 401 signs out as before. A late answer goes to `onLate`.
+ */
+export async function fetchMe(deps: {
+  get?: () => Promise<{ user: SessionUser }>;
+  session?: () => SessionUser | null;
+  isOnline?: () => boolean;
+  onLate?: (user: SessionUser) => void;
+} = {}): Promise<SessionUser> {
+  const get = deps.get ?? (() => api.get<{ user: SessionUser }>('/auth/me'));
+  const session = deps.session ?? pocketSession;
+  const { value } = await answerWithPocket(
+    async () => (await get()).user,
+    async () => session(),
+    (user) => deps.onLate?.(user),
+    deps.isOnline ? { isOnline: deps.isOnline } : {},
+  );
+  return value;
+}
+
 export function useMe() {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: AUTH_QUERY_KEY,
     queryFn: async () => {
       try {
-        const response = await api.get<{ user: SessionUser }>('/auth/me');
-        setCurrentRole(response.user.role);
-        return response.user;
+        const user = await fetchMe({
+          onLate: (fresh) => {
+            setCurrentRole(fresh.role);
+            queryClient.setQueryData(AUTH_QUERY_KEY, fresh);
+          },
+        });
+        setCurrentRole(user.role);
+        return user;
       } catch (err) {
         if ((err as { status?: number })?.status === 401) setCurrentRole(null);
         throw err;
