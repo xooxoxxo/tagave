@@ -650,3 +650,6 @@ export * from './listeningLedger.js';
 
 // Record Store Mode (Track 4 Bet #4): physical copies, collector fields, barcode lookup
 export * from './collection.js';
+
+// Pocket index (Track 4 PR 4B): offline library buckets for the phone
+export * from './pocketIndex.js';
