@@ -51,4 +51,18 @@ describe('ReplayGain 2.0 tag values', () => {
     expect(fields.replaygain_track_gain).toBe('-6.54 dB');
     expect(fields.replaygain_album_gain).toBeNull();
   });
+
+  it('keeps the exact native value for Undo', () => {
+    // an R128 gain two decimals cannot carry: written back, it must give the same integer
+    const opus = currentFieldsFrom({ common: {}, native: { vorbis: [{ id: 'R128_TRACK_GAIN', value: '1' }] } });
+    expect(opus.replaygain_track_gain).toBe('5.00390625 dB');
+    expect(r128GainQ78(Number.parseFloat(opus.replaygain_track_gain as string))).toBe(1);
+    // a text tag with more digits than tagave writes, in any casing
+    const mp3 = currentFieldsFrom({
+      common: { replaygain_track_gain: { dB: -6.5432, ratio: 0.47 }, replaygain_track_peak: { dB: -0.1, ratio: 0.98854712 } },
+      native: { 'ID3v2.4': [{ id: 'TXXX:replaygain_track_gain', value: '-6.5432 dB' }, { id: 'TXXX:REPLAYGAIN_TRACK_PEAK', value: '0.98854712' }] },
+    });
+    expect(mp3.replaygain_track_gain).toBe('-6.5432 dB');
+    expect(mp3.replaygain_track_peak).toBe('0.98854712');
+  });
 });
