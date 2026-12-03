@@ -5,13 +5,27 @@
 import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { AuthHandle } from '@tagave/auth';
 import { closeDb, initDb } from '../../db.js';
+import { initAuth } from '../../middleware/auth.js';
 import { errorHandler } from '../../middleware/errorHandler.js';
 import { clearCapabilityCache } from '../../lib/player.js';
+import { TEST_APP_SECRET, TEST_PUBLIC_URL, testAuth } from '../../testkit/authApp.js';
 import { createViewRoutes } from './views.js';
 import { createPlayerRoutes } from '../extensions/player.js';
 import { createPlayerQueueRoutes } from '../extensions/playerQueue.js';
+
+const bossSent: Array<{ queue: string; data: unknown }> = [];
+vi.mock('../../boss.js', () => ({
+  getBoss: async () => ({
+    createQueue: async () => undefined,
+    send: async (queue: string, data: unknown) => {
+      bossSent.push({ queue, data });
+      return 'job-id';
+    },
+  }),
+}));
 
 function startSubsonicStub() {
   const songs: Array<{ id: string; title: string; path: string; albumId: string; album: string; artist: string; track: number }> = [];
@@ -58,6 +72,7 @@ function startSubsonicStub() {
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .nsp routes (db)', () => {
   let sql: any;
+  let authHandle: AuthHandle;
   let app: FastifyInstance;
   let stub: { server: Server; songs: any[] };
   let stubUrl: string;
@@ -66,6 +81,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
   const owner = randomUUID();
   const listener = randomUUID();
   const ownerSessionId = randomUUID();
+  const staleSessionId = randomUUID();
   const libraryId = randomUUID();
   const writableRootId = randomUUID();
   const readOnlyRootId = randomUUID();
@@ -79,14 +95,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
     'x-test-user': userId,
     'x-test-role': role,
     ...(sessionId ? { 'x-test-session': sessionId } : {}),
+    origin: TEST_PUBLIC_URL,
   });
 
   beforeAll(async () => {
     for (const k of ['APP_SECRET', 'PUBLIC_URL', 'TAGAVE_PLAYER_URL', 'TAGAVE_PLAYER_USER', 'TAGAVE_PLAYER_PASSWORD']) {
       savedEnv[k] = process.env[k];
     }
-    process.env['APP_SECRET'] = 'a'.repeat(64);
-    process.env['PUBLIC_URL'] = 'http://localhost:3100';
+    process.env['APP_SECRET'] = TEST_APP_SECRET;
+    process.env['PUBLIC_URL'] = TEST_PUBLIC_URL;
 
     stub = startSubsonicStub();
     await new Promise<void>((resolve) => stub.server.listen(0, '127.0.0.1', resolve));
@@ -98,12 +115,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
 
     const made = await initDb(process.env.TEST_DATABASE_URL!);
     sql = made.client;
+    authHandle = testAuth(process.env.TEST_DATABASE_URL!, TEST_APP_SECRET);
+    initAuth(authHandle);
 
     await sql`insert into users (id, email, password_hash, role) values
       (${owner}, ${`v-owner-${owner}@test.com`}, 'x', 'owner'),
       (${listener}, ${`v-listener-${listener}@test.com`}, 'x', 'listener')`;
-    await sql`insert into auth_sessions (id, token, user_id, expires_at)
-      values (${ownerSessionId}, ${`tok-${ownerSessionId}`}, ${owner}, now() + interval '1 day')`;
+    await sql`insert into auth_sessions (id, token, user_id, created_at, expires_at) values
+      (${ownerSessionId}, ${`tok-${ownerSessionId}`}, ${owner}, now(), now() + interval '1 day'),
+      (${staleSessionId}, ${`tok-${staleSessionId}`}, ${owner}, now() - interval '2 hours', now() + interval '1 day')`;
     await sql`insert into auth_step_ups (session_id, user_id, method, verified_at)
       values (${ownerSessionId}, ${owner}, 'password', now())`;
     await sql`insert into libraries (id, owner_user_id, name, settings)
@@ -152,6 +172,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
 
   afterAll(async () => {
     await app?.close();
+    await authHandle?.close();
     await new Promise<void>((resolve) => stub.server.close(() => resolve()));
     await sql`delete from libraries where id = ${libraryId}`;
     await sql`delete from users where id in (${owner}, ${listener})`;
@@ -260,11 +281,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
   });
 
   it('validates PUT /player/nsp-sync (step-up, writable root, relDir safety, audit log) and allows PATCH nspSync', async () => {
-    // Rejects listener role
+    // Rejects listener role and stale step-up
     expect((await app.inject({
       method: 'PUT',
       url: `/api/v1/libraries/${libraryId}/player/nsp-sync`,
       headers: headersFor(listener, 'listener'),
+      payload: { enabled: true, scanRootId: writableRootId, relDir: '_Playlists' },
+    })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: 'PUT',
+      url: `/api/v1/libraries/${libraryId}/player/nsp-sync`,
+      headers: headersFor(owner, 'owner', staleSessionId),
       payload: { enabled: true, scanRootId: writableRootId, relDir: '_Playlists' },
     })).statusCode).toBe(403);
 
@@ -303,7 +330,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
     const audits = await sql`select action, payload from audit_log where library_id = ${libraryId} and action = 'player.nsp_sync.update'`;
     expect(audits).toHaveLength(1);
 
-    // Now toggling nspSync on a saved view succeeds
+    // Now toggling nspSync on a saved view succeeds and enqueues nsp.sync
+    bossSent.length = 0;
     const view = (await app.inject({
       method: 'POST',
       url: `/api/v1/libraries/${libraryId}/saved-views`,
@@ -318,5 +346,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('saved views, playable queue & .
     });
     expect(patched.statusCode, patched.body).toBe(200);
     expect(patched.json().nspSync).toBe(true);
+    expect(bossSent.some((j) => j.queue === 'nsp.sync')).toBe(true);
   });
 });
