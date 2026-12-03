@@ -18,8 +18,15 @@
  * already holds. Its rows name where they come from and are changed in that
  * app, so they offer no removal. While Music Connections is off the server
  * sends none.
+ *
+ * Record Store Mode (Track 4 Bet #4): a record can be kept in tagave alone,
+ * no Discogs needed (PhysicalCopyDrawer), and every copy carries its shelf,
+ * purchase, matrix / runout and barcode ("Edit details" in its menu). Shelf
+ * without files lists the records with no album on disk; the owner can Get
+ * an album through Lidarr from there, one or up to 25 selected at once.
  */
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import type { CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCollectionSources, useCollection, useSyncCollection, useRemapCollection, useMapCollectionItem, useUnmapCollectionItem, useCollectionOptions, useAddCollectionItem, useCommitCollectionRemoval, useInvalidatePhysical, useRetryPush, useKeepBothCopies, useCollectionSuggestions, useLinkCollectionItem, isAlreadyOwned } from '../../lib/hooks/useLibrary';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
@@ -28,18 +35,27 @@ import {
   Badge, Button, Collapse, CoverArt, EmptyState, LinkButton, Menu, OnDiskIcon, PageShell, Tabs, confirmDialog, showToast, type MenuItem,
 } from '../../ui/primitives';
 import { WantlistSection } from './WantlistSection';
+import { useLidarrGet } from '../care/useLidarr';
+import { useMediaQuery } from '../../lib/hooks/useMediaQuery';
 import { shortDate } from '../../lib/format/time';
 import { groupCopies, mediaOf, type CopyGroup } from './collectionGroups';
 import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './collectionRemoval';
 import styles from './CollectionPage.module.css';
 
-export type View = 'active' | 'unmapped' | 'duplicates';
+// loaded the first time a copy's details open
+const PhysicalCopyDrawer = lazy(() => import('./PhysicalCopyDrawer').then((m) => ({ default: m.PhysicalCopyDrawer })));
 
-const VIEWS: Array<{ key: View; label: string; count?: 'unmapped' | 'duplicates' }> = [
+export type View = 'active' | 'physical_only' | 'unmapped' | 'duplicates';
+
+const VIEWS: Array<{ key: View; label: string; count?: 'unmapped' | 'duplicates' | 'physicalOnly' }> = [
   { key: 'active', label: 'All' },
+  { key: 'physical_only', label: 'Shelf without files', count: 'physicalOnly' },
   { key: 'unmapped', label: 'Unmapped', count: 'unmapped' },
   { key: 'duplicates', label: 'Duplicates', count: 'duplicates' },
 ];
+
+/** Get selected: at most this many albums asked of Lidarr at once. */
+export const GET_SELECTED_MAX = 25;
 
 interface LocalAlbumRef {
   id: string;
@@ -50,7 +66,7 @@ interface LocalAlbumRef {
   coverUrl: string | null;
 }
 
-export interface CollectionItem {
+export interface CollectionItem extends Partial<CollectorFieldsView> {
   id: string;
   discogsReleaseId: number | null;
   folderName: string | null;
@@ -72,12 +88,30 @@ export interface CollectionItem {
   copies: number;
   extraCopy?: boolean;
   duplicateOf: string | null;
-  /** where the record comes from: Discogs, or a linked app (relayed) */
-  source?: { label: string; relayed: boolean };
+  /** where the record comes from: Discogs, tagave alone (local), or a linked app (relayed) */
+  source?: { label: string; relayed: boolean; local?: boolean };
+  /** the album's Lidarr request (Shelf without files) */
+  lidarr?: CollectionLidarrView | null;
 }
+
+/** Shelf without files: the quiet status of a record's album in Lidarr. */
+export function lidarrStatusOf(l: CollectionLidarrView | null | undefined): { label: string; tone: 'ok' | 'dew' | 'warn' } | null {
+  if (!l) return null;
+  if (l.state === 'done') return { label: 'In library', tone: 'ok' };
+  if (l.state === 'downloading') return { label: `Downloading${l.progress != null ? ` ${l.progress}%` : ''}`, tone: 'dew' };
+  if (l.state === 'imported') return { label: 'Importing', tone: 'dew' };
+  if (l.state === 'not_found') return { label: 'Not found', tone: 'warn' };
+  return { label: 'Requested', tone: 'dew' };
+}
+
+/** Whether Get FLAC may ask Lidarr for this record's album now. */
+export const canGetFlac = (item: Pick<CollectionItem, 'releaseGroupId' | 'lidarr'>) =>
+  !!item.releaseGroupId && (!item.lidarr || item.lidarr.state === 'not_found');
 
 /** collection_sources.provider of a collection a linked app relays */
 const RELAYED = 'music-connections';
+/** collection_sources.provider of the copies kept in tagave alone */
+const LOCAL = 'tagave';
 
 type SourceCounts = { total: number; mapped: number; unmapped: number; removed: number; physicalOnly?: number; both?: number; duplicates?: number };
 
@@ -132,10 +166,18 @@ export function CollectionPage() {
   const [pushPolling, setPushPolling] = useState(false);
   const sources = useCollectionSources(libraryId, { polling: pushPolling });
   const sourcesData = (sources.data as SourcesResponse) ?? { sources: [] };
-  // tagave's own Discogs source; a linked app's (relayed) ones are listed beside it
-  const source = sourcesData.sources.find((s) => s.provider !== RELAYED);
+  // tagave's own Discogs source; the copies kept in tagave alone and a linked app's (relayed) ones are listed beside it
+  const source = sourcesData.sources.find((s) => s.provider !== RELAYED && s.provider !== LOCAL);
+  const localSource = sourcesData.sources.find((s) => s.provider === LOCAL);
   const relayedSources = sourcesData.sources.filter((s) => s.provider === RELAYED);
-  const hasCollection = !!source || relayedSources.length > 0;
+  const hasCollection = !!source || !!localSource || relayedSources.length > 0;
+  // the copy drawer: a sheet from the bottom on a phone, from the right on a desktop
+  const phone = useMediaQuery('(max-width: 720px), (pointer: coarse)');
+  const [drawer, setDrawer] = useState<{ open: boolean; item: CollectionItem | null }>({ open: false, item: null });
+  const [drawerWanted, setDrawerWanted] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const openDrawer = (item: CollectionItem | null) => { setDrawerWanted(true); setDrawer({ open: true, item }); };
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const collection = useCollection(libraryId, { view }, { polling: source?.status === 'syncing' });
   const sync = useSyncCollection(libraryId);
   const remap = useRemapCollection(libraryId);
@@ -144,7 +186,11 @@ export function CollectionPage() {
   const addItem = useAddCollectionItem(libraryId);
   const hidden = useHiddenRemovals();
 
-  const items = ((collection.data as { items?: CollectionItem[] } | undefined)?.items) ?? [];
+  const collectionData = collection.data as { items?: CollectionItem[]; canGetViaLidarr?: boolean } | undefined;
+  const items = collectionData?.items ?? [];
+  const canGetViaLidarr = collectionData?.canGetViaLidarr === true;
+  const lidarrGet = useLidarrGet(libraryId);
+  const invalidatePhysical = useInvalidatePhysical(libraryId);
   const optionsData = (options.data as CollectionOptions) ?? { folders: [], conditionGrades: [] };
   const counts = sumCounts(sourcesData.sources);
   const groups = groupCopies(items, hidden);
@@ -161,6 +207,27 @@ export function CollectionPage() {
   useEffect(() => {
     if (view === 'duplicates' && sources.data && duplicates === 0) setView('active');
   }, [view, duplicates, sources.data]);
+  // a selection belongs to the Shelf without files list it was made in
+  useEffect(() => { setSelected(new Set()); }, [view]);
+
+  // Get FLAC: ask Lidarr for each album, one after another (the owner's Get, as on the wantlist)
+  const getFlac = async (targets: CollectionItem[]) => {
+    const list = targets.filter(canGetFlac).slice(0, GET_SELECTED_MAX);
+    if (list.length === 0) return;
+    let failed = 0;
+    for (const item of list) {
+      try {
+        await lidarrGet.mutateAsync(item.releaseGroupId!);
+      } catch {
+        failed += 1;
+      }
+    }
+    setSelected(new Set());
+    invalidatePhysical();
+    const sent = list.length - failed;
+    if (failed === 0) showToast({ message: sent === 1 ? `Requested ${titleOf(list[0]!)} in Lidarr` : `Requested ${sent} albums in Lidarr` });
+    else showToast({ message: sent ? `Requested ${sent} in Lidarr; ${failed} not sent` : 'Not sent to Lidarr', tone: 'danger' });
+  };
 
   const addRecord = async (anotherCopy = false) => {
     setAddError(null);
@@ -196,6 +263,7 @@ export function CollectionPage() {
     <span className={styles.meta}>
       {copyCount} {copyCount === 1 ? 'copy' : 'copies'}
       {source?.lastSyncAt && <> · Synced {shortDate(source.lastSyncAt)}</>}
+      {localSource && source && <span> · Some kept in tagave</span>}
       {relayedSources.map((s) => <span key={s.id}> · {s.label ?? 'Via a linked app'}</span>)}
     </span>
   ) : undefined;
@@ -212,21 +280,30 @@ export function CollectionPage() {
       title="Physical collection"
       subtitle={subtitle}
       alignActionsWithTitle
-      actions={source && canCare && (
+      actions={hasCollection && canCare && (
         <>
-          {source.status === 'syncing' && <span className={styles.statusChip} role="status">Syncing…</span>}
-          <Button variant="secondary" onClick={() => setShowAddForm(!showAddForm)} aria-expanded={showAddForm}>Add a record</Button>
-          <Button variant="secondary" onClick={() => sync.mutate()} disabled={sync.isPending || source.status === 'syncing'}>Sync now</Button>
-          <Menu label="More collection actions" items={[
-            { key: 'remap', label: 'Re-run mapping', disabled: remap.isPending || source.status === 'syncing', onSelect: () => remap.mutate() },
-          ]} />
+          {source?.status === 'syncing' && <span className={styles.statusChip} role="status">Syncing…</span>}
+          {source
+            ? <Button variant="secondary" onClick={() => setShowAddForm(!showAddForm)} aria-expanded={showAddForm}>Add a record</Button>
+            : <Button ref={addButton} variant="secondary" onClick={() => openDrawer(null)}>Add a record</Button>}
+          {source && <Button variant="secondary" onClick={() => sync.mutate()} disabled={sync.isPending || source.status === 'syncing'}>Sync now</Button>}
+          {source && (
+            <Menu label="More collection actions" items={[
+              { key: 'remap', label: 'Re-run mapping', disabled: remap.isPending || source.status === 'syncing', onSelect: () => remap.mutate() },
+            ]} />
+          )}
         </>
       )}
     >
       {!hasCollection ? (
         <EmptyState
-          title="No collection connected"
-          action={canConnect ? <LinkButton to="/settings/$section" params={{ section: 'modules' }} hash="integrations">Connect Discogs</LinkButton> : undefined}
+          title="No records yet"
+          action={(canCare || canConnect) ? (
+            <div className={styles.emptyActions}>
+              {canCare && <Button ref={addButton} onClick={() => openDrawer(null)}>Add a record</Button>}
+              {canConnect && <LinkButton variant="secondary" to="/settings/$section" params={{ section: 'modules' }} hash="integrations">Connect Discogs</LinkButton>}
+            </div>
+          ) : undefined}
         />
       ) : (
         <>
@@ -270,6 +347,7 @@ export function CollectionPage() {
                 <div className={styles.formActions}>
                   <Button type="submit" loading={addItem.isPending} disabled={!form.input.trim()}>Add record</Button>
                   <Button variant="secondary" onClick={() => setShowAddForm(false)}>Cancel</Button>
+                  <Button ref={addButton} variant="quiet" onClick={() => { setShowAddForm(false); openDrawer(null); }}>Not on Discogs? Keep it in tagave</Button>
                 </div>
               </form>
             </Collapse>
@@ -286,23 +364,102 @@ export function CollectionPage() {
           </div>
 
           <div id="collection-panel" role="tabpanel" aria-label={current.label}>
+            {view === 'physical_only' && canGetViaLidarr && groups.length > 0 && (
+              <GetSelectedBar
+                selected={groups.filter((g) => selected.has(g.lead.id)).map((g) => g.lead)}
+                gettable={groups.map((g) => g.lead).filter(canGetFlac)}
+                pending={lidarrGet.isPending}
+                onSelectAll={(all) => setSelected(new Set(all ? groups.map((g) => g.lead).filter(canGetFlac).slice(0, GET_SELECTED_MAX).map((i) => i.id) : []))}
+                onGet={(list) => void getFlac(list)}
+              />
+            )}
             {collection.isLoading && <p className={styles.loading}>Loading…</p>}
-            {!collection.isLoading && groups.length === 0 && <p className={styles.empty}>Nothing here.</p>}
+            {!collection.isLoading && groups.length === 0 && <p className={styles.empty}>{view === 'physical_only' ? 'Every record on the shelf has its album on disk.' : 'Nothing here.'}</p>}
             <ul className={styles.list}>
-              {groups.map((group) => <CollectionRow key={group.lead.id} group={group} view={view} libraryId={libraryId} />)}
+              {groups.map((group) => (
+                <CollectionRow
+                  key={group.lead.id} group={group} view={view} libraryId={libraryId}
+                  onEdit={canCare ? (item) => openDrawer(item) : undefined}
+                  {...(view === 'physical_only' ? {
+                    lidarr: {
+                      canGet: canGetViaLidarr,
+                      selected: selected.has(group.lead.id),
+                      selectable: canGetViaLidarr && canGetFlac(group.lead) && (selected.has(group.lead.id) || selected.size < GET_SELECTED_MAX),
+                      onSelect: (on: boolean) => setSelected((prev) => {
+                        const next = new Set(prev);
+                        if (on) next.add(group.lead.id); else next.delete(group.lead.id);
+                        return next;
+                      }),
+                      pending: lidarrGet.isPending && lidarrGet.variables === group.lead.releaseGroupId,
+                      onGet: () => void getFlac([group.lead]),
+                    },
+                  } : {})}
+                />
+              ))}
             </ul>
           </div>
 
           <p className={styles.footer}>Data provided by <a href="https://www.discogs.com" target="_blank" rel="noopener noreferrer">Discogs</a>. tagave uses the Discogs API but is not affiliated with, sponsored or endorsed by Discogs. Discogs is a trademark of Zink Media, LLC.</p>
         </>
       )}
+      {drawerWanted && (
+        <Suspense fallback={null}>
+          <PhysicalCopyDrawer
+            libraryId={libraryId}
+            open={drawer.open}
+            onOpenChange={(open) => setDrawer((d) => ({ ...d, open }))}
+            side={phone ? 'bottom' : 'right'}
+            item={drawer.item}
+            returnFocus={drawer.item ? undefined : addButton}
+          />
+        </Suspense>
+      )}
       <WantlistSection />
     </PageShell>
   );
 }
 
+/** Shelf without files: select records and Get them through Lidarr, at most 25 at once. */
+export function GetSelectedBar({ selected, gettable, pending, onSelectAll, onGet }: {
+  selected: CollectionItem[];
+  gettable: CollectionItem[];
+  pending: boolean;
+  onSelectAll: (all: boolean) => void;
+  onGet: (items: CollectionItem[]) => void;
+}) {
+  if (gettable.length === 0) return null;
+  const all = selected.length > 0 && selected.length >= Math.min(gettable.length, GET_SELECTED_MAX);
+  return (
+    <div className={styles.getBar}>
+      <label className={styles.selectAll}>
+        <input type="checkbox" checked={all} onChange={(e) => onSelectAll(e.target.checked)} />
+        <span>{selected.length ? `${selected.length} selected` : `Select${gettable.length > GET_SELECTED_MAX ? ` first ${GET_SELECTED_MAX}` : ' all'}`}</span>
+      </label>
+      {gettable.length > GET_SELECTED_MAX && <span className={styles.getCap}>Up to {GET_SELECTED_MAX} at once</span>}
+      <Button size="sm" variant="secondary" disabled={selected.length === 0} loading={pending && selected.length > 0} onClick={() => onGet(selected)}>
+        Get selected
+      </Button>
+    </div>
+  );
+}
+
+/** A row's Lidarr part on Shelf without files (the page passes it there only). */
+interface RowLidarr {
+  canGet: boolean;
+  selected: boolean;
+  selectable: boolean;
+  onSelect: (on: boolean) => void;
+  pending: boolean;
+  onGet: () => void;
+}
+
 /** One row of the list: the copies of one release (stories render it alone). */
-export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<CollectionItem>; view: View; libraryId: string | undefined }) {
+export function CollectionRow({ group, view, libraryId, onEdit, lidarr }: {
+  group: CopyGroup<CollectionItem>; view: View; libraryId: string | undefined;
+  /** opens the copy's details (Record Store Mode) */
+  onEdit?: ((item: CollectionItem) => void) | undefined;
+  lidarr?: RowLidarr | undefined;
+}) {
   const canCare = useCan('library.edit');
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkInput, setLinkInput] = useState('');
@@ -366,8 +523,11 @@ export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Col
   const failed = copies.find((c) => c.pushState === 'failed');
 
   // one primary action per row
+  const local = item.source?.local === true;
+  const lidarrStatus = lidarr ? lidarrStatusOf(item.lidarr) : null;
   let primary: React.ReactNode = null;
-  if (!canCare) primary = album ? <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton> : discogsLink;
+  if (lidarr?.canGet && canGetFlac(item)) primary = <Button size="sm" variant="secondary" loading={lidarr.pending} onClick={lidarr.onGet} aria-label={`Get FLAC of ${title} through Lidarr`}>Get FLAC</Button>;
+  else if (!canCare) primary = album ? <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton> : discogsLink;
   else if (failed && !relayed) primary = <Button size="sm" variant="secondary" loading={retryPush.isPending} onClick={() => retryPush.mutate(failed.id)}>Retry</Button>;
   else if (album) primary = <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton>;
   else if (isUnmapped) primary = <Button size="sm" variant="secondary" loading={linkItem.isPending && !!linkItem.variables?.notInLibrary} onClick={() => void link({ notInLibrary: true }, `${title} stays unlinked`)}>Not in my library</Button>;
@@ -380,9 +540,10 @@ export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Col
     ? { key: 'remove', label: 'Remove duplicate', tone: 'danger', separated: true, onSelect: () => remove(extra, 'Removed the duplicate') }
     : copies.length > 1
       ? { key: 'remove', label: 'Remove one copy', tone: 'danger', separated: true, onSelect: () => remove(newest, 'Removed a copy') }
-      : { key: 'remove', label: 'Remove from collection', tone: 'danger', separated: true, onSelect: () => remove(item, `Removed ${title}`) };
+      : { key: 'remove', label: local ? 'Remove from shelf' : 'Remove from collection', tone: 'danger', separated: true, onSelect: () => remove(item, `Removed ${title}`) };
   // a relayed record is changed in the app it comes from: no removal here
   const menu: MenuItem[] = !canCare ? openOnDiscogs : [
+    ...(onEdit ? [{ key: 'edit', label: 'Edit details…', hint: local ? 'Shelf, purchase, pressing and the record itself' : 'Shelf, purchase and pressing', onSelect: () => onEdit(item) }] : []),
     ...(extra && !relayed ? [{ key: 'keep-both', label: 'I own both', hint: 'Not a duplicate: keep every copy', disabled: keepBoth.isPending, onSelect: () => void ownBoth() }] : []),
     ...(isUnmapped ? [{ key: 'by-url', label: 'Link by URL or ID…', hint: 'Paste a MusicBrainz or Discogs address', onSelect: () => setLinkOpen(true) }] : []),
     ...openOnDiscogs,
@@ -392,6 +553,7 @@ export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Col
   ];
 
   const facts = [
+    item.shelfLocation ? `Shelf ${item.shelfLocation}` : null,
     item.folderName && item.folderName !== 'Uncategorized' ? item.folderName : null,
     item.mediaCondition || item.sleeveCondition ? [grade(item.mediaCondition), grade(item.sleeveCondition)].filter(Boolean).join('/') : null,
     item.rating ? '★'.repeat(item.rating) : null,
@@ -405,6 +567,14 @@ export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Col
   return (
     <li className={styles.row} data-collection-row="">
       <div className={styles.rowMain}>
+        {lidarr?.canGet && (
+          <span className={styles.selectCell}>
+            {canGetFlac(item) && (
+              <input type="checkbox" className={styles.select} aria-label={`Select ${title}`} checked={lidarr.selected}
+                disabled={!lidarr.selectable} onChange={(e) => lidarr.onSelect(e.target.checked)} />
+            )}
+          </span>
+        )}
         <CoverArt src={item.thumbUrl} title={title} compact className={styles.thumb} />
         <div className={styles.itemInfo}>
           <div className={styles.itemTitle}>
@@ -413,10 +583,17 @@ export function CollectionRow({ group, view, libraryId }: { group: CopyGroup<Col
           <div className={styles.details}>
             {mediaOf(item.format).map((m) => <Badge key={m} size="sm">{m}</Badge>)}
             {relayed && <span>{item.source!.label}</span>}
+            {local && <span>Kept in tagave</span>}
             {onDisk && <span className={styles.onDisk} title={onDisk}><OnDiskIcon /> On disk</span>}
             {!onDisk && item.mappingState !== 'unmapped' && <span>Physical only</span>}
             {copies.length > 1 && <Badge size="sm" tone={extra ? 'warning' : 'neutral'}>{copies.length} copies</Badge>}
             {facts.length > 0 && <span>{facts.join(' · ')}</span>}
+            {lidarrStatus && (
+              <span className={styles.lidarrStatus} title={item.lidarr?.state === 'not_found' ? 'Lidarr found no release to download' : undefined}>
+                <span className={`${styles.statusDot} ${lidarrStatus.tone === 'ok' ? styles.dotOk : lidarrStatus.tone === 'warn' ? styles.dotWarn : styles.dotDew}`} aria-hidden="true" />
+                {lidarrStatus.label}
+              </span>
+            )}
             {copies.some((c) => c.pushState === 'pending') && <span className={styles.status}>adding to Discogs…</span>}
             {failed && <span title={failed.pushError ?? undefined}><Badge size="sm" tone="danger">{failed.pushError?.startsWith('Removing') ? 'Removing from Discogs failed' : 'Adding to Discogs failed'}</Badge></span>}
           </div>

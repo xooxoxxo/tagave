@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setCurrentRole } from '../lib/auth/usePermissions';
-import { CollectionRow, type CollectionItem } from '../features/collection/CollectionPage';
+import { CollectionRow, GetSelectedBar, canGetFlac, type CollectionItem } from '../features/collection/CollectionPage';
 import { groupCopies } from '../features/collection/collectionGroups';
 import { COVER_SRC } from './fixtures';
 import styles from '../features/collection/CollectionPage.module.css';
@@ -77,3 +77,65 @@ type Story = StoryObj<typeof meta>;
 
 export const OwnAndRelayed: Story = { name: 'Discogs and Discogs via Music ID' };
 export const Phone: Story = { name: 'Phone width', tags: ['phone'], globals: { viewport: { value: 'phone' } } };
+
+/* ---------- Shelf without files (Record Store Mode) ---------- */
+
+const shelf: CollectionItem[] = [
+  { ...base, id: 'c0000000-0000-4000-8000-000000000011', discogsReleaseId: null, releaseGroupId: 'g0000000-0000-4000-8000-000000000011', mappingState: 'manual',
+    basicInfo: { title: 'Purple', artists: ['Baroness'], year: 2015 }, format: '2×Vinyl', shelfLocation: 'A2', discogsUrl: null,
+    source: { label: 'tagave', relayed: false, local: true }, lidarr: null },
+  { ...base, id: 'c0000000-0000-4000-8000-000000000012', discogsReleaseId: 1012, releaseGroupId: 'g0000000-0000-4000-8000-000000000012',
+    basicInfo: { title: 'Kid A', artists: ['Radiohead'], year: 2000 }, format: 'CD', shelfLocation: 'B3', mediaCondition: 'Near Mint (NM or M-)',
+    lidarr: { state: 'downloading', progress: 45 } },
+  { ...base, id: 'c0000000-0000-4000-8000-000000000013', discogsReleaseId: 1013, releaseGroupId: 'g0000000-0000-4000-8000-000000000013',
+    basicInfo: { title: 'Tago Mago', artists: ['Can'], year: 1971 }, format: 'Vinyl', lidarr: { state: 'not_found', progress: null } },
+  { ...base, id: 'c0000000-0000-4000-8000-000000000014', discogsReleaseId: 1014, releaseGroupId: 'g0000000-0000-4000-8000-000000000014',
+    basicInfo: { title: 'Zuckerzeit', artists: ['Cluster'], year: 1974 }, format: 'Vinyl', shelfLocation: 'Crate 7', lidarr: { state: 'wanted', progress: null } },
+];
+
+/** Shelf without files as the owner sees it with Lidarr on: select, Get FLAC, status dots. */
+function ShelfRows({ items }: { items: CollectionItem[] }) {
+  const [client] = useState(() => {
+    setCurrentRole('owner');
+    return new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, refetchOnMount: false } } });
+  });
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set(['c0000000-0000-4000-8000-000000000011']));
+  const groups = groupCopies(items);
+  return (
+    <QueryClientProvider client={client}>
+      <GetSelectedBar
+        selected={items.filter((i) => selected.has(i.id))}
+        gettable={items.filter(canGetFlac)}
+        pending={false}
+        onSelectAll={(all) => setSelected(new Set(all ? items.filter(canGetFlac).map((i) => i.id) : []))}
+        onGet={() => undefined}
+      />
+      <ul className={styles.list}>
+        {groups.map((g) => (
+          <CollectionRow key={g.lead.id} group={g} view="physical_only" libraryId="l0000000-0000-4000-8000-000000000001"
+            onEdit={() => undefined}
+            lidarr={{
+              canGet: true,
+              selected: selected.has(g.lead.id),
+              selectable: canGetFlac(g.lead),
+              onSelect: (on) => setSelected((prev) => { const next = new Set(prev); if (on) next.add(g.lead.id); else next.delete(g.lead.id); return next; }),
+              pending: false,
+              onGet: () => undefined,
+            }} />
+        ))}
+      </ul>
+    </QueryClientProvider>
+  );
+}
+
+export const ShelfWithoutFiles: Story = {
+  name: 'Shelf without files · Desktop, Get FLAC',
+  tags: ['shot-viewport', 'viewport-1280'],
+  render: () => <ShelfRows items={shelf} />,
+};
+export const ShelfWithoutFilesPhone: Story = {
+  name: 'Shelf without files · Phone',
+  tags: ['phone'],
+  globals: { viewport: { value: 'phone' } },
+  render: () => <ShelfRows items={shelf} />,
+};
