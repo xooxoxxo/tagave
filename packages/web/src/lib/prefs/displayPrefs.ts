@@ -28,6 +28,8 @@ export interface DisplayPrefs {
    * themes/themeChoice.ts). Settings no longer shows it.
    */
   adaptiveColour: boolean;
+  /** Show the "From the vault" shelf on Home (default on). */
+  homeVaultShelf: boolean;
   /** An equalizer of light rising from the player bar's top edge while music plays (BarGlow). */
   eqGlow: boolean;
 }
@@ -41,6 +43,7 @@ export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   albumWidgets: DEFAULT_ALBUM_WIDGETS,
   artistLayout: 'name',
   adaptiveColour: true,
+  homeVaultShelf: true,
   eqGlow: false,
 };
 
@@ -72,6 +75,7 @@ export function parseDisplayPrefs(raw: string | null | undefined): DisplayPrefs 
     albumWidgets: parseAlbumWidgets(stored['albumWidgets']),
     artistLayout: stored['artistLayout'] === 'albums' ? 'albums' : 'name',
     adaptiveColour: typeof stored['adaptiveColour'] === 'boolean' ? stored['adaptiveColour'] : true,
+    homeVaultShelf: typeof stored['homeVaultShelf'] === 'boolean' ? stored['homeVaultShelf'] : true,
     eqGlow: stored['eqGlow'] === true,
   };
 }

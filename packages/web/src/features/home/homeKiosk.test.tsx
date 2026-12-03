@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type { HomeView } from '@tagave/shared';
 import { CoverArt, coverHue } from '../../ui/primitives/CoverArt';
+import { DashboardView, formatReleaseMonthDay } from './DashboardPage';
 
 const stripComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '');
 const read = (rel: string) => stripComments(readFileSync(new URL(rel, import.meta.url), 'utf8'));
@@ -26,7 +28,6 @@ describe('cover placeholder: a hue of its own, from the title', () => {
     const b = coverHue('Skull Bundle Vol. 2');
     const d = Math.abs(a - b);
     expect(Math.min(d, 360 - d)).toBeGreaterThan(10);
-    // and a shelf of titles spreads round the wheel instead of clumping
     const hues = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'].map((t) => Math.floor(coverHue(`Album ${t}`) / 60)));
     expect(hues.size).toBeGreaterThanOrEqual(4);
   });
@@ -39,7 +40,6 @@ describe('cover placeholder: a hue of its own, from the title', () => {
     expect(html).toMatch(/>D<\/span>/);
     const css = read('../../ui/primitives/CoverArt.module.css');
     expect(css).toMatch(/\.initials \{[^}]*font-size: 26cqi/);
-    // the hue only tints theme tokens, so both themes keep their own field
     expect(css).toMatch(/--cover-tint: oklch\(0\.72 0\.09 var\(--cover-hue, 210\)\)/);
     expect(css).toMatch(/color-mix\(in oklch, var\(--cover-tint\) 26%, var\(--dew-tint\)\)/);
   });
@@ -64,45 +64,76 @@ describe('cover hover: smooth, inside the clipped square', () => {
     expect(css).toMatch(/prefers-reduced-motion: reduce\)[\s\S]*:hover > \.interactive \.art,\s*\.interactive:hover \.art \{\s*transform: translateZ\(0\);/);
   });
 
-  it('Home uses it and no longer scales the bare img', () => {
+  it('Home uses interactive CoverArt and no longer scales bare img', () => {
     const tsx = readFileSync(new URL('./DashboardPage.tsx', import.meta.url), 'utf8');
     expect(tsx).toMatch(/<CoverArt [^>]*interactive \/>/);
     expect(read('./DashboardPage.module.css')).not.toMatch(/\.album:hover img/);
   });
 });
 
-describe('Home: a kiosk view on a desktop', () => {
+describe('Quiet Listener Home (Direction A)', () => {
   const css = read('./DashboardPage.module.css');
   const tsx = readFileSync(new URL('./DashboardPage.tsx', import.meta.url), 'utf8');
 
-  it('the page is exactly the pane height on a desktop window, natural scroll otherwise', () => {
-    expect(tsx).toMatch(/data-kiosk-page/);
-    const layout = read('../../app/shell/Layout.module.css');
-    expect(layout).toMatch(/@media \(min-width: 901px\) and \(min-height: 640px\) \{/);
-    expect(layout).toMatch(/\.main:has\(\[data-kiosk-page\]\) \{ display: flex; flex-direction: column; \}/);
-    expect(layout).toMatch(/\.page:has\(\[data-kiosk-page\]\) \{ flex: 1 1 auto; min-height: 0; \}/);
-    expect(layout).not.toMatch(/\.footer/);
-    expect(css).toMatch(/@media \(min-width: 901px\) and \(min-height: 640px\) \{/);
+  it('replaces the desktop kiosk lock with a calm scrolling editorial canvas, 6-up cover shelves, 2-column hairline followed feed, and mobile scroll-snap carousels', () => {
+    expect(tsx).not.toMatch(/data-kiosk-page/);
+    expect(tsx).toMatch(/data-quiet-home/);
+    expect(css).toMatch(/max-width:\s*1200px/);
+    expect(css).toMatch(/\.coverGrid\s*\{[^}]*grid-template-columns:\s*repeat\(6,\s*minmax\(0,\s*1fr\)\)/);
+    expect(css).toMatch(/\.followedGrid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+    expect(css).toMatch(/scroll-snap-type:\s*x mandatory/);
+    expect(css).toMatch(/flex:\s*0 0 148px/);
   });
 
-  it('the recently added row takes the room left and sizes covers to both its width and height', () => {
-    expect(css).toMatch(/\.stage \{[^}]*flex: 1;[^}]*container: stage \/ size;/);
-    expect(css).toMatch(/--tile: max\(6rem, min\(\(100cqi - \(var\(--cols\) - 1\) \* var\(--gap\)\) \/ var\(--cols\), 100cqb - var\(--meta\)\)\)/);
-    expect(css).toMatch(/grid-template-columns: repeat\(var\(--cols\), var\(--tile\)\)/);
+  it('renders Jump back in, New from followed artists, Recently added, and From the vault cleanly and hides empty/disabled shelves', () => {
+    const sampleHome: HomeView = {
+      canGetViaLidarr: true,
+      jumpBackIn: [{ id: 'a1', title: 'Promises', artistCredit: 'Floating Points', year: 2021, coverUrl: null, lastPlayedAt: '2026-12-01T12:00:00Z' }],
+      newFromFollowed: [{
+        releaseGroupId: 'rg1', releaseGroupMbid: 'mb1', title: 'Music for Nine Post Cards', artistId: 'ar1', artistName: 'Hiroshi Yoshimura',
+        firstReleaseDate: '2026-11-28', primaryType: 'Album', localAlbumId: null, coverUrl: null, lidarrState: null, lidarrProgress: null, canGetViaLidarr: true,
+      }],
+      recentlyAdded: [{ id: 'a2', title: 'Spaces', artistCredit: 'Nils Frahm', year: 2013, coverUrl: null, createdAt: '2026-12-02T12:00:00Z' }],
+      fromTheVault: [{ id: 'a3', title: 'Pink Moon', artistCredit: 'Nick Drake', year: 1972, coverUrl: null, reason: 'added_anniversary', caption: 'Added 2 years ago' }],
+    };
+
+    const full = renderToStaticMarkup(
+      <DashboardView home={sampleHome} libraryId="lib1" showVaultShelf onGetFollowed={() => undefined} listenPlatforms={['qobuz', 'bandcamp']} />,
+    );
+    expect(full).toContain('Jump back in');
+    expect(full).toContain('Listening ledger →');
+    expect(full).toContain('New from followed artists');
+    expect(full).toContain('Hiroshi Yoshimura');
+    expect(full).toContain('Nov 28');
+    expect(full).toContain('Get Music for Nine Post Cards from Lidarr');
+    expect(full).toContain('Recently added');
+    expect(full).toContain('From the vault');
+    expect(full).toContain('Added 2 years ago');
+
+    // Vault shelf toggled off hides From the vault
+    const noVault = renderToStaticMarkup(<DashboardView home={sampleHome} libraryId="lib1" showVaultShelf={false} />);
+    expect(noVault).not.toContain('From the vault');
+
+    // Empty history & empty followed hides both optional shelves cleanly
+    const emptyHistory = renderToStaticMarkup(
+      <DashboardView home={{ ...sampleHome, jumpBackIn: [], newFromFollowed: [] }} libraryId="lib1" showVaultShelf />,
+    );
+    expect(emptyHistory).not.toContain('Jump back in');
+    expect(emptyHistory).not.toContain('New from followed artists');
+    expect(emptyHistory).toContain('Recently added');
   });
 
-  it('a narrow row shows fewer, larger covers instead of tiny ones', () => {
-    expect(css).toMatch(/@container stage \(max-width: 760px\) \{[^}]*--cols: 4;[^}]*\}\s*\.album:nth-child\(n \+ 5\) \{ display: none; \}/);
-    expect(css).toMatch(/@container stage \(max-width: 480px\) \{[^}]*--cols: 3;[^}]*\}\s*\.album:nth-child\(n \+ 4\) \{ display: none; \}/);
+  it('formats YYYY-MM-DD release dates cleanly without timezone drift', () => {
+    expect(formatReleaseMonthDay('2026-11-28')).toBe('Nov 28');
+    expect(formatReleaseMonthDay('2026-01-05')).toBe('Jan 5');
   });
 });
 
 describe('titles in another script (or mis-decoded tags) keep their own direction', () => {
   it('Home and the album lists render titles and artists with dir="auto"', () => {
     const home = readFileSync(new URL('./DashboardPage.tsx', import.meta.url), 'utf8');
-    expect(home).toMatch(/<h3 dir="auto"[^>]*>\{album\.title\}<\/h3><p dir="auto">\{album\.artistCredit\}<\/p>/);
+    expect(home).toMatch(/<h3 dir="auto"[^>]*>\{title\}<\/h3><p dir="auto">\{artistCredit \?\? 'Unknown artist'\}<\/p>/);
     const albums = readFileSync(new URL('../albums/AlbumsPage.tsx', import.meta.url), 'utf8');
-    // the grid's tile is its own component (AlbumGridCard); the list rows stay in the page
     const tile = readFileSync(new URL('../albums/AlbumGridCard.tsx', import.meta.url), 'utf8');
     expect(tile).toMatch(/className=\{styles\.albumTitle\} dir="auto">\{album\.title\}/);
     expect(albums).toMatch(/className=\{styles\.listTitle\} dir="auto">\{album\.title\}/);

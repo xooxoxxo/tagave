@@ -136,6 +136,13 @@ export async function startFakeLidarr(opts: { apiKey: string; version?: string; 
       const mb = q.get('mbId');
       return send(res, 200, mb ? state.artists.filter((a) => a.foreignArtistId === mb) : state.artists);
     }
+    if (req.method === 'GET' && p === '/api/v1/album/lookup') {
+      const term = q.get('term') ?? '';
+      const mbid = term.startsWith('lidarr:') ? term.slice('lidarr:'.length) : term;
+      const hit = state.catalog.get(mbid);
+      if (!hit) return send(res, 200, []);
+      return send(res, 200, [{ foreignAlbumId: mbid, title: hit.title, artist: { foreignArtistId: hit.artistMbid, artistName: hit.artistName } }]);
+    }
     if (req.method === 'GET' && p === '/api/v1/album') {
       const f = q.get('foreignAlbumId');
       if (f) return send(res, 200, state.albums.filter((a) => a.foreignAlbumId === f).map(albumJson));

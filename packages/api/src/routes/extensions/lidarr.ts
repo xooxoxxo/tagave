@@ -111,17 +111,62 @@ const view = (r: LidarrRequestRow): LidarrRequestView => ({
   requestedAt: new Date(r.requested_at).toISOString(),
 });
 
-/** What Get asks Lidarr for: the album's and its first artist's MBIDs. Null: Get cannot ask for it. */
+/** Whether Lidarr is enabled, connected, and the caller's role permits Get. */
+export async function canUserGetViaLidarr(sql: Sql, role: Parameters<typeof can>[0]): Promise<boolean> {
+  if (!can(role, 'system.manage')) return false;
+  if (!(await lidarrEnabled(sql))) return false;
+  return (await connection(sql)) !== null;
+}
+
+/** What Get asks Lidarr for: the album's and (when known) its first artist's MBIDs. Null: Get cannot ask for it. */
 async function wantOf(sql: Sql, releaseGroupId: string) {
   const [rg] = await sql<Array<{ title: string; mbid: string | null; artist_mbid: string | null; artist: string | null }>>`
-    select rg.title, rg.mbid::text as mbid, a.mbid::text as artist_mbid, a.name as artist
+    select rg.title, rg.mbid::text as mbid, a.mbid::text as artist_mbid,
+           coalesce(a.name, rg.artist_credit->0->>'name') as artist
       from release_groups rg
       left join lateral (select * from release_group_artists x where x.release_group_id = rg.id order by x.position limit 1) rga on true
       left join artists a on a.id = rga.artist_id
      where rg.id = ${releaseGroupId}`;
   if (!rg) return null;
-  if (!rg.mbid || !rg.artist_mbid) return { title: rg.title, want: null };
+  if (!rg.mbid) return { title: rg.title, want: null };
   return { title: rg.title, want: { releaseGroupMbid: rg.mbid, artistMbid: rg.artist_mbid, artistName: rg.artist ?? '' } };
+}
+
+/** Upsert a minimal release_groups row for an MBID-only Lidarr Get request (e.g. from the wantlist). */
+async function resolveReleaseGroupByMbid(
+  sql: Sql,
+  input: { releaseGroupMbid: string; title?: string | undefined; artist?: string | undefined },
+): Promise<string> {
+  const title = input.title?.trim() || 'Untitled';
+  const artist = input.artist?.trim() || null;
+  const credit = artist ? [{ name: artist }] : null;
+  return sql.begin(async (tx) => {
+    const [rg] = await tx<Array<{ id: string }>>`
+      insert into release_groups (mbid, title, artist_credit)
+      values (${input.releaseGroupMbid}, ${title}, ${credit ? tx.json(credit as never) : null})
+      on conflict (mbid) do update set
+        title = case when coalesce(release_groups.title, '') = '' then excluded.title else release_groups.title end,
+        artist_credit = coalesce(release_groups.artist_credit, excluded.artist_credit)
+      returning id::text as id`;
+    const rgId = rg!.id;
+    if (artist) {
+      const [hasArtist] = await tx<Array<{ one: number }>>`select 1 as one from release_group_artists where release_group_id = ${rgId} limit 1`;
+      if (!hasArtist) {
+        const [knownArtist] = await tx<Array<{ id: string }>>`
+          select id::text as id from artists
+           where lower(name) = lower(${artist})
+           order by (mbid is not null) desc, id
+           limit 1`;
+        if (knownArtist) {
+          await tx`
+            insert into release_group_artists (release_group_id, artist_id, position, credited_name)
+            values (${rgId}, ${knownArtist.id}, 0, ${artist})
+            on conflict do nothing`;
+        }
+      }
+    }
+    return rgId;
+  });
 }
 
 async function scanRoots(sql: Sql) {
@@ -326,11 +371,14 @@ export async function createLidarrRoutes(fastify: FastifyInstance) {
     sameSite(request);
     const { libraryId } = request.params as { libraryId: string };
     const parsed = lidarrGetSchema.safeParse(request.body ?? {});
-    if (!parsed.success) throw new ApiError(400, 'Bad Request', 'releaseGroupId is required');
+    if (!parsed.success) throw new ApiError(400, 'Bad Request', 'releaseGroupId or releaseGroupMbid is required');
     const { sql } = getAuthHandle();
     await library(sql, libraryId);
     const conn = await ready(sql);
-    const row = await getOne(sql, conn, libraryId, parsed.data.releaseGroupId, me.id);
+    const releaseGroupId = 'releaseGroupId' in parsed.data
+      ? parsed.data.releaseGroupId
+      : await resolveReleaseGroupByMbid(sql, parsed.data);
+    const row = await getOne(sql, conn, libraryId, releaseGroupId, me.id);
     await audit(sql, libraryId, me.id, 'lidarr.get', { releaseGroupId: row.release_group_id, lidarrAlbumId: row.lidarr_album_id });
     request.log.info({ event: 'lidarr.get', userId: me.id, releaseGroupId: row.release_group_id }, 'album asked of lidarr');
     await kickPoll(request);

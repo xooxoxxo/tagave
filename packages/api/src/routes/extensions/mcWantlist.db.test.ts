@@ -385,4 +385,117 @@ describe.skipIf(!adminUrl)('music connections landing: wantlist decisions, revok
     }
     expect(owners.get('facet_changes')).toEqual(['library']);
   });
+
+  // ── Wantlist enrichment & DELETE /me/wantlist/:id (Track 4 Bet #1B) ─────
+
+  it('enriches wantlist entries and open suggestions with releaseGroupId, artistId, localAlbumId, lidarrState/lidarrProgress, and canGetViaLidarr', async () => {
+    const artistId = randomUUID();
+    const rgOwned = randomUUID();
+    const rgOwnedMbid = randomUUID();
+    const rgDownloading = randomUUID();
+    const rgDownloadingMbid = randomUUID();
+    const localAlbumId = randomUUID();
+
+    await sql`insert into artists (id, mbid, name) values (${artistId}, ${randomUUID()}, 'Harmonia')`;
+    await sql`insert into release_groups (id, mbid, title) values (${rgOwned}, ${rgOwnedMbid}, 'Musik von Harmonia'), (${rgDownloading}, ${rgDownloadingMbid}, 'Deluxe')`;
+    await sql`insert into release_group_artists (release_group_id, artist_id, position) values (${rgOwned}, ${artistId}, 0), (${rgDownloading}, ${artistId}, 0)`;
+    await sql`insert into local_albums (id, library_id, cluster_key, title_guess, artist_guess, state, release_group_id)
+              values (${localAlbumId}, ${libraryId}, ${`owned-${localAlbumId}`}, 'Musik von Harmonia', 'Harmonia', 'matched', ${rgOwned})`;
+    await sql`insert into lidarr_requests (library_id, release_group_id, state, progress)
+              values (${libraryId}, ${rgDownloading}, 'downloading', 62)`;
+
+    const [src] = await sql<Array<{ id: string }>>`select id::text as id from collection_sources where library_id = ${libraryId} and provider = 'tagave' limit 1`;
+    const tagaveSourceId = src?.id ?? (await sql<Array<{ id: string }>>`insert into collection_sources (library_id, provider, status) values (${libraryId}, 'tagave', 'local') returning id::text as id`)[0]!.id;
+
+    // Entry 1: owned locally (matched via release_group_mbid alone!)
+    const [wOwned] = await sql<Array<{ id: string }>>`
+      insert into wantlist_items (library_id, collection_source_id, release_group_mbid, title, artist, origin, date_added)
+      values (${libraryId}, ${tagaveSourceId}, ${rgOwnedMbid}, 'Musik von Harmonia', 'Harmonia', ${`user:${person.userId}`}, now())
+      returning id::text as id`;
+    // Entry 2: downloading in Lidarr (matched via release_group_id)
+    const [wDl] = await sql<Array<{ id: string }>>`
+      insert into wantlist_items (library_id, collection_source_id, release_group_id, release_group_mbid, title, artist, origin, date_added)
+      values (${libraryId}, ${tagaveSourceId}, ${rgDownloading}, ${rgDownloadingMbid}, 'Deluxe', 'Harmonia', ${`user:${person.userId}`}, now())
+      returning id::text as id`;
+
+    // Suggestion matching rgDownloading via rg_mbid
+    const l = await link(person);
+    const [sDl] = await sql<Array<{ id: string }>>`
+      insert into mc_wantlist_suggestions (link_id, user_id, key, album, data, remote_updated_at)
+      values (${l}, ${person.userId}, 'dl-sugg',
+              ${sql.json({ rg_mbid: rgDownloadingMbid, artist: 'Harmonia', title: 'Deluxe' } as never)},
+              ${sql.json({ reason: 'Essential krautrock', score: 9.0, suggested_at: '2026-10-01T00:00:00.000Z' } as never)}, now())
+      returning id::text as id`;
+
+    const res = await wantlistOf(person);
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.canGetViaLidarr).toBe(false);
+    const ownedEntry = body.wantlist.find((e: { id: string }) => e.id === wOwned!.id);
+    expect(ownedEntry).toMatchObject({
+      id: wOwned!.id,
+      releaseGroupId: rgOwned,
+      releaseGroupMbid: rgOwnedMbid,
+      artistId,
+      localAlbumId,
+      lidarrState: null,
+      lidarrProgress: null,
+      removable: true,
+    });
+    const dlEntry = body.wantlist.find((e: { id: string }) => e.id === wDl!.id);
+    expect(dlEntry).toMatchObject({
+      id: wDl!.id,
+      releaseGroupId: rgDownloading,
+      releaseGroupMbid: rgDownloadingMbid,
+      artistId,
+      localAlbumId: null,
+      lidarrState: 'downloading',
+      lidarrProgress: 62,
+      removable: true,
+    });
+    const dlSugg = body.suggestions.find((s: { id: string }) => s.id === sDl!.id);
+    expect(dlSugg).toMatchObject({
+      id: sDl!.id,
+      releaseGroupId: rgDownloading,
+      rgMbid: rgDownloadingMbid,
+      artistId,
+      localAlbumId: null,
+      lidarrState: 'downloading',
+      lidarrProgress: 62,
+    });
+  });
+
+  it('DELETE /me/wantlist/:id soft-removes only the caller’s own tagave wantlist entries and refuses others or Discogs entries', async () => {
+    const [tagaveSrc] = await sql<Array<{ id: string }>>`select id::text as id from collection_sources where library_id = ${libraryId} and provider = 'tagave' limit 1`;
+    const tagaveSourceId = tagaveSrc?.id ?? (await sql<Array<{ id: string }>>`insert into collection_sources (library_id, provider, status) values (${libraryId}, 'tagave', 'local') returning id::text as id`)[0]!.id;
+    const [discogsSrc] = await sql<Array<{ id: string }>>`select id::text as id from collection_sources where library_id = ${libraryId} and provider = 'discogs' limit 1`;
+
+    // Person's own entry
+    const [mine] = await sql<Array<{ id: string }>>`
+      insert into wantlist_items (library_id, collection_source_id, title, artist, origin, date_added)
+      values (${libraryId}, ${tagaveSourceId}, 'My Want', 'Artist A', ${`user:${person.userId}`}, now())
+      returning id::text as id`;
+    // Discogs entry (must never be deleted by this endpoint)
+    const [discogsItem] = await sql<Array<{ id: string }>>`
+      insert into wantlist_items (library_id, collection_source_id, title, artist, discogs_release_id, date_added)
+      values (${libraryId}, ${discogsSrc!.id}, 'Discogs Want', 'Artist B', 99999, now())
+      returning id::text as id`;
+
+    // Another user (owner) cannot delete person's entry (strict per-user isolation)
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/wantlist/${mine!.id}`, headers: as(owner) })).statusCode).toBe(404);
+    // Discogs entry cannot be deleted
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/wantlist/${discogsItem!.id}`, headers: as(owner) })).statusCode).toBe(404);
+    // Bad UUID -> 404
+    expect((await app.inject({ method: 'DELETE', url: '/api/v1/me/wantlist/not-a-uuid', headers: as(person) })).statusCode).toBe(404);
+
+    // Person deletes their own entry -> 204, removed_at set, disappears from GET /me/wantlist
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/me/wantlist/${mine!.id}`, headers: as(person) });
+    expect(del.statusCode).toBe(204);
+    const [row] = await sql<Array<{ removed_at: Date | null }>>`select removed_at from wantlist_items where id = ${mine!.id}`;
+    expect(row!.removed_at).not.toBeNull();
+    const after = (await wantlistOf(person)).json();
+    expect(after.wantlist.some((e: { id: string }) => e.id === mine!.id)).toBe(false);
+    // Deleting again -> 404
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/wantlist/${mine!.id}`, headers: as(person) })).statusCode).toBe(404);
+  });
 });

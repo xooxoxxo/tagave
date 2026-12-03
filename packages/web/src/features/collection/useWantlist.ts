@@ -27,3 +27,12 @@ export function useWantlistDecision(libraryId: string | undefined) {
     onSuccess: () => { void client.invalidateQueries({ queryKey: wantlistKey }); },
   });
 }
+
+/** Soft-remove a standalone tagave wantlist entry owned by the caller. */
+export function useWantlistRemove() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/me/wantlist/${encodeURIComponent(id)}`),
+    onSuccess: () => { void client.invalidateQueries({ queryKey: wantlistKey }); },
+  });
+}

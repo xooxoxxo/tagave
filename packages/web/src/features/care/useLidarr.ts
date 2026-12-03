@@ -6,7 +6,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
-  ArtistLidarrView, LidarrConnectionRequest, LidarrGettingView, LidarrRequestView, LidarrRootCheckView, LidarrSettingsView, LidarrStatusView,
+  ArtistLidarrView, LidarrConnectionRequest, LidarrGetRequest, LidarrGettingView, LidarrRequestView, LidarrRootCheckView, LidarrSettingsView, LidarrStatusView,
   LidarrTestRequest, LidarrTestResult,
 } from '@tagave/shared';
 import { api } from '../../lib/api/api';
@@ -52,10 +52,17 @@ function useRefresh() {
 }
 
 export function useLidarrGet(libraryId: string | undefined) {
-  const refresh = useRefresh();
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (releaseGroupId: string) => api.post<LidarrRequestView>(`/libraries/${libraryId}/lidarr/requests`, { releaseGroupId }),
-    onSettled: refresh,
+    mutationFn: (input: string | LidarrGetRequest) => {
+      const body: LidarrGetRequest = typeof input === 'string' ? { releaseGroupId: input } : input;
+      return api.post<LidarrRequestView>(`/libraries/${libraryId}/lidarr/requests`, body);
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: lidarrKey });
+      void client.invalidateQueries({ queryKey: ['wantlist'] });
+      void client.invalidateQueries({ queryKey: ['home'] });
+    },
   });
 }
 

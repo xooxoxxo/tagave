@@ -48,7 +48,15 @@ export type LidarrConnectionRequest = z.infer<typeof lidarrConnectionSchema>;
 
 export const lidarrModuleSchema = z.object({ enabled: z.boolean() }).strict();
 
-export const lidarrGetSchema = z.object({ releaseGroupId: z.string().uuid() }).strict();
+export const lidarrGetSchema = z.union([
+  z.object({ releaseGroupId: z.string().uuid() }).strict(),
+  z.object({
+    releaseGroupMbid: z.string().uuid(),
+    title: z.string().trim().min(1).max(255).optional(),
+    artist: z.string().trim().min(1).max(255).optional(),
+  }).strict(),
+]);
+export type LidarrGetRequest = z.infer<typeof lidarrGetSchema>;
 
 export interface LidarrChoice {
   id: number;

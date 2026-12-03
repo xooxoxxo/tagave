@@ -59,6 +59,16 @@ describe('the client against a fake Lidarr', () => {
     expect(lidarr.calls.filter((c) => c.method === 'POST' && c.url === '/api/v1/album')).toHaveLength(1);
   });
 
+  it('Get with MBID only resolves artist MBID via Lidarr album lookup', async () => {
+    const mbidOnly = '33333333-3333-4333-8333-333333333333';
+    const lookedArtist = '44444444-4444-4444-8444-444444444444';
+    lidarr.catalog.set(mbidOnly, { title: 'Lookup Album', artistMbid: lookedArtist, artistName: 'Lookup Artist', tracks: 8 });
+    const conn = { server: { url: lidarr.url, apiKey: KEY }, rootFolderPath: '/music', qualityProfileId: 2, metadataProfileId: 1 };
+    const got = await getAlbumInLidarr(new LidarrClient(conn.server), conn, { releaseGroupMbid: mbidOnly, artistMbid: null, artistName: '' });
+    expect(got.existed).toBe(false);
+    expect(lidarr.calls.some((c) => c.method === 'GET' && c.url.includes(`/api/v1/album/lookup?term=${encodeURIComponent(`lidarr:${mbidOnly}`)}`))).toBe(true);
+  });
+
   it('a refusal is one fixed line, never what Lidarr said', async () => {
     const c = new LidarrClient({ url: lidarr.url, apiKey: KEY });
     await expect(c.addAlbum({ foreignAlbumId: RG, artist: { foreignArtistId: ARTIST } })).rejects.toThrow('Lidarr refused it');

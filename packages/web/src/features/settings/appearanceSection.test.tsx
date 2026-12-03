@@ -26,6 +26,7 @@ describe('Your settings › Appearance', () => {
     expect(nav).not.toContain('Search box');
     expect(nav).not.toContain('Wordmark');
     expect(group(html, 'Theme')).toContain('>Light and dark</span>');
+    expect(group(html, 'Home')).toContain('>From the vault</span>');
     expect(group(html, 'Albums')).toContain('>Short albums</span>');
     expect(group(html, 'Albums')).toContain('>Genre</span>');
     expect(group(html, 'Artists')).toContain('>Artist page</span>');

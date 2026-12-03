@@ -62,6 +62,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'DELETE /api/v1/me/connections/:id': 'self',
   // Wantlist suggestions (routes/mcWantlist.ts): each person's own, from their own links.
   'GET /api/v1/me/wantlist': 'self',
+  'DELETE /api/v1/me/wantlist/:id': 'self',
   'POST /api/v1/me/wantlist-suggestions/:id/decision': 'self',
   // Facets (routes/facets.ts): which facets and modules are on, for the app to hide what is off.
   'GET /api/v1/facets': 'self',
@@ -130,6 +131,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/libraries/:libraryId/stats': 'catalog.read',
   'DELETE /api/v1/listens/:listenId': 'catalog.read',
   'DELETE /api/v1/saved-views/:viewId': 'catalog.read',
+  // Quiet Listener Home shelves (routes/music/home.ts)
+  'GET /api/v1/libraries/:libraryId/home': 'catalog.read',
   // player.use: Listener and up: playing. Playback server settings are system.manage.
   'GET /api/v1/capabilities': 'player.use',
   'GET /api/v1/libraries/:libraryId/player': 'player.use',

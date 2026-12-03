@@ -6,6 +6,7 @@
  * answer with these.
  */
 import { z } from 'zod';
+import type { LidarrRequestState } from './lidarr.js';
 
 export interface FacetStateView {
   /** `<kind>.<facet>@<major>` */
@@ -66,6 +67,14 @@ export interface WantlistSuggestionView {
   /** the album here, once tagave has it */
   releaseGroupId: string | null;
   rgMbid: string | null;
+  /** resolved primary artist id when present in tagave */
+  artistId?: string | null;
+  /** matching local album id when already owned in this library */
+  localAlbumId?: string | null;
+  /** Lidarr request status for this library, if any */
+  lidarrState?: LidarrRequestState | null;
+  /** 0-100 download percentage while lidarrState === 'downloading' */
+  lidarrProgress?: number | null;
   /** the remote's own sentence */
   reason: string;
   score: number | null;
@@ -82,11 +91,23 @@ export interface WantlistEntryView {
   releaseGroupMbid: string | null;
   discogsReleaseId: number | null;
   dateAdded: string | null;
+  /** resolved primary artist id when present in tagave */
+  artistId?: string | null;
+  /** matching local album id when already owned in this library */
+  localAlbumId?: string | null;
+  /** Lidarr request status for this library, if any */
+  lidarrState?: LidarrRequestState | null;
+  /** 0-100 download percentage while lidarrState === 'downloading' */
+  lidarrProgress?: number | null;
+  /** true when this standalone tagave entry can be removed by the caller */
+  removable?: boolean;
 }
 
 export interface WantlistView {
   /** false when Music Connections is off (the panel hides) */
   available: boolean;
+  /** true when caller is owner and Lidarr is enabled and connected */
+  canGetViaLidarr?: boolean;
   suggestions: WantlistSuggestionView[];
   wantlist: WantlistEntryView[];
 }

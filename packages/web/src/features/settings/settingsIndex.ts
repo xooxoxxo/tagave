@@ -37,6 +37,7 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   ...entries('personal', 'appearance', [
     'Theme', 'Light and dark',
     'Navigation', 'Sidebar', 'Search bar',
+    'Home', 'From the vault',
     'Albums', 'Short albums',
     'Artists', 'Artist page',
     'Player', 'Equalizer glow',
