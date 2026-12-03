@@ -1,0 +1,141 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { POCKET_BUCKET_COUNT, bucketOf, type PocketBucket, type PocketManifest } from '@tagave/shared';
+import { clearPocket, openPocket, type PocketDb } from './pocketDb';
+
+const LIB = 'lib-1';
+const USER = 'user-1';
+const ALBUM = 'a1000000-0000-4000-8000-000000000001';
+const PHYSICAL = 'b2000000-0000-4000-8000-000000000002';
+const WANT = 'b2000000-0000-4000-8000-000000000003';
+const OLD_VERSION = 'v-old';
+
+const A = bucketOf(ALBUM);
+const B = bucketOf(PHYSICAL);
+
+function manifest(version: string, hashes: Record<number, string>): PocketManifest {
+  const buckets = Array.from({ length: POCKET_BUCKET_COUNT }, (_, n) => hashes[n] ?? '');
+  return { version, generatedAt: '2026-12-03T10:00:00.000Z', counts: { albums: 1, physical: 1, wantlist: 1 }, buckets };
+}
+
+const bucketA: PocketBucket = {
+  bucket: A,
+  hash: 'aaaa000000000001',
+  albums: [[ALBUM, 'Homogénic', 'Björk', 1997, 'rg-1', 'FLAC 24/96', '724384960650']],
+  physical: [],
+  wantlist: [],
+};
+const bucketB: PocketBucket = {
+  bucket: B,
+  hash: 'bbbb000000000001',
+  albums: [],
+  physical: [[PHYSICAL, 'Blue Lines', 'Massive Attack', 1991, 'LP', 'Shelf 3', '5012093001126', 'rg-2', true]],
+  wantlist: [[WANT, 'Mezzanine', 'Massive Attack', 'rg-3']],
+};
+const manifestAB = manifest('v-new', { [A]: bucketA.hash, [B]: bucketB.hash });
+const manifestOld = manifest(OLD_VERSION, { [A]: 'aaaa000000000000', [B]: 'bbbb000000000000' });
+
+let factory: IDBFactory;
+let db: PocketDb;
+
+// Node has no IndexedDB globals; the module uses IDBKeyRange as a browser global.
+vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+
+beforeEach(async () => {
+  factory = new IDBFactory();
+  db = await openPocket(factory);
+});
+
+describe('pocketDb', () => {
+  it('stores two buckets and finds a record by either barcode spelling', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+    expect((await db.findByBarcode(LIB, '0724384960650'))[0]).toMatchObject({ kind: 'album', quality: 'FLAC 24/96' });
+    expect((await db.findByBarcode(LIB, '5012093001126'))[0]).toMatchObject({
+      kind: 'physical', formatLabel: 'LP', shelfLocation: 'Shelf 3', hasLocal: true,
+    });
+    expect(await db.findByBarcode('other-lib', '724384960650')).toEqual([]);
+    expect(await db.findByBarcode(LIB, 'nope')).toEqual([]);
+  });
+
+  it('replaces a bucket whole: a row gone from it is gone', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    const emptied: PocketBucket = { ...bucketB, hash: 'bbbb000000000002', physical: [] };
+    await db.applyBuckets(LIB, USER, [emptied], manifest('v-3', { [A]: bucketA.hash, [B]: emptied.hash }));
+    expect(await db.findByBarcode(LIB, '5012093001126')).toEqual([]);
+    expect((await db.search(LIB, 'massive')).map((r) => r.id)).toEqual([WANT]);
+    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+  });
+
+  it('keeps the old version after a partial sync and the new one once every hash matches', async () => {
+    const oldA = { ...bucketA, hash: 'aaaa000000000000' };
+    const oldB = { ...bucketB, hash: 'bbbb000000000000' };
+    await db.applyBuckets(LIB, USER, [oldA, oldB], manifestOld);
+    expect((await db.meta(LIB))!.version).toBe(OLD_VERSION);
+
+    await db.applyBuckets(LIB, USER, [bucketA], manifestAB); // bucket B still old
+    const partial = (await db.meta(LIB))!;
+    expect(partial.version).toBe(OLD_VERSION);
+    expect(partial.hashes[A]).toBe(bucketA.hash);
+    expect(partial.hashes[B]).toBe('bbbb000000000000');
+
+    await db.applyBuckets(LIB, USER, [bucketB], manifestAB);
+    const done = (await db.meta(LIB))!;
+    expect(done.version).toBe(manifestAB.version);
+    expect(done).toMatchObject({ libraryId: LIB, userId: USER, counts: manifestAB.counts });
+    expect(done.hashes).toHaveLength(POCKET_BUCKET_COUNT);
+  });
+
+  it('has no meta before the first sync', async () => {
+    expect(await db.meta(LIB)).toBeNull();
+  });
+
+  it('searches folded words across title and artist', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    expect((await db.search(LIB, 'bjork homo')).map((r) => r.title)).toEqual(['Homogénic']);
+    expect((await db.search(LIB, 'BJÖRK')).map((r) => r.id)).toEqual([ALBUM]);
+    expect((await db.search(LIB, 'massive')).map((r) => r.id).sort()).toEqual([PHYSICAL, WANT].sort());
+    expect(await db.search(LIB, 'massive', 1)).toHaveLength(1);
+    expect(await db.search(LIB, 'bjork nothing')).toEqual([]);
+  });
+
+  it('drops the search cache when buckets change', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
+    expect(await db.search(LIB, 'massive')).toEqual([]);
+    await db.applyBuckets(LIB, USER, [bucketB], manifestAB);
+    expect(await db.search(LIB, 'massive')).toHaveLength(2);
+    await db.clear(LIB);
+    expect(await db.search(LIB, 'massive')).toEqual([]);
+  });
+
+  it("forgets another person's index when the user changes", async () => {
+    await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
+    await db.applyBuckets(LIB, 'user-2', [bucketB], manifestAB);
+    expect(await db.findByBarcode(LIB, '724384960650')).toEqual([]); // user-1 rows wiped first
+    const meta = (await db.meta(LIB))!;
+    expect(meta.userId).toBe('user-2');
+    expect(meta.hashes[A]).toBe('');
+    expect(meta.version).not.toBe(manifestAB.version);
+  });
+
+  it('clears one library or all of them', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
+    await db.applyBuckets('lib-2', USER, [bucketA], manifestAB);
+    await db.clear(LIB);
+    expect(await db.meta(LIB)).toBeNull();
+    expect(await db.findByBarcode(LIB, '724384960650')).toEqual([]);
+    expect(await db.findByBarcode('lib-2', '724384960650')).toHaveLength(1);
+    await db.clear();
+    expect(await db.meta('lib-2')).toBeNull();
+    expect(await db.findByBarcode('lib-2', '724384960650')).toEqual([]);
+  });
+
+  it('clearPocket deletes everything', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    await clearPocket(factory);
+    expect((await factory.databases()).map((d) => d.name)).not.toContain('tagave-pocket-v1');
+    const fresh = await openPocket(factory);
+    expect(await fresh.meta(LIB)).toBeNull();
+    expect(await fresh.findByBarcode(LIB, '724384960650')).toEqual([]);
+  });
+});
