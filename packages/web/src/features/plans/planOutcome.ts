@@ -19,6 +19,8 @@ export interface PreviewOutcome {
   notInAlbum: number;
   /** files in a matched album that are none of its release's tracks */
   notOnRelease: number;
+  /** replaygain plans: files quality.audit has not measured yet */
+  notAnalyzed: number;
   notWritable: number;
   errors: { files: number; sample: string | null };
   /** files whose only would-be changes a lock blocked */
@@ -56,6 +58,7 @@ export function explainPreview(stats: Partial<TagPlanStats> | undefined | null):
   let releaseMissing = 0;
   let notInAlbum = 0;
   let notOnRelease = 0;
+  let notAnalyzed = 0;
   let notWritable = 0;
   let errors = 0;
   let sample: string | null = null;
@@ -71,6 +74,7 @@ export function explainPreview(stats: Partial<TagPlanStats> | undefined | null):
         break;
       case 'not_in_album': notInAlbum++; break;
       case 'track_not_on_release': notOnRelease++; break;
+      case 'not_analyzed': notAnalyzed++; break;
       case 'scan_root_not_writable': notWritable++; break;
       default:
         errors++;
@@ -88,6 +92,7 @@ export function explainPreview(stats: Partial<TagPlanStats> | undefined | null):
     releaseMissing: { files: releaseMissing, albumIds: [...releaseMissingAlbums] },
     notInAlbum,
     notOnRelease,
+    notAnalyzed,
     notWritable,
     errors: { files: errors, sample },
     lockedOnly,
