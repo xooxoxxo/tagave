@@ -87,3 +87,24 @@ export interface PlayHistoryEntry {
   durationMs: number | null;
   playedAt: string;
 }
+
+/** GET /api/v1/player/tracks/:localTrackId/sonic-similar query */
+export const sonicSimilarQuerySchema = z.object({
+  count: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type SonicSimilarQuery = z.infer<typeof sonicSimilarQuerySchema>;
+
+/** GET /api/v1/player/sonic-path query */
+export const sonicPathQuerySchema = z.object({
+  fromTrackId: z.string().uuid(),
+  toTrackId: z.string().uuid(),
+  count: z.coerce.number().int().min(2).max(50).default(8),
+});
+export type SonicPathQuery = z.infer<typeof sonicPathQuerySchema>;
+
+/** Response for GET /api/v1/player/tracks/:localTrackId/sonic-similar and GET /api/v1/player/sonic-path. */
+export interface SonicTracksView {
+  /** false when the player server does not advertise OpenSubsonic sonicSimilarity v1+ */
+  supported: boolean;
+  tracks: QueueTrack[];
+}

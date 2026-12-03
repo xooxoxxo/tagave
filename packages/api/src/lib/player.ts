@@ -10,11 +10,13 @@
 import type { PgBoss } from 'pg-boss';
 import type postgres from 'postgres';
 import { albumsOffline, notOnlineRoots, trackLiveSql, type NotOnlineRoot } from '@tagave/db';
-import { DEFAULT_NSP_SYNC_SETTINGS, nspSyncSettingsSchema, PLAYER_SCAN_HELD, type NspSyncSettings, type PlayerAlbumAvailability, type PlayerCapability, type PlayerQueueTrack, type PlayerQueueView, type PlayerScanStatus, type UnplayableReason } from '@tagave/shared';
+import { DEFAULT_NSP_SYNC_SETTINGS, nspSyncSettingsSchema, PLAYER_SCAN_HELD, type CapabilitiesView, type NspSyncSettings, type PlayerAlbumAvailability, type PlayerCapability, type PlayerQueueTrack, type PlayerQueueView, type PlayerScanStatus, type UnplayableReason } from '@tagave/shared';
 import {
   getAlbum,
   getMusicFolders,
+  getOpenSubsonicExtensions,
   getScanStatus,
+  hasOpenSubsonicExtension,
   matchTracks,
   musicRelativePath,
   folderOf,
@@ -25,6 +27,7 @@ import {
   SubsonicError,
   type ExternalPlayerSettings,
   type LocalTrackRef,
+  type OpenSubsonicExtension,
   type PlayerBackend,
   type ServerSong,
 } from '@tagave/core/player';
@@ -97,33 +100,106 @@ export async function firstLibrary(sql: Sql): Promise<{ id: string; settings: Pl
 
 const CAPABILITY_TTL_MS = 30_000;
 const CAPABILITY_FAIL_TTL_MS = 10_000;
-const capabilityCache = new Map<string, { at: number; value: PlayerCapability }>();
+const EXTENSIONS_TTL_MS = 15 * 60_000;
+const EXTENSIONS_FAIL_TTL_MS = 60_000;
+const capabilityCache = new Map<string, { at: number; value: PlayerCapability; openSubsonic: boolean }>();
+const extensionsCache = new Map<string, { at: number; ok: boolean; extensions: OpenSubsonicExtension[] }>();
 const PING_TIMEOUT_MS = 8000;
 
 export function clearCapabilityCache(): void {
   capabilityCache.clear();
+  extensionsCache.clear();
   scanCache.clear();
   totalCache.clear();
 }
 
 export const NOT_INSTALLED: PlayerCapability = { installed: false, managed: null, backend: null, version: null, reachable: false, error: null };
 
-export async function capabilityOf(backend: PlayerBackend | null, opts: { fetchImpl?: typeof fetch; fresh?: boolean } = {}): Promise<PlayerCapability> {
-  if (!backend) return NOT_INSTALLED;
+async function pingCached(
+  backend: PlayerBackend,
+  opts: { fetchImpl?: typeof fetch; fresh?: boolean } = {},
+): Promise<{ value: PlayerCapability; openSubsonic: boolean }> {
   const cached = capabilityCache.get(backend.key);
   const now = Date.now();
-  if (!opts.fresh && cached && now - cached.at < (cached.value.reachable ? CAPABILITY_TTL_MS : CAPABILITY_FAIL_TTL_MS)) return cached.value;
+  if (!opts.fresh && cached && now - cached.at < (cached.value.reachable ? CAPABILITY_TTL_MS : CAPABILITY_FAIL_TTL_MS)) {
+    return { value: cached.value, openSubsonic: cached.openSubsonic };
+  }
   let value: PlayerCapability;
+  let openSubsonic = false;
   try {
     // A server reading a big library (Navidrome's first scan) can be slow to
     // answer; a short timeout here hid every Play button while it scanned.
     const p = await ping(backend.server, { timeoutMs: PING_TIMEOUT_MS, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) });
+    openSubsonic = p.openSubsonic;
     value = { installed: true, managed: backend.managed, backend: p.type ?? 'subsonic', version: p.serverVersion, reachable: true, error: null };
   } catch (err) {
     value = { installed: true, managed: backend.managed, backend: null, version: null, reachable: false, error: (err as Error).message };
   }
-  capabilityCache.set(backend.key, { at: now, value });
-  return value;
+  capabilityCache.set(backend.key, { at: now, value, openSubsonic });
+  return { value, openSubsonic };
+}
+
+export async function capabilityOf(backend: PlayerBackend | null, opts: { fetchImpl?: typeof fetch; fresh?: boolean } = {}): Promise<PlayerCapability> {
+  if (!backend) return NOT_INSTALLED;
+  return (await pingCached(backend, opts)).value;
+}
+
+/**
+ * OpenSubsonic extensions advertised by the player server, cached for 15 minutes
+ * alongside `ping()`. Never throws: a plain Subsonic server or transient failure
+ * degrades cleanly to an empty list.
+ */
+export async function openSubsonicExtensionsOf(
+  backend: PlayerBackend | null,
+  opts: { fetchImpl?: typeof fetch; fresh?: boolean } = {},
+): Promise<OpenSubsonicExtension[]> {
+  if (!backend) return [];
+  const { value, openSubsonic } = await pingCached(backend, opts);
+  if (!value.reachable || !openSubsonic) return [];
+  const now = Date.now();
+  const cached = extensionsCache.get(backend.key);
+  if (!opts.fresh && cached && now - cached.at < (cached.ok ? EXTENSIONS_TTL_MS : EXTENSIONS_FAIL_TTL_MS)) {
+    return cached.extensions;
+  }
+  try {
+    const extensions = await getOpenSubsonicExtensions(backend.server, {
+      timeoutMs: PING_TIMEOUT_MS,
+      ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+    });
+    extensionsCache.set(backend.key, { at: now, ok: true, extensions });
+    return extensions;
+  } catch (err) {
+    // An explicit Subsonic error (e.g. code 0 unknown method) means the server answered
+    // without supporting getOpenSubsonicExtensions: cache empty for the full 15 min.
+    const serverAnswered = err instanceof SubsonicError && err.code !== null;
+    extensionsCache.set(backend.key, { at: now, ok: serverAnswered, extensions: [] });
+    return [];
+  }
+}
+
+/** Full `/api/v1/capabilities` payload: player reachability + OpenSubsonic `sonicSimilarity` probe. */
+export async function capabilitiesOf(
+  backend: PlayerBackend | null,
+  opts: { fetchImpl?: typeof fetch; fresh?: boolean } = {},
+): Promise<CapabilitiesView> {
+  if (!backend) return { player: NOT_INSTALLED, sonicSimilarity: false };
+  const { value, openSubsonic } = await pingCached(backend, opts);
+  if (!value.reachable || !openSubsonic) {
+    return { player: value, sonicSimilarity: false };
+  }
+  const extensions = await openSubsonicExtensionsOf(backend, opts);
+  return {
+    player: value,
+    sonicSimilarity: hasOpenSubsonicExtension(extensions, 'sonicSimilarity', 1),
+  };
+}
+
+/** Whether the backend is reachable, speaks OpenSubsonic, and advertises `sonicSimilarity` >= v1. */
+export async function supportsSonicSimilarity(
+  backend: PlayerBackend | null,
+  opts: { fetchImpl?: typeof fetch; fresh?: boolean } = {},
+): Promise<boolean> {
+  return (await capabilitiesOf(backend, opts)).sonicSimilarity;
 }
 
 // -- the server's own scan ----------------------------------------------------------

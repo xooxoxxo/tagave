@@ -5,6 +5,7 @@ import { createDjRoutes } from './dj.js';
 import { createLidarrRoutes } from './lidarr.js';
 import { createLikeRoutes } from './likes.js';
 import { createListenLinksRoutes } from './listenLinks.js';
+import { createListeningLedgerRoutes } from './listeningLedger.js';
 import { createMcConnectionRoutes } from './mcConnections.js';
 import { createMcFeedRoutes } from './mcFeeds.js';
 import { createMcWantlistRoutes } from './mcWantlist.js';
@@ -27,6 +28,7 @@ export function registerExtensionRoutes(instance: FastifyInstance): void {
   // Player: capabilities, server config, queue, stream proxy, play events, scrobbling, devices
   instance.register(createPlayerRoutes, { prefix: '/api/v1' });
   instance.register(createPlayerListeningRoutes, { prefix: '/api/v1' });
+  instance.register(createListeningLedgerRoutes, { prefix: '/api/v1' });
   instance.register(createPlayerQueueRoutes, { prefix: '/api/v1' });
   instance.register(createPlayerDeviceRoutes, { prefix: '/api/v1' });
   // Music Connections: links and wantlist suggestions

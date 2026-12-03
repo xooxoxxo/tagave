@@ -492,6 +492,7 @@ export {
   type PlayerManaged,
   playerCapabilitySchema,
   type PlayerCapability,
+  capabilitiesViewSchema,
   type CapabilitiesView,
   nspSyncSettingsSchema,
   type NspSyncSettings,
@@ -640,3 +641,6 @@ export * from './sidecars.js';
 
 // Audiophile Integrity & Mastering Lab (Track 4 Bet #3)
 export * from './audioIntegrity.js';
+
+// Quiet Personal Listening Ledger (Track 4 Bet #5)
+export * from './listeningLedger.js';

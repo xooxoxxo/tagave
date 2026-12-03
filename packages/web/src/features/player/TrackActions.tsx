@@ -18,8 +18,10 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from '@tanstack/react-router';
+import type { SonicTracksView } from '@tagave/shared';
 import { AddQueueIcon, ChevronRightIcon, DiscIcon, EmbossIconButton, HeartIcon, KebabIcon, PersonIcon, PlayNextIcon, PlaylistIcon, showToast, type EmbossPlace } from '../../ui/primitives';
-import { enqueue, type QueueSource } from './engine';
+import { api } from '../../lib/api/api';
+import { enqueue, playResolvedTracks, type QueueSource } from './engine';
 import { useCapabilities } from './usePlayer';
 import { usePlaylistsOn } from '../playlists/usePlaylists';
 import { useLiked, useLikesOn, useToggleLike } from './useLikes';
@@ -58,7 +60,7 @@ export interface TrackActionsProps {
   /** open on Add to playlist's list (stories) */
   defaultStep?: 'actions' | 'playlists' | undefined;
   /** what this person can do here, when the caller knows (stories); else read from the player and the modules */
-  abilities?: { queue: boolean; playlists: boolean; like?: boolean } | undefined;
+  abilities?: { queue: boolean; playlists: boolean; like?: boolean; sonicRadio?: boolean } | undefined;
   /** after a row's action ran (a search closes itself after Go to album) */
   onAction?: ((key: string) => void) | undefined;
 }
@@ -66,6 +68,17 @@ export interface TrackActionsProps {
 interface Row extends DrawerRow { sub?: boolean; separated?: boolean }
 
 const TILES = new Set(['next', 'queue', 'playlist']);
+
+/** Concentric radio waves: Start sonic radio (OpenSubsonic sonicSimilarity). */
+function SonicRadioIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+      <path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13" />
+    </svg>
+  );
+}
 
 /** Play next / Add to queue, with the toast that says it happened. */
 export async function enqueueWithToast(source: QueueSource, where: 'next' | 'end'): Promise<void> {
@@ -77,12 +90,39 @@ export async function enqueueWithToast(source: QueueSource, where: 'next' | 'end
   }
 }
 
-export type TrackMenuKey = 'next' | 'queue' | 'playlist' | 'like' | 'album' | 'artist';
+/** Start sonic radio from a single track via OpenSubsonic sonicSimilarity. */
+export async function startSonicRadioWithToast(trackId: string, title: string): Promise<boolean> {
+  try {
+    const res = await api.get<SonicTracksView>(`/player/tracks/${encodeURIComponent(trackId)}/sonic-similar?count=20`);
+    if (!res.supported) {
+      showToast({ message: 'Sonic radio is not available on this player server.' });
+      return false;
+    }
+    if (res.tracks.length === 0) {
+      showToast({ message: 'No similar tracks found yet.' });
+      return false;
+    }
+    playResolvedTracks(res.tracks, {
+      kind: 'view',
+      id: `sonic:${trackId}`,
+      name: title ? `Sonic radio: ${title}` : 'Sonic radio',
+    });
+    showToast({ message: 'Sonic radio started' });
+    return true;
+  } catch {
+    showToast({ message: 'Could not start sonic radio. Try again.', tone: 'danger' });
+    return false;
+  }
+}
+
+export type TrackMenuKey = 'next' | 'queue' | 'sonicRadio' | 'playlist' | 'like' | 'album' | 'artist';
 
 /** What a song's menu can do here. */
 export interface TrackMenuAbilities {
   /** a player is set up: Play next, Add to queue */
   queue: boolean;
+  /** OpenSubsonic sonicSimilarity is advertised for this single track */
+  sonicRadio?: boolean;
   /** the playlists module is on: Add to playlist */
   playlists: boolean;
   /** one song, and the person may like it: Like or Unlike */
@@ -95,13 +135,18 @@ export interface TrackMenuAbilities {
 /**
  * The one order of every song's menu (the album's tracklist, a playlist's
  * rows, the queue and history, Now Playing, search): Play next · Add to
- * queue · Add to playlist · Like | Go to album · Go to artist | the surface's own
- * rows (Remove from playlist, Remove from queue). Each where it applies;
- * `extra` keys come back last.
+ * queue · Start sonic radio · Add to playlist · Like | Go to album · Go to
+ * artist | the surface's own rows (Remove from playlist, Remove from queue).
+ * Each where it applies; `extra` keys come back last.
  */
 export function trackMenuKeys(a: TrackMenuAbilities, extra: readonly string[] = []): Array<{ key: string; separated: boolean }> {
   const groups: string[][] = [
-    [...(a.queue ? ['next', 'queue'] : []), ...(a.playlists ? ['playlist'] : []), ...(a.like ? ['like'] : [])],
+    [
+      ...(a.queue ? ['next', 'queue'] : []),
+      ...(a.sonicRadio ? ['sonicRadio'] : []),
+      ...(a.playlists ? ['playlist'] : []),
+      ...(a.like ? ['like'] : []),
+    ],
     [...(a.album ? ['album'] : []), ...(a.artist ? ['artist'] : [])],
     [...extra],
   ];
@@ -112,7 +157,9 @@ export function trackMenuKeys(a: TrackMenuAbilities, extra: readonly string[] = 
 
 function useRows(p: TrackActionsProps, close: () => void, openPlaylists: () => void): Row[] {
   const navigate = useNavigate();
-  const installed = useCapabilities().data?.player?.installed === true;
+  const caps = useCapabilities().data;
+  const installed = caps?.player?.installed === true;
+  const sonicSimilarity = caps?.sonicSimilarity === true;
   const listsOn = usePlaylistsOn();
   const likesOn = useLikesOn();
   const songId = 'trackIds' in p.source && p.source.trackIds.length === 1 ? p.source.trackIds[0]! : null;
@@ -120,6 +167,7 @@ function useRows(p: TrackActionsProps, close: () => void, openPlaylists: () => v
   const toggleLike = useToggleLike();
   const abilities: TrackMenuAbilities = {
     queue: p.abilities?.queue ?? installed,
+    sonicRadio: !!songId && (p.abilities?.sonicRadio ?? (installed && sonicSimilarity)),
     playlists: p.abilities?.playlists ?? listsOn,
     like: !!songId && (p.abilities?.like ?? likesOn),
     album: !!p.albumId,
@@ -129,6 +177,13 @@ function useRows(p: TrackActionsProps, close: () => void, openPlaylists: () => v
   const all: Record<string, Omit<Row, 'separated'>> = {
     next: { key: 'next', label: 'Play next', icon: <PlayNextIcon />, tile: TILES.has('next'), onSelect: done('next', () => void enqueueWithToast(p.source, 'next')) },
     queue: { key: 'queue', label: 'Add to queue', icon: <AddQueueIcon />, tile: TILES.has('queue'), onSelect: done('queue', () => void enqueueWithToast(p.source, 'end')) },
+    sonicRadio: {
+      key: 'sonicRadio',
+      label: 'Start sonic radio',
+      icon: <SonicRadioIcon />,
+      tile: false,
+      onSelect: done('sonicRadio', () => { if (songId) void startSonicRadioWithToast(songId, p.summary.title); }),
+    },
     playlist: { key: 'playlist', label: 'Add to playlist', icon: <PlaylistIcon />, tile: true, sub: true, onSelect: openPlaylists },
     like: { key: 'like', label: liked ? 'Unlike' : 'Like', icon: <HeartIcon filled={liked} />, tile: false, onSelect: done('like', () => { if (songId) toggleLike.mutate({ kind: 'song', id: songId, like: !liked }); }) },
     album: { key: 'album', label: 'Go to album', icon: <DiscIcon />, tile: false, onSelect: done('album', () => void navigate({ to: '/albums/$albumId', params: { albumId: p.albumId! } })) },

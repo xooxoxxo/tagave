@@ -168,7 +168,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('player routes', () => {
 
   it('says no player is installed, and the player routes answer 404', async () => {
     const cap = await app.inject({ method: 'GET', url: `/api/v1/capabilities?libraryId=${libraryId}`, headers: as(ownerId) });
-    expect(cap.json()).toEqual({ player: { installed: false, managed: null, backend: null, version: null, reachable: false, error: null } });
+    expect(cap.json()).toEqual({ player: { installed: false, managed: null, backend: null, version: null, reachable: false, error: null }, sonicSimilarity: false });
     const q = await app.inject({ method: 'GET', url: `/api/v1/player/albums/${albumId}/queue`, headers: as(ownerId) });
     expect(q.statusCode).toBe(404);
     expect(q.json().detail).toMatch(/not installed/);

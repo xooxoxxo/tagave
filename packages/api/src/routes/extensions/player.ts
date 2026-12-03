@@ -26,7 +26,7 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sealSecret } from '@tagave/core';
-import { baseUrl, ping, streamUrl, SubsonicError } from '@tagave/core/player';
+import { baseUrl, findSonicPath, getSonicSimilarTracks, ping, streamUrl, SubsonicError, type PlayerBackend, type SonicMatch } from '@tagave/core/player';
 import {
   can,
   castUrlRequestSchema,
@@ -34,13 +34,16 @@ import {
   nspSyncSettingsSchema,
   playEventSchema,
   savePlayerServerSchema,
+  sonicPathQuerySchema,
+  sonicSimilarQuerySchema,
   streamQuerySchema,
   type CapabilitiesView,
   type CastUrlView,
   type PlayerSettingsView,
+  type SonicTracksView,
   type StreamQuery,
 } from '@tagave/shared';
-import { auditLog } from '@tagave/db';
+import { auditLog, trackLiveSql } from '@tagave/db';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getDb, getSql } from '../../db.js';
 import { getBoss } from '../../boss.js';
@@ -51,6 +54,7 @@ import {
   albumById,
   albumQueue,
   backendFor,
+  capabilitiesOf,
   capabilityOf,
   clearCapabilityCache,
   firstLibrary,
@@ -60,10 +64,13 @@ import {
   playerScanStatus,
   requestPlayerScan,
   songIdFor,
+  supportsSonicSimilarity,
   trackById,
   trackFileOffline,
   type PlayerLibrarySettings,
+  type TrackForUser,
 } from '../../lib/player.js';
+import { queueTracks } from '../../lib/playQueue.js';
 import { createProblemDetails } from '@tagave/shared/problem';
 import { hasPlayerPermission, permission, requirePlayer } from '../../lib/playerAccess.js';
 import { PlayerAccountError, personServer } from '../../lib/playerPeople.js';
@@ -285,14 +292,88 @@ async function streamTrack(request: FastifyRequest, reply: FastifyReply, userId:
   }
 }
 
+const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+async function resolveMappedSongId(
+  sql: ReturnType<typeof getSql>,
+  backend: PlayerBackend,
+  track: TrackForUser,
+): Promise<string | null> {
+  const known = await songIdFor(sql, track.id, backend.key);
+  if (known) return known;
+  const album = await albumById(sql, track.local_album_id);
+  if (!album) return null;
+  await albumQueue({ sql, boss: null }, backend, album, { requestScan: false }).catch(() => undefined);
+  return songIdFor(sql, track.id, backend.key);
+}
+
+/**
+ * Maps OpenSubsonic sonic matches back to live `local_tracks.id` rows in the
+ * same library, preserving exact server order and deduplicating.
+ */
+async function mapSonicMatchesToLocalTrackIds(
+  sql: ReturnType<typeof getSql>,
+  serverKey: string,
+  libraryId: string,
+  matches: readonly SonicMatch[],
+): Promise<string[]> {
+  const songIds = [...new Set(matches.map((m) => m.song.id).filter(Boolean))];
+  if (songIds.length === 0) return [];
+  const mappedRows = await sql<Array<{ song_id: string; local_track_id: string }>>`
+    select ptm.song_id, ptm.local_track_id::text as local_track_id
+      from player_track_map ptm
+      join local_tracks lt on lt.id = ptm.local_track_id
+      join local_albums la on la.id = lt.local_album_id
+     where ptm.server_key = ${serverKey}
+       and la.library_id = ${libraryId}::uuid
+       and ptm.song_id = any(${songIds}::text[])
+       and ${sql.unsafe(trackLiveSql('lt.audio_file_id'))}`;
+  const bySongId = new Map(mappedRows.map((r) => [r.song_id, r.local_track_id]));
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of matches) {
+    let localTrackId = bySongId.get(match.song.id) ?? null;
+    if (!localTrackId && match.song.path) {
+      const parts = match.song.path.normalize('NFC').replace(/\\/g, '/').split('/').filter(Boolean);
+      if (parts.length >= 2) {
+        const tail = parts.slice(-3).join('/');
+        const rows = await sql<Array<{ id: string }>>`
+          select lt.id::text as id
+            from local_tracks lt
+            join local_albums la on la.id = lt.local_album_id
+            join files af on af.id = lt.audio_file_id
+           where la.library_id = ${libraryId}::uuid
+             and lt.origin <> 'cue'
+             and ${sql.unsafe(trackLiveSql('af.id'))}
+             and (af.rel_path = ${tail} or af.rel_path like ${`%/${likeEscape(tail)}`})
+           limit 2`;
+        if (rows.length === 1) {
+          localTrackId = rows[0]!.id;
+          bySongId.set(match.song.id, localTrackId);
+          await sql`
+            insert into player_track_map (local_track_id, server_key, song_id, server_album_id, server_path, matched_by)
+            values (${localTrackId}::uuid, ${serverKey}, ${match.song.id}, ${match.song.albumId}, ${match.song.path}, 'path')
+            on conflict (local_track_id) do nothing`;
+        }
+      }
+    }
+    if (localTrackId && !seen.has(localTrackId)) {
+      seen.add(localTrackId);
+      out.push(localTrackId);
+    }
+  }
+  return out;
+}
+
 export async function createPlayerRoutes(fastify: FastifyInstance) {
   fastify.get('/capabilities', permission('player.use'), async (request: FastifyRequest) => {
     requireUser(request);
     const sql = getSql();
     const q = request.query as { libraryId?: string };
     const settings: PlayerLibrarySettings | null = (q.libraryId ? await libraryById(sql, q.libraryId) : await firstLibrary(sql))?.settings ?? null;
-    const player = settings ? await capabilityOf(backendFor(settings)) : await capabilityOf(backendFor({}));
-    return { player } satisfies CapabilitiesView;
+    const backend = settings ? backendFor(settings) : backendFor({});
+    return (await capabilitiesOf(backend)) satisfies CapabilitiesView;
   });
 
   fastify.get('/libraries/:libraryId/player', permission('player.use'), async (request: FastifyRequest) => {
@@ -489,6 +570,80 @@ export async function createPlayerRoutes(fastify: FastifyInstance) {
       if (err instanceof SubsonicError) throw new ApiError(502, 'Bad Gateway', err.message);
       throw err;
     }
+  });
+
+  fastify.get('/player/tracks/:localTrackId/sonic-similar', permission('player.use'), async (request: FastifyRequest): Promise<SonicTracksView> => {
+    requireUser(request);
+    const { localTrackId } = request.params as { localTrackId: string };
+    const parsed = sonicSimilarQuerySchema.safeParse(request.query ?? {});
+    if (!parsed.success) throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid query');
+    const sql = getSql();
+    const track = await trackById(sql, localTrackId);
+    if (!track) throw new ApiError(404, 'Not Found', 'Track not found');
+    const backend = backendFor(track.settings);
+    if (!backend) throw notInstalled();
+    if (!(await supportsSonicSimilarity(backend))) {
+      return { supported: false, tracks: [] };
+    }
+    const songId = await resolveMappedSongId(sql, backend, track);
+    if (!songId) {
+      return { supported: true, tracks: [] };
+    }
+    let matches: SonicMatch[];
+    try {
+      matches = await getSonicSimilarTracks(backend.server, songId, parsed.data.count);
+    } catch (err) {
+      if (err instanceof SubsonicError) {
+        if (err.httpStatus === 404) return { supported: false, tracks: [] };
+        if (err.code === 70) return { supported: true, tracks: [] };
+        throw new ApiError(502, 'Bad Gateway', err.message);
+      }
+      throw err;
+    }
+    const localIds = await mapSonicMatchesToLocalTrackIds(sql, backend.key, track.library_id, matches);
+    if (localIds.length === 0) return { supported: true, tracks: [] };
+    const tracks = await queueTracks({ sql, boss: null }, localIds);
+    return { supported: true, tracks };
+  });
+
+  fastify.get('/player/sonic-path', permission('player.use'), async (request: FastifyRequest): Promise<SonicTracksView> => {
+    requireUser(request);
+    const parsed = sonicPathQuerySchema.safeParse(request.query ?? {});
+    if (!parsed.success) throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid query');
+    const { fromTrackId, toTrackId, count } = parsed.data;
+    const sql = getSql();
+    const [fromTrack, toTrack] = await Promise.all([trackById(sql, fromTrackId), trackById(sql, toTrackId)]);
+    if (!fromTrack || !toTrack) throw new ApiError(404, 'Not Found', 'Track not found');
+    if (fromTrack.library_id !== toTrack.library_id) {
+      throw new ApiError(400, 'Bad Request', 'Both tracks must belong to the same library');
+    }
+    const backend = backendFor(fromTrack.settings);
+    if (!backend) throw notInstalled();
+    if (!(await supportsSonicSimilarity(backend))) {
+      return { supported: false, tracks: [] };
+    }
+    const [fromSongId, toSongId] = await Promise.all([
+      resolveMappedSongId(sql, backend, fromTrack),
+      resolveMappedSongId(sql, backend, toTrack),
+    ]);
+    if (!fromSongId || !toSongId) {
+      return { supported: true, tracks: [] };
+    }
+    let matches: SonicMatch[];
+    try {
+      matches = await findSonicPath(backend.server, fromSongId, toSongId, count);
+    } catch (err) {
+      if (err instanceof SubsonicError) {
+        if (err.httpStatus === 404) return { supported: false, tracks: [] };
+        if (err.code === 70) return { supported: true, tracks: [] };
+        throw new ApiError(502, 'Bad Gateway', err.message);
+      }
+      throw err;
+    }
+    const localIds = await mapSonicMatchesToLocalTrackIds(sql, backend.key, fromTrack.library_id, matches);
+    if (localIds.length === 0) return { supported: true, tracks: [] };
+    const tracks = await queueTracks({ sql, boss: null }, localIds);
+    return { supported: true, tracks };
   });
 
   fastify.get('/player/stream/:localTrackId', { exposeHeadRoute: false, ...permission('player.use') }, async (request: FastifyRequest, reply: FastifyReply) => {

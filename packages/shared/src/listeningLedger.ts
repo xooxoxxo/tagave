@@ -1,0 +1,102 @@
+import { z } from 'zod';
+
+/**
+ * Quiet Personal Listening Ledger (GET /api/v1/me/listening/ledger, `self`).
+ *
+ * Strict per-user private ledger across `player_plays`, `player_listens`, and
+ * manual `listens` (never leaks across household users).
+ */
+
+const YEAR_WINDOW_RE = /^(19|20)\d{2}$/;
+
+export const listeningLedgerWindowSchema = z
+  .string()
+  .trim()
+  .refine(
+    (v) => v === 'month' || v === 'year' || v === 'all' || YEAR_WINDOW_RE.test(v),
+    'window must be month, year, all, or a 4-digit year (YYYY)',
+  )
+  .default('month');
+
+export const listeningLedgerQuerySchema = z.object({
+  window: listeningLedgerWindowSchema,
+  libraryId: z.string().uuid().optional(),
+  cursor: z.string().trim().min(1).max(128).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+export type ListeningLedgerQuery = z.infer<typeof listeningLedgerQuerySchema>;
+
+export interface ListeningLedgerSummary {
+  totalPlays: number;
+  totalMinutes: number;
+  uniqueAlbums: number;
+  uniqueArtists: number;
+  firstTimeAlbums: number;
+  rediscoveredAlbums: number;
+}
+
+export interface ListeningLedgerTopAlbum {
+  id: string;
+  title: string;
+  artistCredit: string | null;
+  year: number | null;
+  coverUrl: string | null;
+  plays: number;
+  minutes: number;
+}
+
+export interface ListeningLedgerTopArtist {
+  id: string;
+  name: string;
+  plays: number;
+  minutes: number;
+}
+
+export interface ListeningLedgerTopLabel {
+  id: string;
+  name: string;
+  plays: number;
+  minutes: number;
+}
+
+export interface ListeningLedgerYearBucket {
+  year: number;
+  count: number;
+}
+
+export type ListeningLedgerTimelineKind = 'play' | 'album_listen' | 'manual_listen';
+
+export interface ListeningLedgerTimelineItem {
+  id: string;
+  kind: ListeningLedgerTimelineKind;
+  occurredAt: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  localAlbumId: string | null;
+  coverUrl: string | null;
+  durationMs: number | null;
+  tracksHeard: number | null;
+  tracksTotal: number | null;
+  format: string | null;
+  source: string;
+}
+
+export interface ListeningLedgerTimelineDay {
+  /** UTC calendar date (YYYY-MM-DD) */
+  date: string;
+  items: ListeningLedgerTimelineItem[];
+}
+
+export interface ListeningLedgerView {
+  window: string;
+  libraryId: string | null;
+  availableYears: number[];
+  summary: ListeningLedgerSummary;
+  topAlbums: ListeningLedgerTopAlbum[];
+  topArtists: ListeningLedgerTopArtist[];
+  topLabels: ListeningLedgerTopLabel[];
+  releaseYearHistogram: ListeningLedgerYearBucket[];
+  timeline: ListeningLedgerTimelineDay[];
+  nextCursor: string | null;
+}
