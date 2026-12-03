@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setCurrentRole } from '../lib/auth/usePermissions';
-import { CollectionRow, GetSelectedBar, canGetFlac, type CollectionItem } from '../features/collection/CollectionPage';
+import { CollectionRow, GetSelectedBar, canGetViaLidarrNow, type CollectionItem } from '../features/collection/CollectionPage';
 import { groupCopies } from '../features/collection/collectionGroups';
 import { COVER_SRC } from './fixtures';
 import styles from '../features/collection/CollectionPage.module.css';
@@ -93,7 +93,7 @@ const shelf: CollectionItem[] = [
     basicInfo: { title: 'Zuckerzeit', artists: ['Cluster'], year: 1974 }, format: 'Vinyl', shelfLocation: 'Crate 7', lidarr: { state: 'wanted', progress: null } },
 ];
 
-/** Shelf without files as the owner sees it with Lidarr on: select, Get FLAC, status dots. */
+/** Shelf without files as the owner sees it with Lidarr on: select, Get via Lidarr, status dots. */
 function ShelfRows({ items }: { items: CollectionItem[] }) {
   const [client] = useState(() => {
     setCurrentRole('owner');
@@ -105,9 +105,9 @@ function ShelfRows({ items }: { items: CollectionItem[] }) {
     <QueryClientProvider client={client}>
       <GetSelectedBar
         selected={items.filter((i) => selected.has(i.id))}
-        gettable={items.filter(canGetFlac)}
+        gettable={items.filter(canGetViaLidarrNow)}
         pending={false}
-        onSelectAll={(all) => setSelected(new Set(all ? items.filter(canGetFlac).map((i) => i.id) : []))}
+        onSelectAll={(all) => setSelected(new Set(all ? items.filter(canGetViaLidarrNow).map((i) => i.id) : []))}
         onGet={() => undefined}
       />
       <ul className={styles.list}>
@@ -117,7 +117,7 @@ function ShelfRows({ items }: { items: CollectionItem[] }) {
             lidarr={{
               canGet: true,
               selected: selected.has(g.lead.id),
-              selectable: canGetFlac(g.lead),
+              selectable: canGetViaLidarrNow(g.lead),
               onSelect: (on) => setSelected((prev) => { const next = new Set(prev); if (on) next.add(g.lead.id); else next.delete(g.lead.id); return next; }),
               pending: false,
               onGet: () => undefined,
@@ -129,7 +129,7 @@ function ShelfRows({ items }: { items: CollectionItem[] }) {
 }
 
 export const ShelfWithoutFiles: Story = {
-  name: 'Shelf without files · Desktop, Get FLAC',
+  name: 'Shelf without files · Desktop, Get via Lidarr',
   tags: ['shot-viewport', 'viewport-1280'],
   render: () => <ShelfRows items={shelf} />,
 };

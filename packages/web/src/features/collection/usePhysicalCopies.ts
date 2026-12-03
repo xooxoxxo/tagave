@@ -24,9 +24,14 @@ export function useUpdatePhysicalCopy(libraryId: string | undefined) {
   });
 }
 
-/** One lookup per press (not a cached query): a shop's barcode is asked about once. */
-export function useBarcodeLookup(libraryId: string | undefined) {
+/**
+ * One lookup per press (not a cached query): a shop's barcode is asked about
+ * once. `remote: false` asks the library alone, which answers at once.
+ */
+export function useBarcodeLookup(libraryId: string | undefined, opts: { remote?: boolean } = {}) {
+  const remote = opts.remote ?? true;
   return useMutation({
-    mutationFn: (code: string) => api.get<BarcodeLookupView>(`/libraries/${libraryId}/collection/barcode/${encodeURIComponent(code)}`),
+    mutationFn: (code: string) =>
+      api.get<BarcodeLookupView>(`/libraries/${libraryId}/collection/barcode/${encodeURIComponent(code)}${remote ? '' : '?remote=0'}`),
   });
 }

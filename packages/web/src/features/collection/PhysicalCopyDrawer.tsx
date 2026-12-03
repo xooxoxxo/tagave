@@ -138,12 +138,22 @@ export function addBody(d: PhysicalCopyDraft, pick: PressingPick | null): Physic
   };
 }
 
-export function patchBody(d: PhysicalCopyDraft, identityEditable: boolean, linkedApp = false): PhysicalPatchRequest {
+function fullPatch(d: PhysicalCopyDraft, identityEditable: boolean, linkedApp: boolean): Record<string, unknown> {
   const year = d.year.trim() ? parseInt(d.year, 10) : null;
   return {
     ...collectorBody(d, !linkedApp),
     ...(identityEditable ? { title: d.title.trim(), artist: d.artist.trim(), year, format: d.format } : {}),
   };
+}
+
+/**
+ * Only what the owner changed since the drawer opened: a field someone else
+ * (or a Discogs sync) changed meanwhile is not written back with its old value.
+ */
+export function patchBody(d: PhysicalCopyDraft, initial: PhysicalCopyDraft, identityEditable: boolean, linkedApp = false): PhysicalPatchRequest {
+  const now = fullPatch(d, identityEditable, linkedApp);
+  const before = fullPatch(initial, identityEditable, linkedApp);
+  return Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k]))) as PhysicalPatchRequest;
 }
 
 const FORMAT_OPTIONS = PHYSICAL_FORMATS.map((f) => ({ value: f, label: f }));
@@ -160,7 +170,13 @@ export interface PhysicalCopyFormProps {
   formatLabel?: string | null | undefined;
   initial: PhysicalCopyDraft;
   /** the barcode lookup, when adding */
-  lookup?: { pending: boolean; view: BarcodeLookupView | null; error: string | null };
+  lookup?: {
+    pending: boolean;
+    view: BarcodeLookupView | null;
+    error: string | null;
+    /** the library answered; MusicBrainz and Discogs are still being asked */
+    remotePending?: boolean;
+  };
   onLookup?: ((code: string) => void) | undefined;
   onSubmit: (draft: PhysicalCopyDraft, pick: PressingPick | null) => void;
   onCancel: () => void;
@@ -199,7 +215,9 @@ export function PhysicalCopyForm({ mode, identityEditable, discogsCopy = false, 
     if (!found) onSubmit(draft, pick);
   };
 
-  const owned = lookup?.view ? barcodeOwnedLine(lookup.view) : null;
+  // a lookup speaks for the barcode it was made for: typing another one hides it
+  const view = lookup?.view && lookup.view.code === normalizeBarcode(draft.barcode) ? lookup.view : null;
+  const owned = view ? barcodeOwnedLine(view) : null;
   const canLookUp = !!onLookup && !!normalizeBarcode(draft.barcode);
 
   return (
@@ -214,7 +232,7 @@ export function PhysicalCopyForm({ mode, identityEditable, discogsCopy = false, 
           <div className={styles.lookupRow}>
             <TextField
               label="Barcode" inputMode="numeric" autoComplete="off" placeholder="EAN or UPC"
-              value={draft.barcode} onChange={(e) => set('barcode', e.target.value)} error={fieldError('barcode')}
+              value={draft.barcode} onChange={(e) => { set('barcode', e.target.value); setPick(null); }} error={fieldError('barcode')}
               onKeyDown={(e) => { if (e.key === 'Enter' && onLookup && canLookUp) { e.preventDefault(); onLookup(normalizeBarcode(draft.barcode)!); } }}
             />
             {onLookup && (
@@ -223,15 +241,16 @@ export function PhysicalCopyForm({ mode, identityEditable, discogsCopy = false, 
             )}
           </div>
           {lookup?.error && <p className={styles.note} role="alert">{lookup.error}</p>}
-          {lookup?.view && (
+          {view && (
             <div className={styles.lookup} aria-live="polite">
               <p className={styles.status}>
                 <span className={owned ? `${styles.dot} ${styles.dotOk}` : styles.dot} aria-hidden="true" />
                 {owned ?? 'Not in your library yet'}
               </p>
-              {lookup.view.candidates.length > 0 && (
+              {lookup?.remotePending && <p className={styles.note} role="status">Asking MusicBrainz and Discogs…</p>}
+              {view.candidates.length > 0 && (
                 <ul className={styles.candidates} aria-label="Pressings with this barcode">
-                  {lookup.view.candidates.map((c) => {
+                  {view.candidates.map((c) => {
                     const facts = [c.year, c.country, c.format, [c.label, c.catalogNumber].filter(Boolean).join(' ')].filter(Boolean);
                     const picked = !!pick && pick.releaseMbid === c.releaseMbid && pick.discogsReleaseId === c.discogsReleaseId;
                     return (
@@ -254,7 +273,7 @@ export function PhysicalCopyForm({ mode, identityEditable, discogsCopy = false, 
                   })}
                 </ul>
               )}
-              {lookup.view.candidates.length === 0 && lookup.view.remote.musicbrainz !== 'ok' && lookup.view.remote.discogs !== 'ok' && (
+              {!lookup?.remotePending && view.candidates.length === 0 && view.remote.musicbrainz !== 'ok' && view.remote.discogs !== 'ok' && (
                 <p className={styles.note}>MusicBrainz and Discogs did not answer. Fill the record in by hand.</p>
               )}
             </div>
@@ -387,12 +406,14 @@ export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, 
   const add = useAddPhysicalCopy(libraryId);
   const update = useUpdatePhysicalCopy(libraryId);
   const lookup = useBarcodeLookup(libraryId);
+  const localLookup = useBarcodeLookup(libraryId, { remote: false });
   const [error, setError] = useState<string | null>(null);
   // a fresh form each time it opens (the sheet mounts the form only while open)
   useEffect(() => {
     if (!open) return;
     setError(null);
     lookup.reset();
+    localLookup.reset();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const identityEditable = !item || item.source?.local === true;
@@ -400,7 +421,7 @@ export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, 
   const submit = (draft: PhysicalCopyDraft, pick: PressingPick | null) => {
     setError(null);
     if (item) {
-      update.mutate({ itemId: item.id, ...patchBody(draft, identityEditable, item.source?.relayed === true) }, {
+      update.mutate({ itemId: item.id, ...patchBody(draft, draftOf(item), identityEditable, item.source?.relayed === true) }, {
         onSuccess: (res) => { close(); showToast({ message: res.pushQueued ? 'Saved. Sending the notes to Discogs.' : 'Saved' }); },
         onError: (err) => setError(detailOf(err, 'Not saved. Try again.')),
       });
@@ -422,8 +443,14 @@ export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, 
         formatLabel: item?.format,
         initial: item ? draftOf(item) : EMPTY_DRAFT,
         ...(item ? {} : {
-          lookup: { pending: lookup.isPending, view: lookup.data ?? null, error: lookup.error ? detailOf(lookup.error, 'The lookup did not answer. Try again.') : null },
-          onLookup: (code: string) => lookup.mutate(code),
+          // the library answers at once; the pressings follow when MusicBrainz and Discogs do
+          lookup: {
+            pending: localLookup.isPending || (lookup.isPending && !localLookup.data),
+            remotePending: lookup.isPending && !!localLookup.data,
+            view: lookup.data ?? localLookup.data ?? null,
+            error: lookup.error ? detailOf(lookup.error, 'MusicBrainz and Discogs did not answer. Try again.') : localLookup.error ? detailOf(localLookup.error, 'The lookup did not answer. Try again.') : null,
+          },
+          onLookup: (code: string) => { localLookup.mutate(code); lookup.mutate(code); },
         }),
         onSubmit: submit,
         onCancel: close,

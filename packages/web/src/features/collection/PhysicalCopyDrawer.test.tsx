@@ -3,13 +3,13 @@
  * and patch bodies ('' clears a field, a price is cents), refuses what the API
  * would refuse before sending, says "Already owned on Vinyl (Shelf B3)" from a
  * lookup, and a Discogs copy keeps its title and format to Discogs.
- * Shelf without files: the Lidarr status line and when Get FLAC may ask.
+ * Shelf without files: the Lidarr status line and when Get via Lidarr may ask.
  */
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BarcodeLookupView } from '@tagave/shared';
 import { EMPTY_DRAFT, PhysicalCopyForm, addBody, centsOf, draftOf, draftProblem, patchBody } from './PhysicalCopyDrawer';
-import { canGetFlac, lidarrStatusOf } from './CollectionPage';
+import { canGetViaLidarrNow, lidarrActive, lidarrStatusOf, oneEachAlbum } from './CollectionPage';
 
 const noop = () => undefined;
 
@@ -44,10 +44,18 @@ describe('the copy form', () => {
   it('a Discogs copy sends only what is its own to change; a linked app’s keeps its notes and grades', () => {
     const draft = draftOf({ id: 'c1', format: '2×Vinyl', basicInfo: { title: 'T', artists: ['A'], year: 1999 }, notes: 'n', shelfLocation: null, purchasePriceCents: 1999 });
     expect(draft).toMatchObject({ format: 'Vinyl', year: '1999', purchasePrice: '19.99', shelfLocation: '' });
-    expect(patchBody(draft, false)).not.toHaveProperty('title');
-    expect(patchBody(draft, false)).toMatchObject({ notes: 'n', shelfLocation: '', purchasePriceCents: 1999 });
-    expect(patchBody(draft, false, true)).not.toHaveProperty('notes');
-    expect(patchBody(draft, true)).toMatchObject({ title: 'T', artist: 'A', year: 1999, format: 'Vinyl' });
+    const edited = { ...draft, notes: 'new', shelfLocation: 'A1', title: 'T2' };
+    expect(patchBody(edited, draft, false)).toEqual({ notes: 'new', shelfLocation: 'A1' });
+    expect(patchBody(edited, draft, false, true)).toEqual({ shelfLocation: 'A1' });
+    expect(patchBody(edited, draft, true)).toEqual({ notes: 'new', shelfLocation: 'A1', title: 'T2' });
+  });
+
+  it('sends only what the owner changed, so a field changed meanwhile keeps its new value', () => {
+    const before = draftOf({ id: 'c1', format: 'Vinyl', basicInfo: { title: 'T' }, notes: 'n', mediaCondition: 'Mint (M)', shelfLocation: 'B3' });
+    expect(patchBody(before, before, false)).toEqual({});
+    expect(patchBody({ ...before, shelfLocation: 'C1' }, before, false)).toEqual({ shelfLocation: 'C1' });
+    // a clear is a change: sent empty, which the API stores as null
+    expect(patchBody({ ...before, notes: '' }, before, false)).toEqual({ notes: '' });
   });
 
   it('says what the library already has, then the pressings', () => {
@@ -72,6 +80,28 @@ describe('the copy form', () => {
     expect(html).not.toMatch(/—/);
   });
 
+  it('a lookup speaks only for its own barcode, and a pressing owned by its release counts as owned', () => {
+    const view: BarcodeLookupView = {
+      code: '5012394144777', physical: [], digital: [],
+      candidates: [{
+        source: 'discogs', releaseMbid: null, releaseGroupMbid: null, discogsReleaseId: 42, title: 'Purple', artist: 'Baroness',
+        year: 2015, country: null, format: 'Vinyl', label: null, catalogNumber: null, ownedDigital: false, ownedPhysical: true, inWantlist: false,
+      }],
+      remote: { musicbrainz: 'ok', discogs: 'ok' },
+    };
+    const render = (barcode: string) => renderToStaticMarkup(
+      <PhysicalCopyForm mode="add" identityEditable initial={{ ...EMPTY_DRAFT, barcode }} lookup={{ pending: false, view, error: null }}
+        onLookup={noop} onSubmit={noop} onCancel={noop} saving={false} error={null} />,
+    );
+    const same = render(view.code);
+    expect(same).toContain('Already on your shelf');
+    expect(same).not.toContain('Not in your library yet');
+    // another barcode typed since: the old results are not shown, so they cannot be used for it
+    const other = render('0602537148371');
+    expect(other).not.toContain('Purple');
+    expect(other).not.toContain('Already on your shelf');
+  });
+
   it('a Discogs copy shows its title, not a field for it, and says where notes go', () => {
     const html = renderToStaticMarkup(
       <PhysicalCopyForm mode="edit" identityEditable={false} discogsCopy initial={{ ...EMPTY_DRAFT, title: 'Purple', artist: 'Baroness' }}
@@ -93,10 +123,20 @@ describe('Shelf without files', () => {
     expect(lidarrStatusOf({ state: 'done', progress: null })).toEqual({ label: 'In library', tone: 'ok' });
   });
 
-  it('Get FLAC asks only for a known album not already on its way', () => {
-    expect(canGetFlac({ releaseGroupId: null, lidarr: null })).toBe(false);
-    expect(canGetFlac({ releaseGroupId: 'rg', lidarr: null })).toBe(true);
-    expect(canGetFlac({ releaseGroupId: 'rg', lidarr: { state: 'downloading', progress: 3 } })).toBe(false);
-    expect(canGetFlac({ releaseGroupId: 'rg', lidarr: { state: 'not_found', progress: null } })).toBe(true);
+  it('Get via Lidarr asks only for a known album not already on its way', () => {
+    expect(canGetViaLidarrNow({ releaseGroupId: null, lidarr: null })).toBe(false);
+    expect(canGetViaLidarrNow({ releaseGroupId: 'rg', lidarr: null })).toBe(true);
+    expect(canGetViaLidarrNow({ releaseGroupId: 'rg', lidarr: { state: 'downloading', progress: 3 } })).toBe(false);
+    expect(canGetViaLidarrNow({ releaseGroupId: 'rg', lidarr: { state: 'not_found', progress: null } })).toBe(true);
+    // a Discogs-only album has no MusicBrainz id for Lidarr to ask by
+    expect(canGetViaLidarrNow({ releaseGroupId: 'rg', lidarr: null, lidarrGettable: false })).toBe(false);
+  });
+
+  it('asks Lidarr once per album, and keeps refreshing while a request moves', () => {
+    expect(oneEachAlbum([{ releaseGroupId: 'a' }, { releaseGroupId: 'a' }, { releaseGroupId: 'b' }, { releaseGroupId: null }]))
+      .toEqual([{ releaseGroupId: 'a' }, { releaseGroupId: 'b' }]);
+    expect(lidarrActive({ state: 'downloading', progress: 10 })).toBe(true);
+    expect(lidarrActive({ state: 'done', progress: null })).toBe(false);
+    expect(lidarrActive(null)).toBe(false);
   });
 });

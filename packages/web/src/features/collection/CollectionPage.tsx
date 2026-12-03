@@ -92,6 +92,8 @@ export interface CollectionItem extends Partial<CollectorFieldsView> {
   source?: { label: string; relayed: boolean; local?: boolean };
   /** the album's Lidarr request (Shelf without files) */
   lidarr?: CollectionLidarrView | null;
+  /** its album has a MusicBrainz id, which Lidarr asks by (a Discogs-only album has none) */
+  lidarrGettable?: boolean;
 }
 
 /** Shelf without files: the quiet status of a record's album in Lidarr. */
@@ -104,9 +106,23 @@ export function lidarrStatusOf(l: CollectionLidarrView | null | undefined): { la
   return { label: 'Requested', tone: 'dew' };
 }
 
-/** Whether Get FLAC may ask Lidarr for this record's album now. */
-export const canGetFlac = (item: Pick<CollectionItem, 'releaseGroupId' | 'lidarr'>) =>
-  !!item.releaseGroupId && (!item.lidarr || item.lidarr.state === 'not_found');
+/** Whether Get via Lidarr may ask Lidarr for this record's album now. */
+export const canGetViaLidarrNow = (item: Pick<CollectionItem, 'releaseGroupId' | 'lidarr' | 'lidarrGettable'>) =>
+  !!item.releaseGroupId && item.lidarrGettable !== false && (!item.lidarr || item.lidarr.state === 'not_found');
+
+/** One per album: two pressings of one album are one Lidarr request. */
+export function oneEachAlbum<T extends Pick<CollectionItem, 'releaseGroupId'>>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((i) => {
+    if (!i.releaseGroupId || seen.has(i.releaseGroupId)) return false;
+    seen.add(i.releaseGroupId);
+    return true;
+  });
+}
+
+/** A Lidarr request still moving (asked, downloading, importing): the list keeps refreshing until it lands. */
+export const lidarrActive = (l: CollectionLidarrView | null | undefined) =>
+  !!l && (l.state === 'wanted' || l.state === 'downloading' || l.state === 'imported');
 
 /** collection_sources.provider of a collection a linked app relays */
 const RELAYED = 'music-connections';
@@ -178,7 +194,13 @@ export function CollectionPage() {
   const addButton = useRef<HTMLButtonElement>(null);
   const openDrawer = (item: CollectionItem | null) => { setDrawerWanted(true); setDrawer({ open: true, item }); };
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const collection = useCollection(libraryId, { view }, { polling: source?.status === 'syncing' });
+  // Shelf without files refreshes while a Lidarr request moves, as the artist page does
+  const [lidarrPolling, setLidarrPolling] = useState(false);
+  const collection = useCollection(libraryId, { view }, { polling: source?.status === 'syncing' || lidarrPolling });
+  useEffect(() => {
+    const items = (collection.data as { items?: CollectionItem[] } | undefined)?.items ?? [];
+    setLidarrPolling(view === 'physical_only' && items.some((i) => lidarrActive(i.lidarr)));
+  }, [collection.data, view]);
   const sync = useSyncCollection(libraryId);
   const remap = useRemapCollection(libraryId);
   // The options endpoint answers 400 until a Discogs source exists: ask only once one does.
@@ -210,9 +232,9 @@ export function CollectionPage() {
   // a selection belongs to the Shelf without files list it was made in
   useEffect(() => { setSelected(new Set()); }, [view]);
 
-  // Get FLAC: ask Lidarr for each album, one after another (the owner's Get, as on the wantlist)
-  const getFlac = async (targets: CollectionItem[]) => {
-    const list = targets.filter(canGetFlac).slice(0, GET_SELECTED_MAX);
+  // Get via Lidarr: ask Lidarr for each album once, one after another (the owner's Get, as on the wantlist)
+  const getViaLidarr = async (targets: CollectionItem[]) => {
+    const list = oneEachAlbum(targets.filter(canGetViaLidarrNow)).slice(0, GET_SELECTED_MAX);
     if (list.length === 0) return;
     let failed = 0;
     for (const item of list) {
@@ -223,6 +245,7 @@ export function CollectionPage() {
       }
     }
     setSelected(new Set());
+    if (failed < list.length) setLidarrPolling(true);
     invalidatePhysical();
     const sent = list.length - failed;
     if (failed === 0) showToast({ message: sent === 1 ? `Requested ${titleOf(list[0]!)} in Lidarr` : `Requested ${sent} albums in Lidarr` });
@@ -367,10 +390,10 @@ export function CollectionPage() {
             {view === 'physical_only' && canGetViaLidarr && groups.length > 0 && (
               <GetSelectedBar
                 selected={groups.filter((g) => selected.has(g.lead.id)).map((g) => g.lead)}
-                gettable={groups.map((g) => g.lead).filter(canGetFlac)}
+                gettable={oneEachAlbum(groups.map((g) => g.lead).filter(canGetViaLidarrNow))}
                 pending={lidarrGet.isPending}
-                onSelectAll={(all) => setSelected(new Set(all ? groups.map((g) => g.lead).filter(canGetFlac).slice(0, GET_SELECTED_MAX).map((i) => i.id) : []))}
-                onGet={(list) => void getFlac(list)}
+                onSelectAll={(all) => setSelected(new Set(all ? oneEachAlbum(groups.map((g) => g.lead).filter(canGetViaLidarrNow)).slice(0, GET_SELECTED_MAX).map((i) => i.id) : []))}
+                onGet={(list) => void getViaLidarr(list)}
               />
             )}
             {collection.isLoading && <p className={styles.loading}>Loading…</p>}
@@ -384,14 +407,14 @@ export function CollectionPage() {
                     lidarr: {
                       canGet: canGetViaLidarr,
                       selected: selected.has(group.lead.id),
-                      selectable: canGetViaLidarr && canGetFlac(group.lead) && (selected.has(group.lead.id) || selected.size < GET_SELECTED_MAX),
+                      selectable: canGetViaLidarr && canGetViaLidarrNow(group.lead) && (selected.has(group.lead.id) || selected.size < GET_SELECTED_MAX),
                       onSelect: (on: boolean) => setSelected((prev) => {
                         const next = new Set(prev);
                         if (on) next.add(group.lead.id); else next.delete(group.lead.id);
                         return next;
                       }),
                       pending: lidarrGet.isPending && lidarrGet.variables === group.lead.releaseGroupId,
-                      onGet: () => void getFlac([group.lead]),
+                      onGet: () => void getViaLidarr([group.lead]),
                     },
                   } : {})}
                 />
@@ -526,7 +549,7 @@ export function CollectionRow({ group, view, libraryId, onEdit, lidarr }: {
   const local = item.source?.local === true;
   const lidarrStatus = lidarr ? lidarrStatusOf(item.lidarr) : null;
   let primary: React.ReactNode = null;
-  if (lidarr?.canGet && canGetFlac(item)) primary = <Button size="sm" variant="secondary" loading={lidarr.pending} onClick={lidarr.onGet} aria-label={`Get FLAC of ${title} through Lidarr`}>Get FLAC</Button>;
+  if (lidarr?.canGet && canGetViaLidarrNow(item)) primary = <Button size="sm" variant="secondary" loading={lidarr.pending} onClick={lidarr.onGet} aria-label={`Get ${title} via Lidarr`}>Get via Lidarr</Button>;
   else if (!canCare) primary = album ? <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton> : discogsLink;
   else if (failed && !relayed) primary = <Button size="sm" variant="secondary" loading={retryPush.isPending} onClick={() => retryPush.mutate(failed.id)}>Retry</Button>;
   else if (album) primary = <LinkButton size="sm" variant="secondary" to="/albums/$albumId" params={{ albumId: album.id }}>Open album</LinkButton>;
@@ -543,7 +566,14 @@ export function CollectionRow({ group, view, libraryId, onEdit, lidarr }: {
       : { key: 'remove', label: local ? 'Remove from shelf' : 'Remove from collection', tone: 'danger', separated: true, onSelect: () => remove(item, `Removed ${title}`) };
   // a relayed record is changed in the app it comes from: no removal here
   const menu: MenuItem[] = !canCare ? openOnDiscogs : [
-    ...(onEdit ? [{ key: 'edit', label: 'Edit details…', hint: local ? 'Shelf, purchase, pressing and the record itself' : 'Shelf, purchase and pressing', onSelect: () => onEdit(item) }] : []),
+    // one entry per copy when the row holds several: each has its own shelf, purchase and grades
+    ...(!onEdit ? [] : copies.length > 1
+      ? copies.map((c, i) => ({
+          key: `edit:${c.id}`, label: `Edit copy ${i + 1}…`,
+          hint: [c.shelfLocation ? `Shelf ${c.shelfLocation}` : null, c.mediaCondition, c.purchaseShop].filter(Boolean).join(' · ') || 'Shelf, purchase and pressing',
+          onSelect: () => onEdit(c),
+        }))
+      : [{ key: 'edit', label: 'Edit details…', hint: local ? 'Shelf, purchase, pressing and the record itself' : 'Shelf, purchase and pressing', onSelect: () => onEdit(item) }]),
     ...(extra && !relayed ? [{ key: 'keep-both', label: 'I own both', hint: 'Not a duplicate: keep every copy', disabled: keepBoth.isPending, onSelect: () => void ownBoth() }] : []),
     ...(isUnmapped ? [{ key: 'by-url', label: 'Link by URL or ID…', hint: 'Paste a MusicBrainz or Discogs address', onSelect: () => setLinkOpen(true) }] : []),
     ...openOnDiscogs,
@@ -569,7 +599,7 @@ export function CollectionRow({ group, view, libraryId, onEdit, lidarr }: {
       <div className={styles.rowMain}>
         {lidarr?.canGet && (
           <span className={styles.selectCell}>
-            {canGetFlac(item) && (
+            {canGetViaLidarrNow(item) && (
               <input type="checkbox" className={styles.select} aria-label={`Select ${title}`} checked={lidarr.selected}
                 disabled={!lidarr.selectable} onChange={(e) => lidarr.onSelect(e.target.checked)} />
             )}
