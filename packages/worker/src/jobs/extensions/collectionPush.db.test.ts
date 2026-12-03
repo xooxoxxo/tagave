@@ -10,7 +10,7 @@ import { and, eq } from 'drizzle-orm';
 import { collectionItems, collectionSources, libraries, users, makeDb } from '@tagave/db';
 import pino from 'pino';
 import type { WorkerContext } from '../../lib/context.js';
-import { collectionPushJob, collectionRemoveJob, collectionSyncJob, pullUpdate } from './collectionSync.js';
+import { collectionPushJob, collectionRemoveJob, collectionSyncJob } from './collectionSync.js';
 
 const discogs = vi.hoisted(() => ({
   getIdentity: vi.fn(async () => ({ username: 'owner' })),
@@ -131,41 +131,72 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('collection push and remove (db)
       expect(await row(id)).toMatchObject({ providerItemId: null, pushState: 'failed' });
     });
 
-    it('sends a cleared field to Discogs as empty, and keeps the date the copy was added (P2)', async () => {
+    const sentFields = () => (discogs.setCollectionField.mock.calls as unknown as unknown[][]).map((c) => [c[4], c[5]]);
+    const page = (notes: Array<{ fieldId: number; value: string }>, instanceId = 88) => ({
+      pages: 1,
+      items: [{
+        instanceId, releaseId: 3717454, folderId: 1, rating: 0, dateAdded: '2019-05-01T00:00:00Z',
+        title: 'T', artists: ['A'], labels: [], formats: [], genres: [], styles: [], notes,
+      }],
+    });
+
+    it('an edit sends only the fields the owner changed, a cleared one as empty, and keeps the date added (round 2 P1)', async () => {
       discogs.getCollectionFields.mockResolvedValueOnce(fields as never);
       const added = new Date('2019-05-01T00:00:00Z');
-      const id = await seed({ providerItemId: '77', pushState: 'pending', notes: null, mediaCondition: 'Good (G)', dateAdded: added });
-      await collectionPushJob(ctx, { libraryId, itemId: id, fields: ['notes'] });
+      const id = await seed({ providerItemId: '77', pushState: 'pending', notes: null, mediaCondition: 'Good (G)', rating: 4, dateAdded: added, pendingFields: ['notes'] });
+      await collectionPushJob(ctx, { libraryId, itemId: id });
       expect(discogs.addToCollection).not.toHaveBeenCalled();
-      const calls = discogs.setCollectionField.mock.calls as unknown as unknown[][];
-      expect(calls.map((c) => [c[4], c[5]])).toEqual([[1, 'Good (G)'], [3, '']]);
+      expect(discogs.setCollectionRating).not.toHaveBeenCalled();
+      // the grade is not sent: someone may have changed it on Discogs
+      expect(sentFields()).toEqual([[3, '']]);
       const r = await row(id);
-      expect(r).toMatchObject({ pushState: 'synced' });
+      expect(r).toMatchObject({ pushState: 'synced', pendingFields: [] });
       expect(r.dateAdded.toISOString()).toBe(added.toISOString());
     });
 
-    it('keeps an edit waiting for its push when a pull lands first (P1)', async () => {
-      expect(pullUpdate({ pushState: 'synced' }, { notes: 'old', mediaCondition: null, sleeveCondition: null, rating: 1, folderId: 2 }))
-        .toEqual({ notes: 'old', mediaCondition: null, sleeveCondition: null, rating: 1, folderId: 2 });
-      expect(pullUpdate({ pushState: 'pending' }, { notes: 'old', mediaCondition: null, sleeveCondition: null, rating: 1, folderId: 2 }))
-        .toEqual({ folderId: 2 });
-
+    it('an edit saved while the copy is still being added waits, then edits that one instance (round 2 P1)', async () => {
       discogs.getCollectionFields.mockResolvedValue(fields as never);
-      const id = await seed({ providerItemId: '88', pushState: 'pending', notes: 'signed sleeve', mediaCondition: 'Mint (M)' });
-      discogs.listCollectionPage.mockResolvedValueOnce({
-        pages: 1,
-        items: [{
-          instanceId: 88, releaseId: 3717454, folderId: 1, rating: 0, dateAdded: '2019-05-01T00:00:00Z',
-          title: 'T', artists: ['A'], labels: [], formats: [], genres: [], styles: [],
-          notes: [{ fieldId: 1, value: 'Good (G)' }, { fieldId: 3, value: 'old note' }],
-        }],
-      } as never);
+      const id = await seed({ notes: 'first' });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      discogs.addToCollection.mockImplementationOnce(async () => { await gate; return { instanceId: 901 }; });
+      const adding = collectionPushJob(ctx, { libraryId, itemId: id });
+      await new Promise((r) => setTimeout(r, 200));
+      // the owner's PATCH meanwhile: a new value and its name in pending_fields, then a second job
+      await db.update(collectionItems).set({ notes: 'second', pendingFields: ['notes'], pushState: 'pending' }).where(eq(collectionItems.id, id));
+      const editing = collectionPushJob(ctx, { libraryId, itemId: id });
+      await new Promise((r) => setTimeout(r, 200));
+      release();
+      await Promise.all([adding, editing]);
+      expect(discogs.addToCollection).toHaveBeenCalledTimes(1);
+      // the add sent what it read; the waiting edit sent the newer note to the same instance
+      expect((discogs.setCollectionField.mock.calls as unknown as unknown[][]).map((c) => [c[3], c[5]])).toEqual([[901, 'first'], [901, 'second']]);
+      expect(await row(id)).toMatchObject({ providerItemId: '901', pushState: 'synced', pendingFields: [] });
+      discogs.getCollectionFields.mockResolvedValue([]);
+    });
+
+    it('keeps a cleared field pending when Discogs refuses it, so Retry clears it (round 2 P2)', async () => {
+      discogs.getCollectionFields.mockResolvedValue(fields as never);
+      const id = await seed({ providerItemId: '78', pushState: 'pending', notes: null, pendingFields: ['notes'] });
+      discogs.setCollectionField.mockRejectedValueOnce(new Error('Discogs 500'));
+      await collectionPushJob(ctx, { libraryId, itemId: id });
+      expect(await row(id)).toMatchObject({ pushState: 'failed', pendingFields: ['notes'] });
+      // Retry queues the job with no field names: pending_fields still says what to send
+      await collectionPushJob(ctx, { libraryId, itemId: id });
+      expect(sentFields()).toEqual([[3, ''], [3, '']]);
+      expect(await row(id)).toMatchObject({ pushState: 'synced', pendingFields: [] });
+      discogs.getCollectionFields.mockResolvedValue([]);
+    });
+
+    it('a pull keeps the fields waiting for their push and takes the rest from Discogs (P1, round 2 P2)', async () => {
+      discogs.getCollectionFields.mockResolvedValue(fields as never);
+      const id = await seed({ providerItemId: '88', pushState: 'pending', notes: 'signed sleeve', mediaCondition: 'Mint (M)', pendingFields: ['notes'] });
+      discogs.listCollectionPage.mockResolvedValueOnce(page([{ fieldId: 1, value: 'Good (G)' }, { fieldId: 3, value: 'old note' }]) as never);
       await collectionSyncJob(ctx, { libraryId });
-      expect(await row(id)).toMatchObject({ notes: 'signed sleeve', mediaCondition: 'Mint (M)', pushState: 'pending', removedAt: null });
-      // the push then sends the owner's values, not the ones the pull saw
-      await collectionPushJob(ctx, { libraryId, itemId: id, fields: ['notes', 'mediaCondition'] });
-      const calls = discogs.setCollectionField.mock.calls as unknown as unknown[][];
-      expect(calls.map((c) => [c[4], c[5]])).toEqual([[1, 'Mint (M)'], [3, 'signed sleeve']]);
+      // notes waits for its push; the grade nobody edited here follows Discogs
+      expect(await row(id)).toMatchObject({ notes: 'signed sleeve', mediaCondition: 'Good (G)', pushState: 'pending', removedAt: null });
+      await collectionPushJob(ctx, { libraryId, itemId: id });
+      expect(sentFields()).toEqual([[3, 'signed sleeve']]);
       discogs.getCollectionFields.mockResolvedValue([]);
     });
   });
