@@ -13,10 +13,11 @@
  * the page says so, and it stops waiting after a minute instead of spinning.
  */
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { useParams } from '@tanstack/react-router';
+import type { CreditRoleGroupView } from '@tagave/shared';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCan } from '../../lib/auth/usePermissions';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
-import { useArtist, useEnrichArtist, useFollowArtist, useReopenGap, useFollowRules, usePatchArtistFollowRules, useResetArtistFollowRules } from './useArtists';
+import { useArtist, useEnrichArtist, useFollowArtist, useReopenGap, useFollowRules, usePatchArtistFollowRules, useResetArtistFollowRules, usePersonCredits } from './useArtists';
 import { PageShell, Button, CloseIcon, IconButton, showToast } from '../../ui/primitives';
 import { PageBackActionContext } from '../../ui/primitives/PageShell';
 import { isNotFound, NotFoundPage } from '../../app/shell/NotFound';
@@ -37,6 +38,7 @@ import { fetchArtistMix, useArtistSimilar, useFollowSimilar } from './useSimilar
 import { usePlaybackAvailable } from '../player/usePlayer';
 import { playTracks } from '../player/engine';
 import { showsSimilar, similarCount, type SimilarArtistsViewProps } from './SimilarArtists';
+import { PersonCreditsView } from './PersonCreditsTab';
 import styles from './ArtistPage.module.css';
 
 const NO_GLIDE = { x: 0, y: 0 };
@@ -47,7 +49,24 @@ export function ArtistPage() {
   const [{ artistLayout }] = useDisplayPrefs();
   const { libraryId } = useCurrentLibrary();
   const { artistId } = useParams({ from: '/layout/artists/$artistId' });
+  const artistSearch = useSearch({ strict: false }) as { tab?: 'credits' };
+  const navigate = useNavigate();
+  const [creditRole, setCreditRole] = useState<CreditRoleGroupView | null>(null);
   const { data: artist, isLoading, error, waiting, restartPolling } = useArtist(libraryId, artistId);
+  const allCreditsQuery = usePersonCredits(libraryId, artistId, null);
+  const filteredCreditsQuery = usePersonCredits(libraryId, artistId, creditRole);
+  const totalCredits = allCreditsQuery.data?.total ?? 0;
+  const activeTab: 'discography' | 'credits' = artistSearch.tab === 'credits' && totalCredits > 0 ? 'credits' : 'discography';
+  const setArtistTab = (next: 'discography' | 'credits') => {
+    void navigate({
+      to: '/artists/$artistId',
+      params: { artistId },
+      search: next === 'credits' ? { tab: 'credits' } : {},
+      replace: true,
+      resetScroll: false,
+    });
+  };
+  useEffect(() => { setCreditRole(null); }, [artistId]);
   const followMutation = useFollowArtist(libraryId, artistId);
   const enrichMutation = useEnrichArtist(libraryId, artistId, restartPolling);
   const reopenMutation = useReopenGap(libraryId, artistId);
@@ -126,6 +145,19 @@ export function ArtistPage() {
         {isLoading || !artist
           ? (nameFirst ? <ArtistNameFirstSkeleton /> : <ArtistLikeAlbumsSkeleton />)
           : (() => {
+            const creditsTab = totalCredits > 0 && filteredCreditsQuery.data ? {
+              total: totalCredits,
+              active: activeTab,
+              onSelectTab: setArtistTab,
+              content: (
+                <PersonCreditsView
+                  data={filteredCreditsQuery.data}
+                  activeRole={creditRole}
+                  onSelectRole={setCreditRole}
+                  loading={filteredCreditsQuery.isFetching}
+                />
+              ),
+            } : null;
             const props = {
               artist, shelves, details, maintenance, nameRef, endRef,
               follow: { pending: followMutation.isPending, toggle: () => followMutation.mutate(!artist.followed) },
@@ -135,6 +167,7 @@ export function ArtistPage() {
               reopening: reopenMutation.isPending,
               canFollow: canCare,
               similar,
+              creditsTab,
             };
             return <MissingLidarr.Provider value={lidarrValue}><MissingPrimary.Provider value={listen.data?.available ? listen.data.primary ?? null : null}><MissingListenLinks.Provider value={listen.data?.available ? listen.data.albums : null}>
               {nameFirst

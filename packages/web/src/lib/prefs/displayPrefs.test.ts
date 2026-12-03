@@ -10,6 +10,7 @@ describe('display preferences', () => {
       shortAlbumArt: true,
       shortAlbumWaves: false,
       albumWidgets: DEFAULT_ALBUM_WIDGETS,
+      showAlbumLinerNotes: true,
       artistLayout: 'name',
       adaptiveColour: true,
       homeVaultShelf: true,
@@ -24,6 +25,7 @@ describe('display preferences', () => {
       showSearchBar: false,
       shortAlbumArt: false,
       shortAlbumWaves: true,
+      showAlbumLinerNotes: false,
       artistLayout: 'albums',
       adaptiveColour: false,
       homeVaultShelf: false,
@@ -34,6 +36,7 @@ describe('display preferences', () => {
       shortAlbumArt: false,
       shortAlbumWaves: true,
       albumWidgets: DEFAULT_ALBUM_WIDGETS,
+      showAlbumLinerNotes: false,
       artistLayout: 'albums',
       adaptiveColour: false,
       homeVaultShelf: false,
@@ -66,6 +69,7 @@ describe('display preferences', () => {
     const p = parseDisplayPrefs(JSON.stringify({ searchPlacement: 'beside' }));
     expect(p.adaptiveColour).toBe(true);
     expect(p.homeVaultShelf).toBe(true);
+    expect(p.showAlbumLinerNotes).toBe(true);
     expect(p.eqGlow).toBe(false);
     expect(p.showSearchBar).toBe(true);
   });
@@ -79,6 +83,7 @@ describe('display preferences', () => {
       artistLayout: 'grid',
       adaptiveColour: 'yes',
       homeVaultShelf: 'off',
+      showAlbumLinerNotes: 'off',
       eqGlow: 1,
     }))).toEqual(DEFAULT_DISPLAY_PREFS);
     expect(parseDisplayPrefs('{not json')).toEqual(DEFAULT_DISPLAY_PREFS);

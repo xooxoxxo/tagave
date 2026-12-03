@@ -4,6 +4,7 @@
  * action row, and upkeep/maintenance summary slot.
  */
 import type { MutableRefObject, ReactNode } from 'react';
+import type { AlbumCreditHighlight } from '@tagave/shared';
 import { Link } from '@tanstack/react-router';
 import type { AlbumWidgetLayout } from '../../../lib/prefs/albumWidgets';
 import { Collapse, CoverArt } from '../../../ui/primitives';
@@ -34,9 +35,15 @@ export interface AlbumHeroProps {
   originMatches: boolean;
   flowRefs: AlbumHeroFlowRefs;
   kickerParts: string[];
-  factParts: string[];
+  factParts: ReactNode[];
   albumWidgets: AlbumWidgetLayout;
   ownChip: ReactNode;
+  /** Compact inline editions dropdown pill (shown only when >= 2 editions exist). */
+  versionsControl?: ReactNode;
+  /** Quiet inline credit highlights (e.g. Produced by …, Recorded at …). */
+  creditHighlights?: readonly AlbumCreditHighlight[];
+  /** Quiet hero pills for PDF booklet / sleeve scans. */
+  mediaPills?: ReactNode;
   offline: OfflineLine | null;
   excerpt: string | null;
   onOpenReviewsInfo: (trigger: HTMLElement) => void;
@@ -81,6 +88,9 @@ export function AlbumHero({
   factParts,
   albumWidgets,
   ownChip,
+  versionsControl = null,
+  creditHighlights = [],
+  mediaPills = null,
   offline,
   excerpt,
   onOpenReviewsInfo,
@@ -146,11 +156,35 @@ export function AlbumHero({
                 : artistLine}
           </span>
         </div>
-        {/* what it is: tracks · length · format, and your copy (everything else is in Album info) */}
-        {(factParts.length > 0 || (ownChip && albumWidgets.ownership === 'below')) && (
-          <p className={styles.factsLine} data-album-facts="">
+        {/* what it is: tracks · length · format, label, editions pill, and your copy */}
+        {(factParts.length > 0 || (ownChip && albumWidgets.ownership === 'below') || versionsControl) && (
+          <div className={styles.factsLine} data-album-facts="">
             {dotted(factParts)}
             {albumWidgets.ownership === 'below' && ownChip}
+            {versionsControl && <span className={styles.versionsSlot}>{versionsControl}</span>}
+          </div>
+        )}
+        {creditHighlights.length > 0 && (
+          <p className={styles.highlightsLine} data-album-highlights="">
+            {dotted(
+              creditHighlights.map((h) => (
+                <span key={`${h.roleGroup}:${h.artistId ?? h.name}`}>
+                  {h.label}{' '}
+                  {h.artistId ? (
+                    <Link
+                      to="/artists/$artistId"
+                      params={{ artistId: h.artistId }}
+                      search={{ tab: 'credits' } as never}
+                      className={styles.highlightPerson}
+                    >
+                      {h.name}
+                    </Link>
+                  ) : (
+                    <span>{h.name}</span>
+                  )}
+                </span>
+              )),
+            )}
           </p>
         )}
         {offline && <AlbumOfflineLine line={offline} className={styles.offlineLine} />}
@@ -169,8 +203,11 @@ export function AlbumHero({
             </button>
           </div>
         )}
-        {/* Shuffle | Play (the one ⋮ is in the header) */}
-        <AlbumActionRow context={actionContext} play={playState} like={likeControl} />
+        {/* Shuffle | Play (the one ⋮ is in the header) + quiet Booklet pill when present */}
+        <div className={styles.heroActionWrap}>
+          <AlbumActionRow context={actionContext} play={playState} like={likeControl} />
+          {mediaPills && <div className={styles.heroPills}>{mediaPills}</div>}
+        </div>
       </div>
 
       {/* Upkeep: only what needs a decision. In Maintenance the inspector holds it all:

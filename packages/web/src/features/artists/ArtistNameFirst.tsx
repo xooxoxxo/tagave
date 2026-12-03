@@ -39,6 +39,13 @@ export interface ArtistLayoutProps {
   canFollow: boolean;
   /** Similar artists (the similar-artists module), when the section shows */
   similar?: SimilarArtistsViewProps | null;
+  /** Calm hairline Discography | Credits (N) tab bar when the artist has credit rows. */
+  creditsTab?: {
+    total: number;
+    active: 'discography' | 'credits';
+    onSelectTab: (next: 'discography' | 'credits') => void;
+    content: ReactNode;
+  } | null;
 }
 
 export interface NameFirstProps extends ArtistLayoutProps {
@@ -93,7 +100,7 @@ export function ArtistNameFirst(p: NameFirstProps) {
   const fetching = details === 'fetching';
   const kicker = fetching ? '' : kindLine(artist);
   const facts: Array<[string, string]> = [['Owned', ownedLine(artist.owned)]];
-  const showNav = p.sections.length > 1;
+  const showNav = p.sections.length > 1 && p.creditsTab?.active !== 'credits';
   const about = p.sections.some((x) => x.id === SECTION_IDS.about);
   const similarN = p.similar ? similarCount(p.similar.view) : 0;
 
@@ -111,6 +118,36 @@ export function ArtistNameFirst(p: NameFirstProps) {
       </div>
     </section>
 
+    {p.creditsTab && (
+      <nav className={styles.artistTabBar} aria-label="Artist sections" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={p.creditsTab.active === 'discography'}
+          className={p.creditsTab.active === 'discography' ? styles.artistTabActive : styles.artistTab}
+          onClick={() => p.creditsTab?.onSelectTab('discography')}
+        >
+          Discography
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={p.creditsTab.active === 'credits'}
+          className={p.creditsTab.active === 'credits' ? styles.artistTabActive : styles.artistTab}
+          onClick={() => p.creditsTab?.onSelectTab('credits')}
+        >
+          Credits <span className={styles.artistTabCount}>({p.creditsTab.total})</span>
+        </button>
+      </nav>
+    )}
+
+    {p.creditsTab?.active === 'credits' ? (
+      <div className={styles.creditsPane}>
+        {p.creditsTab.content}
+        <div ref={p.endRef} className={styles.end} aria-hidden="true" />
+      </div>
+    ) : (
+    <>
     {showNav && <SectionLinks className={styles.strip} sections={p.sections} active={p.active} goTo={p.goTo} label="Sections" followActive />}
 
     <div className={styles.cols}>
@@ -142,6 +179,8 @@ export function ArtistNameFirst(p: NameFirstProps) {
         <div ref={p.endRef} className={styles.end} aria-hidden="true" />
       </div>
     </div>
+    </>
+    )}
   </div>;
 }
 

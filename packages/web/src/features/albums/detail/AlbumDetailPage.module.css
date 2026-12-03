@@ -213,6 +213,112 @@
   outline-offset: 2px;
 }
 
+.labelLink {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .labelLink:hover {
+    color: var(--dew);
+    text-decoration-color: var(--dew);
+  }
+}
+
+.labelLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--r-tight);
+}
+
+.catno {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.versionsSlot {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
+}
+
+.highlightsLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  margin: 6px 0 0;
+  font: 400 13px / 1.45 var(--font-body);
+  color: var(--ink-3);
+}
+
+.highlightPerson {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .highlightPerson:hover {
+    color: var(--dew);
+    text-decoration-color: var(--dew);
+  }
+}
+
+.highlightPerson:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--r-tight);
+}
+
+.heroActionWrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.heroPills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.bookletPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 12.5px / 1 var(--font-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .bookletPill:hover {
+    border-color: var(--dew);
+    color: var(--ink);
+    background: var(--mist);
+  }
+}
+
+.bookletPill:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 /* the album's text: two lines, then More */
 .excerpt {
   margin: 12px 0 0;
@@ -317,6 +423,26 @@
 .tracksArea {
   padding: 0 var(--flow-gutter);
   min-width: 0;
+}
+
+.tracksColumn {
+  min-width: 0;
+}
+
+.tracklistHeading {
+  display: none;
+  margin: 0 0 10px;
+  font: 400 11.5px / 1.2 var(--font-body);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.tracksArea[data-two-col] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
 }
 
 /* short albums: the generative piece under the tracklist. It takes exactly
@@ -506,6 +632,24 @@
     margin-top: 8px;
     font-size: 13px;
   }
+  .versionsSlot {
+    margin-left: 0;
+    margin-top: 6px;
+    width: 100%;
+    justify-content: center;
+  }
+  .highlightsLine {
+    justify-content: center;
+  }
+  .heroActionWrap {
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .heroPills {
+    justify-content: center;
+    margin-top: 0;
+  }
   .offlineLine {
     justify-content: center;
   }
@@ -544,10 +688,18 @@
 .flow[data-sections]:not([data-album-tab="tracks"]) > .filler { display: none; }
 
 /* Desktop (the sidebar layout): no TRACKLIST label; without Maintenance the
-   tracks follow the album directly. */
+   tracks follow the album directly. Direction A two-column body splits ~62%/38%
+   when liner notes are enabled and present. */
 @media (min-width: 901px) {
   .flow > .tl { display: none; }
   .flow > .tracksArea { padding-top: 1rem; padding-bottom: 2rem; }
+  .tracksArea[data-two-col] {
+    grid-template-columns: minmax(0, 1.62fr) minmax(260px, 1fr);
+    gap: clamp(2rem, 4vw, 3.5rem);
+  }
+  .tracksArea[data-two-col] .tracklistHeading {
+    display: block;
+  }
 }
 
 /* ---- Maintenance: the inspector (MaintenanceInspector) ----
@@ -579,6 +731,14 @@
   .hero { grid-template-columns: 148px minmax(0, 1fr); }
   .nameB { font-size: 28px; line-height: 1.15; overflow-wrap: break-word; }
   .nameA { font-size: 16px; }
+}
+@container album-flow (max-width: 780px) {
+  .tracksArea[data-two-col] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tracksArea[data-two-col] .tracklistHeading {
+    display: none;
+  }
 }
 .inspectorSide {
   position: sticky;

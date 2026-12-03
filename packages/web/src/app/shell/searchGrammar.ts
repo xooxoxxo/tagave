@@ -17,7 +17,7 @@
  * tested without a DOM; SearchModal draws them.
  */
 
-export type ScopeKind = 'artist' | 'album' | 'song' | 'playlist' | 'label';
+export type ScopeKind = 'artist' | 'album' | 'song' | 'playlist' | 'label' | 'credit';
 export type ActKind = 'play' | 'queue' | 'shuffle';
 export type GoTarget = 'albums' | 'artists' | 'collection' | 'playlists' | 'settings';
 export type ThemeTarget = 'light' | 'dark' | 'auto';
@@ -31,6 +31,7 @@ export const SCOPES: readonly ScopeDef[] = [
   { kind: 'song', word: 'song', chip: 'Song', aliases: ['songs', 'track', 'tracks'] },
   { kind: 'playlist', word: 'playlist', chip: 'Playlist', aliases: ['playlists'] },
   { kind: 'label', word: 'label', chip: 'Label', aliases: ['labels'] },
+  { kind: 'credit', word: 'credit', chip: 'Credit', aliases: ['credits', 'producer', 'engineer', 'studio'] },
 ];
 
 /** What each action works on: there is no "play an artist" or "shuffle one song". */
@@ -180,12 +181,13 @@ export function suggestions(input: SearchInput, ctx: GrammarContext): Suggestion
 }
 
 /** The API's kind for a chip (`?kind=`); playlists are filtered here, not searched there. */
-export function apiKind(scope: ScopeKind | null): 'albums' | 'artists' | 'tracks' | 'labels' | null {
+export function apiKind(scope: ScopeKind | null): 'albums' | 'artists' | 'tracks' | 'labels' | 'credits' | null {
   switch (scope) {
     case 'album': return 'albums';
     case 'artist': return 'artists';
     case 'song': return 'tracks';
     case 'label': return 'labels';
+    case 'credit': return 'credits';
     default: return null;
   }
 }
@@ -194,7 +196,7 @@ export function apiKind(scope: ScopeKind | null): 'albums' | 'artists' | 'tracks
 export function shownKinds(input: Pick<SearchInput, 'act' | 'scope'>): ReadonlySet<ScopeKind> {
   if (input.scope) return new Set([input.scope]);
   if (input.act) return new Set(actDef(input.act).kinds);
-  return new Set<ScopeKind>(['album', 'artist', 'song', 'playlist']);
+  return new Set<ScopeKind>(['album', 'artist', 'song', 'playlist', 'credit']);
 }
 
 /** Case and accents set aside, for matching playlist names here. */

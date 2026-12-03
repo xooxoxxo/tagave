@@ -471,7 +471,7 @@ export function AlbumsPage() {
   };
 
   const chips = (Object.entries(query) as Array<[keyof typeof query, unknown]>)
-    .filter(([k, v]) => v !== undefined && v !== '' && k !== 'sort' && k !== 'view' && k !== 'root')
+    .filter(([k, v]) => v !== undefined && v !== '' && k !== 'sort' && k !== 'view' && k !== 'root' && k !== 'versions')
     .flatMap(([k, v]) => {
       if (Array.isArray(v)) {
         const excluded = isExcludeFilterKey(k);
@@ -537,22 +537,35 @@ export function AlbumsPage() {
 
   const showEmpty = !isLoading && !error && items.length === 0;
   const showPlayableActions = canPlay && (activeCount > 0 || activeViewName !== null) && total > 0;
+  const groupEditions = search.versions === 'preferred';
 
   return (
     <PageShell fill title="Albums">
       <div className={styles.header}>
         <ListToolbar
           count={facets ? plural(total, 'album') : ''}
-          actions={showPlayableActions ? (
+          actions={(
             <>
-              <Button variant="secondary" size="sm" loading={queuingMode === 'order'} disabled={queuingMode !== null} onClick={() => void playCurrentQuery('order')}>
-                Play
-              </Button>
-              <Button variant="secondary" size="sm" loading={queuingMode === 'shuffle'} disabled={queuingMode !== null} onClick={() => void playCurrentQuery('shuffle')}>
-                Shuffle
-              </Button>
+              <Chip
+                active={groupEditions}
+                aria-label="Group editions (preferred only)"
+                title="Group editions (preferred only)"
+                onClick={() => setSearch({ versions: groupEditions ? undefined : 'preferred' })}
+              >
+                Group editions
+              </Chip>
+              {showPlayableActions && (
+                <>
+                  <Button variant="secondary" size="sm" loading={queuingMode === 'order'} disabled={queuingMode !== null} onClick={() => void playCurrentQuery('order')}>
+                    Play
+                  </Button>
+                  <Button variant="secondary" size="sm" loading={queuingMode === 'shuffle'} disabled={queuingMode !== null} onClick={() => void playCurrentQuery('shuffle')}>
+                    Shuffle
+                  </Button>
+                </>
+              )}
             </>
-          ) : undefined}
+          )}
           sort={{ value: sort, options: SORT_OPTIONS, noun: 'albums', onChange: (next) => setSearch({ sort: next }) }}
           filter={{ active: activeCount, open: railOpen, onToggle: () => { setSheetUsed(true); setRailOpen((o) => !o); }, ref: filterKey }}
           view={{ value: view, onChange: (next) => setSearch({ view: next === 'grid' ? undefined : 'list' }) }}
@@ -710,6 +723,9 @@ export function AlbumsPage() {
                         </label>}
                         <span className={styles.thumb}><CoverArt src={album.coverUrl} title={album.title} compact /></span>
                         <span className={styles.listTitle} dir="auto">{album.title}</span>
+                        {groupEditions && album.versionCount && album.versionCount > 1 && (
+                          <span className={styles.editionsTag}>{album.versionCount} editions</span>
+                        )}
                         {/* for everyone, at every width (not in listBadges, which a narrow list hides) */}
                         <OfflineTag filesOffline={album.filesOffline} className={styles.listOffline} />
                         <span className={styles.listArtist} dir="auto">{album.artistCredit}</span>
@@ -748,6 +764,7 @@ export function AlbumsPage() {
                             narrow={narrow}
                             selected={selectedCard}
                             maintenance={maintenance}
+                            groupedEditions={groupEditions}
                             attention={canCare && !!(maintenance ? album.needsAttention : album.state === 'needs_review')}
                             check={canCare ? { onClick: onCheckClick, onChange: () => onCheckChange(album, index) } : null}
                             more={albumMore(album)}

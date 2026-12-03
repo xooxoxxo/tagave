@@ -75,6 +75,15 @@ function DisplaySettings() {
       title="Albums"
       after={<div><Button variant="quiet" size="sm" onClick={() => setPrefs({ albumWidgets: DEFAULT_ALBUM_WIDGETS })}>Restore defaults</Button></div>}
     >
+      <SettingsRow as="div" label="Show liner notes on album pages">
+        <SegmentedControl
+          size="sm"
+          label="Show liner notes on album pages"
+          value={prefs.showAlbumLinerNotes ? 'on' : 'off'}
+          onChange={(v) => setPrefs({ showAlbumLinerNotes: v === 'on' })}
+          options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
+        />
+      </SettingsRow>
       <SettingsRow as="div" label="Short albums">
         <SegmentedControl size="sm" label="Short album artwork" value={prefs.shortAlbumArt ? prefs.shortAlbumWaves ? 'waves' : 'still' : 'off'}
           onChange={(v) => setPrefs({ shortAlbumArt: v !== 'off', shortAlbumWaves: v === 'waves' })}
