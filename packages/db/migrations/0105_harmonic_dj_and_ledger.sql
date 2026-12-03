@@ -1,12 +1,12 @@
 -- 0105_harmonic_dj_and_ledger.sql
--- Track 4 PR 5A: harmonic auto-DJ.
+-- Track 4 Bet #5: harmonic auto-DJ and the listening ledger.
 -- dj_track_analysis gains each track's loudness (integrated LUFS and true peak,
 -- for loudness matching at a mix) and its musical key (the key name, the Camelot
 -- code and how sure the detector is, for "mixes well"). All stay null until the
 -- analyzer fills them; a key under 0.25 confidence is stored as null.
--- Two indexes serve the listening ledger the mixes read: a person's plays by
--- start time, and a person's listens per library by time. One more serves the
--- mixes query: analysed tracks by key then tempo, clean rows with a tempo only.
+-- Two indexes serve the listening ledger: a person's heard plays by start
+-- time, and a person's listens per library by time. One more serves "mixes
+-- well": analysed tracks by key then tempo, clean rows with a tempo only.
 -- idx_player_plays_user_started is partial (heard plays only), so it does not
 -- duplicate idx_player_plays_user_time (0044), which covers every play.
 --
