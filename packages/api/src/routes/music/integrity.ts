@@ -25,6 +25,7 @@ import {
   type TriggerIntegrityResponse,
 } from '@tagave/shared';
 import { getBoss } from '../../boss.js';
+import { ACCURATERIP_RANK, ripLogIdsByAlbum } from '../../lib/ripLogs.js';
 import { getDb, getSql } from '../../db.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { etagMatches } from '../core/images.js';
@@ -55,20 +56,14 @@ function summarizeAccurateRip(logs: readonly RipLogView[]): {
   confidence: number | null;
 } {
   if (logs.length === 0) return { status: null, confidence: null };
-  const rank: Record<AudioAccurateRipStatus, number> = {
-    mismatch: 5,
-    verified: 4,
-    partial: 3,
-    not_in_db: 2,
-    none: 1,
-  };
+  const rank = ACCURATERIP_RANK;
   let bestStatus: AudioAccurateRipStatus | null = null;
   let bestRank = 0;
   let minConf: number | null = null;
 
   for (const log of logs) {
-    if (log.accurateRipStatus && rank[log.accurateRipStatus] > bestRank) {
-      bestRank = rank[log.accurateRipStatus];
+    if (log.accurateRipStatus && (rank[log.accurateRipStatus] ?? 0) > bestRank) {
+      bestRank = rank[log.accurateRipStatus] ?? 0;
       bestStatus = log.accurateRipStatus;
     }
     if (log.accurateRipConfidence != null) {
@@ -148,7 +143,8 @@ export async function createIntegrityRoutes(
                faa.spectral_confidence,
                faa.transcode_verdict,
                (faa.spectrogram_png is not null) as has_spectrogram,
-               faa.analyzed_at
+               faa.analyzed_at,
+               (faa.file_id is not null and (faa.file_size_bytes is distinct from f.size_bytes or faa.file_mtime is distinct from f.mtime)) as stale
           from local_tracks lt
           join files f on f.id = lt.audio_file_id and f.status = 'present'
           left join file_audio_analysis faa on faa.file_id = f.id
@@ -189,11 +185,12 @@ export async function createIntegrityRoutes(
           hasSpectrogram,
           spectrogramUrl: hasSpectrogram ? `/api/v1/libraries/${libraryId}/files/${fileId}/spectrogram` : null,
           analyzedAt: toIso(r['analyzed_at'] as Date | string | null),
+          stale: Boolean(r['stale']),
         };
       });
 
-      const dirs = album.dirPaths ?? [];
-      const ripLogRows = (await pgSql`
+      const logIds = (await ripLogIdsByAlbum(db, libraryId, [albumId])).get(albumId) ?? [];
+      const ripLogRows = logIds.length === 0 ? [] : (await pgSql`
         select srl.sidecar_file_id::text as sidecar_file_id,
                sf.rel_path,
                srl.ripper,
@@ -206,14 +203,7 @@ export async function createIntegrityRoutes(
                srl.parsed_at
           from sidecar_rip_logs srl
           join sidecar_files sf on sf.id = srl.sidecar_file_id
-         where srl.library_id = ${libraryId}::uuid
-           and (
-             srl.local_album_id = ${albumId}::uuid
-             or (
-               ${dirs.length > 0}::boolean
-               and coalesce(nullif(regexp_replace(sf.rel_path, '/[^/]+$', ''), sf.rel_path), '') = any(${dirs}::text[])
-             )
-           )
+         where srl.sidecar_file_id = any(${logIds}::uuid[])
          order by lower(sf.rel_path) asc
       `) as unknown as Array<Record<string, unknown>>;
 
@@ -262,8 +252,55 @@ export async function createIntegrityRoutes(
 
       const ar = summarizeAccurateRip(ripLogs);
 
+      // Album facts the Duplicate Quality Advisor compares beside the measurements
+      const [facts] = (await pgSql`
+        select la.title_guess as title, la.artist_guess as artist, la.release_group_id::text as release_group_id,
+               r.track_count as expected_tracks, coalesce(la.preferred, false) as preferred,
+               (la.dir_paths)[1] as folder,
+               exists (
+                 select 1 from local_tracks lt join files f on f.id = lt.audio_file_id
+                  where lt.local_album_id = la.id and f.status = 'present' and f.has_embedded_art
+                    and not exists (select 1 from file_deletions fd where fd.file_id = f.id)
+               ) as has_embedded_art,
+               -- the signed-in person's own plays only: another household
+               -- member's listening is never read here (as listeningLedger)
+               (select count(*)::int from player_plays pp
+                 where pp.local_album_id = la.id and pp.user_id = ${request.user.id}::uuid and pp.heard) as play_count
+          from local_albums la
+          left join releases r on r.id = la.release_id
+         where la.id = ${albumId}::uuid
+      `) as unknown as Array<Record<string, unknown>>;
+
+      // an audit or decode check of this album still queued or running: the
+      // page keeps polling until both are done (the jobs write file by file)
+      let measuring = false;
+      try {
+        const pending = (await pgSql`
+          select 1 from pgboss.job
+           where name in ('quality.audit', 'quality.integrity')
+             and singleton_key in (${`quality.audit:album:${albumId}`}, ${`quality.integrity:album:${albumId}`})
+             and state in ('created', 'retry', 'active')
+           limit 1`) as unknown as unknown[];
+        measuring = pending.length > 0;
+      } catch {
+        measuring = false; // no job queue schema yet (a fresh install before the worker started)
+      }
+
       const response: AlbumIntegrityResponse = {
         albumId,
+        measuring,
+        ...(facts ? {
+          album: {
+            title: (facts['title'] as string | null) ?? null,
+            artist: (facts['artist'] as string | null) ?? null,
+            releaseGroupId: (facts['release_group_id'] as string | null) ?? null,
+            expectedTracks: toNum(facts['expected_tracks']),
+            hasEmbeddedArt: Boolean(facts['has_embedded_art']),
+            playCount: Number(facts['play_count'] ?? 0),
+            folder: (facts['folder'] as string | null) ?? null,
+            preferred: Boolean(facts['preferred']),
+          },
+        } : {}),
         summary: {
           totalTracks: tracks.length,
           analyzedTracks,

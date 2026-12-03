@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
-import { MaintenanceInspector, MaintenanceSummary, PickBar, type InspectorSelection, type InspectorStateModel, type InspectorTool, type MaintenanceInspectorProps } from '../features/care/MaintenanceInspector';
+import { MaintenanceInspector, MaintenanceSummary, PickBar, type InspectorIntegrity, type InspectorSelection, type InspectorStateModel, type InspectorTool, type MaintenanceInspectorProps } from '../features/care/MaintenanceInspector';
+import { inspectorIntegrityOf } from '../features/care/integrity/inspectorIntegrity';
+import { SUSPECT_ALBUM } from './integrityFixtures';
 import { MaintenanceSheet } from '../features/care/MaintenanceSheet';
 import { attentionItems, type AlbumTab, type AttentionAlbum, type AttentionItem } from '../features/albums/albumAttention';
 import { EMPTY_TICKS, inspectorRows, reconcileTicks, type TickState } from '../features/care/maintenanceInspectorModel';
@@ -90,6 +92,7 @@ interface Frame {
   live?: boolean;
   note?: string;
   canSplit?: boolean;
+  integrity?: InspectorIntegrity;
 }
 
 function useInspector(f: Frame): Omit<MaintenanceInspectorProps, 'variant'> {
@@ -115,6 +118,7 @@ function useInspector(f: Frame): Omit<MaintenanceInspectorProps, 'variant'> {
     note: f.note ? { text: f.note, live: true, onDismiss: noop } : null,
     selection,
     tools: TOOLS,
+    integrity: f.integrity ?? null,
     sections: { value: section, onChange: setSection, live: !!f.live },
   };
 }
@@ -193,5 +197,16 @@ export const Expanded: Story = { name: 'An issue open', render: () => <Side albu
 export const Section: Story = { name: 'A section open', render: () => <Side album={FUNERAL} section="editions" live note="Looking for cover art…" /> };
 export const SixIssues: Story = { name: 'Six issues, in the page', parameters: { layout: 'fullscreen' }, render: () => <InPage album={SIX} canSplit /> };
 export const SixIssuesOpen: Story = { name: 'Six issues, one open, in the page', parameters: { layout: 'fullscreen' }, render: () => <InPage album={SIX} canSplit open={['gap:g-one']} /> };
+/** Integrity Lab (Track 4 §4.1): quiet DR14 marks, loudness and the lab's tools. */
+const INTEGRITY = inspectorIntegrityOf(SUSPECT_ALBUM, [
+  { key: 'replaygain', label: 'Write ReplayGain 2.0 tags', onSelect: noop },
+  { key: 'measure', label: 'Measure again', onSelect: noop },
+]);
+export const Integrity: Story = { name: 'Integrity measured', render: () => <Side album={FUNERAL} integrity={INTEGRITY} /> };
+export const IntegrityNotMeasured: Story = {
+  name: 'Integrity not measured yet',
+  render: () => <Side album={FUNERAL} integrity={inspectorIntegrityOf({ ...SUSPECT_ALBUM, summary: { ...SUSPECT_ALBUM.summary, analyzedTracks: 0 } }, [{ key: 'measure', label: 'Measure audio', onSelect: noop }])} />,
+};
+export const SheetIntegrity: Story = { name: 'Phone sheet, integrity', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <PhoneSheet album={{ ...FUNERAL, gaps: [] , missingTracks: [] }} integrity={INTEGRITY} /> };
 export const Row: Story = { name: 'Phone row', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <PhoneRow album={FUNERAL} picked={2} /> };
 export const Sheet: Story = { name: 'Phone sheet', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <PhoneSheet album={FUNERAL} /> };

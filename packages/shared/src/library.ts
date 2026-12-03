@@ -228,7 +228,7 @@ export const patchLibrarySettingsSchema = z.object({
   setupChecklistDismissedAt: z.string().datetime().nullable().optional().describe('ISO 8601 timestamp when the owner dismissed the setup checklist on Home'),
   genreMap: genreMapSchema.optional().describe('Genre canonicalisation configuration'),
   lintRules: lintRulesSchema.optional().describe('Lint rule toggles (TAG-6)'),
-  tagPolicy: tagPoliciesSchema.refine((p) => p.preset !== 'manual' && p.preset !== 'revert' && !p.values && !p.revertOf, { message: 'The manual and revert presets are for one-off plans, not a library default' }).optional().describe('Tag write policy (preset + per-field overrides)'),
+  tagPolicy: tagPoliciesSchema.refine((p) => p.preset !== 'manual' && p.preset !== 'revert' && p.preset !== 'replaygain' && !p.values && !p.revertOf, { message: 'The manual, revert and ReplayGain presets are for one-off plans, not a library default' }).optional().describe('Tag write policy (preset + per-field overrides)'),
   // No .default() here: Zod 4 applies a default inside .optional(), so a PATCH
   // without this key would switch tag writes off.
   tagWritesEnabled: z.boolean().optional().describe('Whether tag writes are enabled (default false per spec §12.8)'),

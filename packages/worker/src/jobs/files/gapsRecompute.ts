@@ -91,8 +91,9 @@ export async function gapsRecomputeJob(ctx: WorkerContext, data: GapsRecomputeJo
              count(*) filter (where lt.origin = 'cue'
                                  or nullif(btrim(af.tags_raw->'common'->>'album'), '') is not null) as tagged_n,
              bool_or(af.has_embedded_art) as has_embedded_art,
-             count(*) filter (where faa.transcode_verdict = 'suspect') as suspect_transcode_n,
-             count(*) filter (where faa.integrity_status in ('corrupt', 'truncated')) as corrupt_audio_n
+             -- file-level measurements: a cue-sheet image backs many tracks and counts once
+             count(distinct af.id) filter (where faa.transcode_verdict = 'suspect') as suspect_transcode_n,
+             count(distinct af.id) filter (where faa.integrity_status in ('corrupt', 'truncated')) as corrupt_audio_n
         from local_tracks lt
         join files af on af.id = lt.audio_file_id
         join local_albums la2 on la2.id = lt.local_album_id

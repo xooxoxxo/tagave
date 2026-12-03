@@ -252,9 +252,10 @@ export async function createTagPlansCrudRoutes(fastify: FastifyInstance) {
         libraryId,
         name: body.name,
         scope,
-        // 0081: a plan organizes by default once naming rules are saved
+        // 0081: a plan organizes by default once naming rules are saved; a
+        // ReplayGain plan only adds loudness tags and never moves files unasked
         policy: body.policy.organize === undefined
-          ? { ...body.policy, organize: (await namingSettings(getSql(), libraryId)).saved }
+          ? { ...body.policy, organize: body.policy.preset === 'replaygain' ? false : (await namingSettings(getSql(), libraryId)).saved }
           : body.policy,
         status: 'draft',
         stats: {},

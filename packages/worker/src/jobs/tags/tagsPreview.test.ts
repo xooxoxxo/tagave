@@ -56,6 +56,18 @@ describe('preview helpers', () => {
     expect(manualCanonical(values, 'compilation', '1')).toBe('0');
     expect(manualCanonical(undefined, 'album', 'x')).toBeNull();
   });
+
+  it('replaygain preset: writes the four ReplayGain tags and nothing else; other presets never touch them', () => {
+    for (const f of ['replaygain_track_gain', 'replaygain_track_peak', 'replaygain_album_gain', 'replaygain_album_peak']) {
+      expect(presetPolicy('replaygain', f)).toBe('overwrite');
+      expect(presetPolicy('overwrite_all', f)).toBe('never');
+      expect(presetPolicy('fill_blanks_only', f)).toBe('never');
+      expect(presetPolicy('canonical_ids_and_fill', f)).toBe('never');
+    }
+    expect(presetPolicy('replaygain', 'title')).toBe('never');
+    expect(presetPolicy('replaygain', 'musicbrainz_albumid')).toBe('never');
+    expect(presetPolicy('overwrite_all', 'title')).toBe('overwrite');
+  });
 });
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('tagsPreviewJob (db)', () => {

@@ -24,7 +24,7 @@ import { getBoss } from '../boss.js';
  * and only for the owner (a split writes the music folder, as Split does).
  */
 export function splitsFirst(policy: Pick<TagPolicies, 'preset' | 'split'>, role: string | null | undefined): boolean {
-  return policy.split !== false && policy.preset !== 'manual' && policy.preset !== 'revert' && can(role, 'system.manage');
+  return policy.split !== false && policy.preset !== 'manual' && policy.preset !== 'revert' && policy.preset !== 'replaygain' && can(role, 'system.manage');
 }
 
 /** Raw rows read timestamps (and sometimes jsonb) as strings on the shared client; accept both. */

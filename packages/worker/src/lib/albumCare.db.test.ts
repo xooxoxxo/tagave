@@ -133,4 +133,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('Library care after worker album
     expect(await open('duplicate', rgId)).toEqual([]);
     expect(await sql`select 1 from gaps where subject_id = ${part.id} and state in ('open', 'todo')`).toHaveLength(0);
   });
+
+  it('a dismissed duplicate (kept both) reopens when a further copy joins the group, not otherwise', async () => {
+    const dirA = 'Air/Talkie Walkie (kept A)';
+    const dirB = 'Air/Talkie Walkie (kept B)';
+    const dirC = 'Air/Talkie Walkie (new C)';
+    for (const d of [dirA, dirB]) {
+      for (let n = 1; n <= 2; n++) await addFile(d, n);
+      await clusterDirJob(ctx, { libraryId, scanRootId: rootId, dirPath: d });
+      await match((await albumIn(d)).id);
+    }
+    await gapsRecomputeJob(ctx, { libraryId });
+    await sql`update gaps set state = 'dismissed' where library_id = ${libraryId} and kind = 'duplicate' and subject_id = ${rgId}`;
+    // the same copies again: still dismissed
+    await gapsRecomputeJob(ctx, { libraryId });
+    expect(await open('duplicate', rgId)).toEqual([]);
+    // a new copy the owner has not compared: open again
+    for (let n = 1; n <= 2; n++) await addFile(dirC, n);
+    await clusterDirJob(ctx, { libraryId, scanRootId: rootId, dirPath: dirC });
+    await match((await albumIn(dirC)).id);
+    await gapsRecomputeJob(ctx, { libraryId });
+    expect(await open('duplicate', rgId)).toHaveLength(1);
+  });
 });

@@ -76,6 +76,7 @@ const PRESET_LABEL: Record<string, string> = {
   custom: 'Custom',
   manual: 'Your values',
   revert: 'Revert',
+  replaygain: 'Write ReplayGain 2.0 tags',
 };
 
 /** [label, value] per value a manual plan writes, for the Details list. */
@@ -173,6 +174,9 @@ function PreviewOutcomeNotice({
         )}
         {outcome.notOnRelease > 0 && (
           <li className={styles.checkItem}>{plural(outcome.notOnRelease, 'file')} · not on matched release</li>
+        )}
+        {outcome.notAnalyzed > 0 && (
+          <li className={styles.checkItem}>{plural(outcome.notAnalyzed, 'file')} · loudness not measured yet</li>
         )}
         {outcome.notWritable > 0 && (
           <li className={styles.checkItem}>

@@ -225,6 +225,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('audio integrity routes (db)', (
       accurateRipConfidence: 42,
     });
     expect(body.summary.rgAlbumGainDb).toBeCloseTo(-4.2, 1);
+    // PR 3B: the album facts the Duplicate Quality Advisor compares
+    expect(body.album).toMatchObject({ title: 'Test Album', releaseGroupId: null, expectedTracks: null, hasEmbeddedArt: false, playCount: 0, preferred: false });
     expect(body.tracks).toHaveLength(2);
     expect(body.tracks[0]).toMatchObject({
       fileId: file1Id,
@@ -260,6 +262,47 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('audio integrity routes (db)', (
       headers,
     });
     expect(cross.statusCode).toBe(404);
+  });
+
+  it("counts only the signed-in person's plays, never another household member's", async () => {
+    const otherUserId = randomUUID();
+    await db.insert(users).values({ id: otherUserId, email: `integrity-other-${otherUserId}@test.com`, passwordHash: 'x', role: 'editor' });
+    try {
+      const play = (userId: string, n: number) => client`
+        insert into player_plays (user_id, library_id, dedupe_key, source, local_album_id, title, started_at, heard, scrobbles)
+        values (${userId}::uuid, ${libraryId}::uuid, ${`k-${userId}-${n}`}, 'web', ${albumId}::uuid, 'Track', now(), true, true)`;
+      await play(ownerId, 1);
+      for (const n of [1, 2, 3]) await play(otherUserId, n);
+      const res = await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/albums/${albumId}/integrity`, headers });
+      expect(res.json().album.playCount).toBe(1);
+    } finally {
+      await client`delete from player_plays where local_album_id = ${albumId}::uuid`;
+      await db.delete(users).where(eq(users.id, otherUserId));
+    }
+  });
+
+  it('flags measurements of an older file version, counts heard plays only, and finds a rip log whose album link was lost', async () => {
+    await client`update files set size_bytes = 25000000, mtime = 1000 where id = ${file1Id}::uuid`;
+    await client`update files set size_bytes = 22000001, mtime = 1000 where id = ${file2Id}::uuid`;
+    await client`
+      insert into player_plays (user_id, library_id, dedupe_key, source, local_album_id, title, started_at, heard, scrobbles)
+      values (${ownerId}::uuid, ${libraryId}::uuid, ${`skip-${ownerId}`}, 'web', ${albumId}::uuid, 'Track', now(), false, false)`;
+    await client`update sidecar_rip_logs set local_album_id = null where sidecar_file_id = ${logSidecarId}::uuid`;
+    try {
+      const body = (await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/albums/${albumId}/integrity`, headers })).json();
+      const byFile = Object.fromEntries(body.tracks.map((t: any) => [t.fileId, t]));
+      expect(byFile[file1Id].stale).toBe(false);
+      // file 2 changed size since it was measured
+      expect(byFile[file2Id].stale).toBe(true);
+      // a skipped play is not a play
+      expect(body.album.playCount).toBe(0);
+      // the log is still the album's: same folder, same music folder
+      expect(body.ripLogs.map((l: any) => l.sidecarFileId)).toEqual([logSidecarId]);
+      expect(body.measuring).toBe(false);
+    } finally {
+      await client`update sidecar_rip_logs set local_album_id = ${albumId}::uuid where sidecar_file_id = ${logSidecarId}::uuid`;
+      await client`delete from player_plays where local_album_id = ${albumId}::uuid`;
+    }
   });
 
   it('serves spectrogram PNG with strict headers, ETag/304, and cross-library 404', async () => {

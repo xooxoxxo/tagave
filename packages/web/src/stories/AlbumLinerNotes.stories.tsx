@@ -53,6 +53,9 @@ const VERSIONS: OwnedVersionsResponse = {
       catalogNumber: '847 717-2',
       coverUrl: COVERS.pastel.src,
       isCurrent: true,
+      drScore: 13,
+      accurateRipStatus: null,
+      suspectTracks: 0,
     },
     {
       id: 'alb-1991-cd',
@@ -72,6 +75,9 @@ const VERSIONS: OwnedVersionsResponse = {
       catalogNumber: '847 717-2',
       coverUrl: COVERS.pastel.src,
       isCurrent: false,
+      drScore: 11,
+      accurateRipStatus: 'verified',
+      suspectTracks: 0,
     },
   ],
   physical: [

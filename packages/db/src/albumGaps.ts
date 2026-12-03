@@ -39,7 +39,13 @@ export function keepGapDecision(sql: Sql) {
   return sql`
     on conflict (library_id, kind, subject_type, subject_id, flag)
     do update set details = excluded.details,
-                  state = case when gaps.state in ('dismissed', 'todo') then gaps.state else 'open' end,
+                  -- a dismissed duplicate settled the copies it listed; a new copy
+                  -- joining the group reopens it (the owner never saw that one)
+                  state = case
+                    when gaps.kind = 'duplicate' and gaps.state = 'dismissed' and gaps.details ? 'albumIds'
+                         and not ((excluded.details->'albumIds') <@ (gaps.details->'albumIds')) then 'open'
+                    when gaps.state in ('dismissed', 'todo') then gaps.state
+                    else 'open' end,
                   accepted_at = case when gaps.state = 'resolved' then null else gaps.accepted_at end,
                   resolved_at = null`;
 }

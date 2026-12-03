@@ -193,6 +193,12 @@ export async function qualityIntegrityJob(
   let truncated = 0;
   let errors = 0;
   const badFileIds: string[] = [];
+  /** files that were corrupt or truncated before this check: a clean result has to close their gap */
+  const wasBad = new Set(targets.length === 0 ? [] : ((await ctx.sql`
+    select file_id::text as file_id from file_audio_analysis
+     where file_id = any(${targets.map((t) => t.file_id)}::uuid[])
+       and integrity_status in ('corrupt', 'truncated')`) as unknown as Array<{ file_id: string }>).map((r) => r.file_id));
+  const clearedFileIds: string[] = [];
 
   for (const row of targets) {
     await requireOnline(ctx, row.scan_root_id);
@@ -230,7 +236,12 @@ export async function qualityIntegrityJob(
         integrity_checked_at = now()`;
 
     checked++;
-    if (verdict.status === 'ok') ok++;
+    if (verdict.status === 'ok') {
+      ok++;
+      // an explicit album or file check reconciles its gap whatever the file's
+      // last verdict was (corrupt, then 'error' while missing, then ok)
+      if (wasBad.has(row.file_id) || data.albumId || data.fileId) clearedFileIds.push(row.file_id);
+    }
     else if (verdict.status === 'corrupt') {
       corrupt++;
       badFileIds.push(row.file_id);
@@ -243,17 +254,22 @@ export async function qualityIntegrityJob(
   }
 
   const flaggedAlbums: string[] = [];
-  if (badFileIds.length > 0) {
+  // Albums with a bad file get (or keep) their corrupt_audio gap; albums whose
+  // bad files now decode get it closed: "Check again" promises that.
+  const recomputeFileIds = [...badFileIds, ...clearedFileIds];
+  if (recomputeFileIds.length > 0) {
     const albums = (await ctx.sql`
-      select distinct lt.local_album_id::text as album_id, la.library_id::text as library_id
+      select distinct lt.local_album_id::text as album_id, la.library_id::text as library_id,
+             bool_or(lt.audio_file_id = any(${badFileIds}::uuid[])) over (partition by lt.local_album_id) as flagged
         from local_tracks lt
         join local_albums la on la.id = lt.local_album_id
-       where lt.audio_file_id = any(${badFileIds}::uuid[])
-    `) as unknown as Array<{ album_id: string; library_id: string }>;
+       where lt.audio_file_id = any(${recomputeFileIds}::uuid[])
+    `) as unknown as Array<{ album_id: string; library_id: string; flagged: boolean }>;
 
     const byLib = new Map<string, string[]>();
     for (const a of albums) {
-      flaggedAlbums.push(a.album_id);
+      if (a.flagged && !flaggedAlbums.includes(a.album_id)) flaggedAlbums.push(a.album_id);
+      if (byLib.get(a.library_id)?.includes(a.album_id)) continue;
       let list = byLib.get(a.library_id);
       if (!list) byLib.set(a.library_id, (list = []));
       list.push(a.album_id);

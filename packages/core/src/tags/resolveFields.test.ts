@@ -229,7 +229,7 @@ describe('resolveFields', () => {
     const result = resolveFields(input);
 
     // Should still have a result for each field
-    expect(Object.keys(result).length).toBe(32);
+    expect(Object.keys(result).length).toBe(36);
 
     // title should come from track
     expect(result.title!.value).toBe('Test Track');

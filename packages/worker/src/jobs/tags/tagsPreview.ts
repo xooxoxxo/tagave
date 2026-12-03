@@ -30,8 +30,9 @@ import {
   tagPlanItems,
   tagPlans,
 } from '@tagave/db';
+import { aggregateAlbumReplayGain, replayGainTagValue, type ReplayGainMeasurement } from '@tagave/core';
 import {
-  CanonicalField, MANUAL_TAG_FIELDS,
+  CanonicalField, MANUAL_TAG_FIELDS, isReplayGainField,
   type ManualTagValues, type TagPlanScope, type TagPolicies, type TagDiffEntry, type TagPlanStats,
 } from '@tagave/shared';
 import type { WorkerContext } from '../../lib/context.js';
@@ -65,6 +66,9 @@ const FILL_IN_CANONICAL_PRESET = new Set<string>(['title', 'artist', 'artistsort
  * anything outside the canonical set are never touched by any preset.
  */
 export function presetPolicy(preset: TagPolicies['preset'], field: string): FieldPolicy {
+  // ReplayGain 2.0 is opt-in (Track 4 §4.1): only its own preset writes those
+  // tags, and that preset writes nothing else
+  if (isReplayGainField(field)) return preset === 'replaygain' ? 'overwrite' : 'never';
   switch (preset) {
     case 'canonical_ids_and_fill':
       if (OVERWRITE_IN_CANONICAL_PRESET.has(field)) return 'overwrite';
@@ -77,6 +81,7 @@ export function presetPolicy(preset: TagPolicies['preset'], field: string): Fiel
     case 'manual':
       // only the fields the owner filled in; see manualCanonical
       return (MANUAL_TAG_FIELDS as readonly string[]).includes(field) ? 'overwrite' : 'never';
+    case 'replaygain':
     case 'custom':
     default:
       return 'never';
@@ -130,6 +135,68 @@ export function decideField(
     return isBlank(before) ? { after: canonical, reason: 'policy:fill' } : { after: before, reason: 'no-change' };
   }
   return { after: canonical, reason: 'policy:overwrite' };
+}
+
+/** ReplayGain fields an Opus file cannot carry (tagave_tagwriter.py OPUS_SKIPPED) */
+const OPUS_UNWRITABLE: ReadonlySet<CanonicalField> = new Set(['replaygain_track_peak', 'replaygain_album_peak']);
+
+
+/**
+ * quality.audit's ReplayGain measurements per file, fresh ones only (a tag
+ * write that keeps the audio carries a measurement forward). Track values
+ * come from the file's own row; any of them may be missing (a track too
+ * short to gate has a peak but no gain) and only that field is skipped.
+ *
+ * Album gain and peak are recomputed here from the album's current members,
+ * as quality.audit does, and only when every present member not marked for
+ * deletion has a fresh measurement: the stored album values can predate a
+ * merge, a regroup or a removed track. Otherwise the album fields are left
+ * alone.
+ */
+export async function loudnessForFiles(ctx: WorkerContext, audioFileIds: readonly string[]): Promise<Map<string, ReplayGainMeasurement>> {
+  const out = new Map<string, ReplayGainMeasurement>();
+  if (audioFileIds.length === 0) return out;
+  // fresh: the file is still the one quality.audit measured (size and mtime;
+  // its audio hash is a different hash from files.audio_hash)
+  const FRESH = ctx.sql`faa.file_size_bytes = f.size_bytes and faa.file_mtime = f.mtime`;
+  // a file marked for deletion is out of the album's measurements and of the plan
+  const ACTIVE = ctx.sql`f.status = 'present' and not exists (select 1 from file_deletions fd where fd.file_id = f.id)`;
+  const rows = (await ctx.sql`
+    select faa.file_id::text as "fileId",
+           faa.rg_track_gain_db::float8 as "trackGainDb", faa.rg_track_peak::float8 as "trackPeak",
+           (select lt.local_album_id::text from local_tracks lt where lt.audio_file_id = f.id order by lt.local_album_id limit 1) as "albumId"
+      from file_audio_analysis faa
+      join files f on f.id = faa.file_id
+     where faa.file_id = any(${[...audioFileIds]}::uuid[])
+       and ${FRESH} and ${ACTIVE}
+       and (faa.rg_track_gain_db is not null or faa.rg_track_peak is not null)`) as unknown as Array<{ fileId: string; trackGainDb: number | null; trackPeak: number | null; albumId: string | null }>;
+
+  const albumIds = [...new Set(rows.map((r) => r.albumId).filter((x): x is string => !!x))];
+  const albums = new Map<string, { albumGainDb: number | null; albumPeak: number | null }>();
+  if (albumIds.length > 0) {
+    const members = (await ctx.sql`
+      select distinct on (lt.local_album_id, f.id)
+             lt.local_album_id::text as "albumId", f.duration_ms::float8 as "durationMs",
+             faa.lufs_integrated::float8 as "lufs", faa.rg_track_peak::float8 as "peak",
+             (faa.file_id is not null and ${FRESH}) as "fresh"
+        from local_tracks lt
+        join files f on f.id = lt.audio_file_id and ${ACTIVE}
+        left join file_audio_analysis faa on faa.file_id = f.id
+       where lt.local_album_id = any(${albumIds}::uuid[])
+       order by lt.local_album_id, f.id`) as unknown as Array<{ albumId: string; durationMs: number | null; lufs: number | null; peak: number | null; fresh: boolean }>;
+    const byAlbum = new Map<string, typeof members>();
+    for (const m of members) byAlbum.set(m.albumId, [...(byAlbum.get(m.albumId) ?? []), m]);
+    for (const [albumId, list] of byAlbum) {
+      if (!list.every((m) => m.fresh)) continue;
+      const rg = aggregateAlbumReplayGain(list.map((m) => ({ lufsIntegrated: m.lufs, rgTrackPeak: m.peak, durationMs: m.durationMs })));
+      albums.set(albumId, { albumGainDb: rg.rgAlbumGainDb, albumPeak: rg.rgAlbumPeak });
+    }
+  }
+  for (const r of rows) {
+    const album = (r.albumId && albums.get(r.albumId)) || { albumGainDb: null, albumPeak: null };
+    out.set(r.fileId, { trackGainDb: r.trackGainDb, trackPeak: r.trackPeak, ...album });
+  }
+  return out;
 }
 
 const likeEscape = (s: string) => s.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
@@ -328,7 +395,13 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
     return;
   }
 
-  const fileIds = await enumerateFilesForScope(ctx, libraryId, scope);
+  const scoped = await enumerateFilesForScope(ctx, libraryId, scope);
+  // a ReplayGain plan leaves out files marked for deletion: they are out of
+  // the album its gains are measured for, and out of the integrity view
+  const fileIds = policy.preset !== 'replaygain' || scoped.length === 0 ? scoped
+    : ((await ctx.sql`
+        select id::text as id from unnest(${scoped}::uuid[]) as s(id)
+         where not exists (select 1 from file_deletions fd where fd.file_id = s.id)`) as unknown as Array<{ id: string }>).map((r) => r.id);
   const writableRoots = new Set(
     (await db.select({ id: scanRoots.id }).from(scanRoots).where(and(eq(scanRoots.libraryId, libraryId), eq(scanRoots.writable, true)))).map((r) => r.id),
   );
@@ -342,7 +415,9 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
   // array parameter, not a list, so a whole-library scope stays one query
   // under the bind-parameter limit.
   // A manual plan writes typed values, not canonical ones: nothing to link.
-  const albumsInScope = fileIds.length === 0 || policy.preset === 'manual' ? [] : (await ctx.sql`
+  // Nor does a ReplayGain plan, whose values are measured from the audio.
+  const replaygain = policy.preset === 'replaygain';
+  const albumsInScope = fileIds.length === 0 || policy.preset === 'manual' || replaygain ? [] : (await ctx.sql`
     select la.id::text as id, la.release_id::text as "releaseId", (la.tracks_linked_at is not null) as linked
       from local_albums la
      where la.library_id = ${libraryId}
@@ -388,7 +463,7 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
     .map((r) => [r.fileId, r.albumId ?? ''] as const));
 
   const PREVIEW_CHUNK_SIZE = 500;
-  const genreMap = manual ? undefined : await loadLibraryGenreMap(ctx, libraryId);
+  const genreMap = manual || replaygain ? undefined : await loadLibraryGenreMap(ctx, libraryId);
 
   for (let start = 0; start < fileIds.length; start += PREVIEW_CHUNK_SIZE) {
     const chunkIds = fileIds.slice(start, start + PREVIEW_CHUNK_SIZE);
@@ -397,7 +472,7 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
     const chunkFiles = nonSplitIds.length === 0
       ? []
       : await db
-          .select({ id: files.id, scanRootId: files.scanRootId, relPath: files.relPath, tagsRaw: files.tagsRaw })
+          .select({ id: files.id, scanRootId: files.scanRootId, relPath: files.relPath, tagsRaw: files.tagsRaw, codec: files.codec })
           .from(files)
           .where(inArray(files.id, nonSplitIds));
     const fileById = new Map(chunkFiles.map((f) => [f.id, f]));
@@ -407,8 +482,9 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
       return f && writableRoots.has(f.scanRootId);
     });
 
-    const manualLocksMap = manual ? await manualLocksForBatch(ctx, libraryId, writableIds) : null;
-    const resolutionsMap = manual
+    const manualLocksMap = manual || replaygain ? await manualLocksForBatch(ctx, libraryId, writableIds) : null;
+    const loudnessMap = replaygain ? await loudnessForFiles(ctx, writableIds) : null;
+    const resolutionsMap = manual || replaygain
       ? null
       : await resolveMetadataForFilesBatch(ctx, libraryId, writableIds, { ...(genreMap ? { genreMap } : {}) });
 
@@ -430,7 +506,7 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
           filesSkipped.push({ audioFileId, reason: 'scan_root_not_writable' });
           continue;
         }
-        const before = currentFieldsFrom(file.tagsRaw);
+        const before = currentFieldsFrom(file.tagsRaw, { opus: /opus/i.test(file.codec ?? '') });
         /** per field: the value to compare against, and whether a lock holds it */
         let target: (field: CanonicalField, current: Value) => { canonical: Value; locked: boolean };
         /** the release track the file was paired with, shown on its row (0077) */
@@ -438,6 +514,22 @@ async function runPreview(ctx: WorkerContext, plan: typeof tagPlans.$inferSelect
         if (manual) {
           const locked = manualLocksMap!.get(audioFileId) ?? new Set<string>();
           target = (field, current) => ({ canonical: manualCanonical(policy.values, field, current), locked: locked.has(field) });
+        } else if (replaygain) {
+          const loudness = loudnessMap!.get(audioFileId);
+          if (!loudness) {
+            filesSkipped.push({ audioFileId, reason: 'not_analyzed', message: 'not measured yet' });
+            continue;
+          }
+          const locked = manualLocksMap!.get(audioFileId) ?? new Set<string>();
+          // Opus has no ReplayGain peak tags (its gains go to R128_*_GAIN): the
+          // writer skips peaks there, so asking for them fails verification.
+          const opus = /opus/i.test(file.codec ?? '');
+          target = (field, current) => ({
+            canonical: !isReplayGainField(field) ? null
+              : opus && OPUS_UNWRITABLE.has(field) ? current
+              : (replayGainTagValue(field, loudness) ?? null),
+            locked: locked.has(field),
+          });
         } else {
           const resolution = resolutionsMap!.get(audioFileId) ?? { ok: false as const, reason: 'not_in_album' as const };
           if (!resolution.ok) {

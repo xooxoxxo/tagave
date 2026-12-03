@@ -13,6 +13,7 @@ import { physicalFormatLabel } from '@tagave/core';
 import { displayArtistName, type OwnedDigitalVersion, type OwnedPhysicalVersion, type OwnedVersionsResponse } from '@tagave/shared';
 import type { getDb } from '../db.js';
 import { sourceLabel } from './physicalCollection.js';
+import { ACCURATERIP_RANK, ripLogIdsByAlbum } from './ripLogs.js';
 
 type Db = ReturnType<typeof getDb>;
 
@@ -40,6 +41,18 @@ function firstLabelInfo(rawLabels: unknown): { label: string | null; catalogNumb
       ? first['catno'].trim()
       : null;
   return { label: name, catalogNumber: catno };
+}
+
+const AR_STATUSES = new Set(['verified', 'partial', 'mismatch', 'not_in_db', 'none']);
+
+/** The quiet integrity badges of one digital copy; nothing at all before it was measured. */
+function integrityBadges(r: { dr_score: number | null; suspect_tracks: number; accuraterip_status: string | null } | undefined): Pick<OwnedDigitalVersion, 'drScore' | 'accurateRipStatus' | 'suspectTracks'> {
+  if (!r) return {};
+  return {
+    drScore: r.dr_score == null ? null : Number(r.dr_score),
+    accurateRipStatus: r.accuraterip_status && AR_STATUSES.has(r.accuraterip_status) ? (r.accuraterip_status as OwnedDigitalVersion['accurateRipStatus']) : null,
+    suspectTracks: Number(r.suspect_tracks ?? 0),
+  };
 }
 
 export async function loadOwnedVersions(
@@ -158,6 +171,42 @@ export async function loadOwnedVersions(
   }
 
   const digitalIds = digitalRows.map((r) => String(r['id']));
+  // Track 4 §4.1 quiet badges: album DR14, the AccurateRip verdict and
+  // suspect transcodes per copy, once quality.audit and riplog.parse ran.
+  // Same rules as GET …/integrity: only present files not marked for
+  // deletion count, and a mismatch on any disc outranks a verified one.
+  const integrityRows = digitalIds.length === 0 ? [] : (await db.execute(sql`
+    select la.id::text as id,
+           (select coalesce(max(faa.album_dr_score), round(avg(faa.dr_score)))::int
+              from local_tracks lt
+              join files af on af.id = lt.audio_file_id and af.status = 'present' and not ${FILE_DELETED}
+              join file_audio_analysis faa on faa.file_id = af.id
+             where lt.local_album_id = la.id) as dr_score,
+           (select count(distinct af.id)::int
+              from local_tracks lt
+              join files af on af.id = lt.audio_file_id and af.status = 'present' and not ${FILE_DELETED}
+              join file_audio_analysis faa on faa.file_id = af.id
+             where lt.local_album_id = la.id and faa.transcode_verdict = 'suspect') as suspect_tracks,
+           null::text as accuraterip_status
+      from local_albums la
+     where la.id in (${sql.join(digitalIds.map((id) => sql`${id}::uuid`), sql`, `)})
+  `)) as unknown as Array<{ id: string; dr_score: number | null; suspect_tracks: number; accuraterip_status: string | null }>;
+  // the AccurateRip verdict from the same logs GET …/integrity reads, worst first
+  const logsByAlbum = await ripLogIdsByAlbum(db, libraryId, digitalIds);
+  const allLogIds = [...new Set([...logsByAlbum.values()].flat())];
+  const logStatus = new Map(allLogIds.length === 0 ? [] : ((await db.execute(sql`
+    select sidecar_file_id::text as id, accuraterip_status as status from sidecar_rip_logs
+     where sidecar_file_id in (${sql.join(allLogIds.map((id) => sql`${id}::uuid`), sql`, `)})
+  `)) as unknown as Array<{ id: string; status: string | null }>).map((r) => [r.id, r.status]));
+  for (const r of integrityRows) {
+    let best: string | null = null;
+    for (const id of logsByAlbum.get(r.id) ?? []) {
+      const st = logStatus.get(id);
+      if (st && (ACCURATERIP_RANK[st] ?? 0) > (best ? ACCURATERIP_RANK[best] ?? 0 : 0)) best = st;
+    }
+    r.accuraterip_status = best;
+  }
+  const integrityById = new Map(integrityRows.map((r) => [r.id, r]));
   const physicalRows = (await db.execute(sql`
     select ci.id::text as id,
            ci.folder_name,
@@ -208,6 +257,7 @@ export async function loadOwnedVersions(
       catalogNumber: lbl.catalogNumber,
       coverUrl: r['has_art'] ? `/api/v1/images/album/${id}` : null,
       isCurrent: id === albumId,
+      ...integrityBadges(integrityById.get(id)),
     };
   });
 

@@ -1,0 +1,163 @@
+.figure {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  min-width: 0;
+}
+
+.plot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem;
+  gap: 8px;
+}
+
+.frame {
+  position: relative;
+  aspect-ratio: 8 / 3;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-tight);
+  background: var(--mist);
+}
+
+.image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  filter: var(--spectro-filter);
+}
+
+.empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.guide,
+.cutoff {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.guide {
+  border-top: 1px dashed var(--line-strong);
+  opacity: 0.85;
+}
+
+.cutoff {
+  border-top: 1px solid var(--dew);
+}
+
+.axis {
+  position: relative;
+}
+
+.tick {
+  position: absolute;
+  left: 0;
+  transform: translateY(-50%);
+  font-size: 0.6875rem;
+  line-height: 1;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tick[data-edge='top'] {
+  transform: none;
+}
+
+.tick[data-edge='bottom'] {
+  transform: translateY(-100%);
+}
+
+.caption {
+  min-width: 0;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.stackRow {
+  display: grid;
+  grid-template-columns: minmax(8rem, 11rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8125rem;
+}
+
+.stackRow dt {
+  color: var(--ink-2);
+}
+
+.stackRow dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.bar {
+  display: block;
+  height: 2px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--line);
+}
+
+.barFill {
+  display: block;
+  height: 100%;
+  background: var(--ink-3);
+  transform-origin: left center;
+}
+
+.stackRow[data-measured] dt,
+.stackRow[data-measured] .value {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.stackRow[data-measured] .barFill {
+  background: var(--dew);
+}
+
+.value {
+  grid-column: 2;
+  text-align: right;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .plot {
+    grid-template-columns: minmax(0, 1fr) 3.75rem;
+  }
+
+  .stackRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .stackRow dd {
+    grid-template-columns: 3rem auto;
+  }
+}

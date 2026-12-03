@@ -246,6 +246,26 @@ function describeOne(key: string, value: unknown, all: Record<string, unknown>, 
         guidance: 'Replace them with better copies if you have them.',
       };
     }
+    case 'suspect_transcode': {
+      const n = count(value);
+      return {
+        key,
+        title: 'Likely lossy transcode',
+        count: plural(n, 'track'),
+        explain: `${n === 1 ? 'One lossless file stops' : `${n.toLocaleString()} lossless files stop`} at a sharp frequency shelf, the mark a lossy encoder leaves. ${n === 1 ? 'It was' : 'They were'} probably made from an MP3 or AAC.`,
+        guidance: 'Look at the spectrum in Library care › Resolve gaps. Old masters and lo-fi recordings can roll off early too.',
+      };
+    }
+    case 'corrupt_audio': {
+      const n = count(value);
+      return {
+        key,
+        title: 'Corrupt audio',
+        count: plural(n, 'file'),
+        explain: `${n === 1 ? 'One file fails' : `${n.toLocaleString()} files fail`} a full decode check, so ${n === 1 ? 'it' : 'they'} may skip, click or stop early.`,
+        guidance: 'Re-rip or replace these files, then rescan the folder.',
+      };
+    }
     default: {
       const n = typeof value === 'number' ? value : null;
       return {

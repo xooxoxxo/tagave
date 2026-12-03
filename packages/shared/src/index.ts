@@ -290,6 +290,9 @@ export {
   canonicalFieldSchema,
   type TagSet,
   tagSetSchema,
+  REPLAYGAIN_FIELDS,
+  type ReplayGainField,
+  isReplayGainField,
 } from './tags.js';
 
 // Tag plans and policies (M2)

@@ -491,4 +491,41 @@ No errors occurred
     expect(out2[libraryId]).toMatchObject({ imported: 1, inbox: 0 });
     expect(preflightSpy).not.toHaveBeenCalled();
   });
+
+  it('quality.integrity asks gaps.recompute to close the gap when a corrupt file decodes cleanly on a recheck', async () => {
+    sent.length = 0;
+    // seeded here, not left by an earlier test, so this test runs on its own
+    await client`
+      insert into file_audio_analysis (file_id, library_id, integrity_status, integrity_error, integrity_checked_at)
+      values (${file2Id}::uuid, ${libraryId}::uuid, 'corrupt', 'frame CRC mismatch', now())
+      on conflict (file_id) do update set integrity_status = 'corrupt', integrity_error = 'frame CRC mismatch'`;
+    const clean: BinaryRunner = async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: '' });
+    const res = await qualityIntegrityJob(
+      ctx,
+      { libraryId, albumId, force: true },
+      { flacTools: new FlacTools(clean, { flac: 'flac', metaflac: 'metaflac' }), verifyWithFfmpeg: async () => ({ status: 'ok', error: null }) },
+    );
+    expect(res).toMatchObject({ corrupt: 0, truncated: 0, flaggedAlbums: [] });
+    expect(sent.some((s) => s.queue === 'gaps.recompute' && (s.data['albumIds'] as string[])?.includes(albumId))).toBe(true);
+
+    // corrupt, then 'error' (missing on disk) on one check, then ok: the
+    // explicit album check still reconciles the gap
+    await client`update file_audio_analysis set integrity_status = 'error', integrity_error = 'File missing on disk' where file_id = ${file2Id}::uuid`;
+    sent.length = 0;
+    await qualityIntegrityJob(
+      ctx,
+      { libraryId, albumId, force: true },
+      { flacTools: new FlacTools(clean, { flac: 'flac', metaflac: 'metaflac' }), verifyWithFfmpeg: async () => ({ status: 'ok', error: null }) },
+    );
+    expect(sent.some((s) => s.queue === 'gaps.recompute' && (s.data['albumIds'] as string[])?.includes(albumId))).toBe(true);
+
+    // a library sweep with nothing bad before or now asks for nothing
+    sent.length = 0;
+    await qualityIntegrityJob(
+      ctx,
+      { libraryId, sweep: true, force: true },
+      { flacTools: new FlacTools(clean, { flac: 'flac', metaflac: 'metaflac' }), verifyWithFfmpeg: async () => ({ status: 'ok', error: null }) },
+    );
+    expect(sent.filter((s) => s.queue === 'gaps.recompute')).toEqual([]);
+  });
 });

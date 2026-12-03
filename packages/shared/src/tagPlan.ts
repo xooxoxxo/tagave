@@ -43,7 +43,8 @@ export const tagPolicyPresetSchema = z.enum([
   'custom',
   'manual',
   'revert',
-]).describe('Policy preset name; manual writes the values the owner typed (policy.values), identified or not; revert is built from the journal of an applied plan and restores its before-values');
+  'replaygain',
+]).describe('Policy preset name; manual writes the values the owner typed (policy.values), identified or not; revert is built from the journal of an applied plan and restores its before-values; replaygain writes only the ReplayGain 2.0 tags measured by quality.audit, identified or not');
 
 export type TagPolicyPreset = z.infer<typeof tagPolicyPresetSchema>;
 
@@ -128,6 +129,8 @@ export const tagPlanSkippedFileSchema = z.object({
     'track_not_on_release',
     // 0089: the file holds the whole album; the plan splits it and tags the new tracks
     'split_first',
+    // Track 4 §4.1: the replaygain preset found no loudness measurement for the file yet
+    'not_analyzed',
   ]).describe('Why the file was skipped'),
   message: z.string().optional().describe('Additional error details'),
   localAlbumId: z.string().uuid().optional().describe('Album the file belongs to, so the page can offer to identify it'),

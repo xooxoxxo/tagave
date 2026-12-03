@@ -39,4 +39,9 @@ export const FIELD_LABELS: Record<string, string> = {
   acoustid_id: 'AcoustID',
   discogs_release_id: 'Discogs release ID',
   discogs_master_id: 'Discogs master ID',
+  // ReplayGain 2.0
+  replaygain_track_gain: 'ReplayGain track gain',
+  replaygain_track_peak: 'ReplayGain track peak',
+  replaygain_album_gain: 'ReplayGain album gain',
+  replaygain_album_peak: 'ReplayGain album peak',
 };

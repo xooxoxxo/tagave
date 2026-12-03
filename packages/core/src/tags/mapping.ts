@@ -224,6 +224,31 @@ export const TAG_MAPPING: Record<CanonicalField | string, FormatTagMapping> = {
     vorbis: 'DISCOGS_MASTER_ID',
     mp4: '----:com.apple.iTunes:DISCOGS_MASTER_ID',
   },
+  // ReplayGain 2.0 (Opus takes R128_TRACK_GAIN / R128_ALBUM_GAIN instead; see tags/replayGain.ts)
+  replaygain_track_gain: {
+    id3v24: 'TXXX:REPLAYGAIN_TRACK_GAIN',
+    id3v23: 'TXXX:REPLAYGAIN_TRACK_GAIN',
+    vorbis: 'REPLAYGAIN_TRACK_GAIN',
+    mp4: '----:com.apple.iTunes:replaygain_track_gain',
+  },
+  replaygain_track_peak: {
+    id3v24: 'TXXX:REPLAYGAIN_TRACK_PEAK',
+    id3v23: 'TXXX:REPLAYGAIN_TRACK_PEAK',
+    vorbis: 'REPLAYGAIN_TRACK_PEAK',
+    mp4: '----:com.apple.iTunes:replaygain_track_peak',
+  },
+  replaygain_album_gain: {
+    id3v24: 'TXXX:REPLAYGAIN_ALBUM_GAIN',
+    id3v23: 'TXXX:REPLAYGAIN_ALBUM_GAIN',
+    vorbis: 'REPLAYGAIN_ALBUM_GAIN',
+    mp4: '----:com.apple.iTunes:replaygain_album_gain',
+  },
+  replaygain_album_peak: {
+    id3v24: 'TXXX:REPLAYGAIN_ALBUM_PEAK',
+    id3v23: 'TXXX:REPLAYGAIN_ALBUM_PEAK',
+    vorbis: 'REPLAYGAIN_ALBUM_PEAK',
+    mp4: '----:com.apple.iTunes:replaygain_album_peak',
+  },
 };
 
 /**

@@ -49,6 +49,8 @@ export const trackIntegritySchema = z.object({
   hasSpectrogram: z.boolean(),
   spectrogramUrl: z.string().nullable(),
   analyzedAt: z.string().datetime().nullable(),
+  /** the measurements describe an older version of the file (its size or mtime changed since) */
+  stale: z.boolean().optional(),
 });
 export type TrackIntegrityView = z.infer<typeof trackIntegritySchema>;
 
@@ -82,11 +84,31 @@ export const albumIntegritySummarySchema = z.object({
 });
 export type AlbumIntegritySummary = z.infer<typeof albumIntegritySummarySchema>;
 
+/** Album facts the Duplicate Quality Advisor compares beside the measurements (PR 3B). */
+export const albumIntegrityFactsSchema = z.object({
+  title: z.string().nullable(),
+  artist: z.string().nullable(),
+  releaseGroupId: z.string().uuid().nullable(),
+  /** tracks on the matched release; null when the album is not matched */
+  expectedTracks: z.number().int().nonnegative().nullable(),
+  /** any of the album's files carries a cover picture */
+  hasEmbeddedArt: z.boolean(),
+  /** plays of this copy in the player, everyone's */
+  playCount: z.number().int().nonnegative(),
+  /** the first folder, relative to its scan root */
+  folder: z.string().nullable(),
+  preferred: z.boolean(),
+});
+export type AlbumIntegrityFacts = z.infer<typeof albumIntegrityFactsSchema>;
+
 export const albumIntegrityResponseSchema = z.object({
   albumId: z.string().uuid(),
+  album: albumIntegrityFactsSchema.optional(),
   summary: albumIntegritySummarySchema,
   tracks: z.array(trackIntegritySchema),
   ripLogs: z.array(ripLogViewSchema),
+  /** an audit or decode check of this album is queued or running */
+  measuring: z.boolean().optional(),
 });
 export type AlbumIntegrityResponse = z.infer<typeof albumIntegrityResponseSchema>;
 
