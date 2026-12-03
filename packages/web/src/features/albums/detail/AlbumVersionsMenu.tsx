@@ -8,7 +8,7 @@
  * `Preferred ✓` indicator, one-click digital switching, and an editor/owner
  * `Set preferred` action.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { OwnedDigitalVersion, OwnedPhysicalVersion, OwnedVersionsResponse } from '@tagave/shared';
 import { Link } from '@tanstack/react-router';
 import { ChevronDownIcon } from '../../../ui/primitives';
@@ -96,11 +96,18 @@ export function AlbumVersionsMenu({
   defaultOpen = false,
 }: AlbumVersionsMenuProps) {
   const [open, setOpen] = useState(defaultOpen);
+  const [alignEnd, setAlignEnd] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
 
   const total = versions.digital.length + versions.physical.length;
+
+  useLayoutEffect(() => {
+    if (!open || !wrapRef.current) return;
+    const rect = wrapRef.current.getBoundingClientRect();
+    setAlignEnd(rect.left + 368 > window.innerWidth - 16);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -151,6 +158,7 @@ export function AlbumVersionsMenu({
           role="dialog"
           aria-label="Owned editions"
           className={styles.popover}
+          data-align={alignEnd ? 'end' : 'start'}
         >
           {versions.digital.length > 0 && (
             <div className={styles.group}>

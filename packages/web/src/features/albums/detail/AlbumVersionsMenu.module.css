@@ -96,6 +96,11 @@
   text-align: left;
 }
 
+.popover[data-align="end"] {
+  left: auto;
+  right: 0;
+}
+
 .group + .group {
   margin-top: 8px;
   padding-top: 8px;
@@ -240,8 +245,10 @@
 }
 
 @media (max-width: 720px) {
-  .popover {
+  .popover,
+  .popover[data-align="end"] {
     left: 50%;
+    right: auto;
     transform: translateX(-50%);
   }
 }
