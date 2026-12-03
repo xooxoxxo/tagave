@@ -271,7 +271,10 @@ export async function createIntegrityRoutes(
                  select 1 from local_tracks lt join files f on f.id = lt.audio_file_id
                   where lt.local_album_id = la.id and f.status = 'present' and f.has_embedded_art
                ) as has_embedded_art,
-               (select count(*)::int from player_plays pp where pp.local_album_id = la.id) as play_count
+               -- the signed-in person's own plays only: another household
+               -- member's listening is never read here (as listeningLedger)
+               (select count(*)::int from player_plays pp
+                 where pp.local_album_id = la.id and pp.user_id = ${request.user.id}::uuid) as play_count
           from local_albums la
           left join releases r on r.id = la.release_id
          where la.id = ${albumId}::uuid

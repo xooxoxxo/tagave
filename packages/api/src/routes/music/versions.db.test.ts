@@ -179,6 +179,37 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('versions grouping, prefer toggl
     expect(detail.json().versions.totalCount).toBe(3);
   });
 
+  it('badges count only active files, and a mismatched disc outranks a verified one', async () => {
+    const f4 = randomUUID();
+    const logA = randomUUID();
+    const logB = randomUUID();
+    try {
+      // a second suspect file on the CD copy, marked for deletion: it no longer counts
+      await client`insert into files (id, library_id, scan_root_id, rel_path, container, lossless, status, handler)
+                   values (${f4}::uuid, ${libraryId}::uuid, ${rootId}::uuid, 'Radiohead/CD/02.flac', 'flac', true, 'present', 'audio')`;
+      await client`insert into local_tracks (local_album_id, audio_file_id, track_no, title_guess) values (${cdAlbum}::uuid, ${f4}::uuid, 2, 'Paranoid Android')`;
+      await client`insert into file_audio_analysis (file_id, library_id, dr_score, transcode_verdict) values (${f4}::uuid, ${libraryId}::uuid, 3, 'suspect')`;
+      await client`insert into file_deletions (file_id, library_id, scan_root_id, kind, state, rel_path)
+                   values (${f4}::uuid, ${libraryId}::uuid, ${rootId}::uuid, 'mark', 'marked', 'Radiohead/CD/02.flac')`;
+      // two discs of the hi-res copy: one verified, one a mismatch
+      for (const [id, status] of [[logA, 'verified'], [logB, 'mismatch']] as const) {
+        await client`insert into sidecar_files (id, library_id, scan_root_id, rel_path, kind, size_bytes, mtime)
+                     values (${id}::uuid, ${libraryId}::uuid, ${rootId}::uuid, ${`Radiohead/HiRes/${status}.log`}, 'log', 1, 1)`;
+        await client`insert into sidecar_rip_logs (sidecar_file_id, library_id, local_album_id, ripper, accuraterip_status, accuraterip_confidence)
+                     values (${id}::uuid, ${libraryId}::uuid, ${hiResAlbum}::uuid, 'eac', ${status}, 20)`;
+      }
+      const res = await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/albums/${cdAlbum}/versions`, headers });
+      expect(res.statusCode, res.body).toBe(200);
+      const body = res.json();
+      expect(body.digital.find((d: any) => d.id === cdAlbum)).toMatchObject({ suspectTracks: 1, drScore: 9 });
+      expect(body.digital.find((d: any) => d.id === hiResAlbum)).toMatchObject({ accurateRipStatus: 'mismatch' });
+    } finally {
+      await client`delete from local_tracks where audio_file_id = ${f4}::uuid`;
+      await client`delete from files where id = ${f4}::uuid`;
+      await client`delete from sidecar_files where id in (${logA}::uuid, ${logB}::uuid)`;
+    }
+  });
+
   it('atomically switches preferred version via PATCH .../prefer and keeps browse versions=all vs preferred accurate', async () => {
     // Default (versions=all) returns all 3 albums
     const browseAll = await app.inject({

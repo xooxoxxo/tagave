@@ -170,19 +170,25 @@ export async function loadOwnedVersions(
   }
 
   const digitalIds = digitalRows.map((r) => String(r['id']));
-  // Track 4 §4.1 quiet badges: album DR14, the best AccurateRip verdict and
-  // suspect transcodes per copy, once quality.audit and riplog.parse ran
+  // Track 4 §4.1 quiet badges: album DR14, the AccurateRip verdict and
+  // suspect transcodes per copy, once quality.audit and riplog.parse ran.
+  // Same rules as GET …/integrity: only present files not marked for
+  // deletion count, and a mismatch on any disc outranks a verified one.
   const integrityRows = digitalIds.length === 0 ? [] : (await db.execute(sql`
     select la.id::text as id,
            (select coalesce(max(faa.album_dr_score), round(avg(faa.dr_score)))::int
-              from local_tracks lt join file_audio_analysis faa on faa.file_id = lt.audio_file_id
+              from local_tracks lt
+              join files af on af.id = lt.audio_file_id and af.status = 'present' and not ${FILE_DELETED}
+              join file_audio_analysis faa on faa.file_id = af.id
              where lt.local_album_id = la.id) as dr_score,
-           (select count(*)::int
-              from local_tracks lt join file_audio_analysis faa on faa.file_id = lt.audio_file_id
+           (select count(distinct af.id)::int
+              from local_tracks lt
+              join files af on af.id = lt.audio_file_id and af.status = 'present' and not ${FILE_DELETED}
+              join file_audio_analysis faa on faa.file_id = af.id
              where lt.local_album_id = la.id and faa.transcode_verdict = 'suspect') as suspect_tracks,
            (select srl.accuraterip_status from sidecar_rip_logs srl
              where srl.local_album_id = la.id and srl.accuraterip_status is not null
-             order by case srl.accuraterip_status when 'verified' then 0 when 'partial' then 1 when 'mismatch' then 2 when 'not_in_db' then 3 else 4 end,
+             order by case srl.accuraterip_status when 'mismatch' then 0 when 'verified' then 1 when 'partial' then 2 when 'not_in_db' then 3 else 4 end,
                       srl.accuraterip_confidence desc nulls last
              limit 1) as accuraterip_status
       from local_albums la

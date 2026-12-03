@@ -264,6 +264,23 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('audio integrity routes (db)', (
     expect(cross.statusCode).toBe(404);
   });
 
+  it("counts only the signed-in person's plays, never another household member's", async () => {
+    const otherUserId = randomUUID();
+    await db.insert(users).values({ id: otherUserId, email: `integrity-other-${otherUserId}@test.com`, passwordHash: 'x', role: 'editor' });
+    try {
+      const play = (userId: string, n: number) => client`
+        insert into player_plays (user_id, library_id, dedupe_key, source, local_album_id, title, started_at, heard, scrobbles)
+        values (${userId}::uuid, ${libraryId}::uuid, ${`k-${userId}-${n}`}, 'web', ${albumId}::uuid, 'Track', now(), true, true)`;
+      await play(ownerId, 1);
+      for (const n of [1, 2, 3]) await play(otherUserId, n);
+      const res = await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/albums/${albumId}/integrity`, headers });
+      expect(res.json().album.playCount).toBe(1);
+    } finally {
+      await client`delete from player_plays where local_album_id = ${albumId}::uuid`;
+      await db.delete(users).where(eq(users.id, otherUserId));
+    }
+  });
+
   it('serves spectrogram PNG with strict headers, ETag/304, and cross-library 404', async () => {
     const res = await app.inject({
       method: 'GET',
