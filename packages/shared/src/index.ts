@@ -492,6 +492,7 @@ export {
   type PlayerManaged,
   playerCapabilitySchema,
   type PlayerCapability,
+  capabilitiesViewSchema,
   type CapabilitiesView,
   nspSyncSettingsSchema,
   type NspSyncSettings,
@@ -637,3 +638,6 @@ export * from './home.js';
 export * from './credits.js';
 export * from './labels.js';
 export * from './sidecars.js';
+
+// Quiet Personal Listening Ledger (Track 4 Bet #5)
+export * from './listeningLedger.js';

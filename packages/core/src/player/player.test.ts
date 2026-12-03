@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { sealSecret } from '../crypto/secretbox.js';
-import { authParams, methodUrl, streamUrl, subsonicCall, searchWords, SubsonicError, type ServerSong } from './subsonic.js';
+import {
+  authParams,
+  findSonicPath,
+  getOpenSubsonicExtensions,
+  getSonicSimilarTracks,
+  hasOpenSubsonicExtension,
+  methodUrl,
+  streamUrl,
+  subsonicCall,
+  searchWords,
+  SubsonicError,
+  type ServerSong,
+} from './subsonic.js';
 import { folderOf, matchTracks, musicRelativePath, pathTailMatches, type LocalTrackRef } from './match.js';
 import { playerServerKey, resolvePlayerBackend } from './config.js';
 
@@ -160,5 +172,135 @@ describe('player backend', () => {
 
   it('is null when nothing is configured', () => {
     expect(resolvePlayerBackend({}, secret, { TAGAVE_PLAYER_URL: '' })).toBeNull();
+  });
+});
+
+describe('OpenSubsonic extensions and sonicSimilarity', () => {
+  it('parses advertised extensions from getOpenSubsonicExtensions and checks versions', async () => {
+    let calledUrl = '';
+    let seenInit: RequestInit | undefined;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      calledUrl = String(input);
+      seenInit = init;
+      return new Response(
+        JSON.stringify({
+          'subsonic-response': {
+            status: 'ok',
+            openSubsonic: true,
+            openSubsonicExtensions: [
+              { name: 'transcodeOffset', versions: [1] },
+              { name: 'sonicSimilarity', versions: [1, 2] },
+              { name: 'malformed', versions: ['bad', 1.5] },
+              { name: '', versions: [1] },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const exts = await getOpenSubsonicExtensions(server, { fetchImpl });
+    expect(calledUrl).toMatch(/^http:\/\/player:4533\/rest\/getOpenSubsonicExtensions\?/);
+    expect(seenInit?.redirect).toBe('manual');
+    expect(exts).toEqual([
+      { name: 'transcodeOffset', versions: [1] },
+      { name: 'sonicSimilarity', versions: [1, 2] },
+      { name: 'malformed', versions: [] },
+    ]);
+    expect(hasOpenSubsonicExtension(exts, 'sonicSimilarity', 1)).toBe(true);
+    expect(hasOpenSubsonicExtension(exts, 'sonicSimilarity', 2)).toBe(true);
+    expect(hasOpenSubsonicExtension(exts, 'sonicSimilarity', 3)).toBe(false);
+    expect(hasOpenSubsonicExtension(exts, 'malformed', 1)).toBe(false);
+    expect(hasOpenSubsonicExtension(exts, 'missing', 1)).toBe(false);
+  });
+
+  it('rejects redirects, oversized bodies, and masks errors on getOpenSubsonicExtensions', async () => {
+    const redirectFetch = (async () => new Response(null, { status: 301, headers: { location: 'https://evil.example' } })) as typeof fetch;
+    await expect(getOpenSubsonicExtensions(server, { fetchImpl: redirectFetch })).rejects.toMatchObject({ httpStatus: 301 });
+
+    const errorFetch = (async () =>
+      new Response(
+        JSON.stringify({ 'subsonic-response': { status: 'failed', error: { code: 0, message: 'secret internal trace' } } }),
+        { status: 200 },
+      )) as typeof fetch;
+    await expect(getOpenSubsonicExtensions(server, { fetchImpl: errorFetch })).rejects.toMatchObject({
+      code: 0,
+      message: 'The player server refused the request',
+    });
+  });
+
+  it('calls getSonicSimilarTracks with clamped count and parses sonicMatch & legacy similarSongs2 shapes', async () => {
+    const seenUrls: string[] = [];
+    const fetchOpenSubsonic = (async (input: string | URL | Request) => {
+      seenUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          'subsonic-response': {
+            status: 'ok',
+            sonicMatches: {
+              sonicMatch: [
+                { entry: { id: 's-1', title: 'First', artist: 'A', path: '/music/A/01.flac', duration: 210 }, similarity: 0.94 },
+                { entry: { id: 's-2', title: 'Second', artist: 'B', path: '/music/B/02.flac', duration: 185 }, similarity: 0.87 },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const matches = await getSonicSimilarTracks(server, 'seed-1', 500, { fetchImpl: fetchOpenSubsonic });
+    const u = new URL(seenUrls[0]!);
+    expect(u.pathname).toBe('/rest/getSonicSimilarTracks');
+    expect(u.searchParams.get('id')).toBe('seed-1');
+    expect(u.searchParams.get('count')).toBe('100');
+    expect(matches).toHaveLength(2);
+    expect(matches[0]).toMatchObject({ similarity: 0.94, song: { id: 's-1', title: 'First', path: '/music/A/01.flac' } });
+    expect(matches[1]).toMatchObject({ similarity: 0.87, song: { id: 's-2', title: 'Second' } });
+
+    const fetchLegacy = (async () =>
+      new Response(
+        JSON.stringify({
+          'subsonic-response': {
+            status: 'ok',
+            similarSongs2: {
+              song: [{ id: 's-3', title: 'Third', duration: 120 }],
+            },
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    const legacy = await getSonicSimilarTracks(server, 'seed-1', 0, { fetchImpl: fetchLegacy });
+    expect(legacy).toHaveLength(1);
+    expect(legacy[0]).toMatchObject({ similarity: null, song: { id: 's-3', title: 'Third' } });
+  });
+
+  it('calls findSonicPath with startSongId, endSongId, and clamped count', async () => {
+    let seenUrl = '';
+    const fetchImpl = (async (input: string | URL | Request) => {
+      seenUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          'subsonic-response': {
+            status: 'ok',
+            sonicMatch: [
+              { entry: { id: 'start', title: 'Start' }, similarity: 1.0 },
+              { entry: { id: 'mid', title: 'Bridge' }, similarity: 0.82 },
+              { entry: { id: 'end', title: 'End' }, similarity: 0.79 },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const path = await findSonicPath(server, 'start', 'end', 6, { fetchImpl });
+    const u = new URL(seenUrl);
+    expect(u.pathname).toBe('/rest/findSonicPath');
+    expect(u.searchParams.get('startSongId')).toBe('start');
+    expect(u.searchParams.get('endSongId')).toBe('end');
+    expect(u.searchParams.get('count')).toBe('6');
+    expect(path.map((m) => m.song.id)).toEqual(['start', 'mid', 'end']);
+    expect(path.map((m) => m.similarity)).toEqual([1, 0.82, 0.79]);
   });
 });

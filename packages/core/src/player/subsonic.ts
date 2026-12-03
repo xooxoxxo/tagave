@@ -424,3 +424,121 @@ export async function starItems(server: SubsonicServer, kind: 'song' | 'album' |
   const key = kind === 'song' ? 'id' : kind === 'album' ? 'albumId' : 'artistId';
   await subsonicCall(server, on ? 'star' : 'unstar', { [key]: ids }, opts);
 }
+
+// -- OpenSubsonic extensions & sonicSimilarity (Navidrome v0.62+ / AudioMuse-AI) ------
+
+export interface OpenSubsonicExtension {
+  name: string;
+  versions: number[];
+}
+
+export interface SonicMatch {
+  song: ServerSong;
+  /** Normalized similarity score (0..1) when reported by the server, else null */
+  similarity: number | null;
+}
+
+/**
+ * Probes advertised OpenSubsonic extensions (`rest/getOpenSubsonicExtensions`).
+ * Inherits redirect: 'manual', timeout, 2 MiB body cap, and error masking via `subsonicCall`.
+ */
+export async function getOpenSubsonicExtensions(
+  server: SubsonicServer,
+  opts: CallOpts = {},
+): Promise<OpenSubsonicExtension[]> {
+  const r = await subsonicCall(server, 'getOpenSubsonicExtensions', {}, opts);
+  const raw = r['openSubsonicExtensions'];
+  if (!Array.isArray(raw)) return [];
+  const out: OpenSubsonicExtension[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = str(obj['name']);
+    if (!name) continue;
+    const versions = Array.isArray(obj['versions'])
+      ? obj['versions'].filter((v): v is number => typeof v === 'number' && Number.isInteger(v))
+      : [];
+    out.push({ name, versions });
+  }
+  return out;
+}
+
+/** Whether an advertised OpenSubsonic extension list includes `name` at version >= `minVersion`. */
+export function hasOpenSubsonicExtension(
+  extensions: readonly OpenSubsonicExtension[],
+  name: string,
+  minVersion = 1,
+): boolean {
+  return extensions.some((ext) => ext.name === name && ext.versions.some((v) => v >= minVersion));
+}
+
+function parseSonicMatchList(raw: unknown): SonicMatch[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj['sonicMatch'])) list = obj['sonicMatch'];
+    else if (Array.isArray(obj['song'])) list = obj['song'];
+    else if (Array.isArray(obj['entry'])) list = obj['entry'];
+  }
+  const out: SonicMatch[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const entry = obj['entry'] && typeof obj['entry'] === 'object'
+      ? (obj['entry'] as Record<string, unknown>)
+      : obj;
+    if (entry['id'] === undefined || entry['id'] === null || String(entry['id']).trim() === '') continue;
+    out.push({
+      song: toServerSong(entry),
+      similarity: num(obj['similarity']),
+    });
+  }
+  return out;
+}
+
+/**
+ * OpenSubsonic `sonicSimilarity` v1: tracks sonically similar to `songId`.
+ */
+export async function getSonicSimilarTracks(
+  server: SubsonicServer,
+  songId: string,
+  count = 20,
+  opts: CallOpts = {},
+): Promise<SonicMatch[]> {
+  const clamped = Math.max(1, Math.min(100, Math.round(count)));
+  const r = await subsonicCall(server, 'getSonicSimilarTracks', { id: songId, count: clamped }, opts);
+  const container =
+    r['sonicMatches'] ??
+    r['sonicMatch'] ??
+    r['sonicSimilarTracks'] ??
+    r['similarSongs2'] ??
+    r['similarSongs'];
+  return parseSonicMatchList(container);
+}
+
+/**
+ * OpenSubsonic `sonicSimilarity` v1: smooth sonic transition path between two songs.
+ */
+export async function findSonicPath(
+  server: SubsonicServer,
+  fromSongId: string,
+  toSongId: string,
+  count = 8,
+  opts: CallOpts = {},
+): Promise<SonicMatch[]> {
+  const clamped = Math.max(2, Math.min(50, Math.round(count)));
+  const r = await subsonicCall(
+    server,
+    'findSonicPath',
+    { startSongId: fromSongId, endSongId: toSongId, count: clamped },
+    opts,
+  );
+  const container =
+    r['sonicMatches'] ??
+    r['sonicMatch'] ??
+    r['sonicPath'] ??
+    r['songs'];
+  return parseSonicMatchList(container);
+}

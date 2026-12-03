@@ -30,9 +30,12 @@ export const playerCapabilitySchema = z.object({
 export type PlayerCapability = z.infer<typeof playerCapabilitySchema>;
 
 /** GET /api/v1/capabilities */
-export interface CapabilitiesView {
-  player: PlayerCapability;
-}
+export const capabilitiesViewSchema = z.object({
+  player: playerCapabilitySchema,
+  /** true when the player server speaks OpenSubsonic and advertises sonicSimilarity v1+ */
+  sonicSimilarity: z.boolean(),
+});
+export type CapabilitiesView = z.infer<typeof capabilitiesViewSchema>;
 
 /** Opt-in Navidrome .nsp smart playlist auto-sync config stored under libraries.settings.player.nspSync. */
 export const nspSyncSettingsSchema = z.object({

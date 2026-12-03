@@ -62,6 +62,13 @@ export function fakeNavidrome(adminPassword: string) {
     tokens: new Map<string, string>(),
     /** every request's path, in order: a test proves the server was never asked */
     requests: [] as string[],
+    /** OpenSubsonic flag & extensions (sonicSimilarity bridge tests) */
+    openSubsonic: true,
+    extensions: [] as Array<{ name: string; versions: number[] }>,
+    extensionsCalls: 0,
+    sonicSimilar: new Map<string, Array<{ id: string; similarity?: number }>>(),
+    sonicPaths: new Map<string, Array<{ id: string; similarity?: number }>>(),
+    sonicStatusOverride: null as { httpStatus?: number; code?: number; message?: string } | null,
   };
   const allAlbums = (): FakeAlbum[] => [
     ...(state.songs.length ? [{ id: 'al-1', name: 'Test Album', artist: 'Test Artist', musicBrainzId: state.albumMbid, songs: state.songs.map((s) => ({ ...s, albumId: 'al-1' })) }] : []),
@@ -94,7 +101,16 @@ export function fakeNavidrome(adminPassword: string) {
   };
   const ok = (res: ServerResponse, body: Record<string, unknown>) => {
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1', type: 'navidrome', serverVersion: '0.64.0 (test)', openSubsonic: true, ...body } }));
+    res.end(JSON.stringify({
+      'subsonic-response': {
+        status: 'ok',
+        version: '1.16.1',
+        type: 'navidrome',
+        serverVersion: '0.64.0 (test)',
+        ...(state.openSubsonic ? { openSubsonic: true } : {}),
+        ...body,
+      },
+    }));
   };
   const fail = (res: ServerResponse, code: number, message: string) => {
     res.setHeader('content-type', 'application/json');
@@ -159,6 +175,50 @@ export function fakeNavidrome(adminPassword: string) {
     const albums = allAlbums();
     switch (method) {
       case 'ping': return ok(res, {});
+      case 'getOpenSubsonicExtensions':
+        state.extensionsCalls++;
+        return ok(res, { openSubsonicExtensions: state.extensions });
+      case 'getSonicSimilarTracks': {
+        if (state.sonicStatusOverride?.httpStatus) {
+          res.writeHead(state.sonicStatusOverride.httpStatus, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ 'subsonic-response': { status: 'failed', error: { code: state.sonicStatusOverride.code ?? 0, message: state.sonicStatusOverride.message ?? 'not found' } } }));
+        }
+        if (state.sonicStatusOverride?.code !== undefined) {
+          return fail(res, state.sonicStatusOverride.code, state.sonicStatusOverride.message ?? 'failed');
+        }
+        const id = q.get('id') ?? '';
+        const count = Number(q.get('count') ?? 20);
+        const raw = (state.sonicSimilar.get(id) ?? []).slice(0, count);
+        const byId = new Map(allSongs().map((x) => [x.id, songView(u, x)]));
+        const sonicMatch = raw
+          .map((item) => {
+            const entry = byId.get(item.id);
+            return entry ? { entry, ...(item.similarity !== undefined ? { similarity: item.similarity } : {}) } : null;
+          })
+          .filter(Boolean);
+        return ok(res, { sonicMatches: { sonicMatch } });
+      }
+      case 'findSonicPath': {
+        if (state.sonicStatusOverride?.httpStatus) {
+          res.writeHead(state.sonicStatusOverride.httpStatus, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ 'subsonic-response': { status: 'failed', error: { code: state.sonicStatusOverride.code ?? 0, message: state.sonicStatusOverride.message ?? 'not found' } } }));
+        }
+        if (state.sonicStatusOverride?.code !== undefined) {
+          return fail(res, state.sonicStatusOverride.code, state.sonicStatusOverride.message ?? 'failed');
+        }
+        const fromId = q.get('startSongId') ?? '';
+        const toId = q.get('endSongId') ?? '';
+        const count = Number(q.get('count') ?? 8);
+        const raw = (state.sonicPaths.get(`${fromId}->${toId}`) ?? []).slice(0, count);
+        const byId = new Map(allSongs().map((x) => [x.id, songView(u, x)]));
+        const sonicMatch = raw
+          .map((item) => {
+            const entry = byId.get(item.id);
+            return entry ? { entry, ...(item.similarity !== undefined ? { similarity: item.similarity } : {}) } : null;
+          })
+          .filter(Boolean);
+        return ok(res, { sonicMatches: { sonicMatch } });
+      }
       case 'search3': {
         const query = (q.get('query') ?? '').toLowerCase();
         const found = Number(q.get('albumCount')) > 0 ? albums.filter((a) => a.name.toLowerCase().includes(query)).map((a) => albumView(u, a)) : [];

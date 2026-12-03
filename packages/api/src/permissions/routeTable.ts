@@ -72,6 +72,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   // Each person's own preferences that follow them between devices (the colour theme)
   'GET /api/v1/me/prefs': 'self',
   'PUT /api/v1/me/prefs': 'self',
+  // Quiet Personal Listening Ledger (routes/extensions/listeningLedger.ts): strictly filtered by request.user.id.
+  'GET /api/v1/me/listening/ledger': 'self',
   // Playlists (routes/playlists.ts): each person's own lists and the ones they collaborate on; every handler checks the person's part in the list (lib/playlists.ts: owner, collaborator, else 404).
   'GET /api/v1/me/playlists/:id/collaborators': 'catalog.read',
   'PUT /api/v1/me/playlists/:id/collaborators/:userId': 'catalog.read',
@@ -148,6 +150,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/libraries/:libraryId/player': 'player.use',
   'GET /api/v1/player/albums/:albumId/availability': 'player.use',
   'GET /api/v1/player/albums/:albumId/queue': 'player.use',
+  'GET /api/v1/player/tracks/:localTrackId/sonic-similar': 'player.use',
+  'GET /api/v1/player/sonic-path': 'player.use',
   'GET /api/v1/libraries/:libraryId/player/scan-status': 'player.use',
   'POST /api/v1/player/events': 'player.use',
   'GET /api/v1/player/stream/:localTrackId': 'player.use',
