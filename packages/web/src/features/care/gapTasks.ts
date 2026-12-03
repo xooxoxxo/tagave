@@ -186,6 +186,8 @@ export function taskText(gap: GapLike, subject: TaskSubject): string {
         case 'parseErrors': return `Replace the ${n === 1 ? 'unreadable file' : `${n} unreadable files`} of ${title}${folder}`;
         case 'lowBitrate': return `Replace the ${n === 1 ? 'low-bitrate track' : `${n} low-bitrate tracks`} of ${title} with better copies`;
         case 'mixedLossless': return `Separate the lossless and lossy files of ${title}`;
+        case 'suspect_transcode': return `Replace the ${n === 1 ? 'likely transcode' : `${n} likely transcodes`} of ${title} with lossless copies`;
+        case 'corrupt_audio': return `Replace the ${n === 1 ? 'corrupt file' : `${n} corrupt files`} of ${title}${folder}`;
         case 'trackNumberIssues':
         case 'emptyRequiredFields':
         case 'titleCaseAnomalies':
@@ -303,6 +305,8 @@ export function taskShortAction(gap: GapLike): string {
         case 'parseErrors': return n === 1 ? 'Replace 1 unreadable file' : `Replace ${n} unreadable files`;
         case 'lowBitrate': return n === 1 ? 'Replace 1 low-bitrate track' : `Replace ${n} low-bitrate tracks`;
         case 'mixedLossless': return 'Separate lossless and lossy files';
+        case 'suspect_transcode': return n === 1 ? '1 likely transcode' : `${n} likely transcodes`;
+        case 'corrupt_audio': return n === 1 ? '1 corrupt file' : `${n} corrupt files`;
         default:
           return issue.count ? `${issue.title} · ${issue.count}` : issue.title;
       }

@@ -1,0 +1,144 @@
+.advisor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-height: 40px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-inner);
+  background: var(--surface);
+  font-size: 0.875rem;
+  color: var(--ink-2);
+}
+
+.verdict[data-state='pick'] {
+  border-color: var(--dew-tint);
+  background: var(--dew-tint);
+  color: var(--chip-on-ink);
+}
+
+.keepTag {
+  font-weight: 600;
+  color: var(--chip-on-ink);
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.scroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.specHead {
+  width: 36%;
+}
+
+.copyHead {
+  border-bottom-color: var(--line-strong);
+}
+
+.copyLetter {
+  display: block;
+  font: var(--type-label);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.copyHead[data-keep] .copyLetter {
+  color: var(--dew);
+}
+
+.copyFolder {
+  display: block;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+
+.spec {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.cell {
+  color: var(--ink);
+}
+
+.cell[data-keep] {
+  font-weight: 500;
+}
+
+.skeleton {
+  display: inline-block;
+  width: 4.5rem;
+  height: 0.75rem;
+  border-radius: var(--r-tight);
+  background: var(--mist);
+  vertical-align: middle;
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .table th,
+  .table td {
+    padding: 10px 8px;
+  }
+
+  .specHead {
+    width: 34%;
+  }
+
+  .table td {
+    overflow-wrap: anywhere;
+  }
+
+  .copyFolder {
+    max-width: 100%;
+  }
+}

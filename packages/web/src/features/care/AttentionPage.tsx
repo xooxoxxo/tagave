@@ -7,7 +7,7 @@
  *   breakdown (missing tracklist, whole-album split details, duplicate copies,
  *   quality flag), and unclipped bottom action bar.
  */
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { clockOf } from '@tagave/shared';
@@ -20,6 +20,7 @@ import { CareDetailPane, CareFilterBar, CareQueueRow, CareSplitPane, type CareFi
 import { api } from '../../lib/api/api';
 import { CHOICE_HELP } from './GapChoices';
 import { gapShortLine, missingOf, missingTrackLabel, wrongFix, type MissingTrack } from './gapTasks';
+import { useGapLab } from './integrity/GapLab';
 import styles from './AttentionPage.module.css';
 
 // Whole album in one file: the split sheet, loaded the first time one opens
@@ -44,7 +45,7 @@ const FILTERS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'all', label: 'All' },
   { key: 'incomplete_album', label: 'Incomplete' },
   { key: 'duplicate', label: 'Duplicates' },
-  { key: 'quality', label: 'Tags' },
+  { key: 'quality', label: 'Quality' },
   { key: 'one_file_album', label: 'One-file' },
 ];
 
@@ -65,6 +66,13 @@ export interface AttentionViewProps {
   onDecide?: (item: AttentionGapItem, choice: 'task' | 'not_a_problem' | 'wrong') => void;
   keyboard?: boolean;
   initialMobileDetail?: boolean;
+  /**
+   * Integrity Lab (Track 4 §4.1): a gap the lab knows (a likely transcode,
+   * corrupt audio, a duplicate) gets its own body and action bar inside the
+   * same pane; `frame` wraps them in the pane's header. Null keeps the
+   * default body.
+   */
+  renderLab?: ((gap: AttentionGapItem, frame: (body: ReactNode, actions: ReactNode) => ReactNode) => ReactNode | null) | undefined;
 }
 
 function trackDuration(t: MissingTrack): string {
@@ -167,6 +175,7 @@ export function AttentionView({
   onDecide,
   keyboard = true,
   initialMobileDetail = false,
+  renderLab,
 }: AttentionViewProps) {
   const totalCount = useMemo(
     () => Object.values(counts).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0),
@@ -228,6 +237,35 @@ export function AttentionView({
           const itemDecidingChoice = decidingId === undefined || decidingId === g.id ? decidingChoice : null;
           const itemDecideError = decideError && (decideErrorId === undefined || decideErrorId === g.id);
           const busy = itemDecidingChoice !== null;
+
+          const header = {
+            cover: <CoverArt src={coverSrc} title={g.subjectTitle ?? g.subjectId} compact />,
+            title: g.subjectTitle ?? g.subjectId,
+            subtitle: g.subjectArtist ?? undefined,
+            meta: gapShortLine(g),
+            headerAction: isAlbum ? (
+              <Link
+                to="/albums/$albumId"
+                params={{ albumId: g.subjectId } as never}
+                search={{ issues: g.id } as never}
+                className={styles.openAlbum}
+              >
+                Open album ↗
+              </Link>
+            ) : undefined,
+          };
+          const lab = renderLab?.(g, (body, actions) => (
+            <CareDetailPane {...header} actions={actions}>
+              {g.folder && g.kind !== 'duplicate' && (
+                <div className={styles.section}>
+                  <h3 className={styles.sectionLabel}>Folder</h3>
+                  <p className={styles.monoPath}>{g.folder}</p>
+                </div>
+              )}
+              {body}
+            </CareDetailPane>
+          ));
+          if (lab) return lab;
 
           return (
             <CareDetailPane
@@ -305,6 +343,7 @@ export function AttentionPanel() {
   const [splitting, setSplitting] = useState<AttentionGapItem | null>(null);
   const narrow = useMediaQuery(PHONE_QUERY);
   const decide = useDecideGap();
+  const renderLab = useGapLab(libraryId);
 
   const { data, isLoading } = useQuery({
     queryKey: ['gaps', libraryId, kind],
@@ -340,6 +379,7 @@ export function AttentionPanel() {
         decideErrorId={decideErrorId}
         onSplit={setSplitting}
         onDecide={(g, choice) => decide.mutate({ id: g.id, choice })}
+        renderLab={renderLab}
       />
       {splitting && (
         <Suspense fallback={null}>

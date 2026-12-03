@@ -41,6 +41,11 @@ describe('gapLine', () => {
     expect(gapLine({ kind: 'quality', flag: 'lowBitrate', details: { flags: { lowBitrate: 3 } } })).toBe('Low bitrate · 3 tracks');
     expect(gapLine({ kind: 'quality', flag: 'noCover', details: { flags: { noCover: true } } })).toBe('No cover art');
   });
+  it('describes the Integrity Lab flags', () => {
+    expect(gapLine({ kind: 'quality', flag: 'suspect_transcode', details: { flags: { suspect_transcode: 2 } } })).toBe('Likely lossy transcode · 2 tracks');
+    expect(gapLine({ kind: 'quality', flag: 'corrupt_audio', details: { flags: { corrupt_audio: 1 } } })).toBe('Corrupt audio · 1 file');
+    expect(taskText({ kind: 'quality', flag: 'suspect_transcode', details: { flags: { suspect_transcode: 1 } } }, { title: 'Untrue', artist: 'Burial', folder: null })).toBe('Replace the likely transcode of Untrue with lossless copies');
+  });
   it('explains the tag-write alert', () => {
     expect(gapLine({ kind: 'quality', details: { reason: 'audio_hash_mismatch' } })).toMatch(/tag write stopped/);
   });
