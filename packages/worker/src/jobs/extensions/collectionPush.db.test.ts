@@ -6,11 +6,11 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { collectionItems, collectionSources, libraries, users, makeDb } from '@tagave/db';
 import pino from 'pino';
 import type { WorkerContext } from '../../lib/context.js';
-import { collectionPushJob, collectionRemoveJob } from './collectionSync.js';
+import { collectionPushJob, collectionRemoveJob, collectionSyncJob, pullUpdate } from './collectionSync.js';
 
 const discogs = vi.hoisted(() => ({
   getIdentity: vi.fn(async () => ({ username: 'owner' })),
@@ -20,6 +20,8 @@ const discogs = vi.hoisted(() => ({
   getRelease: vi.fn(async () => { throw new Error('not needed here'); }),
   setCollectionField: vi.fn(),
   setCollectionRating: vi.fn(),
+  listCollectionFolders: vi.fn(async () => [{ id: 1, name: 'Uncategorized', count: 1 }]),
+  listCollectionPage: vi.fn(),
 }));
 
 vi.mock('../../lib/providers.js', () => ({
@@ -45,7 +47,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('collection push and remove (db)
     client = made.client;
     ctx = { db: made.db, sql: made.client, boss: null as any, logger: pino({ level: 'silent' }) };
     await db.insert(users).values({ id: userId, email: `push-${userId}@test.com`, passwordHash: 'x' });
-    await db.insert(libraries).values({ id: libraryId, name: 'Push test', ownerUserId: userId });
+    // a sealed token is all collection.sync checks before asking the (mocked) providers
+    await db.insert(libraries).values({ id: libraryId, name: 'Push test', ownerUserId: userId, settings: { discogsToken: 'sealed' } });
     const [src] = await db.insert(collectionSources).values({ libraryId, provider: 'discogs', fields: [] }).returning();
     sourceId = src.id;
   });
@@ -61,6 +64,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('collection push and remove (db)
   beforeEach(async () => {
     vi.clearAllMocks();
     await db.delete(collectionItems).where(eq(collectionItems.libraryId, libraryId));
+    await db.delete(collectionSources).where(and(eq(collectionSources.libraryId, libraryId), eq(collectionSources.provider, 'tagave')));
   });
 
   const seed = async (extra: Record<string, unknown> = {}) => {
@@ -113,5 +117,56 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('collection push and remove (db)
     expect(r.pushState).toBe('failed');
     expect(r.pushError).toMatch(/^Removing from Discogs failed: Discogs 500/);
     expect(r.removedAt).toBeNull();
+  });
+
+  describe('Record Store Mode edits (Codex review)', () => {
+    const fields = [{ id: 1, name: 'Media Condition', type: 'dropdown', options: ['Mint (M)', 'Good (G)'] }, { id: 3, name: 'Notes', type: 'textarea' }];
+
+    it('never sends a copy kept in tagave alone to Discogs, whatever queued it (P1)', async () => {
+      const [local] = await db.insert(collectionSources).values({ libraryId, provider: 'tagave', status: 'local' }).returning();
+      const id = await seed({ collectionSourceId: local.id, pushState: 'failed' });
+      await collectionPushJob(ctx, { libraryId, itemId: id });
+      expect(discogs.addToCollection).not.toHaveBeenCalled();
+      expect(discogs.getIdentity).not.toHaveBeenCalled();
+      expect(await row(id)).toMatchObject({ providerItemId: null, pushState: 'failed' });
+    });
+
+    it('sends a cleared field to Discogs as empty, and keeps the date the copy was added (P2)', async () => {
+      discogs.getCollectionFields.mockResolvedValueOnce(fields as never);
+      const added = new Date('2019-05-01T00:00:00Z');
+      const id = await seed({ providerItemId: '77', pushState: 'pending', notes: null, mediaCondition: 'Good (G)', dateAdded: added });
+      await collectionPushJob(ctx, { libraryId, itemId: id, fields: ['notes'] });
+      expect(discogs.addToCollection).not.toHaveBeenCalled();
+      const calls = discogs.setCollectionField.mock.calls as unknown as unknown[][];
+      expect(calls.map((c) => [c[4], c[5]])).toEqual([[1, 'Good (G)'], [3, '']]);
+      const r = await row(id);
+      expect(r).toMatchObject({ pushState: 'synced' });
+      expect(r.dateAdded.toISOString()).toBe(added.toISOString());
+    });
+
+    it('keeps an edit waiting for its push when a pull lands first (P1)', async () => {
+      expect(pullUpdate({ pushState: 'synced' }, { notes: 'old', mediaCondition: null, sleeveCondition: null, rating: 1, folderId: 2 }))
+        .toEqual({ notes: 'old', mediaCondition: null, sleeveCondition: null, rating: 1, folderId: 2 });
+      expect(pullUpdate({ pushState: 'pending' }, { notes: 'old', mediaCondition: null, sleeveCondition: null, rating: 1, folderId: 2 }))
+        .toEqual({ folderId: 2 });
+
+      discogs.getCollectionFields.mockResolvedValue(fields as never);
+      const id = await seed({ providerItemId: '88', pushState: 'pending', notes: 'signed sleeve', mediaCondition: 'Mint (M)' });
+      discogs.listCollectionPage.mockResolvedValueOnce({
+        pages: 1,
+        items: [{
+          instanceId: 88, releaseId: 3717454, folderId: 1, rating: 0, dateAdded: '2019-05-01T00:00:00Z',
+          title: 'T', artists: ['A'], labels: [], formats: [], genres: [], styles: [],
+          notes: [{ fieldId: 1, value: 'Good (G)' }, { fieldId: 3, value: 'old note' }],
+        }],
+      } as never);
+      await collectionSyncJob(ctx, { libraryId });
+      expect(await row(id)).toMatchObject({ notes: 'signed sleeve', mediaCondition: 'Mint (M)', pushState: 'pending', removedAt: null });
+      // the push then sends the owner's values, not the ones the pull saw
+      await collectionPushJob(ctx, { libraryId, itemId: id, fields: ['notes', 'mediaCondition'] });
+      const calls = discogs.setCollectionField.mock.calls as unknown as unknown[][];
+      expect(calls.map((c) => [c[4], c[5]])).toEqual([[1, 'Mint (M)'], [3, 'signed sleeve']]);
+      discogs.getCollectionFields.mockResolvedValue([]);
+    });
   });
 });

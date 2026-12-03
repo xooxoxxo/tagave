@@ -163,7 +163,7 @@ export async function collectionSyncJob(ctx: WorkerContext, data: CollectionSync
         if (existing.length === 0) {
           await ctx.db.insert(collectionItems).values({ id: randomUUID(), ...baseData, mappingState: 'unmapped' });
         } else {
-          await ctx.db.update(collectionItems).set(baseData)
+          await ctx.db.update(collectionItems).set(pullUpdate(existing[0]!, baseData))
             .where(and(eq(collectionItems.collectionSourceId, sourceId), eq(collectionItems.providerItemId, providerItemId)));
         }
       }
@@ -345,9 +345,25 @@ async function doMapping(ctx: WorkerContext, jobRunId: string | null, libraryId:
   });
 }
 
+/**
+ * What a pull writes over a copy it already has. An owner's edit waiting for
+ * collection.push (push_state 'pending', or 'failed' until Retry) is the
+ * truth for the fields Discogs holds: the pull keeps it, so the push sends it.
+ */
+export function pullUpdate<T extends { notes: unknown; mediaCondition: unknown; sleeveCondition: unknown; rating: unknown }>(
+  existing: { pushState: string | null },
+  pulled: T,
+): Omit<T, 'notes' | 'mediaCondition' | 'sleeveCondition' | 'rating'> | T {
+  if (existing.pushState !== 'pending' && existing.pushState !== 'failed') return pulled;
+  const { notes: _n, mediaCondition: _m, sleeveCondition: _s, rating: _r, ...rest } = pulled;
+  return rest;
+}
+
 export interface CollectionPushJobData {
   libraryId: string;
   itemId: string;
+  /** the Discogs fields an owner's edit changed: one now empty is cleared on Discogs, not left as it was */
+  fields?: Array<'notes' | 'mediaCondition' | 'sleeveCondition'>;
 }
 
 /**
@@ -367,6 +383,15 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
     }
 
     const item = itemRows[0]!;
+
+    // Only a Discogs copy goes to Discogs: a copy kept in tagave alone (provider
+    // 'tagave') or relayed by a linked app never does, whatever queued it.
+    const [itemSource] = await ctx.db.select({ provider: collectionSources.provider }).from(collectionSources)
+      .where(eq(collectionSources.id, item.collectionSourceId));
+    if (itemSource?.provider !== 'discogs') {
+      logger.warn({ provider: itemSource?.provider ?? null }, 'Not a Discogs copy; not pushing it');
+      return;
+    }
 
     // Get library and settings
     const libRows = await ctx.db.select().from(libraries)
@@ -407,6 +432,9 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
     // (a retry after a field error, a second job for the same item) reuses
     // it instead of adding a second copy on Discogs.
     let instanceId: number;
+    // an edit of a copy already on Discogs, not a new one; a field the edit emptied is cleared there
+    const editing = !!item.providerItemId;
+    const changed = new Set(editing ? (data.fields ?? []) : []);
     if (item.providerItemId) {
       instanceId = parseInt(item.providerItemId, 10);
       logger.info({ instanceId }, 'Item already on Discogs; not adding it again');
@@ -438,17 +466,17 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
 
     // Set custom fields
     let fieldErrors: string[] = [];
-    if (item.mediaCondition || item.sleeveCondition || item.notes) {
+    if (changed.size > 0 || item.mediaCondition || item.sleeveCondition || item.notes) {
       // Find field IDs by name (case-insensitive)
       const fieldMap = new Map(fieldsList.map(f => [f.name.toLowerCase(), f]));
 
-      if (item.mediaCondition) {
+      if (item.mediaCondition || changed.has('mediaCondition')) {
         const mediaField = Array.from(fieldMap.values()).find(f =>
           f.name.toLowerCase().includes('media condition')
         );
         if (mediaField) {
           // Validate dropdown value is in options
-          if (mediaField.type === 'dropdown' && mediaField.options && !mediaField.options.includes(item.mediaCondition)) {
+          if (item.mediaCondition && mediaField.type === 'dropdown' && mediaField.options && !mediaField.options.includes(item.mediaCondition)) {
             fieldErrors.push(`Invalid media condition "${item.mediaCondition}": not in available options`);
           } else {
             try {
@@ -459,7 +487,7 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
                   item.discogsReleaseId!,
                   instanceId,
                   mediaField.id,
-                  item.mediaCondition!,
+                  item.mediaCondition ?? '',
                   bg
                 )
               );
@@ -470,13 +498,13 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
         }
       }
 
-      if (item.sleeveCondition) {
+      if (item.sleeveCondition || changed.has('sleeveCondition')) {
         const sleeveField = Array.from(fieldMap.values()).find(f =>
           f.name.toLowerCase().includes('sleeve condition')
         );
         if (sleeveField) {
           // Validate dropdown value is in options
-          if (sleeveField.type === 'dropdown' && sleeveField.options && !sleeveField.options.includes(item.sleeveCondition)) {
+          if (item.sleeveCondition && sleeveField.type === 'dropdown' && sleeveField.options && !sleeveField.options.includes(item.sleeveCondition)) {
             fieldErrors.push(`Invalid sleeve condition "${item.sleeveCondition}": not in available options`);
           } else {
             try {
@@ -487,7 +515,7 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
                   item.discogsReleaseId!,
                   instanceId,
                   sleeveField.id,
-                  item.sleeveCondition!,
+                  item.sleeveCondition ?? '',
                   bg
                 )
               );
@@ -498,7 +526,7 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
         }
       }
 
-      if (item.notes) {
+      if (item.notes || changed.has('notes')) {
         const notesField = Array.from(fieldMap.values()).find(f =>
           f.name.toLowerCase() === 'notes'
         );
@@ -511,7 +539,7 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
                 item.discogsReleaseId!,
                 instanceId,
                 notesField.id,
-                item.notes!,
+                item.notes ?? '',
                 bg
               )
             );
@@ -561,7 +589,8 @@ export async function collectionPushJob(ctx: WorkerContext, data: CollectionPush
       .set({
         pushState: hasFatalErrors ? 'failed' : 'synced',
         pushError,
-        dateAdded: new Date(),
+        // a new copy is acquired now; an edit keeps the date it was added
+        ...(editing ? {} : { dateAdded: new Date() }),
         lastSeenAt: new Date(),
         ...(basicInfo ? { basicInfo } : {}),
       })
