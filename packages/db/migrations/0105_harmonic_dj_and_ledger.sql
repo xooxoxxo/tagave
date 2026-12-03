@@ -6,7 +6,9 @@
 -- analyzer fills them; a key under 0.25 confidence is stored as null.
 -- Two indexes serve the listening ledger the mixes read: a person's plays by
 -- start time, and a person's listens per library by time. One more serves the
--- mixes query: analysed tracks by tempo, keyed ones only.
+-- mixes query: analysed tracks by key then tempo, clean rows with a tempo only.
+-- idx_player_plays_user_started is partial (heard plays only), so it does not
+-- duplicate idx_player_plays_user_time (0044), which covers every play.
 --
 -- Safe on a live install: nullable columns with no default (no table rewrite),
 -- every statement is "if not exists" so a second run changes nothing.
@@ -19,8 +21,8 @@ alter table dj_track_analysis
   add column if not exists key_confidence real;
 
 create index if not exists idx_dj_analysis_bpm_key
-  on dj_track_analysis (bpm, camelot_key) where camelot_key is not null;
+  on dj_track_analysis (camelot_key, bpm) where error is null and bpm is not null;
 create index if not exists idx_player_plays_user_started
-  on player_plays (user_id, started_at desc);
+  on player_plays (user_id, started_at desc) where heard = true;
 create index if not exists idx_listens_user_lib_at
   on listens (user_id, library_id, listened_at desc);
