@@ -92,3 +92,47 @@ export const DJ_DEFAULTS: DjSimpleSettings = { crossfade: 'off', lengthSec: 6, b
 
 /** This browser's copy of the person's Simple mode (read before the server answers). */
 export const DJ_SETTINGS_STORAGE_KEY = 'tagave-dj';
+
+/**
+ * The Camelot wheel (harmonic mixing): 1–12 round the circle of fifths, A
+ * for the minor key, B for its relative major ('8A' is A minor, '8B' C
+ * major). The api's mixes-well and the player's next-track pick both read
+ * these.
+ */
+export type CamelotKey = string;
+export const CAMELOT_RE = /^(1[0-2]|[1-9])[AB]$/;
+
+function parseCamelot(key: string): { n: number; letter: 'A' | 'B' } | null {
+  if (!CAMELOT_RE.test(key)) return null;
+  return { n: Number(key.slice(0, -1)), letter: key.slice(-1) as 'A' | 'B' };
+}
+
+/** One step round the wheel, 12 and 1 next to each other. */
+function wheelStep(n: number, by: number): number {
+  return ((n - 1 + by + 12) % 12) + 1;
+}
+
+/**
+ * How two keys mix: the same key, one step round the wheel in the same
+ * letter, or the relative major/minor (same number, other letter); null
+ * for anything else, or a key that is not a Camelot code.
+ */
+export function camelotCompatible(a: string, b: string): 'same' | 'adjacent' | 'relative' | null {
+  const x = parseCamelot(a);
+  const y = parseCamelot(b);
+  if (!x || !y) return null;
+  if (x.letter === y.letter) {
+    if (x.n === y.n) return 'same';
+    if (wheelStep(x.n, 1) === y.n || wheelStep(x.n, -1) === y.n) return 'adjacent';
+    return null;
+  }
+  return x.n === y.n ? 'relative' : null;
+}
+
+/** The keys that mix with this one (itself first): four, or none for a key that is not a Camelot code. */
+export function camelotNeighbours(key: string): string[] {
+  const k = parseCamelot(key);
+  if (!k) return [];
+  const other = k.letter === 'A' ? 'B' : 'A';
+  return [`${k.n}${k.letter}`, `${wheelStep(k.n, -1)}${k.letter}`, `${wheelStep(k.n, 1)}${k.letter}`, `${k.n}${other}`];
+}

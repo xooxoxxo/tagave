@@ -133,3 +133,45 @@ export function gridError(firstBeatMs: number, bpm: number, beatMs: number): num
   const d = (((beatMs - firstBeatMs) % p) + p) % p;
   return d > p / 2 ? d - p : d;
 }
+
+export interface ChordSpec {
+  /** each chord's MIDI notes (A4 = 69 = 440 Hz), played in turn */
+  chords: number[][];
+  /** how long each chord is held */
+  chordS: number;
+  /** play the progression this many times (default 1) */
+  repeat?: number;
+  sampleRate?: number;
+}
+
+/**
+ * Held chords for the key tests: each note three sine partials (1, ½, ⅓),
+ * a 10 ms fade in and out per chord so the changes do not click, the whole
+ * normalised to −1 dBFS peak.
+ */
+export function synthChords(spec: ChordSpec): Float32Array {
+  const sr = spec.sampleRate ?? 11025;
+  const per = Math.round(spec.chordS * sr);
+  const seq: number[][] = [];
+  for (let r = 0; r < (spec.repeat ?? 1); r++) seq.push(...spec.chords);
+  const out = new Float32Array(per * seq.length);
+  const fade = Math.round(0.01 * sr);
+  seq.forEach((notes, c) => {
+    const at = c * per;
+    for (const m of notes) {
+      const f = 440 * 2 ** ((m - 69) / 12);
+      for (let p = 1; p <= 3; p++) {
+        const w = (2 * Math.PI * f * p) / sr;
+        if (f * p >= sr / 2) continue;
+        for (let i = 0; i < per; i++) {
+          const env = Math.min(1, i / fade, (per - i) / fade);
+          out[at + i]! += (env * Math.sin(w * i)) / p;
+        }
+      }
+    }
+  });
+  let pk = 0;
+  for (let i = 0; i < out.length; i++) pk = Math.max(pk, Math.abs(out[i]!));
+  if (pk > 0) for (let i = 0; i < out.length; i++) out[i]! *= 0.89 / pk;
+  return out;
+}
