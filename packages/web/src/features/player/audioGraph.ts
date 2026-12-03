@@ -26,6 +26,7 @@
  * bypassed: what plays is heard as is.
  */
 import { DeckFx } from './deckFx';
+// loudness.ts imports setElementLevel from here: use its exports only inside functions (an import cycle)
 import { dbToLinear } from './loudness';
 
 let ctx: AudioContext | null = null;

@@ -38,7 +38,7 @@ import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from
 import { RAMP_BEATS, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
 import { deckClaim, deckEvent, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
-import { djModuleOn, subscribeDj } from './djSettings';
+import { djModuleOn, getDjSettings, subscribeDj } from './djSettings';
 import { applyLevel } from './loudness';
 
 export type DeckIndex = 0 | 1;
@@ -226,6 +226,15 @@ function deckLevel(i: DeckIndex, knownOnly = false) {
   applyLevel(d.el, djModuleOn() ? info : null);
 }
 
+/** Matching or the module off: both decks at 0 dB; else each at its track's level once that is known. */
+function decksSettingsChanged() {
+  const off = !getDjSettings().loudnessMatch || !djModuleOn();
+  for (const i of [0, 1] as const) {
+    if (off) applyLevel(decks[i].el, null);
+    else deckLevel(i, true);
+  }
+}
+
 /** The analysis arrived: a deck still waiting at its start moves to its cue. */
 function onInfo(i: DeckIndex) {
   const d = decks[i];
@@ -243,8 +252,9 @@ async function ensureGraph(): Promise<boolean> {
   const ok = allRouted(els) ? await startContext() : await routeElements(els);
   if (!ok || !isOpen) return ok;
   decks.forEach((d, i) => deckEffects(d.el)?.apply(fxMemory[i]!));
-  deckLevel(0);
-  deckLevel(1);
+  // a newly routed element starts at 0 dB; a track that played on keeps its level until its analysis is here
+  deckLevel(0, true);
+  deckLevel(1, true);
   applyCrossfader();
   return true;
 }
@@ -919,7 +929,7 @@ export function openDecks(): boolean {
   askInfo(decks.flatMap((d) => (d.entry ? [d.entry.localTrackId] : [])));
   for (const d of decks) if (d.entry) askPeaks(d.entry.localTrackId);
   // loudness matching (or the module) turned on or off while the view is open
-  unsubscribeDj ??= subscribeDj(() => { deckLevel(0); deckLevel(1); });
+  unsubscribeDj ??= subscribeDj(decksSettingsChanged);
   void ensureGraph();
   if (!timer) timer = setInterval(tick, TICK_MS);
   refresh();

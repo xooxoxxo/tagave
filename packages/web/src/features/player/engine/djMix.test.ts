@@ -293,4 +293,60 @@ describe('loudness matching in the DJ view', () => {
     expect(lastTarget(levelOf(b.graph, a))).toBe(1);
     decks.closeDecks();
   });
+
+  it('opening the view keeps the heard deck\'s level while its analysis is asked for, through a settings change', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b']);
+    const level = levelOf(b.graph, a);
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+    hold = true;
+    const decks = await import('../djDecks');
+    expect(decks.openDecks()).toBe(true);
+    await flush();
+    expect(held.length).toBeGreaterThan(0);
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+    // another setting changed while the answer is on its way: still its level
+    b.dj.setDjSettings({ lengthSec: 8 });
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+    // matching off: 0 dB at once, and the answer arriving keeps it there
+    b.dj.setDjSettings({ loudnessMatch: false });
+    expect(lastTarget(level)).toBe(1);
+    held.forEach((r) => r());
+    await flush();
+    expect(lastTarget(level)).toBe(1);
+    decks.closeDecks();
+  });
+
+  it('closing the view keeps the heard deck\'s level while Simple mode mixes', async () => {
+    infos = new Map([['a', info('a', LOUD)]]);
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b']);
+    const decks = await import('../djDecks');
+    decks.openDecks();
+    await flush();
+    const level = levelOf(b.graph, a);
+    const before = level.calls.length;
+    decks.closeDecks();
+    expect(level.calls.length).toBe(before);
+    expect(lastTarget(level)).toBeCloseTo(MINUS_6, 6);
+  });
+
+  it('closing the view with Simple mode\'s crossfade Off ramps both levels to 0 dB', async () => {
+    infos = new Map([['a', info('a', LOUD)], ['b', info('b', LOUD)]]);
+    const b = await boot();
+    const { a, n } = await playFirst(b, ['a', 'b']);
+    const decks = await import('../djDecks');
+    decks.openDecks();
+    b.engine.playAt(1);
+    await flush();
+    expect(lastTarget(levelOf(b.graph, n))).toBeCloseTo(MINUS_6, 6);
+    b.dj.setDjSettings({ crossfade: 'off' });
+    expect(lastTarget(levelOf(b.graph, a))).toBeCloseTo(MINUS_6, 6);
+    decks.closeDecks();
+    for (const e of [a, n]) {
+      expect(lastTarget(levelOf(b.graph, e))).toBe(1);
+      expect(levelOf(b.graph, e).calls.some((c) => c[0] === 'set')).toBe(false);
+    }
+  });
 });
