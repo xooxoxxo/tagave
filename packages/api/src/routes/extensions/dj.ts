@@ -4,6 +4,7 @@
  *   GET  /api/v1/me/dj/tracks?ids=a,b,c          player.use: DjTrackInfo[] (≤ 50 ids), queues the missing analyses
  *   GET  /api/v1/me/dj/peaks/:localTrackId       player.use: { peaks } 0–1, ~900 bins (empty until measured)
  *   POST /api/v1/me/dj/analyze                   player.use: { localTrackIds } measure these next (the queue's next tracks)
+ *   GET  /api/v1/me/dj/mixes-well/:localTrackId  player.use: DjMixesWellView, ?limit= 1–20 (12)
  *   GET  /api/v1/settings/dj                     system.manage: Settings › Modules › DJ
  *   PUT  /api/v1/settings/dj                     system.manage + fresh step-up: { enabled }
  *   POST /api/v1/settings/dj/remove-data         system.manage + fresh step-up: turn it off, delete its rows
@@ -12,19 +13,30 @@
  * analysis is served while its row has no error, even when its file changed
  * since (a re-tag keeps it; dj.analyze checks and replaces it if the audio
  * changed). What the player asks for runs ahead of the sweep (priority 10).
+ *
+ * Loudness: the integrity lab's (file_audio_analysis) when it measured the
+ * file as it is now (same size and mtime), never for a cue track (a window
+ * of the file); else the analysis' own.
+ *
+ * Mixes well: tracks of the source's library (every signed-in person reads
+ * every library, lib/player.ts libraryById) within 6% of its BPM, or of half
+ * or double it, inside 80–180 BPM; in a key that mixes with its key (any key
+ * while it has none); not in the caller's queue. Best first: the BPM gap in
+ * percent, plus the key's distance, less a shared artist or genre.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { djEnabled, moduleSettings, removeDjData, setDjEnabled, DJ_MODULE_ID } from '@tagave/db';
 import { peaksToUnit } from '@tagave/core/dj';
 import {
-  DJ_TRACKS_MAX, djAnalyzeSchema, djModuleSchema,
-  type DjAnalyzeResult, type DjModuleView, type DjPeaks, type DjTrackInfo,
+  DJ_TRACKS_MAX, MIXES_WELL_MAX, camelotCompatible, camelotNeighbours, djAnalyzeSchema, djModuleSchema,
+  type DjAnalyzeResult, type DjMixesWellItem, type DjMixesWellView, type DjModuleView, type DjPeaks, type DjTrackInfo, type QueueTrack,
 } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getAuthHandle } from '../../middleware/auth.js';
 import { getBoss } from '../../boss.js';
 import { requireFreshStepUp } from '../core/stepUp.js';
 import { sameSite } from '../../lib/sameSite.js';
+import { PlayerNotInstalled, queueTracks } from '../../lib/playQueue.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** pg-boss priorities (worker › jobs/djAnalyze.ts DJ_PRIORITY): the player's asks first. */
@@ -98,7 +110,46 @@ interface TrackRow {
   first_beat_ms: number | null;
   trim_start_ms: number | null;
   trim_end_ms: number | null;
+  lufs: number | null;
+  true_peak: number | null;
+  camelot_key: string | null;
+  musical_key: string | null;
   needs: boolean;
+}
+
+const MIXES_WELL_DEFAULT = 12;
+/** How far a track's BPM may be from the source's (or half or double it), as a share of it. */
+const TEMPO_SPAN = 0.06;
+/** Added to the BPM gap (in percent) by how the keys mix; no key, or none to compare: 3. */
+const KEY_DISTANCE: Record<'same' | 'adjacent' | 'relative', number> = { same: 0, relative: 1, adjacent: 1.5 };
+const NO_KEY_DISTANCE = 3;
+const SAME_ARTIST = 1.5;
+const SAME_GENRE = 1;
+/** Half or double time mixes, but not as easily as the same tempo. */
+const OTHER_TEMPO = 0.5;
+
+function parseLimit(raw: unknown): number {
+  if (raw === undefined) return MIXES_WELL_DEFAULT;
+  const n = typeof raw === 'string' && /^\d{1,3}$/.test(raw) ? Number(raw) : NaN;
+  if (!(n >= 1 && n <= MIXES_WELL_MAX)) throw new ApiError(400, 'Bad Request', `limit is a whole number from 1 to ${MIXES_WELL_MAX}`);
+  return n;
+}
+
+const oneDecimal = (n: number) => Math.round(n * 10) / 10;
+
+interface MixSource {
+  library_id: string;
+  artist: string | null;
+  bpm: number | null;
+  camelot_key: string | null;
+  genres: string[];
+}
+
+interface MixCandidate {
+  id: string;
+  bpm: number;
+  camelot_key: string | null;
+  tempo: DjMixesWellItem['tempo'];
 }
 
 async function moduleView(sql: Sql): Promise<DjModuleView> {
@@ -119,10 +170,15 @@ export async function createDjRoutes(fastify: FastifyInstance) {
              coalesce(lt.duration_ms, f.duration_ms, d.duration_ms) as duration_ms,
              (d.local_track_id is not null and d.error is null) as ok,
              d.bpm::text as bpm, d.bpm_confidence, d.first_beat_ms, d.trim_start_ms, d.trim_end_ms,
+             coalesce(faa.lufs_integrated, d.lufs_integrated) as lufs, coalesce(faa.true_peak_dbtp, d.true_peak_dbtp) as true_peak,
+             d.camelot_key, d.musical_key,
              (f.status = 'present' and ${sql.unsafe(NEEDS_ANALYSIS)}) as needs
         from local_tracks lt
         join files f on f.id = lt.audio_file_id
         left join dj_track_analysis d on d.local_track_id = lt.id
+        -- the lab's measurement of this very file (worker › jobs/extensions/djAnalyze.ts prefers it the same way)
+        left join file_audio_analysis faa on faa.file_id = f.id and lt.origin <> 'cue'
+              and faa.file_size_bytes is not distinct from f.size_bytes and faa.file_mtime is not distinct from f.mtime
        where lt.id = any(${ids}::uuid[])`;
     const byId = new Map(rows.map((r) => [r.id, r]));
     await queueAsked(request, rows.filter((r) => r.needs).map((r) => r.id));
@@ -136,6 +192,10 @@ export async function createDjRoutes(fastify: FastifyInstance) {
         firstBeatMs: r.ok ? r.first_beat_ms : null,
         trimStartMs: r.ok ? r.trim_start_ms : null,
         trimEndMs: r.ok ? r.trim_end_ms : null,
+        lufsIntegrated: r.ok ? r.lufs : null,
+        truePeakDbtp: r.ok ? r.true_peak : null,
+        camelotKey: r.ok ? r.camelot_key : null,
+        musicalKey: r.ok ? r.musical_key : null,
         durationMs: r.duration_ms ?? 0,
         albumKey: r.album,
         trackNo: r.track_no,
@@ -179,6 +239,74 @@ export async function createDjRoutes(fastify: FastifyInstance) {
     // in the order asked: the next track first
     const need = new Set(rows.map((r) => r.id));
     return { queued: await queueAsked(request, ids.filter((id) => need.has(id))) };
+  });
+
+  fastify.get('/me/dj/mixes-well/:localTrackId', async (request): Promise<DjMixesWellView> => {
+    const me = user(request);
+    const { localTrackId } = request.params as { localTrackId: string };
+    const { sql } = getAuthHandle();
+    await requireOn(sql);
+    if (!UUID_RE.test(localTrackId)) throw new ApiError(404, 'Not Found', 'Track not found');
+    const limit = parseLimit((request.query as { limit?: unknown } | undefined)?.limit);
+    const [src] = await sql<MixSource[]>`
+      select f.library_id::text as library_id, lt.artist_guess as artist,
+             case when d.error is null then d.bpm::float8 end as bpm,
+             case when d.error is null then d.camelot_key end as camelot_key,
+             coalesce(afc.genres, '{}') as genres
+        from local_tracks lt
+        join files f on f.id = lt.audio_file_id
+        left join dj_track_analysis d on d.local_track_id = lt.id
+        left join album_filter_counts afc on afc.album_id = lt.local_album_id
+       where lt.id = ${localTrackId}`;
+    if (!src) throw new ApiError(404, 'Not Found', 'Track not found');
+    const source = { localTrackId: localTrackId.toLowerCase(), bpm: src.bpm == null ? null : oneDecimal(src.bpm), camelotKey: src.camelot_key };
+    if (src.bpm == null) return { source, items: [] };
+    // the keys that mix with the source's and how far each is; none: any key, all equally far
+    const keys = src.camelot_key ? camelotNeighbours(src.camelot_key) : [];
+    const distances = keys.map((k) => KEY_DISTANCE[camelotCompatible(src.camelot_key!, k)!]);
+    const rows = await sql<MixCandidate[]>`
+      select lt.id::text as id, d.bpm::float8 as bpm, d.camelot_key, t.tempo
+        from dj_track_analysis d
+        join local_tracks lt on lt.id = d.local_track_id
+        join files f on f.id = lt.audio_file_id and f.status = 'present' and f.library_id = ${src.library_id}
+        cross join (values (1::numeric, 'same'), (0.5, 'half'), (2, 'double')) as t(factor, tempo)
+        left join unnest(${keys}::text[], ${distances}::numeric[]) as k(key, distance) on k.key = d.camelot_key
+        left join album_filter_counts afc on afc.album_id = lt.local_album_id
+       where d.error is null and d.bpm is not null and d.bpm between 80 and 180
+         and lt.id <> ${localTrackId}
+         and abs(d.bpm - ${src.bpm}::numeric * t.factor) <= ${TEMPO_SPAN}::numeric * ${src.bpm}::numeric * t.factor
+         and (cardinality(${keys}::text[]) = 0 or k.key is not null)
+         and not exists (select 1 from player_queue_state q cross join jsonb_array_elements(q.items) e
+                          where q.user_id = ${me.id} and e->>'id' = lt.id::text)
+       order by abs(d.bpm - ${src.bpm}::numeric * t.factor) / (${src.bpm}::numeric * t.factor) * 100
+              + coalesce(k.distance, ${NO_KEY_DISTANCE}::numeric)
+              + case when t.factor <> 1 then ${OTHER_TEMPO}::numeric else 0 end
+              - case when lower(lt.artist_guess) = lower(${src.artist}::text) then ${SAME_ARTIST}::numeric else 0 end
+              - case when afc.genres && ${src.genres}::text[] then ${SAME_GENRE}::numeric else 0 end,
+                lt.id
+       limit ${limit}`;
+    let tracks: QueueTrack[];
+    try {
+      tracks = await queueTracks({ sql, boss: null }, rows.map((r) => r.id));
+    } catch (err) {
+      if (err instanceof PlayerNotInstalled) throw new ApiError(404, 'Not Found', 'The player is not installed on this server');
+      throw err;
+    }
+    // queueTracks keeps the order asked and leaves out what it cannot resolve
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return {
+      source,
+      items: tracks.map((track): DjMixesWellItem => {
+        const r = byId.get(track.localTrackId)!;
+        return {
+          track,
+          bpm: oneDecimal(r.bpm),
+          camelotKey: r.camelot_key,
+          keyMatch: src.camelot_key && r.camelot_key ? camelotCompatible(src.camelot_key, r.camelot_key) : null,
+          tempo: r.tempo,
+        };
+      }),
+    };
   });
 
   fastify.get('/settings/dj', async (): Promise<DjModuleView> => moduleView(getAuthHandle().sql));

@@ -22,7 +22,7 @@ import { getTableColumns } from 'drizzle-orm';
 import { DJ_TABLES, djTrackAnalysis, syncInstalledModules } from '@tagave/db';
 import { ledgerEntries } from '@tagave/core/facets';
 import type { AuthHandle } from '@tagave/auth';
-import type { DjTrackInfo } from '@tagave/shared';
+import type { DjMixesWellView, DjTrackInfo } from '@tagave/shared';
 
 const sent: Array<{ name: string; data: unknown; opts: { singletonKey?: string; priority?: number } }> = [];
 vi.mock('../../boss.js', () => ({ getBoss: async () => ({ send: async (name: string, data: unknown, opts: { singletonKey?: string }) => { sent.push({ name, data, opts }); return 'job'; } }) }));
@@ -83,8 +83,12 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       await sql`insert into local_tracks (id, local_album_id, audio_file_id, track_no, disc_no, title_guess, duration_ms)
                 values (${t}, ${albumId}, ${fileId}, ${i + 1}, 1, ${`T${i}`}, ${i === 0 ? 240500 : null})`;
     }
-    await sql`insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence, first_beat_ms, trim_start_ms, trim_end_ms, peaks)
-              values (${measured}, ${'a'.repeat(64)}, 1000, 5, 240480, 124.5, 0.91, 312, 40, 239000, ${peaks})`;
+    await sql`insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence, first_beat_ms, trim_start_ms, trim_end_ms, peaks,
+                                             lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence)
+              values (${measured}, ${'a'.repeat(64)}, 1000, 5, 240480, 124.5, 0.91, 312, 40, 239000, ${peaks}, -9.5, -0.8, '8A', 'A minor', 0.7)`;
+    // the integrity lab measured the same file (same size and mtime): its loudness is the one served
+    await sql`insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, lufs_integrated, true_peak_dbtp)
+              select audio_file_id, ${libraryId}, 1000, 5, -10.2, -1.1 from local_tracks where id = ${measured}`;
     await sql`insert into dj_track_analysis (local_track_id, file_size_bytes, file_mtime, error) values (${failed}, 1000, 5, 'ffmpeg could not decode the audio')`;
     app = Fastify({ logger: false });
     await app.register(fastifyCookie);
@@ -131,21 +135,25 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     const res = await tracks(anna, [missing, measured, randomUUID(), failed, gone]);
     expect(res.statusCode).toBe(200);
     const body = res.json() as DjTrackInfo[];
-    const none = { bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null };
+    const none = { bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null };
     expect(body).toEqual([
       { localTrackId: missing, ...none, durationMs: 241000, albumKey: albumId, trackNo: 2, discNo: 1 },
-      { localTrackId: measured, bpm: 124.5, bpmConfidence: expect.closeTo(0.91, 5), firstBeatMs: 312, trimStartMs: 40, trimEndMs: 239000, durationMs: 240500, albumKey: albumId, trackNo: 1, discNo: 1 },
+      { localTrackId: measured, bpm: 124.5, bpmConfidence: expect.closeTo(0.91, 5), firstBeatMs: 312, trimStartMs: 40, trimEndMs: 239000,
+        lufsIntegrated: -10.2, truePeakDbtp: -1.1, camelotKey: '8A', musicalKey: 'A minor', durationMs: 240500, albumKey: albumId, trackNo: 1, discNo: 1 },
       // a failure is served as missing; it is not asked for again within the week
       { localTrackId: failed, ...none, durationMs: 241000, albumKey: albumId, trackNo: 3, discNo: 1 },
       // a file that is gone: its facts, nothing queued
       { localTrackId: gone, ...none, durationMs: 241000, albumKey: albumId, trackNo: 4, discNo: 1 },
     ]);
-    expect(Object.keys(body[0]!).sort()).toEqual(['albumKey', 'bpm', 'bpmConfidence', 'discNo', 'durationMs', 'firstBeatMs', 'localTrackId', 'trackNo', 'trimEndMs', 'trimStartMs']);
+    expect(Object.keys(body[0]!).sort()).toEqual(['albumKey', 'bpm', 'bpmConfidence', 'camelotKey', 'discNo', 'durationMs', 'firstBeatMs', 'localTrackId', 'lufsIntegrated', 'musicalKey', 'trackNo', 'trimEndMs', 'trimStartMs', 'truePeakDbtp']);
     expect(sent).toEqual([{ name: 'dj.analyze', data: { localTrackId: missing }, opts: expect.objectContaining({ singletonKey: `dj:now:${missing}`, priority: 10 }) }]);
     // a changed file keeps its analysis while dj.analyze checks it (a re-tag), and is queued
     await sql`update files set mtime = 6 where id = (select audio_file_id from local_tracks where id = ${measured})`;
     sent.length = 0;
-    expect((await tracks(anna, [measured])).json()[0].bpm).toBe(124.5);
+    const changed = (await tracks(anna, [measured])).json()[0];
+    expect(changed.bpm).toBe(124.5);
+    // the lab's loudness is of the file as it was: the analysis' own is served
+    expect(changed).toMatchObject({ lufsIntegrated: -9.5, truePeakDbtp: -0.8 });
     expect(sent.map((s) => (s.data as { localTrackId: string }).localTrackId)).toEqual([measured]);
     await sql`update files set mtime = 5 where id = (select audio_file_id from local_tracks where id = ${measured})`;
   });
@@ -184,6 +192,172 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     expect(sent.map((s) => (s.data as { localTrackId: string }).localTrackId)).toEqual([failed, missing]);
     expect((await analyze(anna, [])).statusCode).toBe(400);
     expect((await analyze(anna, ['nope'])).statusCode).toBe(400);
+  });
+
+  describe('mixes well', () => {
+    const envKeys = ['TAGAVE_PLAYER_URL', 'TAGAVE_PLAYER_USER', 'TAGAVE_PLAYER_PASSWORD', 'APP_SECRET'] as const;
+    const savedEnv: Record<string, string | undefined> = {};
+    const libs: string[] = [];
+    const madeTracks: string[] = [];
+    const madeFiles: string[] = [];
+    const T: Record<string, string> = {};
+    const mixesWell = (u: TestUser | null, id: string, q = '') => get(u, `/api/v1/me/dj/mixes-well/${id}${q}`);
+    const ids = (body: DjMixesWellView) => body.items.map((i) => i.track.localTrackId);
+
+    interface Seed { lib: string; root: string; album: string; bpm?: number | null; key?: string | null; artist?: string; error?: string; analysed?: boolean; cue?: boolean }
+    const add = async (name: string, s: Seed) => {
+      const id = randomUUID();
+      const fileId = randomUUID();
+      T[name] = id;
+      madeTracks.push(id);
+      madeFiles.push(fileId);
+      await sql`insert into files (id, library_id, scan_root_id, rel_path, handler, size_bytes, mtime, status, duration_ms)
+                values (${fileId}, ${s.lib}, ${s.root}, ${`Mix/${name}.flac`}, 'audio', 1000, 5, 'present', 200000)`;
+      await sql`insert into local_tracks (id, local_album_id, audio_file_id, track_no, disc_no, title_guess, artist_guess, duration_ms, origin, cue_start_ms)
+                values (${id}, ${s.album}, ${fileId}, ${madeTracks.length}, 1, ${name}, ${s.artist ?? 'Nobody'}, 200000, ${s.cue ? 'cue' : 'file'}, ${s.cue ? 0 : null})`;
+      await sql`insert into player_track_map (local_track_id, server_key, song_id, matched_by) values (${id}, 'bundled', ${`song-${name}`}, 'path')`;
+      if (s.analysed === false) return;
+      await sql`insert into dj_track_analysis (local_track_id, file_size_bytes, file_mtime, duration_ms, bpm, camelot_key, error)
+                values (${id}, 1000, 5, 200000, ${s.bpm ?? null}, ${s.key ?? null}, ${s.error ?? null})`;
+    };
+
+    beforeAll(async () => {
+      for (const k of envKeys) savedEnv[k] = process.env[k];
+      process.env['TAGAVE_PLAYER_URL'] = 'http://127.0.0.1:9';
+      process.env['TAGAVE_PLAYER_USER'] = 'admin';
+      process.env['TAGAVE_PLAYER_PASSWORD'] = 'pw';
+      process.env['APP_SECRET'] ??= 'dj-mixes-well-secret-'.padEnd(48, 'x');
+      const lib = async (name: string) => {
+        const [l] = await sql<Array<{ id: string }>>`insert into libraries (owner_user_id, name) values (${owner.userId}, ${name}) returning id::text as id`;
+        libs.push(l!.id);
+        const root = randomUUID();
+        await sql`insert into scan_roots (id, library_id, path, display_name, validation_status) values (${root}, ${l!.id}, ${`/${name}`}, ${name}, 'ok')`;
+        return { lib: l!.id, root };
+      };
+      const album = async (where: { lib: string }, artist: string, genres: string[]) => {
+        const id = randomUUID();
+        await sql`insert into local_albums (id, library_id, cluster_key, title_guess, artist_guess, state) values (${id}, ${where.lib}, ${`ck-${id}`}, ${`${artist} album`}, ${artist}, 'matched')`;
+        await sql`insert into album_filter_counts (album_id, library_id, state, format, genres) values (${id}, ${where.lib}, 'matched', 'flac', ${genres})`;
+        return id;
+      };
+      const m = await lib('Mixes');
+      const o = await lib('Elsewhere');
+      const src = { ...m, album: await album(m, 'Daft Punk', ['house']) };
+      const plain = { ...m, album: await album(m, 'Nobody', ['jazz']) };
+      const genre = { ...m, album: await album(m, 'Someone', ['house', 'disco']) };
+      const other = { ...o, album: await album(o, 'Daft Punk', ['house']) };
+      await add('s1', { ...src, bpm: 122, key: '8A', artist: 'Daft Punk' });
+      await add('s2', { ...src, bpm: 170, key: '8A', artist: 'Daft Punk' });
+      await add('s3', { ...src, bpm: 90, key: '8A', artist: 'Daft Punk' });
+      await add('keyless', { ...src, bpm: 122, key: null, artist: 'Daft Punk' });
+      await add('noBpm', { ...src, bpm: null, key: '8A' });
+      await add('unmeasured', { ...src, analysed: false });
+      await add('sameNear', { ...plain, bpm: 121, key: '8A' });
+      await add('same', { ...plain, bpm: 120, key: '8A' });
+      await add('adjacent', { ...plain, bpm: 124, key: '9A' });
+      await add('relative', { ...plain, bpm: 122, key: '8B' });
+      await add('byArtist', { ...plain, bpm: 125, key: '8A', artist: 'DAFT PUNK' });
+      await add('byGenre', { ...genre, bpm: 125, key: '8A', artist: 'Someone' });
+      await add('plain', { ...plain, bpm: 125, key: '8A' });
+      await add('half', { ...plain, bpm: 85, key: '8A' });
+      await add('double', { ...plain, bpm: 178, key: '8A' });
+      await add('slow', { ...plain, bpm: 61, key: '8A' });
+      await add('farKey', { ...plain, bpm: 122, key: '10A' });
+      await add('tooFast', { ...plain, bpm: 135, key: '8A' });
+      await add('otherLib', { ...other, bpm: 122, key: '8A', artist: 'Daft Punk' });
+      await add('queued', { ...plain, bpm: 121.5, key: '8A' });
+      await add('failed', { ...plain, bpm: 122, key: '8A', error: 'ffmpeg could not decode the audio' });
+      await add('cue', { ...plain, bpm: 100, key: '3B', cue: true });
+      await sql`insert into player_queue_state (user_id, items, device_id) values
+        (${anna.userId}, ${sql.json([{ id: T.queued, origin: 'queued' }])}, 'phone'),
+        (${owner.userId}, ${sql.json([{ id: T.sameNear, origin: 'queued' }])}, 'laptop')`;
+    });
+
+    afterAll(async () => {
+      await sql`delete from player_queue_state where user_id in (${anna.userId}, ${owner.userId})`;
+      await sql`delete from file_audio_analysis where file_id = any(${madeFiles}::uuid[])`;
+      await sql`delete from local_tracks where id = any(${madeTracks}::uuid[])`;
+      await sql`delete from files where id = any(${madeFiles}::uuid[])`;
+      await sql`delete from local_albums where library_id = any(${libs}::uuid[])`;
+      await sql`delete from libraries where id = any(${libs}::uuid[])`;
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+    });
+
+    it('a cue track never takes the lab’s loudness (it is a window of the file)', async () => {
+      await sql`update dj_track_analysis set lufs_integrated = -8, true_peak_dbtp = -0.5 where local_track_id = ${T.cue!}`;
+      await sql`insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, lufs_integrated, true_peak_dbtp)
+                select audio_file_id, ${libs[0]!}, 1000, 5, -12, -2 from local_tracks where id = ${T.cue!}`;
+      expect((await tracks(anna, [T.cue!])).json()[0]).toMatchObject({ lufsIntegrated: -8, truePeakDbtp: -0.5, camelotKey: '3B', musicalKey: null });
+    });
+
+    it('same library, ±6% BPM, a mixing key; best first, a shared artist or genre ahead of an equal track', async () => {
+      const res = await mixesWell(anna, T.s1!);
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as DjMixesWellView;
+      expect(body.source).toEqual({ localTrackId: T.s1, bpm: 122, camelotKey: '8A' });
+      // never: another key, > 6% off, another library, the caller's queue, the source, a failed row, under 80 BPM
+      expect(ids(body)).toEqual(['sameNear', 'byArtist', 'relative', 'byGenre', 'same', 'plain', 'adjacent'].map((n) => T[n]));
+      expect(body.items.map((i) => [i.camelotKey, i.keyMatch, i.tempo, i.bpm])).toEqual([
+        ['8A', 'same', 'same', 121], ['8A', 'same', 'same', 125], ['8B', 'relative', 'same', 122], ['8A', 'same', 'same', 125],
+        ['8A', 'same', 'same', 120], ['8A', 'same', 'same', 125], ['9A', 'adjacent', 'same', 124],
+      ]);
+      expect(body.items[0]!.track).toMatchObject({ localTrackId: T.sameNear, title: 'sameNear', albumId: expect.any(String), available: true });
+      expect(Object.keys(body.items[0]!).sort()).toEqual(['bpm', 'camelotKey', 'keyMatch', 'tempo', 'track']);
+    });
+
+    it('half and double time, inside 80–180 BPM', async () => {
+      const s2 = (await mixesWell(anna, T.s2!)).json() as DjMixesWellView;
+      expect(s2.items.find((i) => i.track.localTrackId === T.half)).toMatchObject({ tempo: 'half', bpm: 85 });
+      const s3 = (await mixesWell(anna, T.s3!)).json() as DjMixesWellView;
+      expect(s3.items.find((i) => i.track.localTrackId === T.double)).toMatchObject({ tempo: 'double', bpm: 178 });
+      for (const s of [T.s1!, T.s2!, T.s3!, T.keyless!]) {
+        expect(ids((await mixesWell(anna, s, '?limit=20')).json())).not.toContain(T.slow);
+      }
+    });
+
+    it('limit: 1–20, 12 by default', async () => {
+      expect(ids((await mixesWell(anna, T.s1!, '?limit=2')).json())).toEqual([T.sameNear, T.byArtist]);
+      for (const bad of ['0', '21', 'x', '2.5']) expect((await mixesWell(anna, T.s1!, `?limit=${bad}`)).statusCode).toBe(400);
+      const keyless = (await mixesWell(anna, T.keyless!)).json() as DjMixesWellView;
+      expect(keyless.items.length).toBeLessThanOrEqual(12);
+    });
+
+    it('a source without a key: BPM alone, keyMatch null', async () => {
+      const body = (await mixesWell(anna, T.keyless!, '?limit=20')).json() as DjMixesWellView;
+      expect(body.source).toEqual({ localTrackId: T.keyless, bpm: 122, camelotKey: null });
+      expect(body.items.find((i) => i.track.localTrackId === T.farKey)).toMatchObject({ camelotKey: '10A', keyMatch: null, tempo: 'same' });
+      expect(body.items.every((i) => i.keyMatch === null)).toBe(true);
+      expect(ids(body)).not.toContain(T.tooFast);
+      expect(ids(body)).not.toContain(T.otherLib);
+      expect(ids(body)).not.toContain(T.keyless);
+    });
+
+    it('no BPM or no analysis: no suggestions; unknown: 404', async () => {
+      for (const s of [T.noBpm!, T.unmeasured!]) {
+        const res = await mixesWell(anna, s);
+        expect(res.statusCode).toBe(200);
+        expect(res.json().items).toEqual([]);
+      }
+      expect((await mixesWell(anna, randomUUID())).statusCode).toBe(404);
+      expect((await mixesWell(anna, 'nope')).statusCode).toBe(404);
+      expect((await mixesWell(null, T.s1!)).statusCode).toBe(401);
+    });
+
+    it('only the caller’s own queue is left out', async () => {
+      const mine = ids((await mixesWell(owner, T.s1!, '?limit=20')).json());
+      expect(mine).toContain(T.queued);
+      expect(mine).not.toContain(T.sameNear);
+    });
+
+    it('off: 404', async () => {
+      await turn(owner, false);
+      expect((await mixesWell(anna, T.s1!)).statusCode).toBe(404);
+      await turn(owner, true);
+      expect((await mixesWell(anna, T.s1!)).statusCode).toBe(200);
+    });
   });
 
   it('off: 404 again, nothing queued, the rows stay', async () => {

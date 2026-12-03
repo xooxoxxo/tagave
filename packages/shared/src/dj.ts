@@ -5,6 +5,7 @@
  * answers 404.
  */
 import { z } from 'zod';
+import type { QueueTrack } from './playQueue.js';
 
 /** At most this many ids per GET /me/dj/tracks and POST /me/dj/analyze. */
 export const DJ_TRACKS_MAX = 50;
@@ -32,6 +33,14 @@ export interface DjTrackInfo {
   albumKey: string | null;
   trackNo: number | null;
   discNo: number | null;
+  /** integrated loudness (LUFS): the integrity lab's for a whole file it measured as it is now, else the analysis' own */
+  lufsIntegrated: number | null;
+  /** true peak (dBTP), from the same measurement as lufsIntegrated */
+  truePeakDbtp: number | null;
+  /** the key on the Camelot wheel ('8A'); null when the key is unclear */
+  camelotKey: string | null;
+  /** the same key by name ('A minor') */
+  musicalKey: string | null;
 }
 
 /** GET /api/v1/me/dj/peaks/:localTrackId (player.use): the Advanced decks' waveform. */
@@ -135,4 +144,29 @@ export function camelotNeighbours(key: string): string[] {
   if (!k) return [];
   const other = k.letter === 'A' ? 'B' : 'A';
   return [`${k.n}${k.letter}`, `${wheelStep(k.n, -1)}${k.letter}`, `${wheelStep(k.n, 1)}${k.letter}`, `${k.n}${other}`];
+}
+
+/** At most this many suggestions per GET /me/dj/mixes-well (12 unless asked). */
+export const MIXES_WELL_MAX = 20;
+
+/** One suggestion: a track of the same library that mixes with the source. */
+export interface DjMixesWellItem {
+  track: QueueTrack;
+  /** one decimal */
+  bpm: number;
+  camelotKey: string | null;
+  /** how the keys mix; null when the source has no key */
+  keyMatch: 'same' | 'adjacent' | 'relative' | null;
+  /** the track's BPM against the source's: within 6%, or within 6% of half or double it */
+  tempo: 'same' | 'half' | 'double';
+}
+
+/**
+ * GET /api/v1/me/dj/mixes-well/:localTrackId?limit= (player.use): tracks of
+ * the source's library that mix with it, best first, without the caller's
+ * queue. No items while the source has no BPM yet.
+ */
+export interface DjMixesWellView {
+  source: { localTrackId: string; bpm: number | null; camelotKey: string | null };
+  items: DjMixesWellItem[];
 }
