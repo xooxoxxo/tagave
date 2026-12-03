@@ -41,7 +41,14 @@ const text = (max: number) => z.string().trim().max(max);
 const clearable = (max: number) => text(max).transform((s) => (s === '' ? null : s)).nullable().optional();
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { message: 'Use a date like 2026-12-03' })
-  .refine((s) => !Number.isNaN(Date.parse(`${s}T00:00:00Z`)), { message: 'Not a date' });
+  .refine(isCalendarDate, { message: 'Not a date' });
+
+/** A real day: 2025-02-31 is not one (Date.parse would roll it into March; Postgres refuses it). */
+function isCalendarDate(s: string): boolean {
+  const [y, m, d] = s.split('-').map(Number) as [number, number, number];
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return y >= 1 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
 
 const barcodeField = z.string().max(64).transform((s, ctx) => {
   if (s.trim() === '') return null;
@@ -174,11 +181,20 @@ export interface BarcodeLookupView {
   remote: { musicbrainz: BarcodeRemoteState; discogs: BarcodeRemoteState };
 }
 
-/** "Already owned on Vinyl (Shelf B3) · FLAC 24/96": null when nothing with this barcode is owned. */
-export function barcodeOwnedLine(view: Pick<BarcodeLookupView, 'physical' | 'digital'>): string | null {
+/**
+ * "Already owned on Vinyl (Shelf B3) · FLAC 24/96": null when nothing with
+ * this barcode is owned. Without a local barcode hit, a pressing the library
+ * holds by its release (a synced Discogs copy carries no barcode) still counts.
+ */
+export function barcodeOwnedLine(view: Pick<BarcodeLookupView, 'physical' | 'digital'> & { candidates?: BarcodeCandidate[] }): string | null {
   const copy = view.physical[0];
   const album = view.digital[0];
-  if (!copy && !album) return null;
+  if (!copy && !album) {
+    const shelf = view.candidates?.some((c) => c.ownedPhysical) ?? false;
+    const disk = view.candidates?.some((c) => c.ownedDigital) ?? false;
+    if (shelf) return disk ? 'Already on your shelf · On disk' : 'Already on your shelf';
+    return disk ? 'Already on disk' : null;
+  }
   const parts: string[] = [];
   if (copy) {
     const where = copy.shelfLocation ? ` (Shelf ${copy.shelfLocation})` : '';
