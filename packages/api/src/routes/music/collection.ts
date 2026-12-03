@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and, ne, sql, inArray, desc, type SQL } from 'drizzle-orm';
 import {
-  libraries, collectionSources, collectionItems, releases, releaseGroups, localAlbums, MC_COLLECTION_PROVIDER,
+  libraries, collectionSources, collectionItems, releases, releaseGroups, localAlbums, MC_COLLECTION_PROVIDER, albumLiveSql, lidarrEnabled,
 } from '@tagave/db';
 import {
   DiscogsProvider, openSecret, isSealed, parseDiscogsRef, rankPhysicalSuggestions, discogsArtistName, matchTitle,
@@ -47,9 +47,10 @@ type ItemRow = typeof collectionItems.$inferSelect;
  * (collection_item_listed, 0098). A relayed record is never a duplicate and
  * never leaves through tagave: it is changed in the app it comes from.
  */
+// an album whose tracks were all deleted is not on disk (its local_albums row stays)
 const HAS_LOCAL = sql`exists (
   select 1 from local_albums la
-   where la.library_id = ${collectionItems.libraryId} and la.state != 'ignored'
+   where la.library_id = ${collectionItems.libraryId} and la.state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
      and (la.id = ${collectionItems.localAlbumId}
           or (${collectionItems.releaseGroupId} is not null and la.release_group_id = ${collectionItems.releaseGroupId})))`;
 const ACTIVE = sql`${collectionItems.removedAt} is null`;
@@ -152,9 +153,9 @@ function validateAddBody(body: { folderId?: number | undefined; rating?: number 
   }
 }
 
-async function queuePush(libraryId: string, itemId: string, fields?: string[]) {
+async function queuePush(libraryId: string, itemId: string) {
   const boss = await getBoss();
-  await boss.send('collection.push', { libraryId, itemId, ...(fields?.length ? { fields } : {}) }, { singletonKey: `collection-push:${itemId}` });
+  await boss.send('collection.push', { libraryId, itemId }, { singletonKey: `collection-push:${itemId}` });
 }
 
 async function queueRemove(db: Db, item: ItemRow) {
@@ -375,7 +376,9 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
     const copies = new Map<number, string[]>();
     for (const r of copyRows) copies.set(r.discogs_release_id, [...(copies.get(r.discogs_release_id) ?? []), r.id]);
     // "Shelf without files": the album's Lidarr request, and whether this person may Get (Record Store Mode)
-    const lidarrRows = rgIds.length
+    // with the Lidarr module off its requests no longer move: none is shown, so nothing polls
+    const lidarrOn = await lidarrEnabled(getSql());
+    const lidarrRows = rgIds.length && lidarrOn
       ? await db.execute(sql`
           select release_group_id, state, progress from lidarr_requests
            where library_id = ${lib} and release_group_id in (${sql.join(rgIds.map((x) => sql`${x}`), sql`, `)})`) as unknown as Array<{
@@ -835,17 +838,36 @@ export async function createCollectionRoutes(fastify: FastifyInstance) {
       };
       if (body.format !== undefined) set.formats = [{ name: body.format, qty: '1' }];
     }
-    // a Discogs copy whose Discogs fields changed goes back to Discogs (the job learns which, so a clear is sent)
+    // A Discogs copy whose Discogs fields changed goes back to Discogs. The
+    // changed names join pending_fields on the item (kept until Discogs
+    // confirms them, across Retry), so the push sends only those and a pull
+    // never writes over them.
     const changedFields = provider === 'discogs' ? (['notes', 'mediaCondition', 'sleeveCondition'] as const)
       .filter((k) => body[k] !== undefined && body[k] !== item[k]) : [];
     const syncedChanged = changedFields.length > 0 && item.pushState !== 'removing';
-    if (syncedChanged) Object.assign(set, { pushState: 'pending', pushError: null });
+    if (syncedChanged) {
+      Object.assign(set, {
+        pushState: 'pending', pushError: null,
+        pendingFields: sql`array(select distinct x from unnest(pending_fields || array[${sql.join(changedFields.map((f) => sql`${f}`), sql`, `)}]::text[]) x order by x)`,
+      });
+    }
     if (Object.keys(set).length) await db.update(collectionItems).set(set).where(eq(collectionItems.id, itemId));
-    if (syncedChanged) await queuePush(lib, itemId, [...changedFields]);
+    let pushQueued = false;
+    if (syncedChanged) {
+      try {
+        await queuePush(lib, itemId);
+        pushQueued = true;
+      } catch (err) {
+        // the edit is saved; leave a Retry for it rather than a pending copy no job will send
+        request.log.warn({ err, itemId }, 'collection.push not queued');
+        await db.update(collectionItems).set({ pushState: 'failed', pushError: 'Not sent to Discogs yet. Retry to send it.' })
+          .where(and(eq(collectionItems.id, itemId), eq(collectionItems.pushState, 'pending')));
+      }
+    }
     const [row] = await db.select().from(collectionItems).where(eq(collectionItems.id, itemId));
     reply.send({
       id: itemId,
-      pushQueued: syncedChanged,
+      pushQueued,
       shelfLocation: row!.shelfLocation,
       purchaseDate: row!.purchaseDate,
       purchasePriceCents: row!.purchasePriceCents,

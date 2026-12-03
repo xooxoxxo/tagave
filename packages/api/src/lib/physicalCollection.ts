@@ -21,7 +21,7 @@
  * listed once beside it.
  */
 import { sql, type SQL } from 'drizzle-orm';
-import { MC_COLLECTION_PROVIDER, collectionItems, collectionSources } from '@tagave/db';
+import { MC_COLLECTION_PROVIDER, albumLiveSql, collectionItems, collectionSources } from '@tagave/db';
 import { physicalFormatLabel } from '@tagave/core';
 import type { getDb } from '../db.js';
 
@@ -209,7 +209,7 @@ export async function linkForDiscogsRelease(db: Db, libraryId: string, discogsRe
   const rows = await db.execute(sql`
     select r.id as release_id, r.release_group_id,
            (select la.id from local_albums la
-             where la.library_id = ${libraryId} and la.state != 'ignored'
+             where la.library_id = ${libraryId} and la.state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
                and (la.release_id = r.id or la.release_group_id = r.release_group_id)
              order by (la.release_id = r.id) desc, la.created_at
              limit 1) as local_album_id
@@ -360,9 +360,16 @@ export async function linkForMusicBrainz(
     if (r) { releaseId = r.id; releaseGroupId = r.release_group_id; }
   }
   if (!releaseGroupId && ref.releaseGroupMbid) {
-    // release_groups.title is varchar(255); the copy keeps its full title in basic_info
-    const title = (ref.title?.trim() || 'Untitled').slice(0, 255);
-    const credit = ref.artist?.trim() ? JSON.stringify([{ name: ref.artist.trim() }]) : null;
+    const [known] = await db.execute(sql`select id from release_groups where mbid::text = ${ref.releaseGroupMbid} limit 1`) as unknown as Array<{ id: string }>;
+    releaseGroupId = known?.id ?? null;
+  }
+  // a group tagave has never seen is made only with a real title (never "Untitled"):
+  // without one the add asks the owner for it
+  if (!releaseGroupId && ref.releaseGroupMbid && ref.title?.trim()) {
+    // release_groups.title is varchar(255); the copy keeps its full title in basic_info.
+    // artist_credit in the catalogue's shape: an array of names.
+    const title = ref.title.trim().slice(0, 255);
+    const credit = ref.artist?.trim() ? JSON.stringify([ref.artist.trim()]) : null;
     const [rg] = await db.execute(sql`
       insert into release_groups (mbid, title, artist_credit)
       values (${ref.releaseGroupMbid}, ${title}, ${credit}::jsonb)
@@ -372,8 +379,8 @@ export async function linkForMusicBrainz(
   }
   if (!releaseGroupId) return null;
   const [album] = await db.execute(sql`
-    select id from local_albums
-     where library_id = ${libraryId} and state != 'ignored'
+    select id from local_albums la
+     where library_id = ${libraryId} and state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
        and (release_group_id = ${releaseGroupId} or ${releaseId ? sql`release_id = ${releaseId}` : sql`false`})
      order by ${releaseId ? sql`(release_id = ${releaseId}) desc nulls last,` : sql``} created_at limit 1`) as unknown as Array<{ id: string }>;
   return { releaseId, releaseGroupId, localAlbumId: album?.id ?? null, mappingSource: 'owner' };

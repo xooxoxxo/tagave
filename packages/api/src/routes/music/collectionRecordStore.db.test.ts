@@ -231,6 +231,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       expect((await list('physical_only')).items.map((i) => i.id)).toEqual([item.id]);
     });
 
+    it('never makes an "Untitled" album: an unknown group needs a title (round 2)', async () => {
+      const unknown = randomUUID();
+      expect((await add({ source: 'tagave', releaseGroupMbid: unknown })).statusCode).toBe(400);
+      expect(await db.select().from(releaseGroups).where(eq(releaseGroups.mbid, unknown))).toHaveLength(0);
+      // a known group lends its title; a new one keeps the artist as the catalogue does (an array of names)
+      expect((await add({ source: 'tagave', releaseGroupMbid: shelfRgMbid })).statusCode).toBe(202);
+      const made = randomUUID();
+      await add({ source: 'tagave', releaseGroupMbid: made, title: 'Credit', artist: 'Baroness' });
+      const [rg] = await db.select().from(releaseGroups).where(eq(releaseGroups.mbid, made));
+      expect(rg!.artistCredit).toEqual(['Baroness']);
+      await db.delete(collectionItems).where(eq(collectionItems.releaseGroupId, rg!.id));
+      await db.delete(releaseGroups).where(eq(releaseGroups.id, rg!.id));
+    });
+
     it('refuses a copy with nothing to name it by, and a bad barcode', async () => {
       expect((await add({ source: 'tagave' })).statusCode).toBe(400);
       expect((await add({ source: 'tagave', title: 'X', barcode: '!!' })).statusCode).toBe(400);
@@ -283,9 +297,21 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       const notes = await patch(itemId, { notes: 'signed sleeve' });
       expect(notes.json()).toMatchObject({ pushQueued: true, notes: 'signed sleeve' });
       expect(pushes()).toHaveLength(1);
-      // the job learns which Discogs fields changed, so a clear reaches Discogs
-      expect((pushes()[0] as unknown[])[1]).toMatchObject({ itemId, fields: ['notes'] });
+      // the changed field waits on the item until Discogs confirms it (a clear included, across Retry)
+      expect((await row(itemId)).pendingFields).toEqual(['notes']);
+      await patch(itemId, { mediaCondition: 'Mint (M)', shelfLocation: 'D6' });
+      expect((await row(itemId)).pendingFields).toEqual(['mediaCondition', 'notes']);
       expect((await row(itemId)).pushState).toBe('pending');
+    });
+
+    it('leaves a Retry when the push cannot be queued (round 2)', async () => {
+      const { itemId } = (await add({ input: String(discogsId + 2) })).json();
+      await db.update(collectionItems).set({ pushState: 'synced', providerItemId: `p-${discogsId + 2}` }).where(eq(collectionItems.id, itemId));
+      boss.send.mockRejectedValueOnce(new Error('queue down'));
+      const res = await patch(itemId, { notes: 'later' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ pushQueued: false, notes: 'later' });
+      expect(await row(itemId)).toMatchObject({ pushState: 'failed', pendingFields: ['notes'] });
     });
 
     it('refuses a Discogs copy’s title and another library’s copy', async () => {
@@ -349,6 +375,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       expect(view.candidates.map((c) => [c.title, c.ownedPhysical])).toEqual([['Owned', true], ['Other', false]]);
     });
 
+    it('owns a Discogs pressing through the linked release, and not once the copy is being removed (round 2)', async () => {
+      const { lookupBarcode } = await import('../../lib/barcodeLookup.js');
+      const dId = discogsId + 50;
+      await db.update(releases).set({ discogsReleaseId: dId }).where(eq(releases.id, relId));
+      try {
+        const { itemId } = (await add({ source: 'tagave', releaseMbid: relMbid, format: 'Vinyl' })).json();
+        const discogsCand = { searchReleases: vi.fn(async () => [{ release: { id: String(dId), sourceId: String(dId), title: 'Yellow & Green', artists: ['Baroness'], tracks: [], source: 'discogs' as const } }]) };
+        const run = () => lookupBarcode(db, libraryId, '9999999999994', { remote: true, userId, providers: { discogs: discogsCand as never } });
+        const first = await run();
+        expect(first.remote.discogs).toBe('ok');
+        expect(first.candidates.map((c) => c.ownedPhysical)).toEqual([true]);
+        await db.update(collectionItems).set({ pushState: 'removing' }).where(eq(collectionItems.id, itemId));
+        expect((await run()).candidates.map((c) => c.ownedPhysical)).toEqual([false]);
+      } finally {
+        await db.update(releases).set({ discogsReleaseId: null }).where(eq(releases.id, relId));
+      }
+    });
+
     it('does not count a deleted album as on disk', async () => {
       const rootId = randomUUID();
       const fileId = randomUUID();
@@ -362,6 +406,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
         await db.execute(sql`insert into file_deletions (file_id, library_id, scan_root_id, kind, state, rel_path)
                              values (${fileId}, ${libraryId}, ${rootId}, 'trash', 'trashed', 'Baroness/01.flac')`);
         expect(((await lookup(ean13)).json() as BarcodeLookupView).digital).toEqual([]);
+        // and a copy of it is on Shelf without files again
+        const { itemId } = (await add({ source: 'tagave', releaseMbid: relMbid, format: 'CD' })).json();
+        expect((await list('physical_only')).items.map((i) => i.id)).toContain(itemId);
       } finally {
         await db.execute(sql`delete from file_deletions where file_id = ${fileId}`);
         await db.execute(sql`delete from local_tracks where audio_file_id = ${fileId}`);
@@ -400,6 +447,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
   describe('Shelf without files', () => {
     it('carries the album’s Lidarr request; only the owner may Get', async () => {
       const { itemId } = (await add({ source: 'tagave', releaseGroupMbid: shelfRgMbid, title: 'Blue Record' })).json();
+      // the Lidarr module on (its ledger row as installing it makes), put back as it was afterwards
+      const [before] = await db.execute(sql`select enabled from installed_modules where id = 'lidarr'`) as unknown as Array<{ enabled: boolean }>;
+      const setLidarr = (on: boolean) => db.execute(sql`
+        insert into installed_modules (id, enabled, enabled_at) values ('lidarr', ${on}, ${on ? sql`now()` : sql`null`})
+        on conflict (id) do update set enabled = excluded.enabled, enabled_at = excluded.enabled_at`);
+      await setLidarr(true);
+      try {
       await db.execute(sql`insert into lidarr_requests (library_id, release_group_id, state, progress) values (${libraryId}, ${shelfRgId}, 'downloading', 45)
                            on conflict (library_id, release_group_id) do update set state = 'downloading', progress = 45`);
       const owner = await list('physical_only');
@@ -408,6 +462,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       expect(owner.canGetViaLidarr).toBe(false);
       role.current = 'editor';
       expect((await list('physical_only')).canGetViaLidarr).toBe(false);
+      // with the module off its requests stop moving: none is shown, so the page does not poll
+      await setLidarr(false);
+      expect((await list('physical_only')).items.find((i) => i.id === itemId)).toMatchObject({ lidarr: null });
+      } finally {
+        if (before) await setLidarr(before.enabled);
+        else await db.execute(sql`delete from installed_modules where id = 'lidarr'`);
+      }
     });
   });
 });

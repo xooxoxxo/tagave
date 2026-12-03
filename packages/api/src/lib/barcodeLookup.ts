@@ -210,6 +210,9 @@ async function annotate(db: Db, libraryId: string, userId: string, candidates: B
   const discogsIds = candidates.map((c) => c.discogsReleaseId).filter((x): x is number => x != null);
   const discogsIn = discogsIds.length ? sql.join(discogsIds.map((x) => sql`${x}`), sql`, `) : null;
   const rgs = rgMbids.length ? sql`select id from release_groups where mbid::text in (${inList(rgMbids)})` : sql`select null::uuid where false`;
+  // the same copies as the library answer: on the shelf, not being removed
+  const SHELF_COPY = sql`ci.library_id = ${libraryId} and ci.removed_at is null and ci.push_state is distinct from 'removing'
+    and collection_item_shown(ci)`;
   const [hit] = await db.execute(sql`
     select
       array(select r.mbid::text from local_albums la join releases r on r.id = la.release_id
@@ -221,11 +224,12 @@ async function annotate(db: Db, libraryId: string, userId: string, candidates: B
              where la.library_id = ${libraryId} and la.state != 'ignored' and ${LIVE_LA}
                and ${discogsIn ? sql`r.discogs_release_id in (${discogsIn})` : sql`false`}) as digital_discogs,
       array(select coalesce(r.mbid::text, ci.release_mbid::text) from collection_items ci left join releases r on r.id = ci.release_id
-             where ci.library_id = ${libraryId} and ci.removed_at is null and collection_item_shown(ci)
+             where ${SHELF_COPY}
                and ${relMbids.length ? sql`coalesce(r.mbid::text, ci.release_mbid::text) in (${inList(relMbids)})` : sql`false`}) as shelf_rel,
-      array(select ci.discogs_release_id::text from collection_items ci
-             where ci.library_id = ${libraryId} and ci.removed_at is null and collection_item_shown(ci)
-               and ${discogsIn ? sql`ci.discogs_release_id in (${discogsIn})` : sql`false`}) as shelf_discogs,
+      -- the copy's own Discogs id, or that of the release it is linked to (a MusicBrainz pick)
+      array(select coalesce(ci.discogs_release_id, r.discogs_release_id)::text from collection_items ci left join releases r on r.id = ci.release_id
+             where ${SHELF_COPY}
+               and ${discogsIn ? sql`coalesce(ci.discogs_release_id, r.discogs_release_id) in (${discogsIn})` : sql`false`}) as shelf_discogs,
       array(select coalesce(w.release_group_mbid, rg.mbid::text) from wantlist_items w left join release_groups rg on rg.id = w.release_group_id
              where w.library_id = ${libraryId} and w.removed_at is null and ${WANT_VISIBLE(userId)}) as want_rg,
       array(select w.discogs_release_id::text from wantlist_items w
