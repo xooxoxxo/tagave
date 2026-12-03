@@ -77,6 +77,8 @@
 
 .queue { min-width: 0; }
 .queueTitle { margin: var(--space-sm) 0 var(--space-xs) 4px; font: var(--type-title); color: var(--ink); }
+.queueTabs { margin: var(--space-sm) 0 0; }
+.queuePanel { margin-top: var(--space-sm); min-width: 0; }
 
 /* ---- a phone: the decks stacked ---- */
 @media (max-width: 900px) {

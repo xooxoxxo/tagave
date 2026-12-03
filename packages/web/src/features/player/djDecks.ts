@@ -16,7 +16,8 @@
  *                  eases back to its own tempo over 8 bars
  *
  * The queue stays tagave's: the next queue track loads into the free deck by
- * itself, and the bar, Now playing, the queue, the play events and the
+ * itself (Mixes well's Load deck puts its track in as next and loads it
+ * now: loadFreeDeck), and the bar, Now playing, the queue, the play events and the
  * Media Session show the deck heard (engine.ts › showDeck). Its time counts
  * as heard only while it is the deck heard (deckMath.ts › releaseEvent).
  * Leaving the view hands playback back to the engine: the heard deck plays
@@ -29,7 +30,7 @@
  * and Auto mix move the gain, never the level.
  */
 import { create } from 'zustand';
-import type { DjPeaks, DjTrackInfo, StreamFormat } from '@tagave/shared';
+import type { DjPeaks, DjTrackInfo, QueueTrack, StreamFormat } from '@tagave/shared';
 import { api, type ApiError } from '../../lib/api/api';
 import { chooseFormat, heardDelta, nextPlayable, previousPlayable, streamUrl, type CanPlay } from './logic';
 import { getPlayerQuality } from './quality';
@@ -37,7 +38,7 @@ import { allRouted, deckEffects, elementGain, existingContext, routeElements, st
 import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from './deckFx';
 import { RAMP_BEATS, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
-import { deckClaim, deckEvent, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
+import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
 import { djModuleOn, getDjSettings, subscribeDj } from './djSettings';
 import { applyLevel } from './loudness';
 
@@ -753,6 +754,23 @@ function autoload(now: number) {
   if (now - d.freeSince < AUTOLOAD_AFTER_MS && d.entry) return;
   d.freeSince = null;
   loadDeck(i, n);
+}
+
+/**
+ * Mixes well › Load deck: the track goes in as next in the queue and the
+ * free deck loads it now, over the next track it held. A free deck that is
+ * playing (or mixing in) is left alone: it loads the track once it is free.
+ */
+export function loadFreeDeck(track: QueueTrack): void {
+  const had = queueTracks().length > 0 && usePlayerStore.getState().index >= 0;
+  const before = new Set(queueTracks().map((t) => t.uid));
+  enqueueResolvedTracks([track], 'next');
+  if (!isOpen || !had) return;
+  const i = other(heard);
+  const d = decks[i];
+  if (!d.el || !d.el.paused || trans) return;
+  const at = queueTracks().findIndex((t) => !before.has(t.uid));
+  if (at >= 0) loadDeck(i, at);
 }
 
 let lastShown = 0;

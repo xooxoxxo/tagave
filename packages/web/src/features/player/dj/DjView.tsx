@@ -1,12 +1,13 @@
 /**
  * The DJ view (Advanced mode, vault "tagave - DJ Module"; direction B of the
  * prototype): two decks side by side (stacked on a phone), the crossfader,
- * then the queue. Auto mix Off/On in the header. Labels and values only.
+ * then the queue; given Mixes well, the queue's section is two tabs, Queue |
+ * Mixes well. Auto mix Off/On in the header. Labels and values only.
  * Driven by props (stories); pages/DjPage.tsx connects it.
  */
-import type { ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import type { DeckIndex, DecksState } from '../djDecks';
-import { BackIcon, EmbossIconButton, Fader, SegmentedControl } from '../../../ui/primitives';
+import { BackIcon, EmbossIconButton, Fader, SegmentedControl, Tabs, tabIdFor } from '../../../ui/primitives';
 import { Deck, type DeckHandlers } from './Deck';
 import styles from './DjView.module.css';
 
@@ -17,7 +18,13 @@ export interface DjViewProps {
   onCrossfader: (x: number) => void;
   /** the queue (QueuePanel) */
   queue?: ReactNode;
+  /** Mixes well (MixesWellDrawer): with it, the queue's section is tabs */
+  mixesWell?: ReactNode;
+  /** the tab shown first (stories) */
+  defaultPanel?: QueuePanelTab | undefined;
 }
+
+export type QueuePanelTab = 'queue' | 'mixes';
 
 const ON_OFF = [{ value: 'off' as const, label: 'Off' }, { value: 'on' as const, label: 'On' }];
 
@@ -45,7 +52,7 @@ export function DjHead({ auto, onAuto, onClose }: { auto?: boolean; onAuto?: ((o
 }
 
 /** The decks, the crossfader and the queue (inside the page's PageShell, under DjHead). */
-export function DjView({ state, position, deck, onCrossfader, queue }: DjViewProps) {
+export function DjView({ state, position, deck, onCrossfader, queue, mixesWell, defaultPanel }: DjViewProps) {
   return (
     <div className={styles.body}>
       <div className={styles.decks}>
@@ -56,13 +63,33 @@ export function DjView({ state, position, deck, onCrossfader, queue }: DjViewPro
       <div className={styles.crossfader}>
         <Fader label="Crossfader" value={state.x} min={0} max={1} step={0.005} defaultValue={0.5} format={crossfaderText} onChange={onCrossfader} start="A" end="B" />
       </div>
-      {queue && (
+      {mixesWell ? (
+        <QueueTabs queue={queue} mixesWell={mixesWell} defaultPanel={defaultPanel} />
+      ) : queue && (
         <section className={styles.queue} aria-label="Queue">
           <h2 className={styles.queueTitle}>Queue</h2>
           {queue}
         </section>
       )}
     </div>
+  );
+}
+
+const PANELS = [{ value: 'queue', label: 'Queue' }, { value: 'mixes', label: 'Mixes well' }];
+
+/** Queue | Mixes well, the panel under the tabs. */
+function QueueTabs({ queue, mixesWell, defaultPanel = 'queue' }: { queue: ReactNode; mixesWell: ReactNode; defaultPanel?: QueuePanelTab | undefined }) {
+  const [tab, setTab] = useState<QueuePanelTab>(defaultPanel);
+  const panelId = useId();
+  return (
+    <section className={styles.queue} aria-label="Queue and mixes well">
+      <div className={styles.queueTabs}>
+        <Tabs items={PANELS} value={tab} onChange={(v) => setTab(v as QueuePanelTab)} label="Queue and mixes well" panelId={panelId} />
+      </div>
+      <div role="tabpanel" id={panelId} aria-labelledby={tabIdFor(panelId, tab)} className={styles.queuePanel}>
+        {tab === 'queue' ? queue : mixesWell}
+      </div>
+    </section>
   );
 }
 

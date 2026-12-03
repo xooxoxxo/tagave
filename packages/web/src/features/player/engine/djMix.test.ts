@@ -350,3 +350,22 @@ describe('loudness matching in the DJ view', () => {
     }
   });
 });
+
+describe('Mixes well › Load deck', () => {
+  it('puts the track in as next and loads it into the free deck now, over the next track it held', async () => {
+    const b = await boot();
+    const { n } = await playFirst(b, ['a', 'b', 'c']);
+    const decks = await import('../djDecks');
+    expect(decks.openDecks()).toBe(true);
+    await flush();
+    decks.loadFreeDeck(track('x'));
+    const q = b.engine.usePlayerStore.getState().queue!.tracks.map((t) => t.localTrackId);
+    expect(q).toEqual(['a', 'x', 'b', 'c']);
+    expect(n.src).toContain('/stream/x?');
+    expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    // the free deck keeps it: the autoload does not take it back to b
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    decks.closeDecks();
+  });
+});

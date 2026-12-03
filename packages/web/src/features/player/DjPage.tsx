@@ -6,6 +6,10 @@
  * home-screen app, casting, another device playing) the route says so as
  * a value.
  *
+ * Under the decks: Queue | Mixes well (tracks that mix with the heard
+ * deck's track; Load deck puts one into the free deck, Play next after the
+ * heard one). No Mixes well tab while its API answers 404 (the module off).
+ *
  * Keys: ←/→ move the crossfader, 1 / 2 / 3 kill the heard deck's low, mid
  * or high, space plays or pauses the heard deck (the player bar's own key).
  */
@@ -16,11 +20,14 @@ import { DjHead, DjUnavailable, DjView } from './dj/DjView';
 import { PageShell } from '../../ui/primitives';
 import type { DeckHandlers } from './dj/Deck';
 import { QueuePanel, type QueueTab } from './QueuePanel';
+import { MixesWellDrawer } from './dj/MixesWellDrawer';
+import { mixesWellSource, useMixesWell, withoutQueued } from './useMixesWell';
+import type { ApiError } from '../../lib/api/api';
 import {
-  closeDecks, cueDeck, deckPosition, nudgeCrossfader, openDecks, seekDeck, setAutoMix, setCrossfader, setFx, setPitch, toggleDeck, toggleHeardKill, toggleKill, toggleSync,
+  closeDecks, cueDeck, deckPosition, loadFreeDeck, nudgeCrossfader, openDecks, seekDeck, setAutoMix, setCrossfader, setFx, setPitch, toggleDeck, toggleHeardKill, toggleKill, toggleSync,
   useDecks, type DeckIndex,
 } from './djDecks';
-import { clearQueue, moveInQueue, playAt, removeFromQueue, usePlayerStore } from './engine';
+import { clearQueue, enqueueResolvedTracks, moveInQueue, playAt, removeFromQueue, usePlayerStore } from './engine';
 import type { EqBand } from './deckFx';
 
 const KILL_KEYS: Record<string, EqBand> = { 1: 'low', 2: 'mid', 3: 'high' };
@@ -94,6 +101,9 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
   const queue = usePlayerStore((s) => s.queue);
   const index = usePlayerStore((s) => s.index);
   const [tab, setTab] = useState<QueueTab>('next');
+  const source = mixesWellSource(state);
+  const mixes = useMixesWell(source);
+  const off = (mixes.error as ApiError | null)?.status === 404;
   return (
     <PageShell hero={<DjHead auto={auto} onAuto={setAutoMix} onClose={onClose} />}>
     <DjView
@@ -106,6 +116,16 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
           tracks={queue.tracks} index={index} context={queue.context} tab={tab} onTab={setTab}
           onPlay={playAt} onMove={moveInQueue} onRemove={removeFromQueue} onClear={clearQueue}
           history={[]} menus
+        />
+      ) : null}
+      mixesWell={source && !off ? (
+        <MixesWellDrawer
+          view={withoutQueued(mixes.data, queue?.tracks ?? [])}
+          freeDeck={state.heard === 0 ? 'B' : 'A'}
+          loading={mixes.isPending}
+          error={mixes.isError}
+          onLoad={loadFreeDeck}
+          onPlayNext={(track) => { enqueueResolvedTracks([track], 'next'); }}
         />
       ) : null}
     />
