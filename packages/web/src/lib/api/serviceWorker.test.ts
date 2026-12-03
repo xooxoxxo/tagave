@@ -264,6 +264,15 @@ describe('pocketChunks', () => {
     ]);
   });
 
+  it('keeps the barcode reader the scanner loads on demand (zxing-wasm/reader)', () => {
+    const bundle = Object.fromEntries([
+      chunk('assets/reader-k.js', '/w/node_modules/.pnpm/zxing-wasm@3.1.8/node_modules/zxing-wasm/dist/es/reader/index.js', ['assets/share-l.js']),
+      chunk('assets/share-l.js', null),
+      chunk('assets/full-m.js', '/w/node_modules/.pnpm/zxing-wasm@3.1.8/node_modules/zxing-wasm/dist/es/full/index.js'),
+    ]);
+    expect(pocketChunks(bundle)).toEqual(['/assets/reader-k.js', '/assets/share-l.js']);
+  });
+
   it('is empty for a bundle with none of them', () => {
     expect(pocketChunks({})).toEqual([]);
   });

@@ -27,8 +27,12 @@ function bundleBuild(command: 'build' | 'serve'): { sha: string; version: string
   };
 }
 
-/** The screens that answer "do I own this?" offline: the collection, the copy drawer, search, the barcode scanner and its reader. */
-const POCKET_SCREENS = /features\/collection\/(CollectionPage|BarcodeScannerSheet|PhysicalCopyDrawer)\.tsx$|app\/shell\/SearchModal\.tsx$|lib\/offline\/barcodeDetect\.ts$/;
+/**
+ * The screens that answer "do I own this?" offline: the collection, the copy
+ * drawer, search, the barcode scanner and its reader (barcodeDetect, and the
+ * zxing-wasm reader it imports on demand where the browser has no BarcodeDetector).
+ */
+const POCKET_SCREENS = /features\/collection\/(CollectionPage|BarcodeScannerSheet|PhysicalCopyDrawer)\.tsx$|app\/shell\/SearchModal\.tsx$|lib\/offline\/barcodeDetect\.ts$|zxing-wasm\/dist\/es\/reader\/index\.js$/;
 
 /**
  * Paths the service worker keeps once the pocket index has synced: the pocket
