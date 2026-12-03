@@ -90,10 +90,13 @@ export async function gapsRecomputeJob(ctx: WorkerContext, data: GapsRecomputeJo
              count(*) as track_n,
              count(*) filter (where lt.origin = 'cue'
                                  or nullif(btrim(af.tags_raw->'common'->>'album'), '') is not null) as tagged_n,
-             bool_or(af.has_embedded_art) as has_embedded_art
+             bool_or(af.has_embedded_art) as has_embedded_art,
+             count(*) filter (where faa.transcode_verdict = 'suspect') as suspect_transcode_n,
+             count(*) filter (where faa.integrity_status in ('corrupt', 'truncated')) as corrupt_audio_n
         from local_tracks lt
         join files af on af.id = lt.audio_file_id
         join local_albums la2 on la2.id = lt.local_album_id
+        left join file_audio_analysis faa on faa.file_id = af.id
        where la2.library_id = ${lib}
          and la2.state not in ('ignored')
          and (${!scoped} or la2.id = any(${albumScope}::uuid[]))
@@ -109,7 +112,10 @@ export async function gapsRecomputeJob(ctx: WorkerContext, data: GapsRecomputeJo
              'lowBitrate', nullif(coalesce(af.lowbr_n, 0), 0),
              -- a folder of files without album tags, titled after the folder
              -- (cluster.dir; QA 2026-10-26 Q-05)
-             'noAlbumTags', case when coalesce(af.track_n, 0) > 0 and coalesce(af.tagged_n, 0) = 0 then true else null end
+             'noAlbumTags', case when coalesce(af.track_n, 0) > 0 and coalesce(af.tagged_n, 0) = 0 then true else null end,
+             -- Track 4 §4.1: Audiophile Integrity & Mastering Lab quality flags
+             'suspect_transcode', nullif(coalesce(af.suspect_transcode_n, 0), 0),
+             'corrupt_audio', nullif(coalesce(af.corrupt_audio_n, 0), 0)
            )) as audio_flags,
            -- the files' own pictures (scan.parse), not the stored front cover:
            -- an album with art in its files but no cover fetched yet is not

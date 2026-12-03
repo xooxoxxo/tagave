@@ -150,6 +150,8 @@ describe.skipIf(!url)('0058 files core migration (upgrade from 0057 with data)',
       // the books app's own chain (books/0001, migrated here too) is made on files
       { t: 'books_editions', conname: 'books_editions_file_id_fkey' },
       { t: 'cluster_overrides', conname: 'cluster_overrides_audio_file_id_fkey' },
+      // 0103: audiophile integrity & mastering analysis goes with its file
+      { t: 'file_audio_analysis', conname: 'file_audio_analysis_file_id_fkey' },
       // 0073: a deleted song's deletion row goes with its file
       { t: 'file_deletions', conname: 'file_deletions_file_id_fkey' },
       { t: 'images', conname: 'images_audio_file_id_fkey' },

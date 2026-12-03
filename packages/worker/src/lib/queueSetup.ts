@@ -71,6 +71,10 @@ export const QUEUE_POLICIES: Record<string, 'stately' | 'exclusive'> = {
   'dj.analyze': 'stately',
   // one .nsp sync queued per saved view (singletonKey nsp.sync:<viewId>) or library (nsp.sync:lib:<libraryId>)
   'nsp.sync': 'stately',
+  // Audiophile Integrity & Mastering Lab (Track 4 §4.1)
+  'quality.audit': 'stately',
+  'quality.integrity': 'stately',
+  'riplog.parse': 'stately',
   // one poll queued behind the running one (singletonKey lidarr.poll); one Get all missing per artist
   'lidarr.poll': 'stately',
   // one scan of the pool queued behind the running one (singletonKey pool.scan, or pool.scan:<library>)
@@ -126,6 +130,9 @@ export const LONG_JOB_QUEUES: Record<string, { expireInSeconds: number; retryLim
   'decider.accept': { expireInSeconds: DECIDER_ACCEPT_EXPIRE_SECONDS, retryLimit: 2 },
   // a run over a whole library, paid call by call; a retry skips the calls it already paid for
   'decider.run': { expireInSeconds: DECIDER_RUN_EXPIRE_SECONDS, retryLimit: 3 },
+  // streaming PCM audit and flac -t / ffmpeg verification over NAS shares
+  'quality.audit': { expireInSeconds: 3600, retryLimit: 1 },
+  'quality.integrity': { expireInSeconds: 3600, retryLimit: 1 },
 };
 
 /**

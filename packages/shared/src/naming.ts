@@ -58,6 +58,7 @@ export const putDropPoolSchema = z.object({
   enabled: z.boolean(),
   scanRootId: z.string().uuid().optional(),
   dirPath: z.string().trim().min(1).max(500).optional(),
+  poolPreflight: z.boolean().optional(),
 }).strict();
 
 export type PutDropPool = z.infer<typeof putDropPoolSchema>;
@@ -102,6 +103,8 @@ export interface DropPoolView {
   problem: string | null;
   /** what the file worker found at its last look; null before it looked at this folder */
   state: DropPoolState | null;
+  /** whether pre-flight integrity & spectral lossless checks run before auto-import (default true) */
+  poolPreflight?: boolean;
 }
 
 /** Library care › Organize: one album whose paths differ from the rules. */
@@ -180,6 +183,13 @@ export interface PoolPairing {
   confidence: number | null;
 }
 
+/** Structured pre-flight integrity / suspect-transcode warning on a Drop Pool inbox item (Track 4 §4.1). */
+export interface PoolPreflightWarning {
+  kind: 'corrupt_audio' | 'suspect_transcode' | 'both';
+  corruptFiles: Array<{ relPath: string; error: string }>;
+  suspectFiles: Array<{ relPath: string; cutoffHz: number | null; confidence: number | null }>;
+}
+
 export interface InboxItem {
   id: string;
   state: PoolState;
@@ -196,6 +206,8 @@ export interface InboxItem {
   toDir: string | null;
   moveId: string | null;
   error: string | null;
+  /** structured pre-flight failure details when halted by Drop Pool pre-flight gate */
+  preflightWarning?: PoolPreflightWarning | null;
   updatedAt: string;
 }
 

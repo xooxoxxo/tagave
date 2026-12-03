@@ -290,3 +290,38 @@ export {
   compareRoleGroups,
 } from './credits/normalize.js';
 export type { CreditRoleGroup } from './credits/normalize.js';
+
+// Audiophile Integrity & Mastering Lab DSP + AccurateRip parsers (Track 4 §4.1)
+export {
+  REPLAYGAIN_REFERENCE_LUFS,
+  EbuR128Analyzer,
+  analyzeEbuR128,
+  aggregateAlbumReplayGain,
+  Dr14Analyzer,
+  analyzeDr14,
+  computeAlbumDrScore,
+  SPECTRAL_FFT_SIZE,
+  SPECTRAL_MIN_SAMPLE_RATE,
+  SPECTROGRAM_WIDTH,
+  SPECTROGRAM_HEIGHT,
+  SpectralCutoffAnalyzer,
+  analyzeSpectralCutoff,
+  renderSpectrogramPng,
+  MAX_RIP_LOG_BYTES,
+  decodeRipLogBytes,
+  parseAccurateRipLog,
+} from './audio/index.js';
+export type {
+  EbuR128Result,
+  AlbumReplayGainInput,
+  AlbumReplayGainResult,
+  Dr14Result,
+  TranscodeVerdict,
+  SpectralCutoffOptions,
+  SpectralCutoffResult,
+  RipperKind,
+  AccurateRipStatus,
+  RipLogTrackSummary,
+  RipLogSummary,
+  ParsedRipLog,
+} from './audio/index.js';
