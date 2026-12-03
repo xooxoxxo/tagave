@@ -18,7 +18,7 @@ const meta = {
   parameters: {
     docs: {
       description: {
-        component: 'Your settings › DJ, each person’s Simple mode, one group: Crossfade Off / Fixed / Auto, Length (2 to 12 s, only for Fixed), Beat-aligned, Gapless albums. Each saves when changed, the outcome in the group’s head. Kept with the person (user_prefs), applied by the device that plays. An iOS home-screen app can’t mix, so the group says Not on this device.',
+        component: 'Your settings › DJ, each person’s Simple mode, one group: Crossfade Off / Fixed / Auto, Length (2 to 12 s, only for Fixed), Beat-aligned, Gapless albums, Loudness matching (On unless turned off). Each saves when changed, the outcome in the group’s head. Kept with the person (user_prefs), applied by the device that plays. An iOS home-screen app can’t mix, so the group says Not on this device.',
       },
     },
   },
@@ -30,6 +30,7 @@ type Story = StoryObj<typeof meta>;
 export const Off: Story = { render: () => <Live initial={DJ_DEFAULTS} /> };
 export const Fixed: Story = { render: () => <Live initial={{ ...DJ_DEFAULTS, crossfade: 'fixed', lengthSec: 8 }} /> };
 export const AutoBeatAligned: Story = { name: 'Auto, beat-aligned', render: () => <Live initial={{ ...DJ_DEFAULTS, crossfade: 'auto', beatAligned: true }} /> };
+export const LoudnessMatchingOff: Story = { name: 'Loudness matching off', render: () => <Live initial={{ ...DJ_DEFAULTS, crossfade: 'auto', loudnessMatch: false }} /> };
 export const NotOnThisDevice: Story = { name: 'Not on this device (iOS home-screen app)', render: () => <Live initial={DJ_DEFAULTS} availableHere={false} /> };
 export const Phone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <Live initial={{ ...DJ_DEFAULTS, crossfade: 'fixed' }} /> };
 export const DesktopSaved: Story = { name: 'Desktop, saved', tags: ['viewport-1440', '!no-shot'], render: () => <Live initial={{ ...DJ_DEFAULTS, crossfade: 'auto', gaplessAlbums: true }} state="saved" /> };

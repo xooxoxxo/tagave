@@ -12,7 +12,7 @@ const render = (over: Partial<Parameters<typeof SettingsDjView>[0]> = {}) =>
   renderToStaticMarkup(<SettingsDjView availableHere settings={DJ_DEFAULTS} onChange={noop} {...over} />);
 
 describe('Your settings › DJ', () => {
-  it('one group, four rows, no Save', () => {
+  it('one group, five rows, no Save', () => {
     const html = render();
     expect(html).toMatch(/<section aria-label="DJ"/);
     const at = (label: string) => html.indexOf(`>${label}<`);
@@ -20,6 +20,8 @@ describe('Your settings › DJ', () => {
     expect(at('Crossfade')).toBeLessThan(at('Length'));
     expect(at('Length')).toBeLessThan(at('Beat-aligned'));
     expect(at('Beat-aligned')).toBeLessThan(at('Gapless albums'));
+    expect(at('Gapless albums')).toBeLessThan(at('Loudness matching'));
+    expect(html).toMatch(/role="radiogroup" aria-label="Loudness matching"/);
     expect(html).not.toMatch(/>Save</);
     expect(html).not.toMatch(/<h2/);
     expect(html).toMatch(/role="radiogroup" aria-label="Beat-aligned"/);

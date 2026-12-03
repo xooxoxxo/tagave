@@ -22,6 +22,12 @@ describe('parseDjSettings', () => {
     expect(parseDjSettings({ crossfade: 'auto', lengthSec: 40 })).toEqual({ ...DJ_DEFAULTS, crossfade: 'auto', lengthSec: 12 });
     expect(parseDjSettings({ crossfade: 'loud', lengthSec: 0.4, beatAligned: 'yes', gaplessAlbums: false })).toEqual({ ...DJ_DEFAULTS, lengthSec: 2, gaplessAlbums: false });
   });
+  it('keeps loudness matching, On unless turned off', () => {
+    expect(DJ_DEFAULTS.loudnessMatch).toBe(true);
+    expect(parseDjSettings({ crossfade: 'fixed' }).loudnessMatch).toBe(true);
+    expect(parseDjSettings({ loudnessMatch: false }).loudnessMatch).toBe(false);
+    expect(parseDjSettings({ loudnessMatch: 'no' }).loudnessMatch).toBe(true);
+  });
   it('defaults to Off with gapless albums on', () => {
     expect(DJ_DEFAULTS.crossfade).toBe('off');
     expect(DJ_DEFAULTS.gaplessAlbums).toBe(true);

@@ -478,7 +478,7 @@ interface Transition {
 }
 let trans: Transition | null = null;
 
-const AUTO_SETTINGS = { crossfade: 'auto', lengthSec: 6, beatAligned: true, gaplessAlbums: false } as const;
+const AUTO_SETTINGS = { crossfade: 'auto', lengthSec: 6, beatAligned: true, gaplessAlbums: false, loudnessMatch: true } as const;
 
 /** Auto mix's way from the heard deck into the other: Simple mode's Auto, beat-aligned, at the decks' tempos. */
 export function planAuto(out: DjTrackFacts, inc: DjTrackFacts, rateOut: number, rateInNow: number): Omit<Transition, 'phase' | 'out' | 'inc' | 't0' | 'wallSec' | 'xFrom' | 'xTo'> | null {

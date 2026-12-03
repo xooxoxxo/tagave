@@ -71,6 +71,7 @@ export function parseDjSettings(raw: unknown): DjSimpleSettings {
     lengthSec: clamp(len, DJ_LENGTH_MIN_SEC, DJ_LENGTH_MAX_SEC),
     beatAligned: typeof o.beatAligned === 'boolean' ? o.beatAligned : DJ_DEFAULTS.beatAligned,
     gaplessAlbums: typeof o.gaplessAlbums === 'boolean' ? o.gaplessAlbums : DJ_DEFAULTS.gaplessAlbums,
+    loudnessMatch: typeof o.loudnessMatch === 'boolean' ? o.loudnessMatch : DJ_DEFAULTS.loudnessMatch,
   };
 }
 

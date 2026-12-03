@@ -94,10 +94,12 @@ export const djSimpleSettingsSchema = z.object({
   beatAligned: z.boolean(),
   /** never fade between consecutive tracks of one album */
   gaplessAlbums: z.boolean(),
+  /** every track brought to the same loudness (-14 LUFS); a row stored before it reads as On */
+  loudnessMatch: z.boolean().default(true),
 }).strict();
 export type DjSimpleSettings = z.infer<typeof djSimpleSettingsSchema>;
 
-export const DJ_DEFAULTS: DjSimpleSettings = { crossfade: 'off', lengthSec: 6, beatAligned: false, gaplessAlbums: true };
+export const DJ_DEFAULTS: DjSimpleSettings = { crossfade: 'off', lengthSec: 6, beatAligned: false, gaplessAlbums: true, loudnessMatch: true };
 
 /** This browser's copy of the person's Simple mode (read before the server answers). */
 export const DJ_SETTINGS_STORAGE_KEY = 'tagave-dj';
