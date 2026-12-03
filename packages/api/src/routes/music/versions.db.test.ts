@@ -191,12 +191,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('versions grouping, prefer toggl
       await client`insert into file_audio_analysis (file_id, library_id, dr_score, transcode_verdict) values (${f4}::uuid, ${libraryId}::uuid, 3, 'suspect')`;
       await client`insert into file_deletions (file_id, library_id, scan_root_id, kind, state, rel_path)
                    values (${f4}::uuid, ${libraryId}::uuid, ${rootId}::uuid, 'mark', 'marked', 'Radiohead/CD/02.flac')`;
-      // two discs of the hi-res copy: one verified, one a mismatch
-      for (const [id, status] of [[logA, 'verified'], [logB, 'mismatch']] as const) {
+      // two discs of the hi-res copy: one verified, one a mismatch whose album
+      // link was lost (a recluster): found by its folder, as the integrity view does
+      for (const [id, status, linked] of [[logA, 'verified', true], [logB, 'mismatch', false]] as const) {
         await client`insert into sidecar_files (id, library_id, scan_root_id, rel_path, kind, size_bytes, mtime)
-                     values (${id}::uuid, ${libraryId}::uuid, ${rootId}::uuid, ${`Radiohead/HiRes/${status}.log`}, 'log', 1, 1)`;
+                     values (${id}::uuid, ${libraryId}::uuid, ${rootId}::uuid, ${`Radiohead/OK Computer (2017 24-96)/${status}.log`}, 'log', 1, 1)`;
         await client`insert into sidecar_rip_logs (sidecar_file_id, library_id, local_album_id, ripper, accuraterip_status, accuraterip_confidence)
-                     values (${id}::uuid, ${libraryId}::uuid, ${hiResAlbum}::uuid, 'eac', ${status}, 20)`;
+                     values (${id}::uuid, ${libraryId}::uuid, ${linked ? hiResAlbum : null}::uuid, 'eac', ${status}, 20)`;
       }
       const res = await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/albums/${cdAlbum}/versions`, headers });
       expect(res.statusCode, res.body).toBe(200);

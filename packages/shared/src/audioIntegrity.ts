@@ -49,6 +49,8 @@ export const trackIntegritySchema = z.object({
   hasSpectrogram: z.boolean(),
   spectrogramUrl: z.string().nullable(),
   analyzedAt: z.string().datetime().nullable(),
+  /** the measurements describe an older version of the file (its size or mtime changed since) */
+  stale: z.boolean().optional(),
 });
 export type TrackIntegrityView = z.infer<typeof trackIntegritySchema>;
 
@@ -105,6 +107,8 @@ export const albumIntegrityResponseSchema = z.object({
   summary: albumIntegritySummarySchema,
   tracks: z.array(trackIntegritySchema),
   ripLogs: z.array(ripLogViewSchema),
+  /** an audit or decode check of this album is queued or running */
+  measuring: z.boolean().optional(),
 });
 export type AlbumIntegrityResponse = z.infer<typeof albumIntegrityResponseSchema>;
 

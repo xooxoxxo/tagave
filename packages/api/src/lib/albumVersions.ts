@@ -13,6 +13,7 @@ import { physicalFormatLabel } from '@tagave/core';
 import { displayArtistName, type OwnedDigitalVersion, type OwnedPhysicalVersion, type OwnedVersionsResponse } from '@tagave/shared';
 import type { getDb } from '../db.js';
 import { sourceLabel } from './physicalCollection.js';
+import { ACCURATERIP_RANK, ripLogIdsByAlbum } from './ripLogs.js';
 
 type Db = ReturnType<typeof getDb>;
 
@@ -186,14 +187,25 @@ export async function loadOwnedVersions(
               join files af on af.id = lt.audio_file_id and af.status = 'present' and not ${FILE_DELETED}
               join file_audio_analysis faa on faa.file_id = af.id
              where lt.local_album_id = la.id and faa.transcode_verdict = 'suspect') as suspect_tracks,
-           (select srl.accuraterip_status from sidecar_rip_logs srl
-             where srl.local_album_id = la.id and srl.accuraterip_status is not null
-             order by case srl.accuraterip_status when 'mismatch' then 0 when 'verified' then 1 when 'partial' then 2 when 'not_in_db' then 3 else 4 end,
-                      srl.accuraterip_confidence desc nulls last
-             limit 1) as accuraterip_status
+           null::text as accuraterip_status
       from local_albums la
      where la.id in (${sql.join(digitalIds.map((id) => sql`${id}::uuid`), sql`, `)})
   `)) as unknown as Array<{ id: string; dr_score: number | null; suspect_tracks: number; accuraterip_status: string | null }>;
+  // the AccurateRip verdict from the same logs GET …/integrity reads, worst first
+  const logsByAlbum = await ripLogIdsByAlbum(db, libraryId, digitalIds);
+  const allLogIds = [...new Set([...logsByAlbum.values()].flat())];
+  const logStatus = new Map(allLogIds.length === 0 ? [] : ((await db.execute(sql`
+    select sidecar_file_id::text as id, accuraterip_status as status from sidecar_rip_logs
+     where sidecar_file_id in (${sql.join(allLogIds.map((id) => sql`${id}::uuid`), sql`, `)})
+  `)) as unknown as Array<{ id: string; status: string | null }>).map((r) => [r.id, r.status]));
+  for (const r of integrityRows) {
+    let best: string | null = null;
+    for (const id of logsByAlbum.get(r.id) ?? []) {
+      const st = logStatus.get(id);
+      if (st && (ACCURATERIP_RANK[st] ?? 0) > (best ? ACCURATERIP_RANK[best] ?? 0 : 0)) best = st;
+    }
+    r.accuraterip_status = best;
+  }
   const integrityById = new Map(integrityRows.map((r) => [r.id, r]));
   const physicalRows = (await db.execute(sql`
     select ci.id::text as id,
