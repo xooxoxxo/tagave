@@ -10,7 +10,8 @@
  *
  * With a pocket index that has rows (a phone in a shop with no signal), the
  * pages still answer from it: then only the offline status line shows, never
- * the screen over them (pocketCover).
+ * the screen over them (pocketCover). The line sits in the page's flow above
+ * the content (PocketDownLine, beside the disk notice), covering nothing.
  */
 import { useEffect } from 'react';
 import { useLocation } from '@tanstack/react-router';
@@ -22,7 +23,7 @@ import { updaterKey, type SeenUpdaterView } from '../useUpdater';
 import { useNow } from '../InAppUpdate';
 import { UpdateGlyph } from './UpdateGlyph';
 import { runProgress } from './glyphPaint';
-import { usePocketStatus } from '../../../lib/offline/pocketSync';
+import { usePocketStatus, type PocketStatus } from '../../../lib/offline/pocketSync';
 import { pocketCover } from '../../../lib/offline/pocketAnswer';
 import { PocketStatusLine } from '../../../lib/offline/PocketStatusLine';
 import styles from './UpdateDownScreen.module.css';
@@ -66,9 +67,7 @@ export function AppDownHost() {
   useEffect(() => (switchPending && !down ? reloadWhenQuiet() : undefined), [switchPending, down]);
 
   if (!down || pathname.startsWith('/settings/updates')) return null;
-  if (cover === 'line') {
-    return <div className={styles.pocketLine}><PocketStatusLine status={{ ...pocket, online: false }} /></div>;
-  }
+  if (cover === 'line') return null; // PocketDownLine says it
   // the owner's tab knows the run; everyone else only that the app is away
   const run = queryClient.getQueryData<SeenUpdaterView>(updaterKey)?.updater?.run;
   const known = run?.status === 'running' ? run : null;
@@ -79,4 +78,18 @@ export function AppDownHost() {
       progress={known ? runProgress(known, now) : downProgress(now - (since ?? now))}
     />
   );
+}
+
+/** The app is down and the pocket index answers: its line, in the flow above the page (Layout). */
+export function PocketDownLineView({ status, now }: { status: PocketStatus; now?: Date }) {
+  return <div className={styles.pocketLine}><PocketStatusLine status={{ ...status, online: false }} {...(now ? { now } : {})} /></div>;
+}
+
+/** Mounted once in Layout, above <main>. */
+export function PocketDownLine() {
+  const { down } = useAppDown();
+  const pocket = usePocketStatus();
+  const { pathname } = useLocation();
+  if (pocketCover(down, pocket) !== 'line' || pathname.startsWith('/settings/updates')) return null;
+  return <PocketDownLineView status={pocket} />;
 }

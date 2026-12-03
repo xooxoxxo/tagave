@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { barcodeOwnedLine } from '@tagave/shared';
 import type { PocketRow } from './pocketDb';
 import {
-  answerWithPocket, pocketCover, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
+  answerWithPocket, pocketCover, pocketSearch, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
 } from './pocketAnswer';
 
 const LIB = 'lib-1';
@@ -190,5 +190,17 @@ describe('pocketCover: the app-down screen or the pocket line', () => {
     expect(pocketCover(true, { ...base, syncedAt: null })).toBe('screen');
     expect(pocketCover(true, { ...base, counts: { albums: 0, physical: 0, wantlist: 0 } })).toBe('screen');
     expect(pocketCover(true, { ...base, counts: null })).toBe('screen');
+  });
+});
+
+describe('pocketSearch: ranked before the display cap', () => {
+  it('an exact title past the first 30 matches (by key) still leads', async () => {
+    const rows = Array.from({ length: 40 }, (_, n) => pocketRow({ id: `r${String(n).padStart(2, '0')}`, kind: 'album', title: `Blue ${n}` }));
+    rows.push(pocketRow({ id: 'zz', kind: 'album', title: 'Blue' }));
+    // honours its limit like pocketDb.search: rows in key order, cut at `limit`
+    const db = { search: vi.fn(async (_lib: string, _words: string, limit = 30) => rows.slice(0, limit)) };
+    const shown = await pocketSearch(db, LIB, 'blue');
+    expect(shown[0]!.id).toBe('zz');
+    expect(shown).toHaveLength(30);
   });
 });

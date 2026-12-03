@@ -60,13 +60,9 @@
   .glyph { display: none; }
 }
 
-/* down, with a pocket index that answers: only the offline line, over nothing */
+/* down, with a pocket index that answers: only the offline line, in the
+   flow above the page content (Layout), so it covers no header control */
 .pocketLine {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: var(--z-backdrop);
-  padding: env(safe-area-inset-top, 0) var(--space-md) 0;
-  background: var(--canvas);
+  flex: none;
+  padding: 0 var(--page-pad);
 }

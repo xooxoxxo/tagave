@@ -20,13 +20,17 @@ describe('offline wiring', () => {
   });
 
   it('/auth/me falls back to the pocket index\'s person, never to an invented one', () => {
-    expect(source('../auth/useAuth.ts')).toMatch(/queryFn: async \(\) => \{\s*try \{\s*const user = await fetchMe\(/);
+    expect(source('../auth/useAuth.ts')).toMatch(/queryFn: meQueryFn\(queryClient\),/);
   });
 
   it('the down screen gives way to the offline line when the pocket index has rows', () => {
     const tsx = source('../../features/settings/update/UpdateDownScreen.tsx');
     expect(tsx).toMatch(/const cover = pocketCover\(down, pocket\);/);
-    expect(tsx).toMatch(/if \(cover === 'line'\)/);
+    expect(tsx).toMatch(/if \(cover === 'line'\) return null;/);
+    expect(tsx).toMatch(/pocketCover\(down, pocket\) !== 'line'/);
+    // in the flow above <main>, not fixed over the header
+    expect(source('../../app/shell/Layout.tsx')).toMatch(/<PocketDownLine \/>\s*<main id="main-content"/);
+    expect(source('../../features/settings/update/UpdateDownScreen.module.css')).not.toMatch(/\.pocketLine \{[^}]*position: fixed/);
     expect(tsx).toMatch(/if \(cover === 'screen'\) root\.setAttribute\('data-app-down', ''\);/);
   });
 });

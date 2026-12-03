@@ -328,7 +328,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
         return;
       }
       const person = deps.user?.();
-      if (person?.id === session.userId) rememberPocketSession(person);
+      if (person?.id === session.userId) rememberPocketSession(person, session.libraryId);
       const now = new Date(deps.now()).toISOString();
       const last = readLast();
       writeLast({

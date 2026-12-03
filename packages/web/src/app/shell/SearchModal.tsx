@@ -35,7 +35,7 @@ import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
 import { useAppDown } from '../../lib/api/appDown';
 import { usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
-import { answerWithPocket, pocketHasRows, pocketLibraryFor, pocketSearchRows, rankPocketRows } from '../../lib/offline/pocketAnswer';
+import { answerWithPocket, pocketHasRows, pocketLibraryFor, pocketSearch, pocketSearchRows } from '../../lib/offline/pocketAnswer';
 import styles from './SearchModal.module.css';
 
 export interface SearchResult {
@@ -217,7 +217,8 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
   const hasIndex = !!pocketLib && pocketHasRows(pocketStatus);
   const reachable = pocketStatus.online && !down;
   const { data: answer, isFetching, isError, refetch } = useQuery({
-    queryKey: ['search', libraryId ?? pocketLib, debounced, kind, hasIndex, hasIndex && reachable],
+    // !!libraryId: a pocket answer taken while the library was loading is not reused once it is known
+    queryKey: ['search', libraryId ?? pocketLib, !!libraryId, debounced, kind, hasIndex, hasIndex && reachable],
     queryFn: async ({ queryKey }): Promise<SearchAnswer> => {
       const online = async (): Promise<SearchAnswer> => {
         // offline at load the library is not known: only the pocket can answer
@@ -227,7 +228,7 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
       if (!hasIndex) return online();
       const { value } = await answerWithPocket<SearchAnswer>(
         online,
-        async () => ({ pocket: rankPocketRows(await (await openPocket()).search(pocketLib!, debounced), debounced) }),
+        async () => ({ pocket: await pocketSearch(await openPocket(), pocketLib!, debounced) }),
         (late) => queryClient.setQueryData(queryKey, late),
         { isOnline: () => reachable },
       );

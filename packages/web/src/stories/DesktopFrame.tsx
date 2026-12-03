@@ -54,8 +54,11 @@ export function DesktopFrame({
   person = OWNER,
   pathname = '/albums',
   sheetOpen = false,
+  aboveMain,
 }: {
   children: ReactNode;
+  /** what Layout puts above <main> (the disk notice, the offline line) */
+  aboveMain?: ReactNode;
   dock: ReactNode;
   empty?: boolean;
   sidebarMode?: SidebarMode;
@@ -218,6 +221,7 @@ export function DesktopFrame({
         </div>
       </aside>
       <div className={layout.contentArea}>
+        {aboveMain}
         <main id="main-content" tabIndex={-1} className={layout.main}>
           {showFloating && <FloatingSearchTrigger onOpen={noop} hovered={searchHovered} />}
           <div className={layout.page}>{children}</div>

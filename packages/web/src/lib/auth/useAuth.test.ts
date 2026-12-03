@@ -72,32 +72,48 @@ describe('sign-in through Better Auth', () => {
 });
 
 describe('/auth/me offline: the person the pocket index belongs to', () => {
-  const USER = { id: '01890000-0000-7000-8000-000000000001', email: 'a@example.test', displayName: 'A', role: 'owner' as const, createdAt: '2026-01-01T00:00:00.000Z' };
+  const USER = { id: '01890000-0000-7000-8000-000000000001', email: '', displayName: 'A', role: 'owner' as const, createdAt: '' };
+  const NOTE = { id: USER.id, role: 'owner' as const, displayName: 'A', libraryId: 'lib-1' };
+  const deps = (over: Record<string, unknown> = {}) => ({
+    session: async () => USER, remembered: () => NOTE, forget: vi.fn(), isOnline: () => true, ...over,
+  });
 
   it('a network failure keeps the remembered person signed in (no /login)', async () => {
     const { fetchMe } = await import('./useAuth');
-    await expect(fetchMe({
-      get: () => Promise.reject(new TypeError('Failed to fetch')), session: () => USER, isOnline: () => true,
-    })).resolves.toEqual(USER);
+    await expect(fetchMe(deps({ get: () => Promise.reject(new TypeError('Failed to fetch')) }))).resolves.toEqual(USER);
   });
 
   it('offline at the start answers with the remembered person at once', async () => {
     const get = vi.fn(async () => ({ user: USER }));
     const { fetchMe } = await import('./useAuth');
-    await expect(fetchMe({ get, session: () => USER, isOnline: () => false })).resolves.toEqual(USER);
+    await expect(fetchMe(deps({ get, isOnline: () => false }))).resolves.toEqual(USER);
     expect(get).not.toHaveBeenCalled();
   });
 
   it('never invents a session: without a pocket index the network error stands', async () => {
     const err = new TypeError('Failed to fetch');
     const { fetchMe } = await import('./useAuth');
-    await expect(fetchMe({ get: () => Promise.reject(err), session: () => null, isOnline: () => true })).rejects.toBe(err);
+    await expect(fetchMe(deps({ get: () => Promise.reject(err), session: async () => null }))).rejects.toBe(err);
   });
 
-  it('a 401 signs out even with a pocket index', async () => {
-    const err = { status: 401 };
+  it.each([401, 403])('a %i in time signs out and forgets the remembered person', async (status) => {
+    const err = { status };
+    const d = deps({ get: () => Promise.reject(err) });
     const { fetchMe } = await import('./useAuth');
-    await expect(fetchMe({ get: () => Promise.reject(err), session: () => USER, isOnline: () => true })).rejects.toBe(err);
+    await expect(fetchMe(d)).rejects.toBe(err);
+    expect(d.forget).toHaveBeenCalledTimes(1);
+  });
+
+  it('someone else signing in forgets the remembered person', async () => {
+    const other = { ...USER, id: '01890000-0000-7000-8000-000000000002' };
+    const d = deps({ get: async () => ({ user: other }) });
+    const { fetchMe } = await import('./useAuth');
+    await expect(fetchMe(d)).resolves.toEqual(other);
+    expect(d.forget).toHaveBeenCalledTimes(1);
+    // the same person: kept
+    const same = deps({ get: async () => ({ user: USER }) });
+    await fetchMe(same);
+    expect(same.forget).not.toHaveBeenCalled();
   });
 
   it('a hanging /auth/me answers with the remembered person after 2 s; the late answer is handed on', async () => {
@@ -106,13 +122,34 @@ describe('/auth/me offline: the person the pocket index belongs to', () => {
       const fresh = { ...USER, displayName: 'B' };
       const onLate = vi.fn();
       const { fetchMe } = await import('./useAuth');
-      const pending = fetchMe({
-        get: () => new Promise((resolve) => setTimeout(() => resolve({ user: fresh }), 5000)), session: () => USER, isOnline: () => true, onLate,
-      });
+      const pending = fetchMe(deps({ get: () => new Promise((resolve) => setTimeout(() => resolve({ user: fresh }), 5000)), onLate }));
       await vi.advanceTimersByTimeAsync(2000);
       await expect(pending).resolves.toEqual(USER);
       await vi.advanceTimersByTimeAsync(3000);
       expect(onLate).toHaveBeenCalledWith(fresh);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a late 401 after the remembered person answered: forgotten, role cleared, the auth query reset (to /login)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { QueryClient } = await import('@tanstack/react-query');
+      const { meQueryFn, AUTH_QUERY_KEY } = await import('./useAuth');
+      const { currentRole } = await import('./usePermissions');
+      const client = new QueryClient();
+      const reset = vi.spyOn(client, 'resetQueries').mockResolvedValue(undefined);
+      const d = deps({ get: () => new Promise((_, reject) => setTimeout(() => reject({ status: 401 }), 5000)) });
+      const pending = meQueryFn(client, d)();
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(pending).resolves.toEqual(USER);
+      expect(currentRole()).toBe('owner');
+      expect(d.forget).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(d.forget).toHaveBeenCalledTimes(1);
+      expect(currentRole()).toBeNull();
+      expect(reset).toHaveBeenCalledWith({ queryKey: AUTH_QUERY_KEY });
     } finally {
       vi.useRealTimers();
     }

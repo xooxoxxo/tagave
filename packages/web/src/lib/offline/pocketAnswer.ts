@@ -6,7 +6,7 @@
  */
 import { pocketSearchText, type BarcodeLookupView } from '@tagave/shared';
 import type { Row } from '../../app/shell/SearchModal';
-import type { PocketRow } from './pocketDb';
+import type { PocketDb, PocketRow } from './pocketDb';
 import type { PocketStatus } from './pocketSync';
 
 /** How long the network has before the pocket answers. */
@@ -73,17 +73,19 @@ export async function withPocketFallback<T>(
 /**
  * withPocketFallback for a query: when the pocket answered and the network
  * answers after all, `onLate` gets the network's value (the caller puts it in
- * place of the pocket's on the next render). A late failure changes nothing.
+ * place of the pocket's on the next render). A late failure goes to
+ * `opts.onLateError` (a session check acts on a late 401), else nowhere.
  */
 export async function answerWithPocket<T>(
   online: () => Promise<T>,
   offline: () => Promise<T | null>,
   onLate: (value: T) => void,
-  opts: { timeoutMs?: number; isOnline?: () => boolean } = {},
+  opts: { timeoutMs?: number; isOnline?: () => boolean; onLateError?: (err: unknown) => void } = {},
 ): Promise<{ value: T; from: 'network' | 'pocket' }> {
+  const { onLateError, ...fallback } = opts;
   let network: Promise<T> | null = null;
-  const result = await withPocketFallback(() => (network = online()), offline, opts);
-  if (result.from === 'pocket' && network) (network as Promise<T>).then(onLate, () => undefined);
+  const result = await withPocketFallback(() => (network = online()), offline, fallback);
+  if (result.from === 'pocket' && network) (network as Promise<T>).then(onLate, (err: unknown) => onLateError?.(err));
   return result;
 }
 
@@ -161,6 +163,23 @@ export function rankPocketRows(rows: PocketRow[], words: string): PocketRow[] {
     .map((row) => ({ row, rank: rank(row) }))
     .sort((a, b) => a.rank - b.rank || collator.compare(a.row.title ?? '', b.row.title ?? ''))
     .map((r) => r.row);
+}
+
+/** How many pocket rows Search shows. */
+export const POCKET_SEARCH_SHOWN = 30;
+
+/**
+ * Search's pocket rows: every match, ranked (rankPocketRows), then cut to
+ * what is shown, so an exact title is never lost to pocketDb.search's own cap
+ * (it stops in key order).
+ */
+export async function pocketSearch(
+  db: Pick<PocketDb, 'search'>,
+  libraryId: string,
+  words: string,
+  shown = POCKET_SEARCH_SHOWN,
+): Promise<PocketRow[]> {
+  return rankPocketRows(await db.search(libraryId, words, Number.POSITIVE_INFINITY), words).slice(0, shown);
 }
 
 /** The rows holding every word typed (all of them when nothing is typed). */

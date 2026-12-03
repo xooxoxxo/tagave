@@ -38,7 +38,7 @@ import { useBooksOn } from '../../features/books/useBooks';
 import { useLikesOn } from '../../features/player/useLikes';
 import { AdaptiveColour } from './AdaptiveColour';
 import { ThemeColours } from '../../ui/themes/ThemeColours';
-import { AppDownHost } from '../../features/settings/update/UpdateDownScreen';
+import { AppDownHost, PocketDownLine } from '../../features/settings/update/UpdateDownScreen';
 import { DiskSpaceNotice, diskNoticeLine, useDiskSpace } from './DiskSpaceNotice';
 import { MusicFolderNotice } from './MusicFolderNotice';
 import { stop as stopPlayback } from '../../features/player/engine';
@@ -394,6 +394,8 @@ export function Layout() {
       <div className={styles.contentArea}>
         {/* the owner only: quiet toast on warn (24h snooze), dismissible danger bar above <main> on error (>=95%) */}
         <DiskSpaceNotice />
+        {/* the app is down and the pocket index answers: its line instead of the down screen */}
+        <PocketDownLine />
         <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main}>
           {showFloating && (
             <FloatingSearchTrigger

@@ -4,59 +4,104 @@
  * GET /api/v1/auth/me, which reads the same session cookie.
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api } from '../api/api';
 import type { AuthClientError } from './authClient';
 import { SessionUser, SetupRequest, LoginRequest } from '@tagave/shared';
 import { setCurrentRole } from './usePermissions';
 import { answerWithPocket } from '../offline/pocketAnswer';
-import { pocketSession } from '../offline/pocketSession';
+import { forgetPocketSession, pocketSession, pocketSessionUser, type RememberedSession } from '../offline/pocketSession';
 
 export const AUTH_QUERY_KEY = ['auth', 'me'];
+
+/** The server says this session is over. */
+const sessionOver = (err: unknown) => {
+  const status = (err as { status?: number } | null)?.status;
+  return status === 401 || status === 403;
+};
+
+export interface FetchMeDeps {
+  get?: () => Promise<{ user: SessionUser }>;
+  /** the remembered person, only while the pocket copy is theirs (pocketSessionUser) */
+  session?: () => Promise<SessionUser | null>;
+  /** the remembered note itself, to compare with who the server says is signed in */
+  remembered?: () => RememberedSession | null;
+  forget?: () => void;
+  isOnline?: () => boolean;
+  onLate?: (user: SessionUser) => void;
+  /** a late 401/403 after the remembered person answered */
+  onSignedOut?: () => void;
+}
 
 /**
  * The signed-in person. Offline, or when /auth/me fails for want of a
  * network or takes over 2 s, the person this device's pocket index belongs to
- * (pocketSession) stands in, so a shop with no signal is not sent to /login.
- * Never invented: without a pocket index the request's own result stands, and
- * a 401 signs out as before. A late answer goes to `onLate`.
+ * (pocketSessionUser) stands in, so a shop with no signal is not sent to
+ * /login. Never invented: without a pocket index the request's own result
+ * stands. A 401/403, in time or late, forgets the remembered person (a late
+ * one calls onSignedOut); the server naming someone else forgets them too.
  */
-export async function fetchMe(deps: {
-  get?: () => Promise<{ user: SessionUser }>;
-  session?: () => SessionUser | null;
-  isOnline?: () => boolean;
-  onLate?: (user: SessionUser) => void;
-} = {}): Promise<SessionUser> {
+export async function fetchMe(deps: FetchMeDeps = {}): Promise<SessionUser> {
   const get = deps.get ?? (() => api.get<{ user: SessionUser }>('/auth/me'));
-  const session = deps.session ?? pocketSession;
-  const { value } = await answerWithPocket(
-    async () => (await get()).user,
-    async () => session(),
-    (user) => deps.onLate?.(user),
-    deps.isOnline ? { isOnline: deps.isOnline } : {},
-  );
-  return value;
+  const session = deps.session ?? (() => pocketSessionUser());
+  const remembered = deps.remembered ?? pocketSession;
+  const forget = deps.forget ?? forgetPocketSession;
+  const checked = (user: SessionUser) => {
+    const note = remembered();
+    if (note && note.id !== user.id) forget();
+    return user;
+  };
+  try {
+    const { value } = await answerWithPocket(
+      async () => checked((await get()).user),
+      session,
+      (user) => deps.onLate?.(user),
+      {
+        ...(deps.isOnline ? { isOnline: deps.isOnline } : {}),
+        onLateError: (err) => {
+          if (!sessionOver(err)) return;
+          forget();
+          deps.onSignedOut?.();
+        },
+      },
+    );
+    return value;
+  } catch (err) {
+    if (sessionOver(err)) forget();
+    throw err;
+  }
+}
+
+/** useMe's query function: a late answer or sign-out reaches the auth query. */
+export function meQueryFn(queryClient: QueryClient, deps: FetchMeDeps = {}): () => Promise<SessionUser> {
+  return async () => {
+    try {
+      const user = await fetchMe({
+        onLate: (fresh) => {
+          setCurrentRole(fresh.role);
+          queryClient.setQueryData(AUTH_QUERY_KEY, fresh);
+        },
+        onSignedOut: () => {
+          setCurrentRole(null);
+          // asked again with the remembered person gone: the 401 sends App to /login as before
+          void queryClient.resetQueries({ queryKey: AUTH_QUERY_KEY });
+        },
+        ...deps,
+      });
+      setCurrentRole(user.role);
+      return user;
+    } catch (err) {
+      if ((err as { status?: number })?.status === 401) setCurrentRole(null);
+      throw err;
+    }
+  };
 }
 
 export function useMe() {
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: AUTH_QUERY_KEY,
-    queryFn: async () => {
-      try {
-        const user = await fetchMe({
-          onLate: (fresh) => {
-            setCurrentRole(fresh.role);
-            queryClient.setQueryData(AUTH_QUERY_KEY, fresh);
-          },
-        });
-        setCurrentRole(user.role);
-        return user;
-      } catch (err) {
-        if ((err as { status?: number })?.status === 401) setCurrentRole(null);
-        throw err;
-      }
-    },
+    queryFn: meQueryFn(queryClient),
     // A minute: an owner's role change reaches an open tab soon after.
     staleTime: 60 * 1000,
     retry: (failureCount, error: any) => {
