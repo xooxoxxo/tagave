@@ -84,4 +84,37 @@ print("OK")
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('Undo restores an Opus gain two decimals cannot hold, and reads R128 alone over a legacy comment', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tagave-rg-opus-undo-'));
+    try {
+      const ogg = path.join(dir, 'a.ogg');
+      encode(ogg, ['-c:a', 'libopus', '-b:a', '64k', '-f', 'ogg']);
+      const out = python(`
+from mutagen import File
+p = ${JSON.stringify(ogg)}
+f = File(p)
+f.tags["R128_TRACK_GAIN"] = ["1"]
+f.tags["REPLAYGAIN_TRACK_GAIN"] = ["-2.00 dB"]
+f.save()
+# the journal value: lossless (1/256 dB), and R128, not the legacy comment
+before = tw.read_tags(p)["replaygain_track_gain"]
+assert before == "5.00390625 dB", before
+tw.write_tags(p, {"replaygain_track_gain": "-6.54 dB"}, {})
+# Undo writes the journal value back; reading it again verifies
+tw.write_tags(p, {"replaygain_track_gain": before}, {})
+assert File(p).tags.get("R128_TRACK_GAIN") == ["1"], dict(File(p).tags)
+assert tw.read_tags(p)["replaygain_track_gain"] == before
+# no R128 tag: no gain, whatever the legacy comment says
+f = File(p)
+del f.tags["R128_TRACK_GAIN"]
+f.save()
+assert "replaygain_track_gain" not in tw.read_tags(p), tw.read_tags(p)
+print("OK")
+`);
+      expect(out).toBe('OK');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

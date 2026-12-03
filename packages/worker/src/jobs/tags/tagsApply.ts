@@ -528,6 +528,11 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
           const gate = fileGate();
           const writer = writerFor(scanRoot.id);
 
+          // The file as it is on disk right before the write (walk units): a
+          // measurement is carried over the write only if it was taken of this file
+          const preStat = await gate.run<GateStat>(scanRoot.id, { op: 'stat', path: fullPath, bigint: true });
+          const preWrite = { size: Number(preStat.size), mtime: Math.floor(Number(preStat.mtimeMs) / 1000) };
+
           // Compute audio-stream hash before writing
           let hashBefore: string;
           try {
@@ -603,7 +608,7 @@ async function applyPlan(ctx: WorkerContext, data: TagsApplyJobData, deps: TagsA
           // Success: update item with journal and audio file metadata
           // Re-read the file to get final metadata
           const metadata = await gate.run<IAudioMetadata>(scanRoot.id, { op: 'parseAudio', path: fullPath });
-          await recordApplied(ctx, item.id, item.audioFileId, scanRoot.id, fullPath, afterTags, hashBefore, metadata);
+          await recordApplied(ctx, item.id, item.audioFileId, scanRoot.id, fullPath, afterTags, hashBefore, metadata, preWrite);
 
           logger.info({ itemId: item.id, audioFileId: item.audioFileId }, 'Tag apply: success');
           return { success: true };
@@ -754,6 +759,8 @@ async function failItem(ctx: WorkerContext, itemId: string, message: string): Pr
 async function recordApplied(
   ctx: WorkerContext, itemId: string, audioFileId: string, rootId: string, fullPath: string,
   afterTags: Record<string, unknown>, audioHash: string, metadata: IAudioMetadata,
+  /** the file on disk right before this write; null when unknown (a cut-off write found finished) */
+  preWrite: { size: number; mtime: number } | null = null,
 ): Promise<void> {
   // bigint: 64-bit inode numbers lose precision as a JS number (as the walk stats)
   const stats = await fileGate().run<GateStat>(rootId, { op: 'stat', path: fullPath, bigint: true });
@@ -774,15 +781,18 @@ async function recordApplied(
     .where(eq(tagPlanItems.id, itemId));
   const state = fileStateAfterWrite({ size: stats.size, mtimeMs: Number(stats.mtimeMs), dev: stats.dev, ino: stats.ino }, rawTags, audioHash);
   // The writer verified the audio stream is unchanged, so a loudness / spectral
-  // measurement that matched the file before this write still holds: carry it
-  // to the new size and mtime (quality.audit and the ReplayGain plan judge
-  // freshness by them). A measurement already stale stays stale.
-  await ctx.sql`
-    update file_audio_analysis faa
-       set file_size_bytes = ${state.sizeBytes}, file_mtime = ${state.mtime}
-      from files f
-     where f.id = faa.file_id and faa.file_id = ${audioFileId}::uuid
-       and faa.file_size_bytes = f.size_bytes and faa.file_mtime = f.mtime`;
+  // measurement taken of the very file this write started from still holds:
+  // carry it to the new size and mtime (quality.audit and the ReplayGain plan
+  // judge freshness by them). The comparison is with the file on disk right
+  // before the write, not with the files row, which can be older than a
+  // replacement. A measurement of anything else stays stale.
+  if (preWrite) {
+    await ctx.sql`
+      update file_audio_analysis
+         set file_size_bytes = ${state.sizeBytes}, file_mtime = ${state.mtime}
+       where file_id = ${audioFileId}::uuid
+         and file_size_bytes = ${preWrite.size} and file_mtime = ${preWrite.mtime}`;
+  }
   // Update files in the walk's units, with fresh digests
   await ctx.db
     .update(files)

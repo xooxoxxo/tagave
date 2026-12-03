@@ -5,7 +5,9 @@
  * that is not identified) → apply (audio hash verified) → revert, which
  * removes the tags again. A file with no measurement, or one measured before
  * it last changed, is skipped, never blanked. An Opus file gets R128 gains
- * and no peaks.
+ * and no peaks. Album gains are recomputed from the album's current members
+ * and written only when every one of them is freshly measured; a file
+ * marked for deletion is out of the album and of the plan.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -106,7 +108,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
     if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('writes only the four ReplayGain tags, skips the unmeasured file, and reverts to no tags', async () => {
+  it('writes only ReplayGain tags, skips the unmeasured file, holds album gains back while the album is not all measured, and reverts to no tags', async () => {
     const full = path.join(tempDir, measuredPath);
     const original = await writer.read(full);
     expect(original['replaygain_track_gain']).toBeUndefined();
@@ -121,24 +123,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
     await tagsPreviewJob(ctx, planId);
     const previewed = await planOf(planId);
     expect(previewed.status).toBe('previewed');
-    expect(previewed.stats).toMatchObject({ filesTouched: 2, fieldsModified: 6 });
+    // track gain + peak, and the Opus track gain; no album gains (two members are not freshly measured)
+    expect(previewed.stats).toMatchObject({ filesTouched: 2, fieldsModified: 3 });
     expect(new Set(previewed.stats.filesSkipped)).toEqual(new Set([
       { audioFileId: unmeasuredId, reason: 'not_analyzed', message: 'not measured yet' },
       { audioFileId: staleId, reason: 'not_analyzed', message: 'not measured yet' },
     ]));
     const items = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
     const fieldsOf = (id: string) => (items.find((i: any) => i.audioFileId === id).diff as Array<{ field: string }>).map((d) => d.field).sort();
-    expect(fieldsOf(measuredId)).toEqual(['replaygain_album_gain', 'replaygain_album_peak', 'replaygain_track_gain', 'replaygain_track_peak']);
-    expect(fieldsOf(opusId)).toEqual(['replaygain_album_gain', 'replaygain_track_gain']);
+    expect(fieldsOf(measuredId)).toEqual(['replaygain_track_gain', 'replaygain_track_peak']);
+    expect(fieldsOf(opusId)).toEqual(['replaygain_track_gain']);
 
     await tagsApplyJob(ctx, { planId });
     expect((await planOf(planId)).status).toBe('applied');
     const written = await writer.read(full);
     expect(written).toMatchObject({
       replaygain_track_gain: '-6.54 dB', replaygain_track_peak: '0.988547',
-      replaygain_album_gain: '-7.10 dB', replaygain_album_peak: '1.000000',
       title: 'Track 1', album: 'Untrue',
     });
+    // the stored -7.10 dB album gain predates the album as it is now: not written
+    expect(written['replaygain_album_gain']).toBeUndefined();
     const appliedItems = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
     expect(appliedItems.map((i: any) => i.status)).toEqual(['applied', 'applied']);
     const applied = appliedItems.find((i: any) => i.audioFileId === measuredId);
@@ -147,7 +151,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
     // Opus: the gains as R128 (Q7.8 against -23 LUFS), no peaks
     const opusFull = path.join(tempDir, opusPath);
     const opusTags = await writer.read(opusFull);
-    expect(opusTags).toMatchObject({ replaygain_track_gain: '-6.54 dB', replaygain_album_gain: '-7.10 dB' });
+    expect(opusTags).toMatchObject({ replaygain_track_gain: '-6.54 dB' });
     expect(opusTags['replaygain_track_peak']).toBeUndefined();
     const opusNative = (await parseFile(opusFull)).native['vorbis'] ?? [];
     expect(opusNative.find((t) => t.id === 'R128_TRACK_GAIN')?.value).toBe(String(Math.round((-6.54 - 5) * 256)));
@@ -168,5 +172,50 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !toolsAvailable())('replaygain
     await tagsApplyJob(ctx, { planId: revertPlanId });
     expect((await planOf(revertPlanId)).status).toBe('applied');
     expect(await writer.read(full)).toEqual(original);
+  }, 60_000);
+
+  it('recomputes album gains from the current members once all are measured: a marked file is out, a peak-only track keeps its peak', async () => {
+    // the stale file is marked for deletion; the unmeasured one gets a peak but no gain (too short to gate)
+    await client`insert into file_deletions (file_id, library_id, scan_root_id, kind, state, rel_path, created_by)
+                 values (${staleId}::uuid, ${libraryId}::uuid, ${rootId}::uuid, 'mark', 'marked', ${stalePath}, ${userId}::uuid)`;
+    const u = stats.get(unmeasuredId)!;
+    await client`
+      insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, rg_track_peak, rg_album_gain_db, rg_album_peak)
+      values (${unmeasuredId}::uuid, ${libraryId}::uuid, ${u.size}, ${u.mtime}, 0.5, -7.1, 1)`;
+
+    const planId = randomUUID();
+    await db.insert(tagPlans).values({
+      id: planId, libraryId, name: 'ReplayGain · album', createdBy: userId, status: 'draft',
+      scope: { type: 'albumIds', albumIds: [albumId] },
+      policy: { preset: 'replaygain', id3Version: '2.4', multiValueSeparator: '; ', organize: false, split: false },
+    });
+    await tagsPreviewJob(ctx, planId);
+    const plan = await planOf(planId);
+    expect(plan.status).toBe('previewed');
+    const items = await db.select().from(tagPlanItems).where(eq(tagPlanItems.tagPlanId, planId));
+    // the marked file is not in the plan at all
+    expect(items.map((i: any) => i.audioFileId).sort()).toEqual([measuredId, opusId, unmeasuredId].sort());
+    expect((plan.stats.filesSkipped ?? []).map((f: any) => f.audioFileId)).not.toContain(staleId);
+    const diffOf = (id: string) => Object.fromEntries((items.find((i: any) => i.audioFileId === id).diff as Array<{ field: string; after: unknown }>).map((d) => [d.field, d.after]));
+    // album values from the members as they are (two at -11.46 LUFS, peaks 0.988547 and 0.5), not the stored -7.10 dB / 1.0
+    expect(diffOf(measuredId)).toMatchObject({ replaygain_album_gain: '-6.54 dB', replaygain_album_peak: '0.988547' });
+    expect(diffOf(unmeasuredId)).toEqual({ replaygain_track_peak: '0.500000', replaygain_album_gain: '-6.54 dB', replaygain_album_peak: '0.988547' });
+    // (the first test's Undo took the Opus R128 track gain off again)
+    expect(diffOf(opusId)).toEqual({ replaygain_track_gain: '-6.54 dB', replaygain_album_gain: '-6.54 dB' });
+
+    // the measured file is replaced on disk after the scan (files row and
+    // analysis still agree with each other): the write keeps the new audio,
+    // and the old measurement must not be carried over to it
+    const full = path.join(tempDir, measuredPath);
+    execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=44100:duration=2', '-y', full], { stdio: 'pipe' });
+    await fs.utimes(full, new Date(), new Date(Date.now() + 120_000));
+    await tagsApplyJob(ctx, { planId });
+    expect((await planOf(planId)).status).toBe('applied');
+    const fresh = async (id: string) => (await client`
+      select (faa.file_size_bytes = f.size_bytes and faa.file_mtime = f.mtime) as fresh
+        from file_audio_analysis faa join files f on f.id = faa.file_id where faa.file_id = ${id}::uuid`)[0].fresh;
+    expect(await fresh(measuredId)).toBe(false);
+    // an untouched file's measurement is carried over its tag write
+    expect(await fresh(opusId)).toBe(true);
   }, 60_000);
 });

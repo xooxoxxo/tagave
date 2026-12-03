@@ -280,9 +280,17 @@ def r128_from_gain_db(db: float) -> int:
 
 
 def gain_text_from_r128(q78: int) -> str:
-    """Opus R128 Q7.8 -> the ReplayGain 2.0 text tagave writes elsewhere ('-6.54 dB')."""
-    text = f"{q78 / 256.0 + 5.0:.2f}"
-    return f"{'0.00' if text == '-0.00' else text} dB"
+    """Opus R128 Q7.8 -> the ReplayGain 2.0 text tagave writes elsewhere
+    ('-6.54 dB'). A gain two decimals cannot carry keeps all of its digits
+    (1/256 dB steps), so writing the text back gives the same integer; the
+    same rule as currentFieldsFrom, so Undo verifies."""
+    db = q78 / 256.0 + 5.0
+    text = f"{db:.2f}"
+    text = "0.00" if text == "-0.00" else text
+    if r128_from_gain_db(float(text)) == q78:
+        return f"{text} dB"
+    exact = f"{round(db, 8):.8f}".rstrip("0").rstrip(".")
+    return f"{exact} dB"
 
 
 def is_opus(path: str, audio: Any = None) -> bool:
@@ -565,7 +573,10 @@ def read_tags(path: str) -> dict[str, Any]:
                 canonical[field] = "; ".join(values) if len(values) > 1 else values[0]
 
         if key == "vorbis" and is_opus(path, audio):
+            # an Opus file's gains are its R128 tags alone: a legacy
+            # REPLAYGAIN_*_GAIN comment is not what players or tagave write
             for field, r128 in OPUS_R128_GAIN.items():
+                canonical.pop(field, None)
                 if r128 in native:
                     seen.add(r128)
                     try:

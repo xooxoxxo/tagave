@@ -65,4 +65,14 @@ describe('ReplayGain 2.0 tag values', () => {
     expect(mp3.replaygain_track_gain).toBe('-6.5432 dB');
     expect(mp3.replaygain_track_peak).toBe('0.98854712');
   });
+
+  it('on an Opus file reads the R128 gain alone (present or absent), not a legacy REPLAYGAIN comment', () => {
+    const legacy = { id: 'REPLAYGAIN_TRACK_GAIN', value: '-2.00 dB' };
+    const withR128 = { common: { replaygain_track_gain: { dB: -2, ratio: 0.63 } }, native: { vorbis: [legacy, { id: 'R128_TRACK_GAIN', value: '1' }] } };
+    expect(currentFieldsFrom(withR128, { opus: true })['replaygain_track_gain']).toBe('5.00390625 dB');
+    const without = { common: { replaygain_track_gain: { dB: -2, ratio: 0.63 } }, native: { vorbis: [legacy] } };
+    expect(currentFieldsFrom(without, { opus: true })['replaygain_track_gain'] ?? null).toBeNull();
+    // a Vorbis file keeps its REPLAYGAIN comment
+    expect(currentFieldsFrom(without)['replaygain_track_gain']).toBe('-2.00 dB');
+  });
 });

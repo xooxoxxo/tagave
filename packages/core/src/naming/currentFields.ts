@@ -14,7 +14,11 @@ export type CanonicalValue = string | string[] | null;
  * The file's current tags as canonical fields, from music-metadata's
  * `common` block (what scan.parse stored in tags_raw).
  */
-export function currentFieldsFrom(tagsRaw: unknown): Partial<Record<CanonicalField, CanonicalValue>> {
+export function currentFieldsFrom(
+  tagsRaw: unknown,
+  /** an Opus file: its gains are the R128_*_GAIN tags alone (present or absent), whatever legacy REPLAYGAIN_* comments it carries */
+  opts: { opus?: boolean } = {},
+): Partial<Record<CanonicalField, CanonicalValue>> {
   const root = (typeof tagsRaw === 'string' ? JSON.parse(tagsRaw) : tagsRaw) as { common?: Record<string, unknown>; native?: Record<string, Array<{ id?: unknown; value?: unknown }>> } | null;
   const c = root?.common ?? {};
   /** the first native value whose id (any case) is one of `ids` */
@@ -119,9 +123,9 @@ export function currentFieldsFrom(tagsRaw: unknown): Partial<Record<CanonicalFie
     acoustid_id: str('acoustid_id'),
     discogs_release_id: str('discogs_release_id'),
     discogs_master_id: str('discogs_master_release_id'),
-    replaygain_track_gain: rgText('replaygain_track_gain') ?? gain('replaygain_track_gain') ?? r128('R128_TRACK_GAIN'),
+    replaygain_track_gain: opts.opus ? r128('R128_TRACK_GAIN') : rgText('replaygain_track_gain') ?? gain('replaygain_track_gain') ?? r128('R128_TRACK_GAIN'),
     replaygain_track_peak: rgText('replaygain_track_peak') ?? peak('replaygain_track_peak'),
-    replaygain_album_gain: rgText('replaygain_album_gain') ?? gain('replaygain_album_gain') ?? r128('R128_ALBUM_GAIN'),
+    replaygain_album_gain: opts.opus ? r128('R128_ALBUM_GAIN') : rgText('replaygain_album_gain') ?? gain('replaygain_album_gain') ?? r128('R128_ALBUM_GAIN'),
     replaygain_album_peak: rgText('replaygain_album_peak') ?? peak('replaygain_album_peak'),
   };
   return out;
