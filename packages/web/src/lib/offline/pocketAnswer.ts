@@ -5,7 +5,6 @@
  * pocket answers instead of the server.
  */
 import { pocketSearchText, type BarcodeLookupView } from '@tagave/shared';
-import type { Row } from '../../app/shell/SearchModal';
 import type { PocketDb, PocketRow } from './pocketDb';
 import type { PocketStatus } from './pocketSync';
 
@@ -141,7 +140,10 @@ function pocketSecondary(row: PocketRow): string {
 }
 
 /** Search rows from the pocket ("In your pocket"): shown, never opened. */
-export function pocketSearchRows(rows: PocketRow[]): Extract<Row, { type: 'pocket' }>[] {
+/** A Search row from the pocket (SearchModal's Row of type 'pocket'). */
+export interface PocketSearchRow { type: 'pocket'; id: string; primary: string; secondary: string }
+
+export function pocketSearchRows(rows: PocketRow[]): PocketSearchRow[] {
   return rows.map((r) => {
     const title = r.title ?? 'Untitled';
     return { type: 'pocket', id: r.id, primary: r.artist ? `${r.artist} – ${title}` : title, secondary: pocketSecondary(r) };

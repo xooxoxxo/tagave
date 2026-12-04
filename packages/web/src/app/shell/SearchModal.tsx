@@ -35,7 +35,7 @@ import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
 import { useAppDown } from '../../lib/api/appDown';
 import { usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
-import { answerWithPocket, pocketHasRows, pocketLibraryFor, pocketSearch, pocketSearchRows } from '../../lib/offline/pocketAnswer';
+import { answerWithPocket, type PocketSearchRow, pocketHasRows, pocketLibraryFor, pocketSearch, pocketSearchRows } from '../../lib/offline/pocketAnswer';
 import styles from './SearchModal.module.css';
 
 export interface SearchResult {
@@ -57,7 +57,7 @@ export type Row =
   | { type: 'label'; primary: string; secondary: string }
   | { type: 'credit'; kind: 'person' | 'studio'; artistId: string | null; primary: string; secondary: string }
   /** from the pocket index while the server cannot answer: shown, never opened */
-  | { type: 'pocket'; id: string; primary: string; secondary: string }
+  | PocketSearchRow
   | Suggestion;
 
 export interface SearchScope {
