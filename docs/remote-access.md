@@ -35,7 +35,7 @@ You need a Cloudflare account (the free plan is enough) and a domain on it. The 
 - publishes the player's port on this computer only (`TAGAVE_PLAYER_BIND=127.0.0.1`). `--keep-player-port` leaves it on your network;
 - starts `cloudflared` (compose profile `tunnel`) and restarts the app.
 
-It works on the roles `all` and `app`.
+It works on the roles `all` and `app`. The app's own port (`TAGAVE_PORT`, 3100) stays published on the host's addresses. On a VPS, block it with the firewall.
 
 `./install-tagave.sh disable-tunnel` removes the tunnel. It keeps the token file unless you add `--delete-data`, and it leaves `PUBLIC_URL` as it is.
 
@@ -81,6 +81,8 @@ Each person who wants a phone app:
 Symfonium, Amperfy, play:Sub, Substreamer and Tempus need nothing else. The address is the same at home and away.
 
 Phone-app logins are limited: 10 failed tries per user name and 30 per address in 15 minutes, then the app gets HTTP 429 until the time is up. Each person can stream or download 6 tracks at once (`TAGAVE_PHONE_MAX_STREAMS`), and the whole server 48 (`TAGAVE_PHONE_MAX_STREAMS_TOTAL`). Apps that download whole albums for offline use may need their parallel downloads set to 6 or fewer. A person whose tagave account is turned off can no longer sign in from any app.
+
+After 10 wrong passwords for one user name in 15 minutes, phone apps for that name pause for 15 minutes; a phone already signed in keeps playing.
 
 ## Changing the address
 

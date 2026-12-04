@@ -14,9 +14,12 @@
  * - they set a phone password, their player account is active, and their
  *   tagave account is neither disabled nor removed. The player's admin has
  *   no player_users row and is refused by name as well;
- * - failures are counted per username (10 in 15 minutes) and per address
- *   (30 in 15 minutes); a success gives its hit back. Over either: 429 with
- *   Retry-After, and a username reaching its limit writes one audit row;
+ * - failures are counted per address (30 in 15 minutes) and, for an
+ *   address under its limit, per username (10 in 15 minutes); a success
+ *   gives its hits back. Over either: 429 with Retry-After, and a username
+ *   reaching its limit writes one audit row. A credential proven right in
+ *   the last minute (a live credential-cache entry) skips both counts, so a
+ *   stranger's wrong guesses cannot stop a phone that is already signed in;
  * - an auth parameter sent twice (query and form body together) is refused,
  *   so tagave and the player can never read different values.
  *
@@ -103,9 +106,6 @@ interface GatewayRow { user_id: string; password_sealed: string; phone_password:
 
 /** The tagave person this credential belongs to, or null. Never says which part was wrong. */
 async function verify(cred: SubsonicCredential, backend: PlayerBackend): Promise<string | null> {
-  const key = credentialCacheKey(cred);
-  const cached = cachedGatewayUser(key);
-  if (cached) return cached;
   let row: GatewayRow | undefined;
   if (cred.username !== backend.server.username.toLowerCase()) {
     [row] = await getSql()<GatewayRow[]>`
@@ -122,7 +122,7 @@ async function verify(cred: SubsonicCredential, backend: PlayerBackend): Promise
   // an empty password would accept md5(salt) alone: never a match
   const matches = credentialMatches(cred, plain || NO_PASSWORD);
   if (!row || !matches || plain === '' || !row.phone_password || row.state !== 'active' || row.off) return null;
-  rememberGatewayUser(key, row.user_id);
+  rememberGatewayUser(credentialCacheKey(cred), row.user_id);
   return row.user_id;
 }
 
@@ -175,26 +175,32 @@ async function handle(request: FastifyRequest, reply: FastifyReply) {
       : sendError(reply, 200, 10, 'Required parameter is missing', format);
   }
 
-  // a hit before the try (tries at once cannot all pass), handed back on success
-  const ipKey = `phone:ip:${request.ip}`;
-  const userKey = `phone:user:${cred.username}`;
-  const triedAt = Date.now();
-  const ipOk = ipTries.allow(ipKey, triedAt);
-  const userOk = userTries.allow(userKey, triedAt);
-  if (!ipOk || !userOk) {
-    request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in refused: too many failures');
-    if (!userOk) await auditLock(request, backend, cred.username);
-    const retry = Math.max(ipOk ? 0 : ipTries.retryAfterS(ipKey, triedAt), userOk ? 0 : userTries.retryAfterS(userKey, triedAt));
-    reply.header('retry-after', String(retry));
-    return sendError(reply, 429, 0, 'Too many failed sign-ins; try again later', format);
-  }
-  const userId = await verify(cred, backend);
+  // proven right in the last minute: no count (a wrong credential is never in the cache)
+  let userId = cachedGatewayUser(credentialCacheKey(cred));
   if (!userId) {
-    request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in failed');
-    return wrongLogin(reply, format);
+    // a hit before the try (tries at once cannot all pass), handed back on success;
+    // the username's only when the address is under its limit, so one address
+    // past its 30 cannot go on locking any name it sends
+    const ipKey = `phone:ip:${request.ip}`;
+    const userKey = `phone:user:${cred.username}`;
+    const triedAt = Date.now();
+    const ipOk = ipTries.allow(ipKey, triedAt);
+    const userOk = ipOk && userTries.allow(userKey, triedAt);
+    if (!userOk) {
+      request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in refused: too many failures');
+      if (ipOk) await auditLock(request, backend, cred.username);
+      const retry = ipOk ? userTries.retryAfterS(userKey, triedAt) : ipTries.retryAfterS(ipKey, triedAt);
+      reply.header('retry-after', String(retry));
+      return sendError(reply, 429, 0, 'Too many failed sign-ins; try again later', format);
+    }
+    userId = await verify(cred, backend);
+    if (!userId) {
+      request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in failed');
+      return wrongLogin(reply, format);
+    }
+    ipTries.release(ipKey, triedAt);
+    userTries.release(userKey, triedAt);
   }
-  ipTries.release(ipKey, triedAt);
-  userTries.release(userKey, triedAt);
 
   let release = () => {};
   if (STREAM_METHODS.has(method.toLowerCase())) {

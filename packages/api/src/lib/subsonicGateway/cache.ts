@@ -1,6 +1,8 @@
 /**
- * Verified phone-app credentials, kept for a minute so a phone syncing an
- * album does not look up and unseal a password per request. The key is a
+ * Verified phone-app credentials, kept for a minute after their last use
+ * (each hit restarts the minute) so a phone syncing an album does not look
+ * up and unseal a password per request, and a phone in use is not counted
+ * against the sign-in limits. The key is a
  * hash (credentialCacheKey), never the credential. A change to the person's
  * player account or tagave account drops their entries at once
  * (invalidateGatewayCredentials), so nothing outlives a new password, a
@@ -18,6 +20,7 @@ export function cachedGatewayUser(key: string, now = Date.now()): string | null 
     entries.delete(key);
     return null;
   }
+  e.until = now + TTL_MS;
   return e.userId;
 }
 

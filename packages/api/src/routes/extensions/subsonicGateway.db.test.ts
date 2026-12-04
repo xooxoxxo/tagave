@@ -241,6 +241,61 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the Subsonic gateway', () => {
     expect(res.headers['retry-after']).toBeDefined();
   });
 
+  it('an address past its 30 failures adds nothing to the user names it sends', async () => {
+    for (let i = 0; i < 30; i++) await get(`/rest/ping?${tokenQuery(`nobody-${i}`, 'wrong')}`, { ip: '10.3.0.1' });
+    // 15 more from the same address, all at Dan's name: refused by the address count
+    for (let i = 0; i < 15; i++) {
+      expect((await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`, { ip: '10.3.0.1' })).statusCode).toBe(429);
+    }
+    // Dan's count is untouched: he signs in from another address, and 9 more failures still leave him unlocked
+    expect((await get(`/rest/ping?${tokenQuery(names.dan!, 'phone-pw-dan')}`, { ip: '10.3.0.2' })).statusCode).toBe(200);
+    for (let i = 0; i < 9; i++) {
+      expect(errorCode((await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`, { ip: `10.3.1.${i + 1}` })).body)).toBe(40);
+    }
+    expect(errorCode((await get(`/rest/ping?${tokenQuery(names.dan!, 'phone-pw-dan')}`, { ip: '10.3.0.3' })).body)).toBeUndefined();
+    const rows = await sql`select 1 from audit_log where action = 'phone_login_locked' and payload->>'username' = ${names.dan}`;
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a phone already signed in keeps working while its user name is locked', async () => {
+    const q = tokenQuery(names.dan!, 'phone-pw-dan');
+    expect((await get(`/rest/ping?${q}`, { ip: '10.4.0.1' })).statusCode).toBe(200);
+    for (let i = 0; i < 10; i++) await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`, { ip: `10.4.1.${i + 1}` });
+    expect((await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`, { ip: '10.4.1.50' })).statusCode).toBe(429);
+    // the credential the phone proved a moment ago: passes, and is forwarded
+    const before = nav.state.requests.length;
+    const res = await get(`/rest/ping?${q}`, { ip: '10.4.0.1' });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)['subsonic-response'].status).toBe('ok');
+    expect(nav.state.requests.length).toBe(before + 1);
+    // the right password in a credential not yet proven (a fresh salt): still locked
+    expect((await get(`/rest/ping?${tokenQuery(names.dan!, 'phone-pw-dan')}`, { ip: '10.4.0.1' })).statusCode).toBe(429);
+  });
+
+  it('a changed password wins over a cached credential on a locked user name', async () => {
+    const q = tokenQuery(names.dan!, 'phone-pw-dan');
+    expect((await get(`/rest/ping?${q}`, { ip: '10.5.0.1' })).statusCode).toBe(200);
+    for (let i = 0; i < 11; i++) await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`, { ip: `10.5.1.${i + 1}` });
+    await people.setPhonePassword(sql, backend, dan, 'phone-pw-dan-2');
+    try {
+      const res = await get(`/rest/ping?${q}`, { ip: '10.5.0.1' });
+      expect(res.statusCode).toBe(429);
+    } finally {
+      await people.setPhonePassword(sql, backend, dan, 'phone-pw-dan');
+    }
+  });
+
+  it('the cached credential lasts a minute from its last use', async () => {
+    const c = cache;
+    c.rememberGatewayUser('k', 'u1', 0);
+    expect(c.cachedGatewayUser('k', 50_000)).toBe('u1');
+    expect(c.cachedGatewayUser('k', 100_000)).toBe('u1');
+    expect(c.cachedGatewayUser('k', 160_001)).toBeNull();
+    c.rememberGatewayUser('k2', 'u2', 0);
+    c.invalidateGatewayCredentials('u2');
+    expect(c.cachedGatewayUser('k2', 1)).toBeNull();
+  });
+
   it('a success gives its hit back', async () => {
     // 9 failures, then a success (the 10th try, handed back), then a failure: still under the limit of 10
     for (let i = 0; i < 9; i++) await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`);
