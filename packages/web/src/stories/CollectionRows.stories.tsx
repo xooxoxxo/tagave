@@ -147,7 +147,7 @@ export const ShelfWithoutFilesPhone: Story = {
 
 const pocketRow = (id: string, title: string, artist: string, formatLabel: string | null, shelfLocation: string | null, hasLocal: boolean): PocketRow => ({
   key: `l1:${id}`, libraryId: 'l1', id, kind: 'physical', bucket: 0, title, artist, year: null, releaseGroupId: null, quality: null,
-  formatLabel, shelfLocation, barcode: null, hasLocal, search: `${title} ${artist}`.toLowerCase(),
+  formatLabel, shelfLocation, barcode: null, lookup: [], hasLocal, search: `${title} ${artist}`.toLowerCase(),
 });
 const pocketRows: PocketRow[] = [
   pocketRow('p1', 'OK Computer', 'Radiohead', 'Vinyl', 'B3', true),
@@ -157,7 +157,7 @@ const pocketRows: PocketRow[] = [
 ];
 const offlineStatus: PocketStatus = {
   enabled: true, online: false, syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
-  counts: { albums: 812, physical: 4, wantlist: 12 }, syncing: false, libraryId: 'l1', userId: 'u1',
+  counts: { albums: 812, physical: 4, wantlist: 12 }, syncing: false, libraryId: 'l1', userId: 'u1', complete: true, snapshot: 'u1:s',
 };
 
 function OfflineRecords() {

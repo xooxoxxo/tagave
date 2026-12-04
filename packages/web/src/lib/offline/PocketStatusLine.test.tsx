@@ -7,7 +7,7 @@ const LIB = 'lib-1';
 
 describe('PocketStatusLine', () => {
   const NOW = new Date('2026-12-03T12:00:00.000Z');
-  const base: PocketStatus = { enabled: true, online: true, syncedAt: null, counts: null, syncing: false, libraryId: LIB, userId: 'u1' };
+  const base: PocketStatus = { enabled: true, online: true, syncedAt: null, counts: null, syncing: false, libraryId: LIB, userId: 'u1', complete: true, snapshot: null };
 
   it('says nothing while online', () => {
     expect(renderToStaticMarkup(<PocketStatusLine status={{ ...base, syncedAt: '2026-12-03T10:00:00.000Z' }} now={NOW} />)).toBe('');
@@ -22,5 +22,12 @@ describe('PocketStatusLine', () => {
     const empty = renderToStaticMarkup(<PocketStatusLine status={{ ...base, online: false }} now={NOW} />);
     expect(empty).toContain('Offline · No pocket index');
     expect(synced + empty).not.toContain('—');
+  });
+
+  it('offline with a copy a sync cut off: incomplete', () => {
+    const cut = renderToStaticMarkup(
+      <PocketStatusLine status={{ ...base, online: false, syncedAt: '2026-12-03T10:00:00.000Z', complete: false }} now={NOW} />,
+    );
+    expect(cut).toContain('Offline pocket index · Incomplete');
   });
 });

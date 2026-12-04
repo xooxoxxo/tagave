@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { barcodeOwnedLine } from '@tagave/shared';
 import type { PocketRow } from './pocketDb';
 import {
-  answerWithPocket, pocketCover, pocketSearch, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
+  answerWithPocket, pocketBarcodeAnswer, pocketCover, pocketSearch, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
 } from './pocketAnswer';
 
 const LIB = 'lib-1';
@@ -12,7 +12,7 @@ function pocketRow(fields: Partial<PocketRow> & Pick<PocketRow, 'id' | 'kind'>):
   const artist = fields.artist ?? null;
   return {
     key: `${LIB}:${fields.id}`, libraryId: LIB, bucket: 0, year: null, releaseGroupId: null, quality: null,
-    formatLabel: null, shelfLocation: null, barcode: null, hasLocal: false,
+    formatLabel: null, shelfLocation: null, barcode: null, lookup: [], hasLocal: false,
     search: [title, artist].filter(Boolean).join(' ').toLowerCase(),
     ...fields, title, artist,
   };
@@ -74,6 +74,23 @@ describe('withPocketFallback', () => {
     const err = { status: 404 };
     await expect(withPocketFallback(() => Promise.reject(err), offline, { isOnline: () => true })).rejects.toBe(err);
     expect(offline).not.toHaveBeenCalled();
+  });
+
+  it.each([502, 503, 504])('answers from the pocket on a gateway %i (the app restarting), as the outage detector does', async (status) => {
+    const result = await withPocketFallback(() => Promise.reject({ status }), async () => 'pocket', { isOnline: () => true });
+    expect(result).toEqual({ value: 'pocket', from: 'pocket' });
+  });
+
+  it.each([401, 403])('keeps a %i authoritative: the pocket is not asked', async (status) => {
+    const offline = vi.fn(async () => 'pocket');
+    const err = { status };
+    await expect(withPocketFallback(() => Promise.reject(err), offline, { isOnline: () => true })).rejects.toBe(err);
+    expect(offline).not.toHaveBeenCalled();
+  });
+
+  it('rethrows the gateway error when the pocket has nothing', async () => {
+    const err = { status: 503 };
+    await expect(withPocketFallback(() => Promise.reject(err), async () => null, { isOnline: () => true })).rejects.toBe(err);
   });
 
   it('waits for the network past the timeout when the pocket has nothing', async () => {
@@ -213,5 +230,39 @@ describe('pocketSearch: ranked before the display cap', () => {
     const shown = await pocketSearch(db, LIB, 'blue');
     expect(shown[0]!.id).toBe('zz');
     expect(shown).toHaveLength(30);
+  });
+});
+
+describe('pocketBarcodeAnswer', () => {
+  const copyRg = pocketRow({ id: 'p1', kind: 'physical', title: 'OK Computer', artist: 'Radiohead', releaseGroupId: 'rg-1', barcode: '0724384960650' });
+  const wantRg = pocketRow({ id: 'w1', kind: 'want', title: 'OK Computer', artist: 'Radiohead', releaseGroupId: 'rg-1' });
+  const wantOther = pocketRow({ id: 'w2', kind: 'want', title: 'Kid A', artist: 'Radiohead', releaseGroupId: 'rg-2' });
+  const fakeDb = (hits: PocketRow[], wants: PocketRow[]) => ({
+    findByBarcode: vi.fn(async () => hits),
+    list: vi.fn(async () => wants),
+  });
+
+  it('says "On your wantlist" offline when a copy found has a wanted release group', async () => {
+    const answer = await pocketBarcodeAnswer(fakeDb([copyRg], [wantOther, wantRg]), LIB, '0724384960650', { complete: true });
+    expect(answer.wanted).toBe(true);
+    expect(answer.view.physical.map((p) => p.itemId)).toEqual(['p1']);
+    expect(answer.incomplete).toBe(false);
+  });
+
+  it('is not wanted when no wanted release group matches', async () => {
+    const answer = await pocketBarcodeAnswer(fakeDb([copyRg], [wantOther]), LIB, '0724384960650', { complete: true });
+    expect(answer.wanted).toBe(false);
+  });
+
+  it('a barcode that finds nothing changes nothing: not wanted, not owned', async () => {
+    const answer = await pocketBarcodeAnswer(fakeDb([], [wantRg]), LIB, '0000000000000', { complete: true });
+    expect(answer).toMatchObject({ wanted: false, incomplete: false });
+    expect(barcodeOwnedLine(answer.view)).toBeNull();
+  });
+
+  it('an incomplete copy that finds nothing does not say "not owned"', async () => {
+    expect((await pocketBarcodeAnswer(fakeDb([], []), LIB, '0000000000000', { complete: false })).incomplete).toBe(true);
+    // a positive match stands even in an incomplete copy
+    expect((await pocketBarcodeAnswer(fakeDb([copyRg], []), LIB, '0724384960650', { complete: false })).incomplete).toBe(false);
   });
 });

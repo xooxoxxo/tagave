@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { POCKET_BUCKET_COUNT, bucketOf, type PocketBucket, type PocketManifest } from '@tagave/shared';
-import { clearPocket, openPocket, type PocketDb } from './pocketDb';
+import { clearPocket, connectPocket, openPocket, type PocketDb } from './pocketDb';
 
 const LIB = 'lib-1';
 const USER = 'user-1';
@@ -86,23 +86,65 @@ describe('pocketDb', () => {
     expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
   });
 
-  it('keeps the old version after a partial sync and the new one once every hash matches', async () => {
+  it('sends no snapshot version after a partial sync, keeps the bucket hashes, and the new one once every hash matches', async () => {
     const oldA = { ...bucketA, hash: 'aaaa000000000000' };
     const oldB = { ...bucketB, hash: 'bbbb000000000000' };
     await db.applyBuckets(LIB, USER, [oldA, oldB], manifestOld);
-    expect((await db.meta(LIB))!.version).toBe(OLD_VERSION);
+    expect((await db.meta(LIB))!).toMatchObject({ version: OLD_VERSION, complete: true });
 
     await db.applyBuckets(LIB, USER, [bucketA], manifestAB); // bucket B still old
     const partial = (await db.meta(LIB))!;
-    expect(partial.version).toBe(OLD_VERSION);
+    // mixed rows match neither manifest: a server back on the old version must not answer 304
+    expect(partial.version).toBe('');
+    expect(partial.complete).toBe(false);
     expect(partial.hashes[A]).toBe(bucketA.hash);
     expect(partial.hashes[B]).toBe('bbbb000000000000');
 
     await db.applyBuckets(LIB, USER, [bucketB], manifestAB);
     const done = (await db.meta(LIB))!;
     expect(done.version).toBe(manifestAB.version);
+    expect(done.complete).toBe(true);
     expect(done).toMatchObject({ libraryId: LIB, userId: USER, counts: manifestAB.counts });
     expect(done.hashes).toHaveLength(POCKET_BUCKET_COUNT);
+  });
+
+  it('marks a first sync cut off after one chunk as incomplete', async () => {
+    await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
+    expect((await db.meta(LIB))!).toMatchObject({ complete: false, version: '' });
+    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+  });
+
+  it('finds a copy by every barcode it carries: its own and its pressing\'s', async () => {
+    const OWN = '5099749442728';
+    const RELEASE = '0724384960650';
+    const copy: PocketBucket = {
+      ...bucketB,
+      physical: [[PHYSICAL, 'OK Computer', 'Radiohead', 1997, 'LP', 'B3', OWN, 'rg-9', false, [OWN, RELEASE]]],
+      wantlist: [],
+    };
+    await db.applyBuckets(LIB, USER, [copy], manifest('v-b', { [B]: copy.hash }));
+    expect((await db.findByBarcode(LIB, OWN)).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect((await db.findByBarcode(LIB, RELEASE)).map((r) => r.id)).toEqual([PHYSICAL]);
+    // the release's UPC-A spelling too
+    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect(await db.findByBarcode('other-lib', RELEASE)).toEqual([]);
+  });
+
+  it('reads a row without barcodes (an older server) by its one barcode', async () => {
+    await db.applyBuckets(LIB, USER, [bucketB], manifest('v-b', { [B]: bucketB.hash }));
+    expect((await db.findByBarcode(LIB, '5012093001126')).map((r) => r.id)).toEqual([PHYSICAL]);
+  });
+
+  it("drops its rows in memory when another tab's PocketDb writes or clears", async () => {
+    const other = await connectPocket(factory);
+    await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
+    expect(await db.search(LIB, 'massive')).toEqual([]); // tab A reads and keeps its rows
+    await other.applyBuckets(LIB, USER, [bucketB], manifestAB); // tab B syncs
+    await vi.waitFor(async () => expect(await db.search(LIB, 'massive')).toHaveLength(2));
+    expect(await db.list(LIB, 'physical')).toHaveLength(1);
+    await other.clear(LIB);
+    await vi.waitFor(async () => expect(await db.list(LIB, 'physical')).toEqual([]));
+    other.close();
   });
 
   it('has no meta before the first sync', async () => {

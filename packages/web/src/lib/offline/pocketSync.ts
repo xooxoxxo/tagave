@@ -56,57 +56,117 @@ function bucketHex(n: number): string {
   return n.toString(16).padStart(2, '0');
 }
 
+/** A manifest or bucket answer computed for someone other than the session: nothing of it is stored. */
+export class PocketAccountMismatch extends Error {
+  constructor() {
+    super('pocket index: an answer for another account');
+    this.name = 'PocketAccountMismatch';
+  }
+}
+
+/** How many fresh manifests one sync asks for when the snapshot moves under it. */
+export const POCKET_MANIFEST_RETRIES = 2;
+
 /**
  * One sync of one library. The stored version goes as If-None-Match (304:
- * 'unchanged'); otherwise every bucket whose hash differs from the stored one
- * is fetched (an emptied bucket too: that is how its rows go) and applied a
- * chunk at a time. A chunk that throws ends the run as 'partial'; the chunks
- * before it stay. A failed manifest request throws.
+ * 'unchanged'); a copy that matches no snapshot whole (a sync cut off) has
+ * no version and sends none. Every bucket whose hash differs from the stored
+ * one is fetched (an emptied bucket too: that is how its rows go) and applied
+ * a chunk at a time. A chunk that throws ends the run as 'partial'; the
+ * chunks before it stay. A failed manifest request throws.
+ *
+ * Every answer must name `userId` (the server's session): one for another
+ * account throws PocketAccountMismatch before anything is written. Buckets
+ * cut from another snapshot than the manifest asked from (a write landed
+ * between the two requests) are not applied: a fresh manifest is asked, at
+ * most POCKET_MANIFEST_RETRIES times, before the run says 'partial'.
+ * `current` false (the session moved on) stops it before the next write.
  */
 export async function syncPocket(deps: {
   libraryId: string;
   userId: string;
   get: PocketGet;
   db: PocketDb;
+  current?: () => boolean;
 }): Promise<PocketSyncResult> {
   const { libraryId, userId, get, db } = deps;
-  const meta = await db.meta(libraryId);
-  // another user's copy is not ours to trust: applyBuckets wipes it, so start from nothing
-  const mine = meta && meta.userId === userId ? meta : null;
+  const current = deps.current ?? (() => true);
   const base = `/libraries/${encodeURIComponent(libraryId)}/pocket-index`;
+  /** what is stored for this person (another's copy is not ours to trust: applyBuckets wipes it) */
+  const stored = async () => {
+    const meta = await db.meta(libraryId);
+    return meta && meta.userId === userId ? meta : null;
+  };
 
-  const res = await get<PocketManifest>(base, mine?.version ? { etag: mine.version } : undefined);
-  if (res.status === 304) return 'unchanged';
-  const manifest = res.body;
-  if (res.status !== 200 || !manifest || !Array.isArray(manifest.buckets) || manifest.buckets.length !== POCKET_BUCKET_COUNT) {
-    throw new Error(`pocket manifest: unexpected answer ${res.status}`);
-  }
+  const fetchManifest = async (etag: string | undefined): Promise<PocketManifest | 'unchanged'> => {
+    const res = await get<PocketManifest>(base, etag ? { etag } : undefined);
+    if (res.status === 304) return 'unchanged';
+    const manifest = res.body;
+    if (res.status !== 200 || !manifest || !Array.isArray(manifest.buckets) || manifest.buckets.length !== POCKET_BUCKET_COUNT) {
+      throw new Error(`pocket manifest: unexpected answer ${res.status}`);
+    }
+    if (manifest.userId !== userId) throw new PocketAccountMismatch();
+    return manifest;
+  };
 
-  const stored = mine?.hashes ?? [];
-  const changed: number[] = [];
-  manifest.buckets.forEach((hash, n) => {
-    if ((stored[n] ?? '') !== hash) changed.push(n);
-  });
+  const first = await fetchManifest((await stored())?.version || undefined);
+  if (first === 'unchanged') return 'unchanged';
+  let manifest = first;
 
-  // nothing to fetch (an empty library, or only the version moved): record the manifest
-  if (changed.length === 0) {
-    await db.applyBuckets(libraryId, userId, [], manifest);
-    return 'synced';
-  }
+  for (let attempt = 0; ; attempt += 1) {
+    if (!current()) return 'partial';
+    const hashes = (await stored())?.hashes ?? [];
+    const changed: number[] = [];
+    manifest.buckets.forEach((hash, n) => {
+      if ((hashes[n] ?? '') !== hash) changed.push(n);
+    });
 
-  for (let i = 0; i < changed.length; i += POCKET_MAX_BUCKETS_PER_REQUEST) {
-    const chunk = changed.slice(i, i + POCKET_MAX_BUCKETS_PER_REQUEST);
-    try {
-      const part = await get<PocketBucketsResponse>(`${base}?buckets=${chunk.map(bucketHex).join(',')}`);
-      if (part.status !== 200 || !part.body || !Array.isArray(part.body.buckets)) {
-        throw new Error(`pocket buckets: unexpected answer ${part.status}`);
+    // nothing to fetch (an empty library, or only the version moved): record the manifest
+    if (changed.length === 0) {
+      await db.applyBuckets(libraryId, manifest.userId, [], manifest);
+      return 'synced';
+    }
+
+    let moved = false;
+    for (let i = 0; i < changed.length && !moved; i += POCKET_MAX_BUCKETS_PER_REQUEST) {
+      const chunk = changed.slice(i, i + POCKET_MAX_BUCKETS_PER_REQUEST);
+      let body: PocketBucketsResponse;
+      try {
+        const part = await get<PocketBucketsResponse>(`${base}?buckets=${chunk.map(bucketHex).join(',')}`);
+        if (part.status !== 200 || !part.body || !Array.isArray(part.body.buckets)) {
+          throw new Error(`pocket buckets: unexpected answer ${part.status}`);
+        }
+        body = part.body;
+      } catch {
+        return 'partial';
       }
-      await db.applyBuckets(libraryId, userId, part.body.buckets, manifest);
-    } catch {
+      if (body.userId !== userId) throw new PocketAccountMismatch();
+      const m = manifest;
+      if (body.version !== m.version || body.buckets.some((b) => b.hash !== m.buckets[b.bucket])) {
+        moved = true;
+        break;
+      }
+      if (!current()) return 'partial';
+      try {
+        await db.applyBuckets(libraryId, m.userId, body.buckets, m);
+      } catch {
+        return 'partial';
+      }
+    }
+    if (!moved) return 'synced';
+
+    // the library moved between the manifest and its buckets: start from a fresh manifest
+    if (attempt >= POCKET_MANIFEST_RETRIES) return 'partial';
+    let fresh: PocketManifest | 'unchanged';
+    try {
+      fresh = await fetchManifest(undefined);
+    } catch (err) {
+      if (err instanceof PocketAccountMismatch) throw err;
       return 'partial';
     }
+    if (fresh === 'unchanged') return 'partial';
+    manifest = fresh;
   }
-  return 'synced';
 }
 
 /**
@@ -139,6 +199,14 @@ export interface PocketStatus {
   libraryId: string | null;
   /** The person the stored copy belongs to (its meta's userId); null with no copy. */
   userId: string | null;
+  /**
+   * Every stored bucket matches the last manifest. False after a sync cut
+   * off: what is stored still answers "owned", but a barcode not found is
+   * not "not owned". True with no copy (nothing to be incomplete).
+   */
+  complete: boolean;
+  /** What the stored copy is: changes with every write (a key for answers read from it); null with no copy. */
+  snapshot: string | null;
 }
 
 /** The library last synced on this device and when it was last confirmed current (a 304 writes no meta). */
@@ -172,6 +240,8 @@ let status: PocketStatus = {
   syncing: false,
   libraryId: readLast()?.libraryId ?? null,
   userId: null,
+  complete: true,
+  snapshot: null,
 };
 const statusListeners = new Set<() => void>();
 
@@ -199,7 +269,11 @@ function subscribeStatus(listener: () => void): () => void {
 const getStatus = () => status;
 /** The status now, outside React. */
 export const getPocketStatus = (): PocketStatus => status;
-const SERVER_STATUS: PocketStatus = { enabled: false, online: true, syncedAt: null, counts: null, syncing: false, libraryId: null, userId: null };
+const SERVER_STATUS: PocketStatus = {
+  enabled: false, online: true, syncedAt: null, counts: null, syncing: false, libraryId: null, userId: null, complete: true, snapshot: null,
+};
+/** The status of no stored copy. */
+const NO_COPY = { syncedAt: null, counts: null, userId: null, complete: true, snapshot: null } as const;
 
 export function usePocketStatus(): PocketStatus {
   return useSyncExternalStore(subscribeStatus, getStatus, () => SERVER_STATUS);
@@ -222,13 +296,20 @@ async function refreshStatus(db: PocketDb, libraryId: string, stillWanted: () =>
   const last = readLast();
   const checkedAt = last?.libraryId === libraryId ? last.checkedAt : null;
   const syncedAt = meta ? (checkedAt && checkedAt > meta.syncedAt ? checkedAt : meta.syncedAt) : null;
-  setStatus({ libraryId, syncedAt, counts: meta?.counts ?? null, userId: meta?.userId ?? null });
+  setStatus({
+    libraryId,
+    syncedAt,
+    counts: meta?.counts ?? null,
+    userId: meta?.userId ?? null,
+    complete: meta ? meta.complete !== false : true,
+    snapshot: meta ? `${meta.userId}:${meta.syncedAt}:${meta.version}` : null,
+  });
 }
 
 /** Settings › Appearance turned the pocket index Off: the copy goes from this device. */
 export async function turnPocketOff(): Promise<void> {
   forgetPocketSession();
-  setStatus({ enabled: false, syncedAt: null, counts: null, userId: null });
+  setStatus({ enabled: false, ...NO_COPY });
   const db = await openPocket();
   await db.clear();
 }
@@ -242,7 +323,7 @@ export async function forgetPocket(): Promise<void> {
     globalThis.localStorage?.removeItem(LAST_KEY);
   } catch { /* storage blocked */ }
   forgetPocketSession();
-  setStatus({ syncedAt: null, counts: null, syncing: false, libraryId: null, userId: null });
+  setStatus({ ...NO_COPY, syncing: false, libraryId: null });
   await clearPocket();
 }
 
@@ -272,6 +353,8 @@ export interface PocketSyncDeps {
   doc: EventTarget;
   /** After a sync that worked: load the scanner's barcode reader so it is cached for the shop. */
   warmScanner: () => void;
+  /** The server answered for someone else (another tab signed in): ask who is signed in again. */
+  onAccountMismatch?: () => void;
 }
 
 /** Without the browser's own BarcodeDetector the scanner needs ZXing's wasm: fetched now, cached for offline. */
@@ -307,6 +390,7 @@ function defaultDeps(): PocketSyncDeps {
     win: globalThis as unknown as EventTarget,
     doc: (globalThis.document ?? new EventTarget()) as EventTarget,
     warmScanner,
+    onAccountMismatch: () => { void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY }); },
   };
 }
 
@@ -326,8 +410,10 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   let warmed = false;
   /** A sync worked during this load (the copy is current enough to warm for). */
   let syncedThisLoad = false;
-  /** A change made here while a sync ran: one more runs after it. */
-  let changedWhileRunning = false;
+  /** A change made here, or another session, while a sync ran: one more runs after it. */
+  let again = false;
+  /** The session the running sync is for: another one supersedes it. */
+  let runningKey: string | null = null;
   let scannerWarmed = false;
   /** The session last seen, and whether the setting was on, so cache chatter is ignored. */
   let seen: string | null | undefined;
@@ -348,6 +434,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     if (stopped) return;
     const worker = deps.worker();
     if (!worker) return;
+    // idempotent: asked again on `online`, since the worker ignores a download that failed
     worker.postMessage({ type: 'pocket-warm' });
     warmed = true;
   }
@@ -362,9 +449,12 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     if (recent && !(trigger === 'online' && retryOnOnline)) return;
 
     running = true;
+    runningKey = key;
     lastKey = key;
     lastAt = deps.now();
     retryOnOnline = false;
+    /** still the session this run is for (a sign-in as someone else, or another library, supersedes it) */
+    const current = () => !stopped && keyOf(deps.session()) === key;
     setStatus({ syncing: true, libraryId: session.libraryId });
     try {
       const db = await deps.db();
@@ -375,14 +465,16 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
         await db.clear();
         forgetPocketSession();
         writeLast({ libraryId: session.libraryId, checkedAt: null });
-        setStatus({ syncedAt: null, counts: null, userId: null });
+        setStatus(NO_COPY);
       }
-      const result = await syncPocket({ ...session, get: deps.get, db });
+      const result = await syncPocket({ ...session, get: deps.get, db, current });
+      // superseded: the next run (queued by onSession) reads and reports for the new session
+      if (!current()) return;
       if (!deps.enabled()) {
         // turned Off while this ran: what it wrote goes too
         await db.clear();
         forgetPocketSession();
-        setStatus({ syncedAt: null, counts: null });
+        setStatus(NO_COPY);
         return;
       }
       const person = deps.user?.();
@@ -406,13 +498,20 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
         if (!warmed) warmWorker();
       }
     } catch (err) {
+      if (err instanceof PocketAccountMismatch) {
+        // nothing was written: the tab's idea of who is signed in is out of date
+        lastKey = null;
+        deps.onAccountMismatch?.();
+        return;
+      }
       // fetch rejects with a TypeError when there is no network: that one may retry on `online`
       retryOnOnline = !deps.online() || err instanceof TypeError;
     } finally {
       running = false;
+      runningKey = null;
       setStatus({ syncing: false });
-      if (changedWhileRunning && !stopped) {
-        changedWhileRunning = false;
+      if (again && !stopped) {
+        again = false;
         lastKey = null;
         void run('session');
       }
@@ -426,9 +525,18 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     seen = key;
     seenEnabled = enabled;
     if (!enabled) lastKey = null; // turning it back on syncs at once
+    // a download for another session is running: it stops before its next write, and this one runs after it
+    if (running && key !== runningKey) {
+      again = true;
+      return;
+    }
     void run('session');
   };
-  const onOnline = () => { void run('online'); };
+  const onOnline = () => {
+    // a warm the network cut off is finished now (the worker skips what it has)
+    if (syncedThisLoad && warmed) warmWorker();
+    void run('online');
+  };
   const onVisible = () => { if (deps.visible()) void run('visible'); };
   // a new worker controls the page (its cache is new): warm it now if there is a copy to warm for
   const onController = () => {
@@ -437,7 +545,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   };
   // a change made here: the throttle does not apply (run still waits for the network)
   const onChange = () => {
-    if (running) { changedWhileRunning = true; return; }
+    if (running) { again = true; return; }
     lastKey = null;
     void run('session');
   };

@@ -6,7 +6,7 @@ import type { PocketStatus } from '../lib/offline/pocketSync';
 const NOW = new Date('2026-12-03T12:00:00.000Z');
 const SYNCED: PocketStatus = {
   enabled: true, online: false, syncedAt: '2026-12-03T10:00:00.000Z',
-  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'lib-1', userId: 'u1',
+  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'lib-1', userId: 'u1', complete: true, snapshot: 'u1:s',
 };
 const EMPTY: PocketStatus = { ...SYNCED, syncedAt: null, counts: null };
 

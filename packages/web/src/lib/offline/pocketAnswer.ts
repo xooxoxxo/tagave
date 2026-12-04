@@ -7,6 +7,7 @@
 import { pocketSearchText, type BarcodeLookupView } from '@tagave/shared';
 import type { PocketDb, PocketRow } from './pocketDb';
 import type { PocketStatus } from './pocketSync';
+import { isGoneStatus } from '../api/appDown';
 
 /** How long the network has before the pocket answers. */
 export const POCKET_FALLBACK_MS = 2000;
@@ -17,9 +18,20 @@ const browserOnline = () => globalThis.navigator?.onLine ?? true;
 export const isNetworkFailure = (err: unknown): boolean => err instanceof TypeError;
 
 /**
+ * The server cannot answer: no network, or a 502/503/504 from in front of the
+ * app while it restarts (as the outage detector reads them, isGoneStatus).
+ * Any other answer, 401 and 403 above all, is the server's and stands.
+ */
+export function isUnavailable(err: unknown): boolean {
+  if (isNetworkFailure(err)) return true;
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' && isGoneStatus(status);
+}
+
+/**
  * The network's answer, or the pocket's when the network is not there: at
- * once while offline, and after `timeoutMs` (or a network TypeError) while
- * online. A null pocket answer means "nothing stored": then the network's
+ * once while offline, and after `timeoutMs` (or a network TypeError, or a
+ * gateway 502/503/504) while online. A null pocket answer means "nothing stored": then the network's
  * own result (or error) stands. A network answer that comes after the pocket
  * answered is not used for this call.
  */
@@ -58,7 +70,7 @@ export async function withPocketFallback<T>(
     ]);
     if (first !== 'timeout') {
       if ('value' in first) return { value: first.value, from: 'network' };
-      if (!isNetworkFailure(first.error)) throw first.error;
+      if (!isUnavailable(first.error)) throw first.error;
     }
   } finally {
     clearTimeout(timer);
@@ -132,6 +144,29 @@ export function pocketBarcodeView(code: string, rows: PocketRow[]): BarcodeLooku
     candidates: [],
     remote: { musicbrainz: 'skipped', discogs: 'skipped' },
   };
+}
+
+/**
+ * A barcode answered from the pocket: what it finds, whether that is wanted
+ * (a want row with the code, or one sharing a found row's release group:
+ * want rows carry no barcode), and whether "nothing found" may be said. An
+ * incomplete copy (a sync cut off) keeps its positive matches, but finding
+ * nothing there proves nothing.
+ */
+export async function pocketBarcodeAnswer(
+  db: Pick<PocketDb, 'findByBarcode' | 'list'>,
+  libraryId: string,
+  code: string,
+  opts: { complete: boolean },
+): Promise<{ view: BarcodeLookupView; wanted: boolean; incomplete: boolean }> {
+  const rows = await db.findByBarcode(libraryId, code);
+  const groups = new Set(rows.map((r) => r.releaseGroupId).filter((g): g is string => !!g));
+  let wanted = rows.some((r) => r.kind === 'want');
+  if (!wanted && groups.size > 0) {
+    wanted = (await db.list(libraryId, 'want')).some((w) => !!w.releaseGroupId && groups.has(w.releaseGroupId));
+  }
+  const owned = rows.some((r) => r.kind === 'physical' || r.kind === 'album');
+  return { view: pocketBarcodeView(code, rows), wanted, incomplete: !opts.complete && !owned };
 }
 
 /** "Vinyl · Shelf B3": a record's format and shelf, missing parts dropped. */

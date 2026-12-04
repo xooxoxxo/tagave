@@ -40,7 +40,7 @@ const BASE: ScannerPanelProps = {
 
 const OFFLINE: PocketStatus = {
   enabled: true, online: false, syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
-  counts: { albums: 1, physical: 1, wantlist: 0 }, syncing: false, libraryId: 'lib', userId: 'u1',
+  counts: { albums: 1, physical: 1, wantlist: 0 }, syncing: false, libraryId: 'lib', userId: 'u1', complete: true, snapshot: 'u1:s',
 };
 
 const render = (props: Partial<ScannerPanelProps>) => renderToStaticMarkup(<ScannerPanel {...BASE} {...props} />);

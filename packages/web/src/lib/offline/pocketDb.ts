@@ -8,9 +8,12 @@ import {
 
 /** The pocket index on the phone: one IndexedDB database, rows and per-library sync state. */
 const DB_NAME = 'tagave-pocket-v1';
-const DB_VERSION = 1;
+/** 2: rows carry every lookup barcode (byLookup, multiEntry). An older copy is dropped and fetched again. */
+const DB_VERSION = 2;
 const ROWS = 'rows';
 const META = 'meta';
+/** Another tab's PocketDb wrote or cleared: this tab's rows in memory are stale. */
+const CHANNEL = 'tagave-pocket';
 
 export type PocketRowKind = 'album' | 'physical' | 'want';
 
@@ -28,8 +31,10 @@ export interface PocketRow {
   quality: string | null;
   formatLabel: string | null;
   shelfLocation: string | null;
-  /** Canonical spelling (canonicalBarcode); null rows stay out of the byBarcode index. */
+  /** Canonical spelling (canonicalBarcode): the one to show. */
   barcode: string | null;
+  /** Every canonical barcode that finds this row, each as `libraryId\ncode` (the byLookup index). */
+  lookup: string[];
   hasLocal: boolean;
   search: string;
 }
@@ -37,8 +42,14 @@ export interface PocketRow {
 export interface PocketMeta {
   libraryId: string;
   userId: string;
-  /** The manifest version this copy fully matches; '' until a sync first completes. */
+  /**
+   * The manifest version this copy fully matches (sent as the ETag); '' while
+   * any stored hash differs from the last manifest (a first sync cut off, or a
+   * partial update): mixed rows match no snapshot, so no 304 may keep them.
+   */
   version: string;
+  /** Every stored bucket hash matches the last manifest: a barcode not found is not owned. */
+  complete: boolean;
   /** Length POCKET_BUCKET_COUNT; the hash of each stored bucket, '' when not stored. */
   hashes: string[];
   syncedAt: string;
@@ -53,6 +64,8 @@ export interface PocketDb {
   /** Every row of one kind for a library (the offline Physical collection), in key order. */
   list(libraryId: string, kind: PocketRowKind): Promise<PocketRow[]>;
   clear(libraryId?: string): Promise<void>;
+  /** Closes this connection (tests; a tab keeps its own open). */
+  close(): void;
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -129,15 +142,27 @@ async function deleteRows(rows: IDBObjectStore, range: IDBKeyRange): Promise<voi
   for (const key of keys) rows.delete(key);
 }
 
+/** The byLookup keys of a row: each canonical barcode once, in the row's library. */
+function lookupKeys(libraryId: string, codes: Array<string | null | undefined>): string[] {
+  const out = new Set<string>();
+  for (const code of codes) {
+    const canonical = code ? canonicalBarcode(code) : null;
+    if (canonical) out.add(`${libraryId}\n${canonical}`);
+  }
+  return [...out];
+}
+
 function row(
   libraryId: string,
   bucket: number,
   kind: PocketRowKind,
-  fields: Partial<Omit<PocketRow, 'key' | 'libraryId' | 'kind' | 'bucket' | 'search' | 'barcode'>> & {
+  fields: Partial<Omit<PocketRow, 'key' | 'libraryId' | 'kind' | 'bucket' | 'search' | 'barcode' | 'lookup'>> & {
     id: string;
     title: string | null;
     artist: string | null;
     barcode?: string | null;
+    /** every barcode that finds it (a copy's own and its pressing's); the one barcode when absent */
+    barcodes?: string[] | undefined;
   },
 ): PocketRow {
   return {
@@ -154,6 +179,7 @@ function row(
     formatLabel: fields.formatLabel ?? null,
     shelfLocation: fields.shelfLocation ?? null,
     barcode: fields.barcode ? canonicalBarcode(fields.barcode) : null,
+    lookup: lookupKeys(libraryId, [fields.barcode, ...(Array.isArray(fields.barcodes) ? fields.barcodes : [])]),
     hasLocal: fields.hasLocal ?? false,
     search: pocketSearchText(fields.title, fields.artist),
   };
@@ -164,9 +190,9 @@ function bucketRows(libraryId: string, b: PocketBucket): PocketRow[] {
   for (const [id, title, artist, year, releaseGroupId, quality, barcode] of b.albums) {
     out.push(row(libraryId, b.bucket, 'album', { id, title, artist, year, releaseGroupId, quality, barcode }));
   }
-  for (const [id, title, artist, year, formatLabel, shelfLocation, barcode, releaseGroupId, hasLocal] of b.physical) {
+  for (const [id, title, artist, year, formatLabel, shelfLocation, barcode, releaseGroupId, hasLocal, barcodes] of b.physical) {
     out.push(row(libraryId, b.bucket, 'physical', {
-      id, title, artist, year, formatLabel, shelfLocation, barcode, releaseGroupId, hasLocal,
+      id, title, artist, year, formatLabel, shelfLocation, barcode, releaseGroupId, hasLocal, barcodes,
     }));
   }
   for (const [id, title, artist, releaseGroupId] of b.wantlist) {
@@ -192,31 +218,67 @@ export function openPocket(factory: IDBFactory = defaultFactory()): Promise<Pock
   return db;
 }
 
-function connect(factory: IDBFactory): Promise<PocketDb> {
+/** A connection of its own, not shared (what another tab holds; openPocket is the tab's). */
+export function connectPocket(factory: IDBFactory = defaultFactory()): Promise<PocketDb> {
   const req = factory.open(DB_NAME, DB_VERSION);
   req.onupgradeneeded = () => {
     const idb = req.result;
+    // an older layout (no lookup barcodes): start again, the next sync fetches every bucket
+    for (const name of Array.from(idb.objectStoreNames)) idb.deleteObjectStore(name);
     const rows = idb.createObjectStore(ROWS, { keyPath: 'key' });
     rows.createIndex('byBucket', ['libraryId', 'bucket']);
-    rows.createIndex('byBarcode', ['libraryId', 'barcode']);
+    rows.createIndex('byLookup', 'lookup', { multiEntry: true });
     idb.createObjectStore(META, { keyPath: 'libraryId' });
   };
-  return request(req).then((idb) => {
+  return request(req).then((idb) => pocket(idb));
+}
+
+function connect(factory: IDBFactory): Promise<PocketDb> {
+  return connectPocket(factory).then((db) => {
+    const idb = connections.get(db)!;
     open.set(factory, idb);
     // Another tab wants the database gone or upgraded: let go of it, and reopen on the next call.
     idb.onversionchange = () => {
-      idb.close();
+      db.close();
       if (open.get(factory) === idb) {
         open.delete(factory);
         shared.delete(factory);
       }
     };
-    return pocket(idb);
+    return db;
   });
+}
+
+const connections = new WeakMap<PocketDb, IDBDatabase>();
+
+/** The tab-to-tab note after a committed write or clear: which library (none: all of them). */
+interface PocketNote { type: 'changed'; libraryId?: string }
+
+function channel(onNote: (note: PocketNote) => void): { post: (note: PocketNote) => void; close: () => void } {
+  if (typeof BroadcastChannel === 'undefined') return { post: () => undefined, close: () => undefined };
+  const ch = new BroadcastChannel(CHANNEL);
+  ch.onmessage = (e: MessageEvent) => {
+    const note = e.data as PocketNote | null;
+    if (note && note.type === 'changed') onNote(note);
+  };
+  // never what keeps a process (tests) alive
+  (ch as unknown as { unref?: () => void }).unref?.();
+  return {
+    post: (note) => {
+      try { ch.postMessage(note); } catch { /* closed */ }
+    },
+    close: () => ch.close(),
+  };
 }
 
 function pocket(idb: IDBDatabase): PocketDb {
   const cache = new Map<string, PocketRow[]>();
+  const forget = (libraryId?: string) => {
+    if (libraryId === undefined) cache.clear();
+    else cache.delete(libraryId);
+  };
+  // another tab's sync or sign-out: read the rows again next time
+  const tabs = channel((note) => forget(note.libraryId));
 
   /** Every row of a library, read once and kept until its buckets change. */
   async function allRows(libraryId: string): Promise<PocketRow[]> {
@@ -230,7 +292,7 @@ function pocket(idb: IDBDatabase): PocketDb {
     return rows;
   }
 
-  return {
+  const db: PocketDb = {
     async meta(libraryId) {
       const tx = idb.transaction(META, 'readonly');
       const found = await request(tx.objectStore(META).get(libraryId) as IDBRequest<PocketMeta | undefined>);
@@ -267,7 +329,8 @@ function pocket(idb: IDBDatabase): PocketDb {
           const next: PocketMeta = {
             libraryId,
             userId,
-            version: complete ? manifest.version : (meta?.version ?? ''),
+            version: complete ? manifest.version : '',
+            complete,
             hashes,
             syncedAt: new Date().toISOString(),
             counts: manifest.counts,
@@ -277,14 +340,15 @@ function pocket(idb: IDBDatabase): PocketDb {
       } finally {
         cache.delete(libraryId);
       }
+      tabs.post({ type: 'changed', libraryId });
     },
 
     async findByBarcode(libraryId, code) {
       const canonical = canonicalBarcode(code);
       if (canonical === null) return [];
       const tx = idb.transaction(ROWS, 'readonly');
-      const index = tx.objectStore(ROWS).index('byBarcode');
-      return request(index.getAll([libraryId, canonical]) as IDBRequest<PocketRow[]>);
+      const index = tx.objectStore(ROWS).index('byLookup');
+      return request(index.getAll(`${libraryId}\n${canonical}`) as IDBRequest<PocketRow[]>);
     },
 
     async search(libraryId, words, limit = 30) {
@@ -306,8 +370,7 @@ function pocket(idb: IDBDatabase): PocketDb {
     },
 
     async clear(libraryId) {
-      if (libraryId === undefined) cache.clear();
-      else cache.delete(libraryId);
+      forget(libraryId);
       await inTransaction(idb, [ROWS, META], async (tx) => {
         if (libraryId === undefined) {
           tx.objectStore(ROWS).clear();
@@ -317,16 +380,29 @@ function pocket(idb: IDBDatabase): PocketDb {
           tx.objectStore(META).delete(libraryId);
         }
       });
+      tabs.post(libraryId === undefined ? { type: 'changed' } : { type: 'changed', libraryId });
+    },
+
+    close() {
+      tabs.close();
+      idb.close();
     },
   };
+  connections.set(db, idb);
+  return db;
 }
 
 /** Deletes the whole pocket database (sign-out). Closes this tab's connection first; the next openPocket reopens. */
 export async function clearPocket(factory: IDBFactory = defaultFactory()): Promise<void> {
   const pending = shared.get(factory);
   shared.delete(factory);
-  if (pending) await pending.catch(() => undefined);
-  open.get(factory)?.close();
+  const db = pending ? await pending.catch(() => null) : null;
+  if (db) db.close();
+  else open.get(factory)?.close();
   open.delete(factory);
   await request(factory.deleteDatabase(DB_NAME));
+  // every other tab's rows in memory go too (their connections close on versionchange)
+  const note = channel(() => undefined);
+  note.post({ type: 'changed' });
+  note.close();
 }

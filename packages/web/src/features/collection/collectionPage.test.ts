@@ -133,7 +133,7 @@ describe('the page', () => {
 describe('offline: the records from the pocket index', () => {
   const pocket = (fields: Partial<PocketRow> & Pick<PocketRow, 'id'>): PocketRow => ({
     key: `lib:${fields.id}`, libraryId: 'lib', kind: 'physical', bucket: 0, title: null, artist: null, year: null,
-    releaseGroupId: null, quality: null, formatLabel: null, shelfLocation: null, barcode: null, hasLocal: false, search: '',
+    releaseGroupId: null, quality: null, formatLabel: null, shelfLocation: null, barcode: null, lookup: [], hasLocal: false, search: '',
     ...fields,
   });
 

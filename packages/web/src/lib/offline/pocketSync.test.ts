@@ -25,7 +25,7 @@ function hex(n: number): string {
 
 function manifest(version: string, hashes: (n: number) => string): PocketManifest {
   return {
-    userId: USER, // PocketManifest contract field (r1): fixture value only, no behaviour yet
+    userId: USER,
     version,
     generatedAt: '2026-12-03T10:00:00.000Z',
     counts: { albums: 3, physical: 2, wantlist: 1 },
@@ -39,7 +39,17 @@ function bucket(n: number, hash: string): PocketBucket {
 }
 
 /** A fake server: the manifest, its buckets, and every call made. */
-function server(m: PocketManifest, opts: { failCall?: number } = {}) {
+function server(
+  m: PocketManifest,
+  opts: {
+    failCall?: number;
+    /** the snapshot buckets are cut from, at call n (default: m) */
+    bucketsFrom?: (call: number) => PocketManifest;
+    /** the manifest answered at call n (default: m) */
+    manifestAt?: (call: number) => PocketManifest;
+    bucketUserId?: string;
+  } = {},
+) {
   const calls: Array<{ path: string; etag: string | undefined; buckets: number[] | undefined }> = [];
   const get: PocketGet = async <T,>(path: string, init?: { etag?: string }) => {
     const q = path.split('?buckets=')[1];
@@ -47,10 +57,14 @@ function server(m: PocketManifest, opts: { failCall?: number } = {}) {
     calls.push({ path, etag: init?.etag, buckets });
     if (opts.failCall === calls.length) throw new TypeError('Failed to fetch');
     if (!buckets) {
-      if (init?.etag === m.version) return { status: 304 };
-      return { status: 200, body: m as T, etag: m.version };
+      const now = opts.manifestAt?.(calls.length) ?? m;
+      if (init?.etag === now.version) return { status: 304 };
+      return { status: 200, body: now as T, etag: now.version };
     }
-    const body: PocketBucketsResponse = { userId: m.userId, version: m.version, buckets: buckets.map((n) => bucket(n, m.buckets[n]!)) };
+    const from = opts.bucketsFrom?.(calls.length) ?? m;
+    const body: PocketBucketsResponse = {
+      userId: opts.bucketUserId ?? from.userId, version: from.version, buckets: buckets.map((n) => bucket(n, from.buckets[n]!)),
+    };
     return { status: 200, body: body as T };
   };
   return { get, calls };
@@ -115,10 +129,67 @@ describe('syncPocket', () => {
     expect((await db.meta(LIB))!.version).toBe('v0');
   });
 
+  it('writes nothing from a manifest computed for another account', async () => {
+    const s = server({ ...manifest('v1', (n) => (n < 2 ? `h${n}` : '')), userId: 'user-2' });
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: s.get, db })).rejects.toThrow(/another account/);
+    expect(s.calls).toHaveLength(1);
+    expect(await db.meta(LIB)).toBeNull();
+  });
+
+  it('writes nothing from buckets computed for another account', async () => {
+    const s = server(manifest('v1', (n) => (n < 2 ? `h${n}` : '')), { bucketUserId: 'user-2' });
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: s.get, db })).rejects.toThrow(/another account/);
+    expect(await db.meta(LIB)).toBeNull();
+    expect(await db.list(LIB, 'album')).toEqual([]);
+  });
+
+  it('stores the copy under the account the server names', async () => {
+    const s = server(manifest('v1', (n) => (n < 2 ? `h${n}` : '')));
+    await syncPocket({ libraryId: LIB, userId: USER, get: s.get, db });
+    expect((await db.meta(LIB))!.userId).toBe(USER);
+  });
+
+  it('fetches a fresh manifest when the buckets come from a newer snapshot, and only then says synced', async () => {
+    const v1 = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
+    const v2 = manifest('v2', (n) => (n < 2 ? `h${n}b` : ''));
+    // a write lands between the manifest and its buckets: they are cut from v2
+    const s = server(v1, { bucketsFrom: () => v2, manifestAt: (call) => (call === 1 ? v1 : v2) });
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: s.get, db })).resolves.toBe('synced');
+    expect(s.calls.map((c) => c.buckets)).toEqual([undefined, [0, 1], undefined, [0, 1]]);
+    expect(s.calls[2]!.etag).toBeUndefined();
+    expect((await db.meta(LIB))!).toMatchObject({ version: 'v2', complete: true });
+  });
+
+  it('says partial when the snapshot keeps moving after two fresh manifests', async () => {
+    const v1 = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
+    let k = 0;
+    const s = server(v1, {
+      manifestAt: () => manifest(`m${++k}`, (n) => (n < 2 ? `h${n}-${k}` : '')),
+      bucketsFrom: () => manifest('moving', (n) => (n < 2 ? `x${n}` : '')),
+    });
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: s.get, db })).resolves.toBe('partial');
+    expect(s.calls.filter((c) => !c.buckets)).toHaveLength(3);
+    const meta = await db.meta(LIB);
+    expect(meta?.complete ?? false).toBe(false);
+  });
+
+  it('asks without an ETag after a partial update, so a server back on the old version still fills the gap', async () => {
+    const v1 = manifest('v1', (n) => (n < 130 ? `h${n}` : ''));
+    await syncPocket({ libraryId: LIB, userId: USER, get: server(v1).get, db });
+    const v2 = manifest('v2', (n) => (n < 130 ? `h${n}b` : ''));
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: server(v2, { failCall: 3 }).get, db })).resolves.toBe('partial');
+    // the server reverts to v1: a 304 would keep the mixed rows for good
+    const back = server(v1);
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: back.get, db })).resolves.toBe('synced');
+    expect(back.calls[0]!.etag).toBeUndefined();
+    expect(back.calls.slice(1).flatMap((c) => c.buckets)).toEqual(Array.from({ length: 64 }, (_, n) => n));
+    expect((await db.meta(LIB))!).toMatchObject({ version: 'v1', complete: true });
+  });
+
   it('starts over for another user: their hashes are not trusted', async () => {
     const m = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
     await syncPocket({ libraryId: LIB, userId: USER, get: server(m).get, db });
-    const s = server(m);
+    const s = server({ ...m, userId: 'user-2' });
     await expect(syncPocket({ libraryId: LIB, userId: 'user-2', get: s.get, db })).resolves.toBe('synced');
     expect(s.calls.map((c) => c.buckets)).toEqual([undefined, [0, 1]]);
     expect(s.calls[0]!.etag).toBeUndefined();
@@ -144,6 +215,7 @@ describe('startPocketSync', () => {
       online?: () => boolean;
       worker?: () => { postMessage: (message: unknown) => void } | null;
       workerEvents?: EventTarget;
+      onAccountMismatch?: () => void;
     } = {},
   ) {
     const target = new EventTarget();
@@ -169,6 +241,7 @@ describe('startPocketSync', () => {
       win: target,
       doc: target,
       warmScanner: () => { warmed.push(1); },
+      ...(opts.onAccountMismatch ? { onAccountMismatch: opts.onAccountMismatch } : {}),
     });
     return {
       s, posted, warmed, target, stop,
@@ -250,13 +323,91 @@ describe('startPocketSync', () => {
     expect(h.posted).toEqual([]);
     controlled = true;
     h.advance(15 * 60 * 1000);
-    h.target.dispatchEvent(new Event('online'));
+    h.target.dispatchEvent(new Event('visibilitychange'));
     await settle();
     expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
     h.advance(15 * 60 * 1000);
-    h.target.dispatchEvent(new Event('online'));
+    h.target.dispatchEvent(new Event('visibilitychange'));
     await settle();
     expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.stop();
+  });
+
+  it('asks the worker to warm again on online: a warm cut off by the network is finished', async () => {
+    const h = harness({ userId: USER, libraryId: LIB });
+    await settle();
+    expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.target.dispatchEvent(new Event('online')); // within 15 minutes: no sync, but the warm again
+    await settle();
+    expect(h.posted).toEqual([{ type: 'pocket-warm' }, { type: 'pocket-warm' }]);
+    h.stop();
+  });
+
+  it('asks who is signed in again when the server answers for another account', async () => {
+    const mismatches: number[] = [];
+    const other = server({ ...manifest('v1', (n) => (n < 2 ? `h${n}` : '')), userId: 'user-2' });
+    const h = harness({ userId: USER, libraryId: LIB }, { get: other.get, onAccountMismatch: () => mismatches.push(1) });
+    await settle();
+    expect(mismatches).toEqual([1]);
+    expect(await db.meta(LIB)).toBeNull();
+    h.stop();
+  });
+
+  it('reports a copy cut off part way as incomplete, and complete once whole', async () => {
+    const m = manifest('v1', (n) => (n < 130 ? `h${n}` : ''));
+    const failing = server(m, { failCall: 3 });
+    const h = harness({ userId: USER, libraryId: LIB }, { get: failing.get });
+    await settle();
+    expect(getPocketStatus()).toMatchObject({ complete: false, userId: USER });
+    expect(getPocketStatus().snapshot).toBeTruthy();
+    const before = getPocketStatus().snapshot;
+    h.stop();
+    const whole = server(m);
+    const h2 = harness({ userId: USER, libraryId: LIB }, { get: whole.get });
+    await settle();
+    expect(getPocketStatus()).toMatchObject({ complete: true });
+    expect(getPocketStatus().snapshot).not.toBe(before);
+    h2.stop();
+  });
+
+  it('asks no warm on online before any sync worked', async () => {
+    const refusing: PocketGet = async () => { throw Object.assign(new Error('pocket index: 503'), { status: 503 }); };
+    const h = harness({ userId: USER, libraryId: LIB }, { get: refusing });
+    await settle();
+    h.target.dispatchEvent(new Event('online'));
+    await settle();
+    expect(h.posted).toEqual([]);
+    h.stop();
+  });
+
+  it('a session change during a download supersedes it: the new person is synced next', async () => {
+    let who = USER;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    const paths: Array<{ who: string; path: string }> = [];
+    // the server answers for whoever the cookie names now
+    const get: PocketGet = async <T,>(path: string, init?: { etag?: string }) => {
+      const me = who;
+      paths.push({ who: me, path });
+      const m = { ...manifest(`v-${me}`, (n) => (n < 2 ? `h${n}-${me}` : '')), userId: me };
+      if (!path.includes('?buckets=')) {
+        if (me === USER) await gate; // the first person's download is slow
+        if (init?.etag === m.version) return { status: 304 };
+        return { status: 200, body: m as T, etag: m.version };
+      }
+      const nums = path.split('?buckets=')[1]!.split(',').map((x) => Number.parseInt(x, 16));
+      return { status: 200, body: { userId: me, version: m.version, buckets: nums.map((n) => bucket(n, m.buckets[n]!)) } as T };
+    };
+    const h = harness({ userId: USER, libraryId: LIB }, { get });
+    await settle();
+    who = 'user-2';
+    h.signIn({ userId: 'user-2', libraryId: LIB });
+    release();
+    await settle();
+    await settle();
+    expect(paths.some((p) => p.who === 'user-2')).toBe(true);
+    expect((await db.meta(LIB))!).toMatchObject({ userId: 'user-2', complete: true });
+    expect(getPocketStatus().userId).toBe('user-2');
     h.stop();
   });
 
@@ -352,7 +503,8 @@ describe('startPocketSync', () => {
     h.target.dispatchEvent(new Event('visibilitychange'));
     await settle();
     expect(h.s.calls.length).toBe(first + 1); // the manifest, answered 304
-    expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    // the warm again on online (idempotent), none on a tab switch
+    expect(h.posted).toEqual([{ type: 'pocket-warm' }, { type: 'pocket-warm' }]);
     h.stop();
     h.advance(15 * 60 * 1000);
     h.target.dispatchEvent(new Event('online'));

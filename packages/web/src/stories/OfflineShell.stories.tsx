@@ -17,12 +17,12 @@ const noop = () => undefined;
 const NOW = new Date('2026-12-03T12:00:00.000Z');
 const STATUS: PocketStatus = {
   enabled: true, online: true, syncedAt: '2026-12-03T10:00:00.000Z',
-  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'l1', userId: 'u1',
+  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'l1', userId: 'u1', complete: true, snapshot: 'u1:s',
 };
 
 const row = (id: string, kind: PocketRow['kind'], title: string, artist: string, extra: Partial<PocketRow> = {}): PocketRow => ({
   key: `l1:${id}`, libraryId: 'l1', id, kind, bucket: 0, title, artist, year: null, releaseGroupId: null, quality: null,
-  formatLabel: null, shelfLocation: null, barcode: null, hasLocal: false, search: `${title} ${artist}`.toLowerCase(), ...extra,
+  formatLabel: null, shelfLocation: null, barcode: null, lookup: [], hasLocal: false, search: `${title} ${artist}`.toLowerCase(), ...extra,
 });
 const RECORDS: PocketRow[] = [
   row('p1', 'physical', 'OK Computer', 'Radiohead', { formatLabel: 'Vinyl', shelfLocation: 'B3', hasLocal: true }),
