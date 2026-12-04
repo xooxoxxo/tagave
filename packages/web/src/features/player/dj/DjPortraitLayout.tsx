@@ -28,6 +28,8 @@ export interface MixesWellInfo {
   count?: number | undefined;
   camelotKey: string | null;
   bpm: number | null;
+  /** the track the list is for (the heard one, or the one heard before while its list stays) */
+  title?: string | undefined;
 }
 
 export type PhoneSheetTab = 'eq' | 'mixes';

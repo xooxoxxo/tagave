@@ -44,7 +44,7 @@ export default function DjPhoneSheet({ open, onOpenChange, tab, onTab, returnFoc
       <div role="tabpanel" id={panelId} aria-labelledby={tabIdFor(panelId, tab)} className={styles.sheetPanel}>
         {tab === 'mixes' && mixesWell ? (
           <>
-            <p className={styles.subhead} dir="auto">{mixesWithText(heardDeck.title, mixesWellInfo?.camelotKey ?? null, mixesWellInfo?.bpm ?? heardDeck.bpm)}</p>
+            <p className={styles.subhead} dir="auto">{mixesWithText(mixesWellInfo?.title ?? heardDeck.title, mixesWellInfo?.camelotKey ?? null, mixesWellInfo?.bpm ?? heardDeck.bpm)}</p>
             <div className={styles.mixes}>{mixesWell}</div>
           </>
         ) : order.map((i) => {

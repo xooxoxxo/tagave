@@ -14,7 +14,7 @@
  * Keys: ←/→ move the crossfader, 1 / 2 / 3 kill the heard deck's low, mid
  * or high, space plays or pauses the heard deck (the player bar's own key).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useRouter } from '@tanstack/react-router';
 import { djUnavailableText, useDjViewAvailability } from './useDj';
 import { DjHead, DjUnavailable, DjView } from './dj/DjView';
@@ -22,7 +22,7 @@ import { PageShell } from '../../ui/primitives';
 import type { DeckHandlers } from './dj/Deck';
 import { QueuePanel, type QueueTab } from './QueuePanel';
 import { MixesWellDrawer } from './dj/MixesWellDrawer';
-import { mixesWellSource, useMixesWell, withoutQueued } from './useMixesWell';
+import { mixesWellSource, mixesWellStale, mixesWellTitle, useMixesWell, withoutQueued } from './useMixesWell';
 import type { ApiError } from '../../lib/api/api';
 import {
   closeDecks, cueDeck, deckPosition, loadFreeDeck, nudgeCrossfader, openDecks, seekDeck, setAutoMix, setCrossfader, setFx, setPitch, toggleDeck, toggleHeardKill, toggleKill, toggleSync,
@@ -103,9 +103,13 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
   const index = usePlayerStore((s) => s.index);
   const [tab, setTab] = useState<QueueTab>('next');
   const source = mixesWellSource(state);
-  const mixes = useMixesWell(source);
+  const mixes = useMixesWell(source, !!state.decks[state.heard].analysisPending);
   const off = (mixes.error as ApiError | null)?.status === 404;
   const listed = withoutQueued(mixes.data, queue?.tracks ?? []);
+  // the titles of the tracks heard, for the heading of a list kept from one of them
+  const seen = useRef(new Map<string, string>());
+  const heardTitle = state.decks[state.heard].title;
+  if (source) seen.current.set(source.toLowerCase(), heardTitle);
   return (
     <PageShell hero={<DjHead auto={auto} onAuto={setAutoMix} onClose={onClose} />}>
     <DjView
@@ -126,11 +130,12 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
           freeDeck={state.heard === 0 ? 'B' : 'A'}
           loading={mixes.isPending}
           error={mixes.isError}
+          stale={mixesWellStale(mixes.data, source)}
           onLoad={loadFreeDeck}
           onPlayNext={(track) => { enqueueResolvedTracks([track], 'next'); }}
         />
       ) : null}
-      mixesWellInfo={source && !off ? { count: listed?.items.length, camelotKey: listed?.source.camelotKey ?? null, bpm: listed?.source.bpm ?? null } : undefined}
+      mixesWellInfo={source && !off ? { count: listed?.items.length, camelotKey: listed?.source.camelotKey ?? null, bpm: listed?.source.bpm ?? null, title: mixesWellTitle(listed, source, heardTitle, seen.current) } : undefined}
     />
     </PageShell>
   );

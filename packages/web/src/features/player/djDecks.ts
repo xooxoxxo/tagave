@@ -58,6 +58,8 @@ export interface DeckView {
   bpmConfidence: number | null;
   /** the key on the Camelot wheel ('9A'); null when unclear or not yet known */
   camelotKey: string | null;
+  /** its analysis is still to come (key, loudness): Mixes well asks again */
+  analysisPending?: boolean;
   /** the rate set by Pitch or Sync */
   rate: number;
   sync: boolean;
@@ -842,6 +844,7 @@ function viewOf(i: DeckIndex): DeckView {
     firstBeatSec: f?.firstBeatSec ?? null,
     bpmConfidence: info?.bpmConfidence ?? null,
     camelotKey: info?.camelotKey ?? null,
+    analysisPending: info?.analysisPending ?? false,
     rate: Math.round(d.rate * 1e4) / 1e4,
     sync: d.sync,
     playing: !!d.el && !d.el.paused,
@@ -855,7 +858,7 @@ function viewOf(i: DeckIndex): DeckView {
 let lastKey = '';
 function refresh() {
   const next: DecksState = { open: isOpen, x, heard, auto, mixing: !!trans && trans.phase === 'fading', decks: [viewOf(0), viewOf(1)] };
-  const key = JSON.stringify([next.open, Math.round(next.x * 1000), next.heard, next.auto, next.mixing, next.decks.map((d) => [d.uid, d.durationSec, d.bpm, d.camelotKey, d.firstBeatSec, d.rate, d.sync, d.playing, d.loading, d.cue, d.peaks?.length ?? -1, d.fx])]);
+  const key = JSON.stringify([next.open, Math.round(next.x * 1000), next.heard, next.auto, next.mixing, next.decks.map((d) => [d.uid, d.durationSec, d.bpm, d.camelotKey, d.analysisPending, d.firstBeatSec, d.rate, d.sync, d.playing, d.loading, d.cue, d.peaks?.length ?? -1, d.fx])]);
   if (key === lastKey) return;
   lastKey = key;
   useDecks.setState(next);

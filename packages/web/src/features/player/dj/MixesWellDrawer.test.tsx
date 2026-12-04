@@ -11,7 +11,7 @@ import { keepPreviousData } from '@tanstack/react-query';
 import type { DjMixesWellItem, DjMixesWellView, QueueTrack } from '@tagave/shared';
 import { Button } from '../../../ui/primitives';
 import { MixesWellDrawer, keyRelation, pillText } from './MixesWellDrawer';
-import { mixesWellQuery, mixesWellSource, withoutQueued } from '../useMixesWell';
+import { mixesWellQuery, mixesWellSource, mixesWellStale, mixesWellTitle, withoutQueued } from '../useMixesWell';
 import { DjView } from './DjView';
 import { FX_DEFAULTS, cloneFx } from '../deckFx';
 import type { DeckView } from '../djDecks';
@@ -81,6 +81,15 @@ describe('Mixes well rows', () => {
     expect(buttons(MixesWellDrawer({ view: view([a]), freeDeck: 'A', onLoad, onPlayNext }))[0]!.text).toBe('Load deck A');
   });
 
+  it('a stale list (another heard track): still shown, its actions off', () => {
+    const tree = MixesWellDrawer({ view: view([item('a', 'Harbour Line')]), freeDeck: 'B', onLoad: () => undefined, onPlayNext: () => undefined, stale: true });
+    expect(buttons(tree).map((k) => k.props.disabled)).toEqual([true, true]);
+    const html = renderToStaticMarkup(<MixesWellDrawer view={view([item('a', 'Harbour Line')])} freeDeck="B" onLoad={() => undefined} onPlayNext={() => undefined} stale />);
+    expect(html).toContain('Harbour Line');
+    expect(html).toContain('aria-busy="true"');
+    expect(buttons(MixesWellDrawer({ view: view([item('a', 'A')]), freeDeck: 'B', onLoad: () => undefined, onPlayNext: () => undefined })).map((k) => k.props.disabled)).toEqual([undefined, undefined]);
+  });
+
   it('nothing to list: the label Mixes well and a value (None, Loading, Not available)', () => {
     const empty = renderToStaticMarkup(<MixesWellDrawer view={view([])} freeDeck="B" onLoad={() => undefined} onPlayNext={() => undefined} />);
     expect(empty).toContain('Mixes well');
@@ -115,6 +124,29 @@ describe('the Mixes well query', () => {
     expect(mixesWellQuery(null).enabled).toBe(false);
     // the heard track changes: the last list stays until the new one comes (no Loading in between)
     expect(q.placeholderData).toBe(keepPreviousData);
+  });
+
+  it('asks again every 15 s while the source is being measured, a bounded number of times', () => {
+    const every = (pending: boolean, count: number) => (mixesWellQuery('t1', pending).refetchInterval as (q: { state: { dataUpdateCount: number } }) => number | false)({ state: { dataUpdateCount: count } });
+    expect(every(true, 1)).toBe(15_000);
+    expect(every(false, 1)).toBe(false);
+    expect(every(true, 20)).toBe(false);
+  });
+
+  it('the list is stale while it is for another track than the heard one', () => {
+    const v = view([item('a', 'A')]);
+    expect(mixesWellStale(v, 'src')).toBe(false);
+    expect(mixesWellStale(v, 'SRC')).toBe(false);
+    expect(mixesWellStale(v, 'other')).toBe(true);
+    expect(mixesWellStale(undefined, 'src')).toBe(false);
+  });
+
+  it('the heading keeps the title of the track the list is for until the heard track\'s list comes', () => {
+    const v = view([item('a', 'A')]);
+    const seen = new Map([['src', 'Undertow']]);
+    expect(mixesWellTitle(v, 'src', 'Undertow', seen)).toBe('Undertow');
+    expect(mixesWellTitle(v, 'other', 'Glass Stairs', seen)).toBe('Undertow');
+    expect(mixesWellTitle(undefined, 'other', 'Glass Stairs', seen)).toBe('Glass Stairs');
   });
 
   it('leaves out what is already in the queue (Play next and Load show at once)', () => {

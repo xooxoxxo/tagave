@@ -4,7 +4,8 @@
  * relate (Same key, Up one, Down one, Relative; nothing without a key), the
  * title and artist, Load deck <the free deck> and Play next. One row across
  * on a desktop; on a phone the actions stack so their words fit. With
- * nothing to list: the label and a value. Driven by props (stories); DjPage
+ * nothing to list: the label and a value. A list kept from the track heard
+ * before shows with its actions off. Driven by props (stories); DjPage
  * connects it, and the phone's sheet shows it too.
  */
 import type { DjMixesWellItem, DjMixesWellView, QueueTrack } from '@tagave/shared';
@@ -20,6 +21,8 @@ export interface MixesWellDrawerProps {
   onPlayNext: (track: QueueTrack) => void;
   loading?: boolean | undefined;
   error?: boolean | undefined;
+  /** the list is another track's, kept while the heard track's is asked for: shown, its actions off */
+  stale?: boolean | undefined;
 }
 
 /** "8A · 122 BPM"; "122 BPM" without a key. */
@@ -48,10 +51,10 @@ export function keyRelation(sourceKey: string | null, item: Pick<DjMixesWellItem
   }
 }
 
-export function MixesWellDrawer({ view, freeDeck, onLoad, onPlayNext, loading, error }: MixesWellDrawerProps) {
+export function MixesWellDrawer({ view, freeDeck, onLoad, onPlayNext, loading, error, stale }: MixesWellDrawerProps) {
   const items = view?.items ?? [];
   if (items.length === 0) {
-    const value = view ? 'None' : error ? 'Not available' : loading ? 'Loading' : 'None';
+    const value = view && !stale ? 'None' : error ? 'Not available' : loading || stale ? 'Loading' : 'None';
     return (
       <div className={styles.field}>
         <span className={styles.label}>Mixes well</span>
@@ -61,7 +64,7 @@ export function MixesWellDrawer({ view, freeDeck, onLoad, onPlayNext, loading, e
   }
   const load = `Load deck ${freeDeck}`;
   return (
-    <ul className={styles.list} aria-label="Mixes well">
+    <ul className={styles.list} aria-label="Mixes well" aria-busy={stale || undefined}>
       {items.map((item) => {
         const relation = keyRelation(view?.source.camelotKey ?? null, item);
         const t = item.track;
@@ -74,8 +77,8 @@ export function MixesWellDrawer({ view, freeDeck, onLoad, onPlayNext, loading, e
               <span className={styles.artist} dir="auto">{t.artist || t.albumArtist}</span>
             </span>
             <span className={styles.actions}>
-              <Button variant="secondary" size="sm" aria-label={`${load}: ${t.title}`} onClick={() => onLoad(t)}>{load}</Button>
-              <Button variant="secondary" size="sm" aria-label={`Play next: ${t.title}`} onClick={() => onPlayNext(t)}>Play next</Button>
+              <Button variant="secondary" size="sm" aria-label={`${load}: ${t.title}`} disabled={stale || undefined} onClick={() => onLoad(t)}>{load}</Button>
+              <Button variant="secondary" size="sm" aria-label={`Play next: ${t.title}`} disabled={stale || undefined} onClick={() => onPlayNext(t)}>Play next</Button>
             </span>
           </li>
         );
