@@ -6,7 +6,7 @@ The guided way is a Cloudflare Tunnel. Your own https reverse proxy works too ([
 
 ## What you get
 
-- **Invite-only accounts.** Nobody can sign up. Each person signs in with their own account and password, and can add a passkey or an authenticator app.
+- **Invite-only accounts.** Nobody can sign up, unless a login service (OIDC) has **Anyone can join** on: then anyone it lets in joins as a listener. Check that setting and its **Group** (Settings › People › Sign-in service) before you publish the address. Each person signs in with their own account and password, and can add a passkey or an authenticator app.
 - **A setup code.** A fresh install on a public address asks for a one-time code before it creates the owner, so a stranger who finds it first cannot claim it. See [Finish setup](#finish-setup).
 - **Phone apps at the same address.** With the bundled player on, tagave answers Subsonic apps itself at `https://music.example.com`. Port 4533 no longer needs to be reachable from anywhere but this computer.
 - **Cast works.** A Chromecast needs an https address with a public certificate. A tunnel gives you one.
@@ -84,7 +84,7 @@ Symfonium, Amperfy, play:Sub, Substreamer and Tempus need nothing else. The addr
 
 Phone-app logins are limited: 10 failed tries per user name and 30 per address in 15 minutes, then the app gets HTTP 429 until the time is up. Each person can stream or download 6 tracks at once (`TAGAVE_PHONE_MAX_STREAMS`), and the whole server 48 (`TAGAVE_PHONE_MAX_STREAMS_TOTAL`). Apps that download whole albums for offline use may need their parallel downloads set to 6 or fewer. A person whose tagave account is turned off can no longer sign in from any app.
 
-After 10 wrong passwords for one user name in 15 minutes, phone apps for that name pause for 15 minutes; a phone already signed in keeps playing.
+After 10 wrong passwords for one user name, phone apps for that name pause for the rest of the 15 minutes. Only a request with the exact credential that worked in the last minute gets through; apps that send a new salt with each request pause too.
 
 ## Changing the address
 
@@ -139,7 +139,7 @@ The Portainer, Dokploy and Coolify templates, and the Compose Manager stack on U
     restart: unless-stopped
 ```
 
-Set `TUNNEL_TOKEN` as a secret variable in the platform. A token in an environment variable shows in `docker inspect`; where the platform has file secrets, mount the token as a file and set `TUNNEL_TOKEN_FILE` to its path instead. Set `PUBLIC_URL` to `https://music.example.com` and `ALLOW_INSECURE_HTTP=false` (most templates default to `true`). The route's **Service URL** is `http://app:3000`. These templates have no bundled player, so phone apps use a player server of your own.
+Set `TUNNEL_TOKEN` as a secret variable in the platform. A token in an environment variable shows in `docker inspect`; where the platform has file secrets, mount the token as a file and set `TUNNEL_TOKEN_FILE` to its path instead. Set `PUBLIC_URL` to `https://music.example.com` and `ALLOW_INSECURE_HTTP=false` (most templates default to `true`). On Coolify, `PUBLIC_URL` comes from the app service's domain (`SERVICE_URL_APP_3000`): set that domain to `https://music.example.com` instead. The route's **Service URL** is `http://app:3000`. These templates have no bundled player, so phone apps use a player server of your own.
 
 ## Your own reverse proxy instead
 
