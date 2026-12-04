@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, expect, type BrowserContext } from '@playwright/test';
+import { test, expect, type BrowserContext, type Route } from '@playwright/test';
+import type { Library, PocketAlbumRow, PocketBucketsResponse, PocketManifest, PocketPhysicalRow, SessionUser } from '@tagave/shared';
 import { launchChrome } from './cdp';
 
 const DEV = 'http://127.0.0.1:4178';
@@ -44,8 +46,8 @@ function fakeAnswer(url: URL, audio: Buffer[]): { status: number; type: string; 
 
 /** Runs in the page: plays the three tracks with the equalizer glow on and logs what happens. */
 const START = `(async () => {
-  const engine = await import('/src/player/engine.ts');
-  const levels = await import('/src/adaptive/levels.ts');
+  const engine = await import('/src/features/player/engine/index.ts');
+  const levels = await import('/src/features/player/levels.ts');
   window.log = [];
   window.levels = [];
   engine.usePlayerStore.subscribe((s, prev) => {
@@ -103,19 +105,24 @@ test.describe('background playback', () => {
       expect(await chrome.evaluate(sessionId, 'document.visibilityState')).toBe('hidden');
       const startedHidden = entries.filter((e) => e.status === 'playing' && e.visibility === 'hidden').map((e) => e.index);
       expect(startedHidden).toEqual(expect.arrayContaining([1, 2]));
-      expect(await chrome.evaluate(sessionId, `import('/src/player/engine.ts').then((e) => e.usePlayerStore.getState().index)`)).toBe(2);
+      expect(await chrome.evaluate(sessionId, `import('/src/features/player/engine/index.ts').then((e) => e.usePlayerStore.getState().index)`)).toBe(2);
     } finally {
       await chrome.close();
     }
   });
 });
 
+/** The app's API is not running here: every call answers as signed out. */
+const signedOut = (route: Route) => route.fulfill({ status: 401, json: { status: 401, title: 'Unauthorized' } });
+
 /** A Chrome profile on disk: Chrome never offers to install from an incognito-like context. */
-async function profile(launch: (dir: string) => Promise<BrowserContext>): Promise<{ context: BrowserContext; done: () => Promise<void> }> {
+async function profile(
+  launch: (dir: string) => Promise<BrowserContext>,
+  api: (route: Route) => Promise<void> = signedOut,
+): Promise<{ context: BrowserContext; done: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), 'pwatest-profile-'));
   const context = await launch(dir);
-  // the app's API is not running here: every call answers as signed out
-  await context.route('**/api/**', (route) => route.fulfill({ status: 401, json: { status: 401, title: 'Unauthorized' } }));
+  await context.route('**/api/**', api);
   return { context, done: async () => { await context.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
@@ -177,6 +184,114 @@ test.describe('installable', () => {
       await page.reload();
       await expect.poll(() => page.evaluate(() => (window as unknown as { installPrompt: boolean }).installPrompt), { timeout: 15_000 }).toBe(true);
     } finally {
+      await done();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The pocket index: a signed-in phone syncs its copy of the library, then
+// answers with no network.
+
+const USER: SessionUser = {
+  id: '00000000-0000-7000-8000-0000000000aa', email: 'listener@example.test', displayName: 'Pocket Test', role: 'owner',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+const LIBRARY: Library = {
+  id: '00000000-0000-7000-8000-0000000000bb', ownerUserId: USER.id, name: 'Music', app: 'music',
+  createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+};
+/** One bucket (a0) holds the record on the shelf and the album on disk, one barcode between them. */
+const POCKET_BUCKET = 0xa0;
+const POCKET_ALBUM: PocketAlbumRow = ['a0000000-0000-4000-8000-000000000001', 'Amnésiac', 'Radiohead', 2001, null, 'FLAC 24/96', '0724384960650'];
+const POCKET_COPY: PocketPhysicalRow = ['a0000000-0000-4000-8000-000000000002', 'Amnésiac', 'Radiohead', 2001, 'Vinyl', 'B3', '0724384960650', null, true];
+
+/** As the API hashes (api/src/lib/pocketIndex.ts): the first 16 hex of a sha1. */
+const hash16 = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16);
+const BUCKET_HASH = hash16(JSON.stringify([[POCKET_ALBUM], [POCKET_COPY], []]));
+const HASHES = Array.from({ length: 256 }, (_, n) => (n === POCKET_BUCKET ? BUCKET_HASH : ''));
+const MANIFEST: PocketManifest = {
+  version: hash16(HASHES.join(',')), generatedAt: '2026-12-01T00:00:00.000Z', counts: { albums: 1, physical: 1, wantlist: 0 }, buckets: HASHES,
+};
+const BUCKETS: PocketBucketsResponse = {
+  version: MANIFEST.version,
+  buckets: [{ bucket: POCKET_BUCKET, hash: BUCKET_HASH, albums: [POCKET_ALBUM], physical: [POCKET_COPY], wantlist: [] }],
+};
+
+/** The faked API for a signed-in owner with one music library; the rest answers empty. */
+function pocketApi(net: { offline: boolean; asked: string[] }) {
+  return async (route: Route) => {
+    const url = new URL(route.request().url());
+    // offline the request never leaves the device: fetch rejects as with no network
+    if (net.offline) return route.abort('internetdisconnected');
+    net.asked.push(`${url.pathname}${url.search}`);
+    const path = url.pathname.replace(/^\/api\/v1/, '');
+    if (path === '/auth/me') return route.fulfill({ json: { user: USER } });
+    if (path === '/libraries') return route.fulfill({ json: { data: [LIBRARY] } });
+    if (path === `/libraries/${LIBRARY.id}/pocket-index`) {
+      const etag = `"${MANIFEST.version}"`;
+      if (url.searchParams.get('buckets') === POCKET_BUCKET.toString(16)) return route.fulfill({ json: BUCKETS, headers: { ETag: etag } });
+      if (url.searchParams.has('buckets')) return route.fulfill({ status: 400, json: { status: 400, title: 'Bad Request' } });
+      if (route.request().headers()['if-none-match'] === etag) return route.fulfill({ status: 304, headers: { ETag: etag } });
+      return route.fulfill({ json: MANIFEST, headers: { ETag: etag } });
+    }
+    return route.fulfill({ status: 404, json: { status: 404, title: 'Not Found' } });
+  };
+}
+
+test.describe('pocket index', () => {
+  test('synced once, the app opens offline: Search and the scanner answer from the pocket', async ({ playwright }) => {
+    test.setTimeout(60_000);
+    const net = { offline: false, asked: [] as string[] };
+    const { context, done } = await profile(
+      (dir) => playwright.chromium.launchPersistentContext(dir, { ...chromeChannel, headless: true, viewport: { width: 390, height: 844 } }),
+      pocketApi(net),
+    );
+    try {
+      // the pocket index On, as Settings › Appearance stores it
+      await context.addInitScript(() => {
+        if (!localStorage.getItem('tagave-display')) localStorage.setItem('tagave-display', JSON.stringify({ pocketIndex: 'on' }));
+      });
+      const page = context.pages()[0] ?? await context.newPage();
+      await page.goto(`${PREVIEW}/collection`);
+      await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+      await page.reload();
+      await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+      // the first sync: the manifest, then the one bucket that differs
+      await expect.poll(() => net.asked).toContain(`/api/v1/libraries/${LIBRARY.id}/pocket-index?buckets=a0`);
+      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('tagave-pocket-session') ?? 'null')?.id)).toBe(USER.id);
+      // with a controller, the sync asked the worker to keep the pocket screens
+      await expect.poll(() => page.evaluate(async () => {
+        const urls: string[] = [];
+        for (const name of await caches.keys()) for (const req of await (await caches.open(name)).keys()) urls.push(new URL(req.url).pathname);
+        return ['SearchModal-', 'BarcodeScannerSheet-', 'CollectionPage-'].every((c) => urls.some((u) => u.startsWith(`/assets/${c}`)));
+      }), { timeout: 15_000 }).toBe(true);
+
+      // the shop: no network at all
+      net.offline = true;
+      await context.setOffline(true);
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Scan a barcode' })).toBeVisible({ timeout: 15_000 });
+
+      // Search, typed without the accent: the album and the record, from the pocket
+      await page.keyboard.press('ControlOrMeta+k');
+      const search = page.getByRole('dialog', { name: 'Search your library' });
+      await search.getByRole('combobox').fill('amnesiac');
+      await expect(search.getByText('In your pocket')).toBeVisible();
+      await expect(search.getByText('Radiohead – Amnésiac').first()).toBeVisible();
+      await expect(search.getByText('On disk · FLAC 24/96')).toBeVisible();
+      await expect(search.getByText('Vinyl · Shelf B3')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(search).toBeHidden();
+
+      // the scanner, typed by hand: the UPC-A finds the EAN-13 both rows carry
+      await page.getByRole('button', { name: 'Scan a barcode' }).click();
+      await page.getByPlaceholder('EAN or UPC').fill('724384960650');
+      await page.getByRole('button', { name: 'Look up' }).click();
+      await expect(page.getByText('Already owned on Vinyl (Shelf B3) · FLAC 24/96')).toBeVisible();
+    } finally {
+      await context.setOffline(false);
       await done();
     }
   });

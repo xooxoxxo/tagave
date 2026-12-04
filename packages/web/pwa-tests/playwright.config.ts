@@ -6,6 +6,9 @@ import { defineConfig } from '@playwright/test';
  *    controls the page, Chrome reports no installability errors, and
  *    `beforeinstallprompt` fires (against `vite preview`, so build first:
  *    pnpm build);
+ *  - pocket index: signed in (the API faked), the first sync stores the
+ *    library; offline, the app still opens, Search lists it under "In your
+ *    pocket" and the scanner's typed barcode says it is owned (vite preview);
  *  - background playback: with the tab hidden mid-track, the next track
  *    starts by itself, the equalizer glow on (against `vite dev`, which lets
  *    the test drive the player module directly).
