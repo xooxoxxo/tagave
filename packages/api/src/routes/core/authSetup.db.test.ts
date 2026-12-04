@@ -52,7 +52,7 @@ describe.skipIf(!url)('setup on Better Auth (integration)', () => {
 
   it('creates the owner, its credential account and library, and signs it in', async () => {
     const { app, sql } = await freshApp();
-    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required' })).json()).toEqual({ setupRequired: true });
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required' })).json()).toEqual({ setupRequired: true, setupCodeRequired: false });
 
     const res = await setup(app);
     expect(res.statusCode).toBe(201);
@@ -76,7 +76,7 @@ describe.skipIf(!url)('setup on Better Auth (integration)', () => {
     const me = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie: cookieHeader(jar) } });
     expect(me.statusCode).toBe(200);
     expect(me.json().user.id).toBe(user.id);
-    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required' })).json()).toEqual({ setupRequired: false });
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required' })).json()).toEqual({ setupRequired: false, setupCodeRequired: false });
 
     // The new owner signs in with the password it chose.
     const signIn = await app.inject({

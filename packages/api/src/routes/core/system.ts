@@ -59,6 +59,8 @@ export async function createSystemRoutes(fastify: FastifyInstance) {
       expectWorkers: expectedWorkers(process.env.EXPECT_WORKERS),
       offline: true,
       offlineDetail: 'Not tested from this page, so opening it never uses up MusicBrainz or Discogs requests. Lookups in Background activity show whether they answer.',
+      // the tunnel connector is inside the install: asking it costs nothing outside
+      tunnelProbe: true,
       // The workers read the music folders; the app host usually has none
       // mounted, so looking for them here would only add noise.
       probeHost: false,

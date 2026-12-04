@@ -170,7 +170,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the player per person', () => {
     expect(short.statusCode).toBe(400);
     const res = await app.inject({ method: 'PUT', url: '/api/v1/me/listening/phone-password', headers: as(ben), payload: { password: 'ben phone password 1' } });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().account).toEqual({ kind: 'bundled', username: 'ben', phonePassword: true, serverScrobbles: false, state: 'active', lastError: null });
+    expect(res.json().account).toEqual({ kind: 'bundled', username: 'ben', phonePassword: true, serverScrobbles: false, state: 'active', lastError: null, serverAddress: 'http://localhost:3100' });
     expect(res.body).not.toContain('ben phone password 1');
     expect(nav.state.users.get('ben')!.password).toBe('ben phone password 1');
     const view = await app.inject({ method: 'GET', url: '/api/v1/me/listening', headers: as(ben) });

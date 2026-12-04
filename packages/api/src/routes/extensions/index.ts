@@ -14,6 +14,7 @@ import { createPlayerDeviceRoutes } from './playerDevices.js';
 import { createPlayerListeningRoutes } from './playerListening.js';
 import { createPlayerQueueRoutes } from './playerQueue.js';
 import { createPlaylistRoutes } from './playlists.js';
+import { createSubsonicGatewayRoutes } from './subsonicGateway.js';
 
 /** Public / bearer-gated Music Connections routes mounted on the root instance. */
 export function registerExtensionPublicRoutes(app: FastifyInstance): void {
@@ -21,6 +22,8 @@ export function registerExtensionPublicRoutes(app: FastifyInstance): void {
   app.register(createManifestRoute);
   app.register(createConnectRoutes, { prefix: '/api/v1' });
   app.register(createMcFeedRoutes);
+  // Phone apps reach the bundled player through tagave (/rest/*): the gateway checks the phone password itself
+  app.register(createSubsonicGatewayRoutes);
 }
 
 /** Session-authenticated optional extension routes. */

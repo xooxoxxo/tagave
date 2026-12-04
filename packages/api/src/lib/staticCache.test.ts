@@ -37,10 +37,21 @@ describe('servesAppShell', () => {
     // a page whose name only starts the same is still a deep link
     expect(servesAppShell('GET', '/mcollection')).toBe(true);
   });
+
+  it('never for the Subsonic gateway: phone apps read it', () => {
+    expect(servesAppShell('GET', '/rest/nope')).toBe(false);
+    expect(servesAppShell('GET', '/rest')).toBe(false);
+    expect(servesAppShell('GET', '/REST/ping.view?u=x')).toBe(false);
+    expect(servesAppShell('GET', '/rest%2F..')).toBe(false);
+    expect(servesAppShell('GET', '/restaurants')).toBe(true);
+    expect(isNoStorePath('/rest/nope')).toBe(true);
+    expect(isNoStorePath('/rest%2f..')).toBe(true);
+    expect(isNoStorePath('/restaurants')).toBe(false);
+  });
 });
 
 describe('isNoStorePath', () => {
-  it('is the /mc tree only', () => {
+  it('is the /mc tree (and the Subsonic gateway\'s, above)', () => {
     expect(isNoStorePath('/mc/v1/x?y=1')).toBe(true);
     expect(isNoStorePath('/mc')).toBe(true);
     expect(isNoStorePath('/mcollection')).toBe(false);

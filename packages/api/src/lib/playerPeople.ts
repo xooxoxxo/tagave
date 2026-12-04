@@ -30,6 +30,7 @@ import {
   type SubsonicServer,
 } from '@tagave/core/player';
 import type { PlayerAccountView } from '@tagave/shared';
+import { invalidateGatewayCredentials } from './subsonicGateway/cache.js';
 
 type Sql = postgres.Sql;
 
@@ -144,14 +145,21 @@ export async function personServer(sql: Sql, backend: PlayerBackend, userId: str
 }
 
 /** Settings › Modules › Player: the person's account, never its password. */
-export async function accountView(sql: Sql, backend: PlayerBackend | null, userId: string): Promise<PlayerAccountView> {
-  if (!backend) return { kind: 'none', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null };
+export async function accountView(sql: Sql, backend: PlayerBackend | null, userId: string, env: NodeJS.ProcessEnv = process.env): Promise<PlayerAccountView> {
+  if (!backend) return { kind: 'none', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null };
   const row = await playerUserRow(sql, userId, backend.key);
   if (backend.managed === 'bundled') {
-    return { kind: 'bundled', username: row?.username ?? null, phonePassword: row?.phone_password ?? false, serverScrobbles: false, state: row?.state ?? null, lastError: row?.last_error ?? null };
+    return { kind: 'bundled', username: row?.username ?? null, phonePassword: row?.phone_password ?? false, serverScrobbles: false, state: row?.state ?? null, lastError: row?.last_error ?? null, serverAddress: publicOrigin(env) };
   }
-  if (row) return { kind: 'own', username: row.username, phonePassword: false, serverScrobbles: row.server_scrobbles, state: row.state, lastError: row.last_error };
-  return { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null };
+  if (row) return { kind: 'own', username: row.username, phonePassword: false, serverScrobbles: row.server_scrobbles, state: row.state, lastError: row.last_error, serverAddress: null };
+  return { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null };
+}
+
+/** PUBLIC_URL's origin: what a phone app is told to use (the /rest gateway is on whenever the player is bundled). */
+function publicOrigin(env: NodeJS.ProcessEnv): string | null {
+  const raw = env['PUBLIC_URL']?.trim();
+  if (!raw) return null;
+  try { return new URL(raw).origin; } catch { return null; }
 }
 
 /** The Navidrome id of the person's account (looked up by name when tagave lost it). */
@@ -175,6 +183,7 @@ export async function setPhonePassword(sql: Sql, backend: PlayerBackend, userId:
       last_error = null, last_error_at = null, updated_at = now()
     where user_id = ${userId} and server_key = ${backend.key}
     returning user_id, server_key, username, server_user_id, password_sealed, source, phone_password, state, server_scrobbles, last_error`;
+  invalidateGatewayCredentials(userId);
   return rows[0]!;
 }
 
@@ -190,6 +199,7 @@ export async function clearPhonePassword(sql: Sql, backend: PlayerBackend, userI
   await sql`
     update player_users set password_sealed = ${sealSecret(password, appSecret())}, phone_password = false, server_user_id = ${id}, updated_at = now()
     where user_id = ${userId} and server_key = ${backend.key}`;
+  invalidateGatewayCredentials(userId);
 }
 
 /** The person's login on the owner's own server; tested before it is saved. */
@@ -302,4 +312,5 @@ async function lockOrUnlock(sql: Sql, backend: PlayerBackend, userId: string, st
     update player_users set password_sealed = ${sealSecret(password, appSecret())}, phone_password = false, state = ${state},
       server_user_id = ${id}, last_error = null, last_error_at = null, updated_at = now()
     where user_id = ${userId} and server_key = ${backend.key}`;
+  invalidateGatewayCredentials(userId);
 }

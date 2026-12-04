@@ -12,9 +12,32 @@ import { createStepUpRoutes } from './stepUp.js';
 import { createOidcAuthRoutes } from './oidc.js';
 import { ACCOUNT_SIGN_IN_LIMITED, accountTries, emailPasswordTryKey } from './betterAuth.js';
 import { resetHealthCache } from './health.js';
+import { clearSetupCode, setupCodeMatches } from '@tagave/core/setup-code';
+import { RateLimiter } from '../../lib/rateLimit.js';
+import { ensurePendingSetupCode, setupCodeDir, setupCodeRequired } from '../../lib/setupCode.js';
 
 /** Held (transaction-scoped) while setup checks for and creates the owner. */
 export const SETUP_LOCK_KEY = 7_302_026_101;
+
+/** Wrong (or missing) setup codes per client address: 10 in 15 minutes. */
+const setupCodeTries = new RateLimiter(10, 15 * 60_000);
+
+/**
+ * Does setup from this request need the code? PUBLIC_URL's host comes from
+ * the auth settings the app runs with; when it cannot be read, the code is
+ * asked for.
+ */
+function codeRequiredFor(request: FastifyRequest): boolean {
+  let host: string | null = tryGetAuthHandle()?.env.publicUrl.hostname ?? null;
+  if (host === null) {
+    try {
+      host = new URL(process.env.PUBLIC_URL ?? '').hostname || null;
+    } catch {
+      host = null;
+    }
+  }
+  return host === null || setupCodeRequired(request, host);
+}
 
 function isSecureConnection(request: FastifyRequest): boolean {
   return (
@@ -39,7 +62,13 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     try {
       const h = tryGetAuthHandle();
       const rows = h ? await h.sql`select 1 from users limit 1` : await getDb().select({ one: sql<number>`1` }).from(users).limit(1);
-      return reply.status(200).send({ setupRequired: rows.length === 0 });
+      const setupRequired = rows.length === 0;
+      const codeRequired = setupRequired && codeRequiredFor(request);
+      if (codeRequired) {
+        await ensurePendingSetupCode(setupCodeDir(), request.log).catch((err: unknown) =>
+          request.log.error({ err }, 'setup-required: could not write the setup code; make CACHE_DIR writable'));
+      }
+      return reply.status(200).send({ setupRequired, setupCodeRequired: codeRequired });
     } catch (err) {
       request.log.error({ err }, 'setup-required: user lookup failed');
       return reply.status(503).send({
@@ -66,6 +95,28 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     const body = setupRequestSchema.parse(request.body);
     const { auth, sql } = getAuthHandle();
 
+    // From outside the network (or through a proxy) the owner needs the code
+    // from the server log or `tagave-doctor setup-code`.
+    const cacheDir = setupCodeDir();
+    if (codeRequiredFor(request)) {
+      // An owner already exists (another browser finished setup): the same 409
+      // the locked check gives, so the wizard offers sign-in instead of asking
+      // for a code that was removed. The locked recheck below still covers a
+      // concurrent creation.
+      if ((await sql`select 1 from users limit 1`).length > 0) {
+        throw new ApiError(409, 'Conflict', 'An owner account already exists', '/api/v1/auth/setup');
+      }
+      // No owner yet: make sure a code is pending (a code written after setup would stay pending).
+      await ensurePendingSetupCode(cacheDir, request.log);
+      const tryKey = request.ip;
+      const tryAt = Date.now();
+      setupCodeTries.check(tryKey, tryAt, 'Too many wrong setup codes. Try again in 15 minutes.');
+      if (!(await setupCodeMatches(cacheDir, body.setupCode ?? ''))) {
+        throw new ApiError(403, 'Setup code required', 'Enter the setup code', '/api/v1/auth/setup');
+      }
+      setupCodeTries.release(tryKey, tryAt);
+    }
+
     const created = await sql.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(${SETUP_LOCK_KEY}::bigint)`;
       const existing = await tx`select 1 from users limit 1`;
@@ -85,6 +136,7 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
       return res;
     });
 
+    await clearSetupCode(cacheDir).catch((err) => request.log.warn({ err }, 'setup: could not remove the setup code file'));
     resetHealthCache();
     forwardSetCookies(reply, created.headers);
     return reply.status(201).send({ user: toSessionUser(created.response.user) });

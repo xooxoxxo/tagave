@@ -1,0 +1,135 @@
+# Remote access end to end: tagave with the bundled player, served at a
+# Cloudflare Quick Tunnel address (https://<random>.trycloudflare.com, no
+# Cloudflare account). Run it with scripts/tunnel-e2e.sh, which sets every
+# variable below, builds the images, makes the test library and removes all
+# of it afterwards.
+#
+# The network is not internal: cloudflared connects out to Cloudflare. No port
+# is published on the Docker host; the test reaches tagave only through the
+# tunnel, as a phone outside the home would.
+name: ${TUNNEL_E2E_PROJECT:?run scripts/tunnel-e2e.sh}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${TUNNEL_E2E_NET:?}.0/24
+
+volumes:
+  # the test library (made by the seed service), and the player's database
+  music:
+  player-data:
+
+x-tg-env: &tg-env
+  DATABASE_URL: postgres://e2e:e2e@db:5432/e2e
+  APP_SECRET: ${TUNNEL_E2E_APP_SECRET:?}
+  CACHE_DIR: /cache
+  LOG_LEVEL: info
+
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_USER: e2e, POSTGRES_PASSWORD: e2e, POSTGRES_DB: e2e }
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U e2e -d e2e"]
+      interval: 2s
+      retries: 30
+
+  # As install-tagave.sh enable-tunnel leaves it: PUBLIC_URL is the tunnel's
+  # https address, sessions are https-only, the bundled player is on.
+  app:
+    image: rtunneltest-app:${TUNNEL_E2E_TAG:?}
+    pull_policy: never
+    environment:
+      <<: *tg-env
+      NODE_ENV: production
+      ALLOW_INSECURE_HTTP: "false"
+      PUBLIC_URL: ${TUNNEL_E2E_PUBLIC_URL:-}
+      BACKUP_DIR: /backups
+      TAGAVE_PLAYER_URL: http://player:4533
+      TAGAVE_PLAYER_USER: admin
+      TAGAVE_PLAYER_PASSWORD: ${TUNNEL_E2E_PLAYER_PASSWORD:?}
+      TAGAVE_TUNNEL_URL: http://tunnel:2000
+      # No updater runs; set so the internal updater routes check signatures
+      # (a direct call gets 401) and the tunnel test sees the guard's 404.
+      TAGAVE_UPDATER_URL: http://updater.invalid:8090
+    tmpfs: [/cache, /backups]
+    init: true
+    depends_on:
+      db: { condition: service_healthy }
+      player: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      start_period: 300s
+      retries: 100
+
+  # The file worker, for the scan that gives tagave its tracks.
+  worker:
+    image: rtunneltest-worker:${TUNNEL_E2E_TAG:?}
+    pull_policy: never
+    environment:
+      <<: *tg-env
+      TAGAVE_QUEUES: scan.root,scan.dir,scan.sweep,scan.parse,cluster.dir,cluster.repairDiscs,art.fetch,art.sweep,gaps.recompute,queue.autoaccept,facets.refresh,fingerprint.album,fingerprint.sweep,tags.preview,tags.apply,tags.revert
+    tmpfs: [/cache]
+    volumes: ["music:/mnt/music:ro"]
+    init: true
+    depends_on:
+      app: { condition: service_healthy }
+
+  # The bundled player, configured as deploy/compose.yml configures it.
+  player:
+    image: deluan/navidrome:0.64.0
+    environment:
+      ND_MUSICFOLDER: /music
+      ND_SCANNER_PURGEMISSING: "never"
+      ND_DATAFOLDER: /data/navidrome
+      ND_CACHEFOLDER: /data/cache
+      ND_SCANNER_WATCHERWAIT: "0"
+      ND_ENABLESHARING: "false"
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      ND_JELLYFIN_ENABLED: "false"
+      ND_DEEZER_ENABLED: "false"
+      ND_LASTFM_ENABLED: "false"
+      ND_LISTENBRAINZ_ENABLED: "false"
+      ND_SUBSONIC_DEFAULTREPORTREALPATH: "true"
+      ND_DEVAUTOCREATEADMINPASSWORD: ${TUNNEL_E2E_PLAYER_PASSWORD:?}
+      ND_PASSWORDENCRYPTIONKEY: ${TUNNEL_E2E_PLAYER_KEY:?}
+      ND_LOGLEVEL: info
+    volumes:
+      - player-data:/data
+      - music:/music:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:4533/ping"]
+      interval: 3s
+      start_period: 60s
+      retries: 40
+
+  # A Quick Tunnel to the app: the image and digest deploy/compose.yml pins.
+  tunnel:
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    command: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "--url", "http://app:3000"]
+
+  # Writes the test library into the music volume (ffmpeg is in the worker
+  # image). Run, not started.
+  seed:
+    image: rtunneltest-worker:${TUNNEL_E2E_TAG:?}
+    pull_policy: never
+    profiles: [seed]
+    network_mode: none
+    volumes: ["music:/music"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        d="/music/Tunnel Test/Quick Tunnel"
+        mkdir -p "$$d"
+        n=1
+        for t in "First Light" "Second Wind"; do
+          ffmpeg -nostdin -loglevel error -y -f lavfi -i "sine=frequency=$$((330 * n)):duration=20" \
+            -c:a flac -metadata artist="Tunnel Test" -metadata album_artist="Tunnel Test" \
+            -metadata album="Quick Tunnel" -metadata title="$$t" -metadata track="$$n/2" \
+            -metadata date=2026 "$$d/0$$n $$t.flac"
+          n=$$((n + 1))
+        done
+        ls -l "$$d"

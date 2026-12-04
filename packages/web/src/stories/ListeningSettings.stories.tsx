@@ -8,7 +8,7 @@ const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString(
 
 const connected: ListeningView = {
   playerInstalled: true,
-  account: { kind: 'bundled', username: 'robin', phonePassword: true, serverScrobbles: false, state: 'active', lastError: null },
+  account: { kind: 'bundled', username: 'robin', phonePassword: true, serverScrobbles: false, state: 'active', lastError: null, serverAddress: 'https://music.example.com' },
   lastfmAvailable: true,
   services: [
     { service: 'lastfm', connected: true, accountName: 'robin-fm', connectedAt: at(9000), lastOkAt: recent(3), lastError: null, lastErrorAt: null, pending: 0, loves: true },
@@ -79,22 +79,22 @@ export const BackFromLastfm: Story = { name: 'Back from Last.fm', args: { lastfm
 export const ListenbrainzJustConnected: Story = { name: 'ListenBrainz just connected', args: { listenbrainzQueued: 12 } };
 export const SharedAccount: Story = {
   name: 'Own server, shared account',
-  args: { data: { ...connected, account: { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null } } },
+  args: { data: { ...connected, account: { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null } } },
 };
 export const OwnLogin: Story = {
   name: 'Own server, own login that scrobbles',
-  args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null } } },
+  args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null, serverAddress: null } } },
 };
 
-const shared = { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null } as const;
+const shared = { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null } as const;
 const notSetUp = { ...connected, lastfmAvailable: false, services: connected.services.map((s) => ({ ...s, connected: false, accountName: null, lastOkAt: null, pending: 0 })) };
 
 /** Desktop and phone, side by side in the story list. */
 export const DesktopSharedAccount: Story = { name: 'Desktop, shared account', tags: ['viewport-1440', '!no-shot'], args: { data: { ...connected, account: shared } } };
-export const DesktopOwnLogin: Story = { name: 'Desktop, own login', tags: ['viewport-1440', '!no-shot'], args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null } } } };
+export const DesktopOwnLogin: Story = { name: 'Desktop, own login', tags: ['viewport-1440', '!no-shot'], args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null, serverAddress: null } } } };
 export const DesktopLastfmConnected: Story = { name: 'Desktop, Last.fm connected, Loves saved', tags: ['viewport-1440', '!no-shot'], args: { saves: { loves: { state: 'saved' } } } };
 export const DesktopNotSetUp: Story = { name: 'Desktop, Last.fm not set up', tags: ['viewport-1440', '!no-shot'], args: { data: notSetUp, history: { plays: [], listens: [] } } };
 export const PhoneSharedAccount: Story = { name: 'Phone, shared account', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: { ...connected, account: shared } } };
-export const PhoneOwnLogin: Story = { name: 'Phone, own login', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null } } } };
+export const PhoneOwnLogin: Story = { name: 'Phone, own login', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null, serverAddress: null } } } };
 export const PhoneLastfmConnected: Story = { name: 'Phone, Last.fm connected', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: {} };
 export const PhoneNotSetUp: Story = { name: 'Phone, Last.fm not set up', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: notSetUp, history: { plays: [], listens: [] } } };

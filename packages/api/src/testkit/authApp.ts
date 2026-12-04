@@ -5,9 +5,11 @@
  * routes) plus one protected probe route.
  */
 import { createHmac, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
+import { afterAll } from 'vitest';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 import postgres from 'postgres';
@@ -78,6 +80,21 @@ export async function migrateAll(url: string): Promise<string[]> {
 export function testAuth(url: string, appSecret: string = TEST_APP_SECRET): AuthHandle {
   const env = readAuthEnv({ APP_SECRET: appSecret, PUBLIC_URL: TEST_PUBLIC_URL });
   return createAuth({ env, databaseUrl: url, rateLimit: false, maxConnections: 4 });
+}
+
+/**
+ * Setup reads and writes the setup code in CACHE_DIR (else ~/tagave-cache):
+ * a test file that has not set CACHE_DIR gets a temporary folder of its own,
+ * removed (and CACHE_DIR unset again) after the file, so no suite touches the
+ * home folder.
+ */
+if (!process.env.CACHE_DIR) {
+  const dir = mkdtempSync(join(tmpdir(), 'tagave-test-cache-'));
+  process.env.CACHE_DIR = dir;
+  afterAll(() => {
+    if (process.env.CACHE_DIR === dir) delete process.env.CACHE_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  });
 }
 
 type Extra = (instance: FastifyInstance) => Promise<void>;

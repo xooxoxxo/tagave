@@ -12,7 +12,8 @@
  *
  * The images are the ones compose.yml runs (with TAGAVE_VERSION set) plus
  * the modules' own, read from their registries anonymously: tagave's from
- * ghcr.io as CI just pushed them, Postgres and Navidrome from Docker Hub.
+ * ghcr.io as CI just pushed them, Postgres, Navidrome and cloudflared from
+ * Docker Hub.
  * The private key comes from the environment variable named by --key-env
  * (PEM, PKCS#8); the result is verified against deploy/release-keys before
  * anything is written, so a secret that does not match the published key
@@ -55,7 +56,7 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 // -- the images compose.yml runs ------------------------------------------------
 
 function composeServices() {
-  const text = execFileSync('docker', ['compose', '-f', join(repo, 'deploy/compose.yml'), '--profile', 'app', '--profile', 'files', '--profile', 'updater', '--profile', 'player', 'config', '--format', 'json'], {
+  const text = execFileSync('docker', ['compose', '-f', join(repo, 'deploy/compose.yml'), '--profile', 'app', '--profile', 'files', '--profile', 'updater', '--profile', 'player', '--profile', 'tunnel', 'config', '--format', 'json'], {
     env: { ...process.env, TAGAVE_VERSION: version, TAGAVE_REGISTRY: registry, POSTGRES_PASSWORD: 'x', APP_SECRET: 'x', COMPOSE_PROFILES: '', COMPOSE_FILE: '' },
     encoding: 'utf8',
   });

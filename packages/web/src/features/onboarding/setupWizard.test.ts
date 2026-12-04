@@ -5,7 +5,11 @@ import {
   folderAdvice,
   folderCheckerLive,
   infrastructureChecks,
+  clearFieldError,
+  nextCodeAsked,
   normalizeAccount,
+  setupCodeProblem,
+  accountBody,
   setupBlocked,
   stepNumber,
   validateAccount,
@@ -181,5 +185,65 @@ describe('firstScanState', () => {
   it('is found as soon as one album exists', () => {
     expect(firstScanState({ ...base, albumsFound: 3, grouping: 5 })).toBe('found');
     expect(firstScanState({ ...base, scanStatus: 'running', albumsFound: 1 })).toBe('found');
+  });
+});
+
+describe('setup code', () => {
+  it('sends no setupCode key unless one was typed', () => {
+    expect('setupCode' in normalizeAccount(good)).toBe(false);
+    expect('setupCode' in normalizeAccount({ ...good, setupCode: '   ' })).toBe(false);
+  });
+
+  it('sends the typed code without surrounding spaces', () => {
+    expect(normalizeAccount({ ...good, setupCode: ' ab12-cd34 ' }).setupCode).toBe('ab12-cd34');
+  });
+
+  it('stays valid with a code, and rejects one the server would (over 64 characters)', () => {
+    expect(validateAccount({ ...good, setupCode: 'ab12' }, { setupCodeShown: true })).toEqual({});
+    expect(validateAccount({ ...good, setupCode: 'x'.repeat(65) }, { setupCodeShown: true }).setupCode).toBeTruthy();
+  });
+
+  it('asks for the code when its field is shown and left empty, before anything is sent', () => {
+    expect(validateAccount(good, { setupCodeShown: true })).toEqual({ setupCode: 'Enter the setup code' });
+    expect(validateAccount({ ...good, setupCode: '  ' }, { setupCodeShown: true })).toEqual({ setupCode: 'Enter the setup code' });
+  });
+
+  it('neither checks nor sends the code while its field is hidden', () => {
+    expect(validateAccount(good)).toEqual({});
+    expect(validateAccount({ ...good, setupCode: 'x'.repeat(65) })).toEqual({});
+    expect('setupCode' in accountBody({ ...good, setupCode: 'ab12-cd34' }, false)).toBe(false);
+    expect(accountBody({ ...good, setupCode: ' ab12-cd34 ' }, true).setupCode).toBe('ab12-cd34');
+  });
+
+  it('reads the 403 "Setup code required" problem as a field error', () => {
+    expect(setupCodeProblem({ status: 403, title: 'Setup code required', detail: 'Enter the setup code' })).toBe('Enter the setup code');
+    expect(setupCodeProblem({ status: 403, title: 'Setup code required' })).toBe('Enter the setup code');
+  });
+
+  it('leaves every other failure to the banner', () => {
+    expect(setupCodeProblem({ status: 403, title: 'Forbidden' })).toBeUndefined();
+    expect(setupCodeProblem({ status: 429, title: 'Too many requests', detail: 'Try again later' })).toBeUndefined();
+    expect(setupCodeProblem(null)).toBeUndefined();
+  });
+});
+
+describe('clearFieldError', () => {
+  it('drops only the edited field\'s error', () => {
+    const errors = { email: 'bad', setupCode: 'Enter the setup code' };
+    expect(clearFieldError(errors, 'setupCode')).toEqual({ email: 'bad', setupCode: undefined });
+    expect(clearFieldError(errors, 'password')).toBe(errors);
+  });
+});
+
+describe('nextCodeAsked', () => {
+  const rejected = { status: 403, title: 'Setup code required' };
+  it('latches once the server has asked, even after the error is cleared', () => {
+    const asked = nextCodeAsked(false, rejected);
+    expect(asked).toBe(true);
+    expect(nextCodeAsked(asked, null)).toBe(true);
+  });
+  it('stays false for other errors and no error', () => {
+    expect(nextCodeAsked(false, null)).toBe(false);
+    expect(nextCodeAsked(false, { status: 409 })).toBe(false);
   });
 });

@@ -100,7 +100,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the player on the owner’s own
     expect(wrong.statusCode).toBe(400);
     const ok = await app.inject({ method: 'PUT', url: `/api/v1/me/listening/account?libraryId=${libraryId}`, headers: as(cara), payload: { username: 'cara-on-nd', password: 'cara-pw', serverScrobbles: true } });
     expect(ok.statusCode, ok.body).toBe(200);
-    expect(ok.json().account).toEqual({ kind: 'own', username: 'cara-on-nd', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null });
+    expect(ok.json().account).toEqual({ kind: 'own', username: 'cara-on-nd', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null, serverAddress: null });
     expect((await app.inject({ method: 'GET', url: `/api/v1/player/stream/${trackId}`, headers: as(cara) })).statusCode).toBe(200);
     expect(nav.state.streams.at(-1)!.user).toBe('cara-on-nd');
     // nobody else may claim the same login

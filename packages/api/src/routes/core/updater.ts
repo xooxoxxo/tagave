@@ -19,6 +19,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { readBuildInfo } from '@tagave/core';
+import { hasProxyHeaders, isPrivateClientAddress } from '@tagave/core/net';
 import { parseRepairEnd, recordRepairEnd, recordRepairStart } from '@tagave/db';
 import { startUpdateSchema, type UpdateRun, type UpdaterStatus, type UpdaterView } from '@tagave/shared';
 import type { RepairRun } from '@tagave/shared/updater';
@@ -136,6 +137,19 @@ function throwRefusal(res: Extract<CallResult<unknown>, { ok: false }>): never {
   throw new ApiError(res.status === 409 || res.status === 400 ? res.status : 502, res.status === 409 ? 'Conflict' : 'Bad Gateway', res.error);
 }
 
+/**
+ * The internal routes answer only a direct call from the private network (the
+ * updater sidecar): a request that came through a proxy, or from a public
+ * address, gets the normal 404 before any signature is looked at.
+ */
+export function refuseNonPrivate(request: FastifyRequest, reply: FastifyReply, done: (err?: Error) => void): void {
+  if (hasProxyHeaders(request.headers) || !isPrivateClientAddress(request.ip)) {
+    void reply.status(404).send({ status: 404, title: 'Not Found', detail: `Route ${request.method}:${request.url} not found` });
+    return;
+  }
+  done();
+}
+
 let verifier: SignatureVerifier | null = null;
 
 function verifyUpdater(request: FastifyRequest, method: 'GET' | 'POST', body: string): void {
@@ -151,6 +165,8 @@ function verifyUpdater(request: FastifyRequest, method: 'GET' | 'POST', body: st
 
 /** Registered outside the signed-in routes: the updater signs instead of holding a session. */
 export async function createUpdaterInternalRoutes(fastify: FastifyInstance) {
+  fastify.addHook('onRequest', refuseNonPrivate);
+
   fastify.post('/internal/updater/repair', async (request: FastifyRequest) => {
     // the updater signs the JSON it sent; parsed and written again it is the same text
     verifyUpdater(request, 'POST', request.body === undefined ? '' : JSON.stringify(request.body));

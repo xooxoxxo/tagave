@@ -15,10 +15,12 @@ import { checkBackups } from './backupCheck.js';
 import { checkPublicUrl } from './authCheck.js';
 import { checkDisk } from './diskCheck.js';
 import { checkForwardedHeaders } from './proxyCheck.js';
+import { checkPlayerBind, checkPublicHttps, checkSecondFactor, checkTunnel } from './publicChecks.js';
 
 export type { Check, CheckStatus } from './checks.js';
 export { remediationFor } from './remediation.js';
 export { checkPublicUrl } from './authCheck.js';
+export { checkPlayerBind, checkPublicHttps, checkSecondFactor, checkTunnel } from './publicChecks.js';
 export { checkForwardedHeaders, createForwardedObserver } from './proxyCheck.js';
 export {
   checkDisk,
@@ -87,6 +89,13 @@ export interface DoctorOptions {
   offline?: boolean;
   /** What the skipped provider check says when offline (the CLI names its flag). */
   offlineDetail?: string;
+  /**
+   * Ask the local tunnel connector whether it is connected (its /ready, a
+   * 2-second probe inside the install). Defaults to !offline: Settings ›
+   * Status turns it on while staying offline for metadata providers; /health
+   * and `--offline` leave it off.
+   */
+  tunnelProbe?: boolean;
   timeoutMs?: number;
   /** Only this library's music folders; every library's when absent. */
   libraryId?: string;
@@ -108,6 +117,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
     expectWorkers = 1,
     offline = false,
     offlineDetail,
+    tunnelProbe = !offline,
     timeoutMs = 10000,
     libraryId,
     probeHost,
@@ -143,6 +153,10 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
     checks.push(await checkProviders(databaseUrl, offline, timeoutMs, offlineDetail, sql));
     checks.push(await checkAppSecret(databaseUrl, sql));
     checks.push(await checkPublicUrl(databaseUrl, process.env, sql));
+    checks.push(checkPublicHttps(process.env));
+    checks.push(await checkSecondFactor(sql, process.env));
+    checks.push(checkPlayerBind(process.env));
+    checks.push(await checkTunnel(process.env, fetch, { offline: !tunnelProbe }));
     checks.push(await checkForwardedHeaders(cacheDir));
 
     // Determine if all checks passed (warnings are not failures)

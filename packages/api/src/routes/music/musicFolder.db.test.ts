@@ -107,6 +107,19 @@ describe.skipIf(!url)('music folder state (integration)', () => {
     expect((await signedGet('/api/v1/internal/updater/music')).json()).toEqual(healer(false));
   });
 
+  it('hides the internal music routes from proxied or public requests, signed or not', async () => {
+    const path = '/api/v1/internal/updater/music';
+    const text = JSON.stringify({ phase: 'start' });
+    const healPath = '/api/v1/internal/updater/music-heal';
+    expect((await signedGet(path)).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: path, headers: { ...signRequest(TEST_APP_SECRET, 'GET', path), 'x-forwarded-for': '203.0.113.7' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: path, headers: signRequest(TEST_APP_SECRET, 'GET', path), remoteAddress: '203.0.113.7' })).statusCode).toBe(404);
+    const heal = { ...signRequest(TEST_APP_SECRET, 'POST', healPath, text), 'content-type': 'application/json' };
+    expect((await app.inject({ method: 'POST', url: healPath, headers: { ...heal, 'cf-connecting-ip': '203.0.113.7' }, payload: text })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: healPath, headers: heal, payload: text, remoteAddress: '203.0.113.7' })).statusCode).toBe(404);
+    expect(await handle.sql`select 1 from audit_log where action like 'music.heal%'`).toHaveLength(0);
+  });
+
   it('a root stopped by the LIB-5 guard: the notice names it, the updater is told it looks unmounted', async () => {
     await scan(rootA, 'aborted', true);
     expect(await notice()).toEqual(legacy('A'));

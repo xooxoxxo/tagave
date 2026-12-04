@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { heardEnough, retryDelayMs, scrobbleWorthy } from './rules.js';
 import { lastfmAuthorizeUrl, lastfmScrobble, lastfmScrobbleBatch, lastfmSignature } from './lastfm.js';
 import { listenbrainzScrobble, listenbrainzScrobbleBatch } from './listenbrainz.js';
-import { freePlayerUserName, playerUserName } from '../player/navidrome.js';
+import { freePlayerUserName, isPlayerUserName, playerUserName } from '../player/navidrome.js';
 
 describe('when a play counts', () => {
   it('follows Last.fm: longer than 30 s, and half of it or four minutes heard', () => {
@@ -102,5 +102,13 @@ describe('player user names', () => {
   it('adds a number when the name is taken', () => {
     expect(freePlayerUserName('ben', ['admin'])).toBe('ben');
     expect(freePlayerUserName('ben', ['Ben', 'ben-2'])).toBe('ben-3');
+  });
+  it('isPlayerUserName accepts every name they make, and nothing longer or stranger', () => {
+    const long = playerUserName({ displayName: 'a'.repeat(40) });
+    const taken = [long, ...Array.from({ length: 998 }, (_, i) => `${long.slice(0, 21)}-${i + 2}`)];
+    for (const name of [long, freePlayerUserName(long, [long]), freePlayerUserName(long, taken.slice(0, 997)), freePlayerUserName(long, taken), 'listener', 'oytun.e', 'Ben']) {
+      expect(isPlayerUserName(name), name).toBe(true);
+    }
+    for (const bad of ['', 'a'.repeat(26), 'ben smith', 'bén', 'ben/1', 'x'.repeat(60000)]) expect(isPlayerUserName(bad)).toBe(false);
   });
 });

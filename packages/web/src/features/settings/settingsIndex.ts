@@ -44,7 +44,7 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   ]),
   // SettingsListeningPage
   ...entries('personal', 'listening', [
-    'Player account', 'User name', 'Subsonic port', 'Server scrobbles',
+    'Player account', 'User name', 'Server address', 'Subsonic port', 'Server scrobbles',
     'Scrobbling', 'Last.fm', 'ListenBrainz', 'Loves',
     'History', 'Listening ledger', 'Recently played',
   ]),

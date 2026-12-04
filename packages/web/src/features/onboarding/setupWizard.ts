@@ -21,26 +21,54 @@ const MESSAGES: Record<keyof AccountForm, string> = {
   password: 'Use at least 12 characters.',
   displayName: 'Enter the name to show in the app.',
   contactString: 'Enter an email address, or a web address such as https://example.com.',
+  setupCode: 'Enter the setup code',
 };
 
-/** What is sent: surrounding spaces dropped from everything but the password. */
+/**
+ * What is sent: surrounding spaces dropped from everything but the password.
+ * The setup code is sent only when one was typed.
+ */
 export function normalizeAccount(form: AccountForm): AccountForm {
-  return { email: form.email.trim(), password: form.password, displayName: form.displayName.trim(), contactString: form.contactString.trim() };
+  const setupCode = form.setupCode?.trim();
+  return {
+    email: form.email.trim(),
+    password: form.password,
+    displayName: form.displayName.trim(),
+    contactString: form.contactString.trim(),
+    ...(setupCode ? { setupCode } : {}),
+  };
+}
+
+/** The server's 403 for a missing or wrong setup code, as the text for that field. */
+export function setupCodeProblem(err: { status?: number; title?: string; detail?: string } | null | undefined): string | undefined {
+  if (err?.status !== 403 || err.title !== 'Setup code required') return undefined;
+  return err.detail || MESSAGES.setupCode;
 }
 
 /**
  * Field errors for the owner account, from the shared request schema so the
  * wizard can never accept what POST /auth/setup rejects.
  */
-export function validateAccount(form: AccountForm): AccountErrors {
-  const result = setupRequestSchema.safeParse(normalizeAccount(form));
-  if (result.success) return {};
+export function validateAccount(form: AccountForm, opts: { setupCodeShown?: boolean } = {}): AccountErrors {
+  const checked = accountBody(form, opts.setupCodeShown === true);
+  const result = setupRequestSchema.safeParse(checked);
   const errors: AccountErrors = {};
-  for (const issue of result.error.issues) {
-    const field = issue.path[0] as keyof AccountForm | undefined;
-    if (field && field in MESSAGES && !errors[field]) errors[field] = MESSAGES[field];
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      const field = issue.path[0] as keyof AccountForm | undefined;
+      if (field && field in MESSAGES && !errors[field]) errors[field] = MESSAGES[field];
+    }
   }
+  // the schema allows no code (a direct client needs none); a visible field must be filled
+  if (opts.setupCodeShown && !checked.setupCode && !errors.setupCode) errors.setupCode = MESSAGES.setupCode;
   return errors;
+}
+
+/** What is sent: the trimmed form, with the setup code only while its field is shown. */
+export function accountBody(form: AccountForm, setupCodeShown: boolean): AccountForm {
+  const body = normalizeAccount(form);
+  if (!setupCodeShown) delete body.setupCode;
+  return body;
 }
 
 /** The contact rule on its own, for the settings that edit it after setup. */
@@ -186,4 +214,14 @@ export function folderAdvice(
       }
       return { tone: 'success', title: 'Folder is ready', text: '' };
   }
+}
+
+/** The errors left after the owner edits one field: that field's own error goes. */
+export function clearFieldError(errors: AccountErrors, field: keyof AccountForm): AccountErrors {
+  return errors[field] ? { ...errors, [field]: undefined } : errors;
+}
+
+/** Once the server has asked for a code the field stays, even after the error is reset. */
+export function nextCodeAsked(asked: boolean, err: Parameters<typeof setupCodeProblem>[0]): boolean {
+  return asked || setupCodeProblem(err) !== undefined;
 }

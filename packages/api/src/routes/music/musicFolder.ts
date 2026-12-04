@@ -21,7 +21,7 @@ import { SIGNATURE_HEADER, SignatureVerifier, TIME_HEADER } from '@tagave/update
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getAuthHandle } from '../../middleware/auth.js';
 import { getBoss } from '../../boss.js';
-import { updaterUrl } from '../core/updater.js';
+import { refuseNonPrivate, updaterUrl } from '../core/updater.js';
 
 export async function createMusicFolderRoutes(fastify: FastifyInstance) {
   fastify.get('/system/music-folder', async (): Promise<MusicFolderResponse> => {
@@ -59,6 +59,8 @@ export function parseHealBody(body: unknown): HealBody | null {
 
 /** Registered outside the signed-in routes, next to /internal/updater/versions. */
 export async function createMusicFolderInternalRoutes(fastify: FastifyInstance) {
+  fastify.addHook('onRequest', refuseNonPrivate);
+
   fastify.get('/internal/updater/music', { logLevel: 'warn' }, async (request) => {
     verify(request, 'GET', '');
     const { sql } = getAuthHandle();

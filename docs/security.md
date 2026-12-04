@@ -232,13 +232,35 @@ The player is an optional service (compose profile `player`): an unmodified [Nav
 
 **Lidarr.** The API key (Settings › Modules › Lidarr) is sealed with `APP_SECRET` in the module's own settings, sent only in the `X-Api-Key` header from the app and the identify worker, and never shown, logged or sent to the browser. The address must be http or https; calls time out after 10 seconds, follow no redirect, read at most 2 MB, and every answer is checked field by field before use. A failure is told in a few fixed words (Can't reach, Not Lidarr, Wrong API key, Timed out); nothing the other address sent is shown or logged, so Test cannot be used to read other services on your network. The saved key goes only to the saved address; Test is limited to 10 a minute. Connect, disconnect, Get and Cancel go to the audit log.
 
-**Network.** Navidrome's port (4533 by default, `TAGAVE_PLAYER_PORT`) is published on this computer's network, like tagave's own port, so phone apps at home can reach it. Phone apps log in with their own Navidrome user. To use them away from home, reach the port through a VPN (WireGuard, Tailscale) or put it behind your HTTPS reverse proxy. Never forward it from your router: it would answer the whole internet, over plain http. On Linux, Docker publishes ports past ufw and firewalld, so a firewall rule does not close it. Public share links, Navidrome's Jellyfin API and its anonymous usage reports (the insights collector) are turned off in the compose file.
+**Network.** Navidrome's port (4533 by default, `TAGAVE_PLAYER_PORT`) is published on this computer's network, like tagave's own port. Phone apps do not need it: they sign in through tagave's own address, at home and away ([Phone apps through tagave](#phone-apps-through-tagave-rest)). `TAGAVE_PLAYER_BIND=127.0.0.1` publishes the port on this computer only, and `install-tagave.sh enable-tunnel` sets it. Never forward it from your router: it would answer the whole internet, over plain http. On Linux, Docker publishes ports past ufw and firewalld, so a firewall rule does not close it. Public share links, Navidrome's Jellyfin API and its anonymous usage reports (the insights collector) are turned off in the compose file.
 
 **The stream proxy.** The browser streams through tagave, never from Navidrome directly. Every stream needs a tagave session. Each user can hold only a few streams at once (`TAGAVE_PLAYER_MAX_STREAMS`, 4 by default), with a cap for the whole server, and a request to Navidrome that does not answer or stops sending in time is cut off.
 
 **Cast links.** A cast device (Chromecast, AirPlay) fetches the music without your browser's session, from a link `POST /api/v1/player/cast-url` makes (see [Cast to a speaker or TV](install.md#cast-to-a-speaker-or-tv)). Each link carries a token signed with `APP_SECRET` (HMAC-SHA256, truncated to 128 bits) that names one track, or one album's cover, and the person who asked, and expires after 6 hours. `/api/v1/player/cast/:token` and `/api/v1/player/cast-cover/:token` take no session: the token is the whole credential, and changing any part of it breaks the signature. Every request checks the person again, so a link stops working when its account is turned off or closed; rotating `APP_SECRET` ends every link. The audio streams as the person's own Navidrome user and counts toward their stream limit. Each person can make 60 links a minute. Tokens are cut from the request log and the error log, like invite links. Cast links are not written to the audit log: a listener makes one for every track, which would bury the entries that matter, and the link names nothing a play event does not already record.
 
 **Your responsibility.** tagave streams files you already have, to you and your household. It ships no music and fetches none. A public share link makes files downloadable by anyone who has the link, which can amount to distribution in many jurisdictions. That is why sharing is off.
+
+## Phone apps through tagave (/rest)
+
+While the bundled player is on, tagave answers Subsonic apps at `/rest/*` on its own address, so one https address serves the browser and the phone apps (see [Share your library outside your home](remote-access.md#phone-apps)). With the player off, `/rest/*` answers 404. A player server of your own is not covered: exposing it is up to you.
+
+**Sign-in.** tagave checks every call before anything reaches Navidrome. It accepts the forms phone apps send: user name with token and salt (`md5(password + salt)`), or user name with password (plain or `enc:`). Other forms, such as an OpenSubsonic API key, are refused. The person must have set a phone password in Your settings › Listening, their player account must be active, and their tagave account must be neither disabled nor removed. The password is compared with the sealed one in `player_users`, in constant time. Navidrome's admin has no such row and never passes. A failure answers "Wrong username or password" and never says which part was wrong.
+
+**Limits.** Failed sign-ins are counted per user name (10 in 15 minutes) and per client address (30 in 15 minutes). A success gives its count back. Over either limit the answer is HTTP 429 with `Retry-After`. Streams and downloads count against a cap per person (`TAGAVE_PHONE_MAX_STREAMS`, 6 by default) and one for the whole server (`TAGAVE_PHONE_MAX_STREAMS_TOTAL`, 48). These are separate from the browser's cap, because phone apps download several tracks at once when they sync for offline use.
+
+**Logging.** Each failure goes to the request log with the user name and the client address, never the password or token. A user name that reaches its limit writes one entry to the audit log.
+
+**What is forwarded.** Only `/rest/<method>`, with the query or form body as sent, and a short list of request headers (range, caching and user agent). Cookies, `Authorization` and tagave's own headers are never forwarded, nor are Navidrome's web UI and its own `/api`. Answers stream back with ranges (206) passed through, under the stream proxy's timeouts, and every answer carries `Cache-Control: private, no-store`.
+
+## Setup code
+
+Without an owner, whoever creates the first account owns the install. A fresh install answers setup without a code only when the request comes straight from a private or loopback address that is not the container's default gateway, carries no proxy header (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`), and `PUBLIC_URL` is not a public host. Any other setup request, including every one through a reverse proxy or a tunnel, needs the setup code. The check does not rely on a proxy passing the client's address on.
+
+The code is 8 characters (shown as `ABCD-EFGH`), random, and used once. The app creates it at start while no owner exists, keeps it in `CACHE_DIR` (mode 600) and writes it to its log once. `tagave-doctor setup-code` (run in the app container) and `install-tagave.sh status` print it. Wrong codes are limited to 10 per address in 15 minutes. The code is deleted once the owner exists.
+
+Docker Desktop, rootless Docker and IPv6 port mappings hand every client to the app from Docker's gateway, so the app cannot tell who it is. Those setups ask for the code; `./install-tagave.sh status` shows it.
+
+`*.ts.net` counts as a private host, because Tailscale Serve reaches only your tailnet. Tailscale Funnel makes it public: finish setup before you turn Funnel on.
 
 ## Music Connections
 
@@ -293,6 +315,10 @@ Recommended setup, which closes all three:
 tagave never trusts every hop: a client could then write any address into `X-Forwarded-For` and step around every limit. `TRUST_PROXY=true` (and `yes`) from older releases now means `1`, with a warning in the log; remove it. Better Auth's sign-in limiter and the trusted-device list read the address tagave worked out this way, never the raw header. A value that is none of these stops the app at start.
 
 When requests keep arriving with `X-Forwarded-For` that tagave cannot use (a proxy on a public address, as some cloud load balancers are, or one missing from `TRUST_PROXY`), the Reverse Proxy check in Settings › Status and `tagave-doctor` warns and names the setting that fixes it. It stays quiet otherwise.
+
+**Internal routes.** The routes the updater calls (`/api/v1/internal/*`) answer 404 to a request from a public address or with a proxy header (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`). The updater connects directly and sends none, and its requests are signed as well ([The in-app updater](#the-in-app-updater)).
+
+For a public address through a Cloudflare Tunnel or your own proxy, see [Share your library outside your home](remote-access.md).
 
 ## TLS and HTTPS
 

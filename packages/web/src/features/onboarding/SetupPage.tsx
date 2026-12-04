@@ -7,14 +7,17 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useSetup } from '../../lib/auth/useAuth';
-import { useHealthChecks, useSetupRequired } from './useSystem';
+import { useHealthChecks, useSetupCodeRequired, useSetupRequired } from './useSystem';
 import { Banner, Button, TextField } from '../../ui/primitives';
 import { SetupSteps } from './SetupSteps';
 import { SystemCheckList } from './SystemCheckList';
 import {
+  accountBody,
+  clearFieldError,
   infrastructureChecks,
-  normalizeAccount,
+  nextCodeAsked,
   setupBlocked,
+  setupCodeProblem,
   validateAccount,
   type AccountErrors,
   type AccountForm,
@@ -26,6 +29,7 @@ type Screen = 'System check' | 'Owner account';
 export function SetupPage() {
   const navigate = useNavigate();
   const setupRequired = useSetupRequired();
+  const setupCodeRequired = useSetupCodeRequired();
   const [screen, setScreen] = useState<Screen>('System check');
 
   // Only a definite "already set up" leaves the wizard. An error is unknown:
@@ -42,7 +46,11 @@ export function SetupPage() {
         {screen === 'System check' ? (
           <SystemCheckScreen onContinue={() => setScreen('Owner account')} />
         ) : (
-          <AccountScreen onBack={() => setScreen('System check')} onDone={() => navigate({ to: '/onboarding' })} />
+          <AccountScreen
+            setupCodeRequired={setupCodeRequired.data === true}
+            onBack={() => setScreen('System check')}
+            onDone={() => navigate({ to: '/onboarding' })}
+          />
         )}
       </div>
     </div>
@@ -91,27 +99,47 @@ function SystemCheckScreen({ onContinue }: { onContinue: () => void }) {
   );
 }
 
-function AccountScreen({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
+export function AccountScreen({
+  onBack,
+  onDone,
+  setupCodeRequired = false,
+}: {
+  onBack: () => void;
+  onDone: () => void;
+  setupCodeRequired?: boolean;
+}) {
   const setupMutation = useSetup();
   const [form, setForm] = useState<AccountForm>({ email: '', password: '', displayName: '', contactString: '' });
   const [errors, setErrors] = useState<AccountErrors>({});
   const [showPassword, setShowPassword] = useState(false);
 
+  const serverError = setupMutation.error as { status?: number; title?: string; detail?: string } | null;
+
   const change = (field: keyof AccountForm) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setForm((prev) => ({ ...prev, [field]: value }));
-    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: undefined }));
+    setErrors((prev) => clearFieldError(prev, field));
+    // the server's code rejection belongs to the code that was sent
+    if (field === 'setupCode' && setupCodeProblem(serverError)) setupMutation.reset();
   };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const found = validateAccount(form);
+    // a visible code field must be filled (an empty one would use up a try);
+    // a hidden one is neither checked nor sent
+    const found = validateAccount(form, { setupCodeShown: showCodeField });
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    setupMutation.mutate(normalizeAccount(form), { onSuccess: onDone });
+    setupMutation.mutate(accountBody(form, showCodeField), { onSuccess: onDone });
   };
 
-  const serverError = setupMutation.error as { status?: number; detail?: string } | null;
+  const codeError = errors.setupCode ?? setupCodeProblem(serverError);
+  // also shown when the server asks although the status query has not said so
+  // latched: resetting the mutation on the first keystroke must not hide the field
+  const [codeAsked, setCodeAsked] = useState(false);
+  const askedNow = nextCodeAsked(codeAsked, serverError);
+  if (askedNow !== codeAsked) setCodeAsked(askedNow);
+  const showCodeField = setupCodeRequired || askedNow;
 
   return (
     <section aria-labelledby="account-heading" className={styles.section}>
@@ -155,6 +183,20 @@ function AccountScreen({ onBack, onDone }: { onBack: () => void; onDone: () => v
             {showPassword ? 'Hide' : 'Show'}
           </Button>
         </div>
+        {showCodeField && (
+          <TextField
+            label="Setup code"
+            autoComplete="one-time-code"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            required
+            value={form.setupCode ?? ''}
+            onChange={change('setupCode')}
+            error={codeError}
+            disabled={setupMutation.isPending}
+          />
+        )}
         <TextField
           label="Contact"
           required
@@ -166,7 +208,7 @@ function AccountScreen({ onBack, onDone }: { onBack: () => void; onDone: () => v
           disabled={setupMutation.isPending}
         />
 
-        {serverError && (
+        {serverError && !setupCodeProblem(serverError) && (
           <Banner tone="danger">
             {serverError.status === 409
               ? 'An owner account already exists. Sign in instead.'

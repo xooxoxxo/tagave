@@ -10,6 +10,7 @@ import { INVITE_TTL_DAYS, type InvitePurpose, type InviteView, type Role, type U
 import { hasLocalWayIn, refuseOidcRejoin, waysIn } from '@tagave/auth';
 import { ApiError } from '../middleware/errorHandler.js';
 import { toRole } from '../middleware/auth.js';
+import { invalidateGatewayCredentials } from './subsonicGateway/cache.js';
 
 /** Held (transaction-scoped) while a change checks "at least one owner". */
 export const USERS_LOCK_KEY = 7_302_026_116;
@@ -220,6 +221,8 @@ export async function changeUser(
       await tx`update users set disabled_at = null, updated_at = now() where id = ${userId}`;
     }
   });
+  // after the commit: a phone app's cached sign-in must not outlive the change
+  if (change.disabled !== undefined) invalidateGatewayCredentials(userId);
 }
 
 /**
@@ -268,6 +271,7 @@ export async function removeUser(sql: postgres.Sql, actorId: string, userId: str
              two_factor_enabled = false, updated_at = now()
        where id = ${userId}`;
   });
+  invalidateGatewayCredentials(userId);
 }
 
 export interface ClaimedLink {
