@@ -5,7 +5,7 @@
  * internet.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export interface FakeSong { id: string; title: string; track: number; discNumber: number; path: string; musicBrainzId?: string; duration: number; albumId?: string; artist?: string; album?: string }
@@ -62,6 +62,8 @@ export function fakeNavidrome(adminPassword: string) {
     tokens: new Map<string, string>(),
     /** every request's path, in order: a test proves the server was never asked */
     requests: [] as string[],
+    /** every request's headers, in the same order (the Subsonic gateway tests) */
+    requestHeaders: [] as IncomingHttpHeaders[],
     /** OpenSubsonic flag & extensions (sonicSimilarity bridge tests) */
     openSubsonic: true,
     extensions: [] as Array<{ name: string; versions: number[] }>,
@@ -130,6 +132,7 @@ export function fakeNavidrome(adminPassword: string) {
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://x');
     state.requests.push(url.pathname);
+    state.requestHeaders.push(req.headers);
     // ---- the native API ----
     if (url.pathname === '/auth/login' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)) || '{}') as { username?: string; password?: string };

@@ -392,6 +392,9 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/users/sign-in-service': 'users.manage',
   'PUT /api/v1/users/sign-in-service': 'users.manage',
   'POST /api/v1/users/sign-in-service/test': 'users.manage',
+  // The Subsonic gateway for phone apps (routes/extensions/subsonicGateway.ts): no session; it checks the person's phone password itself before anything is forwarded.
+  'GET /rest/*': 'public',
+  'POST /rest/*': 'public',
 };
 
 /**

@@ -22,6 +22,12 @@ describe('redactUrl', () => {
     const all = redactUrl('/x?code_verifier=v&refresh_token=r&access_token=a&client_secret=c&Code=up');
     for (const v of ['=v&', '=r&', '=a&', '=c&', '=up']) expect(all).not.toContain(v);
   });
+  it('hides a phone app\'s password, token and salt on the Subsonic gateway, and only there', () => {
+    const out = redactUrl('/rest/ping.view?u=anna&p=enc:7365&t=abc&s=salt&apiKey=k&v=1.16.1&c=Symfonium');
+    expect(out).toBe('/rest/ping.view?u=anna&p=%5Bredacted%5D&t=%5Bredacted%5D&s=%5Bredacted%5D&apiKey=%5Bredacted%5D&v=1.16.1&c=Symfonium');
+    expect(redactUrl('/REST%2Fping?p=secret')).not.toContain('secret');
+    expect(redactUrl('/api/v1/search?p=2&s=x')).toBe('/api/v1/search?p=2&s=x');
+  });
   it('leaves other URLs alone', () => {
     expect(redactUrl('/api/v1/libraries/abc/albums?limit=50')).toBe('/api/v1/libraries/abc/albums?limit=50');
     expect(redactUrl('/api/v1/users/invites')).toBe('/api/v1/users/invites');

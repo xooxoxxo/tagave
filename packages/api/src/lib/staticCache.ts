@@ -25,13 +25,23 @@ export function staticCacheControl(filePath: string): string {
 export function servesAppShell(method: string, url: string): boolean {
   if (method !== 'GET') return false;
   const pathname = (url.split('?')[0] ?? '').toLowerCase();
+  if (isSubsonicPath(pathname)) return false;
   return !NO_SHELL_PREFIXES.some((p) => pathname === p.slice(0, -1) || pathname.startsWith(p));
+}
+
+/**
+ * The Subsonic gateway's tree (/rest, and /rest followed by an encoded
+ * slash): a phone app reads it, so an unknown path there is a 404, never the
+ * app shell, and never cached.
+ */
+function isSubsonicPath(pathname: string): boolean {
+  return /^\/rest(?:\/|%2f|%5c|\\|$)/i.test(pathname);
 }
 
 const NO_SHELL_PREFIXES = ['/api/', '/assets/', '/mc/', '/.well-known/'];
 
-/** Paths whose every answer, a 404 included, must never be cached (the /mc feeds). */
+/** Paths whose every answer, a 404 included, must never be cached (the /mc feeds, the Subsonic gateway). */
 export function isNoStorePath(url: string): boolean {
   const pathname = (url.split('?')[0] ?? '').toLowerCase();
-  return pathname === '/mc' || pathname.startsWith('/mc/');
+  return pathname === '/mc' || pathname.startsWith('/mc/') || isSubsonicPath(pathname);
 }

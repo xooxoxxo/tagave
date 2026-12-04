@@ -96,9 +96,9 @@ export const castMintLimit = new RateLimiter(60, 60_000);
 /** Server connection test/save mutations per user (SSRF/probing protection). */
 export const serverMutationLimit = new RateLimiter(10, 60_000);
 /** Headers from the player server must arrive within this. */
-const UPSTREAM_HEADERS_MS = 20_000;
+export const UPSTREAM_HEADERS_MS = 20_000;
 /** A stream that sends nothing for this long is cut (a stalled server or a stuck transcode). */
-const UPSTREAM_IDLE_MS = 60_000;
+export const UPSTREAM_IDLE_MS = 60_000;
 
 const PASSTHROUGH_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag'];
 

@@ -30,6 +30,7 @@ import {
   type SubsonicServer,
 } from '@tagave/core/player';
 import type { PlayerAccountView } from '@tagave/shared';
+import { invalidateGatewayCredentials } from './subsonicGateway/cache.js';
 
 type Sql = postgres.Sql;
 
@@ -175,6 +176,7 @@ export async function setPhonePassword(sql: Sql, backend: PlayerBackend, userId:
       last_error = null, last_error_at = null, updated_at = now()
     where user_id = ${userId} and server_key = ${backend.key}
     returning user_id, server_key, username, server_user_id, password_sealed, source, phone_password, state, server_scrobbles, last_error`;
+  invalidateGatewayCredentials(userId);
   return rows[0]!;
 }
 
@@ -190,6 +192,7 @@ export async function clearPhonePassword(sql: Sql, backend: PlayerBackend, userI
   await sql`
     update player_users set password_sealed = ${sealSecret(password, appSecret())}, phone_password = false, server_user_id = ${id}, updated_at = now()
     where user_id = ${userId} and server_key = ${backend.key}`;
+  invalidateGatewayCredentials(userId);
 }
 
 /** The person's login on the owner's own server; tested before it is saved. */
@@ -302,4 +305,5 @@ async function lockOrUnlock(sql: Sql, backend: PlayerBackend, userId: string, st
     update player_users set password_sealed = ${sealSecret(password, appSecret())}, phone_password = false, state = ${state},
       server_user_id = ${id}, last_error = null, last_error_at = null, updated_at = now()
     where user_id = ${userId} and server_key = ${backend.key}`;
+  invalidateGatewayCredentials(userId);
 }
