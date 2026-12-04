@@ -122,13 +122,16 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
         select local_track_id::text as id from dj_track_analysis
          where audio_hash = ${audioHash} and error is null and local_track_id <> ${localTrackId} limit 1`;
       if (twin) {
+        // this file's own lab measurement, when current, over the twin's loudness
+        const lab = await labLoudness(ctx, t, file);
         await ctx.sql`
           insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence,
                                          first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error,
                                          lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence)
           select ${localTrackId}, audio_hash, ${file.size}, ${file.mtime}, duration_ms, bpm, bpm_confidence,
                  first_beat_ms, trim_start_ms, trim_end_ms, peaks, now(), null,
-                 lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence
+                 coalesce(${lab?.lufs ?? null}::real, lufs_integrated), coalesce(${lab?.peak ?? null}::real, true_peak_dbtp),
+                 camelot_key, musical_key, key_confidence
             from dj_track_analysis where local_track_id = ${twin.id}
           on conflict (local_track_id) do update set
             audio_hash = excluded.audio_hash, file_size_bytes = excluded.file_size_bytes, file_mtime = excluded.file_mtime,

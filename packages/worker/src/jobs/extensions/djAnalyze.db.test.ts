@@ -324,6 +324,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !ffmpegAvailable())('dj.analyz
       expect(ru.tp).toBeCloseTo(-0.4, 4);
     }, 60_000);
 
+    it("a copy takes its own file's integrity-lab loudness over the twin's", async () => {
+      const a = await track('kl-twinlab-a', { bpm: 118, seconds: 5, seed: 45 }, { trackNo: 42, title: 'Twin L' });
+      const b = await track('kl-twinlab-b', { bpm: 118, seconds: 5, seed: 45 }, { trackNo: 43, title: 'Twin L (b)' });
+      await djAnalyzeJob(ctx, { localTrackId: a.trackId }, fake());
+      await lab(b.fileId);
+      expect(await djAnalyzeJob(ctx, { localTrackId: b.trackId }, fake())).toEqual({ outcome: 'copied' });
+      const r = await keyRow(b.trackId);
+      expect(r.lufs).toBeCloseTo(-11.2, 4);
+      expect(r.tp).toBeCloseTo(-1.1, 4);
+      expect(r.camelot_key).toBe('8A');
+      expect((await keyRow(a.trackId)).lufs).toBeCloseTo(-9.5, 4);
+    }, 60_000);
+
     it('a copy of measured audio carries key and loudness', async () => {
       const a = await track('kl-twin-a', { bpm: 118, seconds: 5, seed: 9 }, { trackNo: 34, title: 'Twin K' });
       const b = await track('kl-twin-b', { bpm: 118, seconds: 5, seed: 9 }, { trackNo: 35, title: 'Twin K (b)' });

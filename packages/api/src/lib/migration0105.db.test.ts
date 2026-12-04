@@ -80,7 +80,7 @@ describe.skipIf(!url)('0105 on an install with dj analyses (integration)', () =>
       const [t] = await sql`insert into local_tracks (audio_file_id, origin) values (${f!['id']}, 'file') returning id::text as id`;
       ids[name] = t!['id'] as string;
     }
-    // as 0.28 left them: an analysed track, a silent one (no trim, nothing to measure), a failure
+    // as 0.28 left them: an analysed track, a quiet one (no trim), a failure
     await sql`insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence, first_beat_ms, trim_start_ms, trim_end_ms, peaks)
               values (${ids.analysed}, ${'a'.repeat(64)}, 1000, 1700000000000, 200000, 124, 0.9, 120, 40, 199000, ${Buffer.alloc(900)}),
                      (${ids.silent}, ${'b'.repeat(64)}, 1000, 1700000000000, 10000, null, null, null, null, null, ${Buffer.alloc(900)})`;
@@ -109,8 +109,11 @@ describe.skipIf(!url)('0105 on an install with dj analyses (integration)', () =>
     expect(needs!['needs']).toBe(true);
   });
 
-  it('a silent track and a failure are left as they are', async () => {
-    expect(await read(ids.silent)).toMatchObject({ audio_hash: 'b'.repeat(64), mtime: 1700000000000 });
+  it('a quiet track (no trim: nothing above -45 dBFS, yet a loudness to measure) is marked too', async () => {
+    expect(await read(ids.silent)).toMatchObject({ audio_hash: null, mtime: null, size: 1000, trim_start_ms: null, error: null });
+  });
+
+  it('a failure is left as it is (the sweep retries it after a week)', async () => {
     expect(await read(ids.failed)).toMatchObject({ mtime: 1700000000000, error: 'ffmpeg: bad' });
   });
 });
