@@ -14,11 +14,12 @@
  * then the rest album by album.
  *
  * A track needs it when it has no row, or its file's size or mtime changed
- * since (a failed one after a week too). A changed file is hashed first
+ * since (a failed one after a week too; migration 0105 marks the tracks
+ * analysed before key and loudness that way). A changed file is hashed first
  * (its audio packets, no decode): the same audio keeps its row (a re-tag),
  * another track with that audio lends its row (a copy), only new audio is
  * decoded. The loudness is the integrity lab's (file_audio_analysis) when
- * it is current for the file, else the analyzer's. Skips when the module is
+ * it is current for the file, else the analyzer's (a re-tag looks again). Skips when the module is
  * off (Settings › Modules).
  */
 import path from 'node:path';
@@ -106,8 +107,14 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
     const audioHash = await decoder.hash(full, window, t.root_id);
     if (!force) {
       // a re-tag: the same audio, a new size and mtime
+      // (the lab may have measured the file as it is now: its loudness replaces the row's)
       if (t.a_hash === audioHash && !t.a_error) {
-        await ctx.sql`update dj_track_analysis set file_size_bytes = ${file.size}, file_mtime = ${file.mtime} where local_track_id = ${localTrackId}`;
+        const lab = await labLoudness(ctx, t, file);
+        await ctx.sql`
+          update dj_track_analysis set file_size_bytes = ${file.size}, file_mtime = ${file.mtime},
+                 lufs_integrated = coalesce(${lab?.lufs ?? null}::real, lufs_integrated),
+                 true_peak_dbtp = coalesce(${lab?.peak ?? null}::real, true_peak_dbtp)
+           where local_track_id = ${localTrackId}`;
         return 'rehashed';
       }
       // a copy of audio already measured
@@ -135,16 +142,10 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
     }
     const started = Date.now();
     const a = await decoder.analyze(full, window, t.root_id);
-    // the integrity lab's loudness for this very file, when it is current, is the one shown (a cue track is a window of the file, so never)
-    if (t.origin !== 'cue') {
-      const [lab] = await ctx.sql<Array<{ lufs: number; peak: number | null }>>`
-        select lufs_integrated::float8 as lufs, true_peak_dbtp::float8 as peak from file_audio_analysis
-         where file_id = ${t.file_id} and file_size_bytes is not distinct from ${file.size} and file_mtime is not distinct from ${file.mtime}
-           and lufs_integrated is not null`;
-      if (lab) {
-        a.lufsIntegrated = lab.lufs;
-        a.truePeakDbtp = lab.peak ?? a.truePeakDbtp;
-      }
+    const lab = await labLoudness(ctx, t, file);
+    if (lab) {
+      a.lufsIntegrated = lab.lufs;
+      a.truePeakDbtp = lab.peak ?? a.truePeakDbtp;
     }
     await saveDjAnalysis(ctx.sql, localTrackId, { audioHash, fileSizeBytes: file.size, fileMtime: file.mtime, ...a });
     log.debug({ ms: Date.now() - started, bpm: a.bpm, durationMs: a.durationMs }, 'dj analysis done');
@@ -157,6 +158,20 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
     await recordDjError(ctx.sql, localTrackId, message, file);
     return 'failed';
   }
+}
+
+/**
+ * The integrity lab's loudness for this very file, when it measured the file
+ * as it is now; it is the one shown. Never for a cue track (a window of the
+ * file). Its true peak may be missing: the caller keeps its own then.
+ */
+async function labLoudness(ctx: WorkerContext, t: TrackRow, file: { size: number | null; mtime: number | null }): Promise<{ lufs: number; peak: number | null } | null> {
+  if (t.origin === 'cue') return null;
+  const [lab] = await ctx.sql<Array<{ lufs: number; peak: number | null }>>`
+    select lufs_integrated::float8 as lufs, true_peak_dbtp::float8 as peak from file_audio_analysis
+     where file_id = ${t.file_id} and file_size_bytes is not distinct from ${file.size} and file_mtime is not distinct from ${file.mtime}
+       and lufs_integrated is not null`;
+  return lab ?? null;
 }
 
 /** The next tracks that need analysing, in the sweep's order (one library's only, for a test); none in a music folder that is not online. */

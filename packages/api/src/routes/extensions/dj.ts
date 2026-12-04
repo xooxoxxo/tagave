@@ -57,8 +57,9 @@ async function requireOn(sql: Sql): Promise<void> {
 }
 
 /**
- * A row in need of dj.analyze: none, its file changed since, or a failure
- * a week old (the sweep's rule, worker › jobs/djAnalyze.ts).
+ * A row in need of dj.analyze: none, its file changed since (or analysed
+ * before key and loudness: migration 0105 clears its mtime), or a failure a
+ * week old (the sweep's rule, worker › jobs/djAnalyze.ts).
  */
 const NEEDS_ANALYSIS = `(d.local_track_id is null
   or d.file_size_bytes is distinct from f.size_bytes

@@ -258,6 +258,71 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !ffmpegAvailable())('dj.analyz
       expect(r.tp).toBeCloseTo(-0.4, 4);
     }, 60_000);
 
+    /** A row as 0.28 wrote it, after 0105 marked it (migration 0105: no hash, no mtime, no loudness, no key). */
+    const preHarmonic = async (trackId: string, fileId: string) => {
+      const [f] = await sql`select size_bytes from files where id = ${fileId}`;
+      await sql`insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence, first_beat_ms, trim_start_ms, trim_end_ms, peaks)
+                values (${trackId}, null, ${f.size_bytes}, null, 5000, 120, 0.9, 100, 0, 5000, ${Buffer.alloc(900)})`;
+    };
+
+    it('a track analysed before key and loudness is swept and measured again, not copied', async () => {
+      const a = await track('kl-old-a', { bpm: 118, seconds: 5, seed: 41 }, { trackNo: 37, title: 'Old' });
+      const b = await track('kl-old-b', { bpm: 118, seconds: 5, seed: 41 }, { trackNo: 38, title: 'Old (copy)' });
+      await preHarmonic(a.trackId, a.fileId);
+      await preHarmonic(b.trackId, b.fileId);
+      const candidates = await djSweepCandidates(sql, 1000, libraryId);
+      expect(candidates).toEqual(expect.arrayContaining([a.trackId, b.trackId]));
+      // the sweep queues them like any other track
+      await djAnalyzeJob(ctx, { sweep: true });
+      const queued = sent.filter((s) => (s.data as any).localTrackId).map((s) => (s.data as any).localTrackId);
+      expect(queued.length === SWEEP_BATCH || (queued.includes(a.trackId) && queued.includes(b.trackId))).toBe(true);
+      let decoded = 0;
+      const counting = fake();
+      const analyze = counting.analyze;
+      counting.analyze = (...args) => { decoded++; return analyze(...args); };
+      // the twin of a stale row is no shortcut: decoded
+      expect(await djAnalyzeJob(ctx, { localTrackId: a.trackId }, counting)).toEqual({ outcome: 'analyzed' });
+      expect(decoded).toBe(1);
+      expect(await keyRow(a.trackId)).toMatchObject({ camelot_key: '8A', lufs: -9.5 });
+      // the copy now takes the fresh row, never the stale one's nulls
+      expect(await djAnalyzeJob(ctx, { localTrackId: b.trackId }, counting)).toEqual({ outcome: 'copied' });
+      expect(decoded).toBe(1);
+      expect(await keyRow(b.trackId)).toMatchObject({ camelot_key: '8A', lufs: -9.5 });
+      const after = await djSweepCandidates(sql, 1000, libraryId);
+      expect(after).not.toContain(a.trackId);
+      expect(after).not.toContain(b.trackId);
+    }, 60_000);
+
+    it("a re-tag takes the integrity lab's loudness for the file as it is now", async () => {
+      const t = await track('kl-retag', { bpm: 120, seconds: 5, seed: 42 }, { trackNo: 39 });
+      await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake());
+      // the same audio with a new mtime (a re-tag), and the lab has measured the file since
+      await sql`update files set mtime = mtime + 5000 where id = ${t.fileId}`;
+      await lab(t.fileId);
+      expect(await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake())).toEqual({ outcome: 'rehashed' });
+      const r = await keyRow(t.trackId);
+      expect(r.lufs).toBeCloseTo(-11.2, 4);
+      expect(r.tp).toBeCloseTo(-1.1, 4);
+      expect(r.camelot_key).toBe('8A');
+    }, 60_000);
+
+    it("a re-tag keeps the row's true peak when the lab has none, and its loudness when the lab is stale", async () => {
+      const t = await track('kl-retag-nopeak', { bpm: 120, seconds: 5, seed: 43 }, { trackNo: 40 });
+      const u = await track('kl-retag-stale', { bpm: 120, seconds: 5, seed: 44 }, { trackNo: 41 });
+      await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake());
+      await djAnalyzeJob(ctx, { localTrackId: u.trackId }, fake());
+      await sql`update files set mtime = mtime + 5000 where id = any(${[t.fileId, u.fileId]}::uuid[])`;
+      await lab(t.fileId, { tp: null });
+      await lab(u.fileId, { size: 1 });
+      expect(await djAnalyzeJob(ctx, { localTrackId: t.trackId }, fake())).toEqual({ outcome: 'rehashed' });
+      expect(await djAnalyzeJob(ctx, { localTrackId: u.trackId }, fake())).toEqual({ outcome: 'rehashed' });
+      const [rt, ru] = [await keyRow(t.trackId), await keyRow(u.trackId)];
+      expect(rt.lufs).toBeCloseTo(-11.2, 4);
+      expect(rt.tp).toBeCloseTo(-0.4, 4);
+      expect(ru.lufs).toBeCloseTo(-9.5, 4);
+      expect(ru.tp).toBeCloseTo(-0.4, 4);
+    }, 60_000);
+
     it('a copy of measured audio carries key and loudness', async () => {
       const a = await track('kl-twin-a', { bpm: 118, seconds: 5, seed: 9 }, { trackNo: 34, title: 'Twin K' });
       const b = await track('kl-twin-b', { bpm: 118, seconds: 5, seed: 9 }, { trackNo: 35, title: 'Twin K (b)' });
