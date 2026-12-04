@@ -22,6 +22,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
   const aliceId = randomUUID();
   const bobId = randomUUID();
   const carolId = randomUUID(); // one listen at 00:30 on 1 January 2026, Amsterdam time
+  const daveId = randomUUID(); // one matched play and one the player server could not match (no library)
   const libA = randomUUID();
   const libB = randomUUID();
 
@@ -74,7 +75,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
     await sql`insert into users (id, email, password_hash) values
       (${aliceId}, ${`alice-${aliceId}@t.com`}, 'x'),
       (${bobId}, ${`bob-${bobId}@t.com`}, 'x'),
-      (${carolId}, ${`carol-${carolId}@t.com`}, 'x')`;
+      (${carolId}, ${`carol-${carolId}@t.com`}, 'x'),
+      (${daveId}, ${`dave-${daveId}@t.com`}, 'x')`;
     await sql`insert into libraries (id, owner_user_id, name, settings) values
       (${libA}, ${aliceId}, 'Main', '{}'::jsonb),
       (${libB}, ${aliceId}, 'Archive', '{}'::jsonb)`;
@@ -172,6 +174,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
     await sql`insert into listens (library_id, user_id, release_group_id, release_id, listened_at, format, source) values
       (${libA}, ${carolId}, ${rg3}, ${rel3}, '2025-12-31T23:30:00.000Z', 'vinyl', 'manual')`;
 
+    // --- Dave: a matched play in libA and an unmatched server play (library_id null, no local album), both in 2023 ---
+    await sql`insert into player_plays (user_id, library_id, dedupe_key, source, local_album_id, release_id, title, artist, album, duration_ms, played_ms, started_at, heard, scrobbles) values
+      (${daveId}, ${libA}, 'd-1', 'web', ${alb2}, ${rel2}, 'Bridge', 'Amon Tobin', 'Permutation', 240000, 240000, '2023-05-01T10:00:00.000Z', true, true),
+      (${daveId}, null, 'd-unmatched', 'server', null, null, 'Unmatched Song', 'Somebody', 'Elsewhere', 180000, 180000, '2023-05-02T10:00:00.000Z', true, true)`;
+
     const { errorHandler } = await import('../../middleware/errorHandler.js');
     const { createListeningLedgerRoutes } = await import('./listeningLedger.js');
     const { createPlayerListeningRoutes } = await import('./playerListening.js');
@@ -196,7 +203,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
       await sql`delete from labels where id in (${labelWarp}, ${labelNinja}, ${labelBob})`;
       await sql`delete from artists where id in (${artistA}, ${artistB}, ${artistBob})`;
       await sql`delete from listens where user_id = ${carolId}`;
-      await sql`delete from users where id in (${aliceId}, ${bobId}, ${carolId})`;
+      await sql`delete from player_plays where user_id = ${daveId}`;
+      await sql`delete from users where id in (${aliceId}, ${bobId}, ${carolId}, ${daveId})`;
       await sql.end({ timeout: 5 });
     }
   });
@@ -381,6 +389,27 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
     expect((await get('window=2026')).summary.totalPlays).toBe(0);
     // an unknown zone is refused
     expect((await app.inject({ method: 'GET', url: '/api/v1/me/listening/ledger?tz=Mars/Olympus', headers: as(carolId) })).statusCode).toBe(400);
+  });
+
+  it('keeps the person\'s unmatched player-server plays (no library) in every library\'s ledger', async () => {
+    const get = async (q: string) => {
+      const res = await app.inject({ method: 'GET', url: `/api/v1/me/listening/ledger?${q}`, headers: as(daveId) });
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+    for (const scoped of [await get(`window=2023&libraryId=${libA}`), await get('window=2023')]) {
+      expect(scoped.summary.totalPlays).toBe(2);
+      expect(scoped.summary.totalMinutes).toBe(7);
+      const titles = scoped.timeline.flatMap((d: { items: Array<{ title: string }> }) => d.items.map((i) => i.title));
+      expect(titles).toEqual(['Unmatched Song', 'Bridge']);
+      // tops count what they can name: the matched album only
+      expect(scoped.topAlbums.map((a: { id: string }) => a.id)).toEqual([alb2]);
+    }
+    expect((await get(`window=all&libraryId=${libA}`)).availableYears).toEqual([2023]);
+    // another library still holds only its own matched plays, plus the unmatched one
+    const libBView = await get(`window=2023&libraryId=${libB}`);
+    expect(libBView.summary.totalPlays).toBe(1);
+    expect(libBView.timeline.flatMap((d: { items: Array<{ title: string }> }) => d.items.map((i) => i.title))).toEqual(['Unmatched Song']);
   });
 
   it('keeps legacy GET /api/v1/me/listening/history intact for backward compatibility', async () => {

@@ -35,27 +35,38 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const YEAR_RE = /^(19|20)\d{2}$/;
 
 /** `date`'s wall-clock fields in `tz`. */
+const formatters = new Map<string, Intl.DateTimeFormat>();
 function zonedParts(date: Date, tz: string): { y: number; m: number; d: number; h: number; min: number; s: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
-  }).formatToParts(date);
+  let format = formatters.get(tz);
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+    });
+    formatters.set(tz, format);
+  }
+  const parts = format.formatToParts(date);
   const n = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
   return { y: n('year'), m: n('month') - 1, d: n('day'), h: n('hour'), min: n('minute'), s: n('second') };
 }
 
-/** How far `tz` is ahead of UTC at `date`, in ms. */
-function zoneOffsetMs(date: Date, tz: string): number {
-  const p = zonedParts(date, tz);
-  return Date.UTC(p.y, p.m, p.d, p.h, p.min, p.s) - Math.floor(date.getTime() / 1000) * 1000;
-}
-
-/** The instant of local midnight on y-m-d (month 0-based, may overflow) in `tz`. */
+/**
+ * The first instant of the local date y-m-d (month 0-based, may overflow) in
+ * `tz`. Usually local midnight; where a clock change skips midnight (America/
+ * Lima, 1 January 1990) it is the moment the day begins. The local date only
+ * moves forward with time, so a binary search over a 36-hour span around the
+ * wall-clock guess finds it to the millisecond.
+ */
 export function zonedMidnight(y: number, m: number, d: number, tz: string): Date {
   const wall = Date.UTC(y, m, d, 0, 0, 0, 0);
-  let at = wall - zoneOffsetMs(new Date(wall), tz);
-  // a DST change between the guess and the answer: correct once with the offset there
-  at = wall - zoneOffsetMs(new Date(at), tz);
-  return new Date(at);
+  const target = new Date(wall).toISOString().slice(0, 10);
+  let lo = wall - 18 * 3_600_000; // still the day before in every zone (offsets reach -12 h)
+  let hi = wall + 18 * 3_600_000; // already the day in every zone (offsets reach +14 h)
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (zonedDay(new Date(mid), tz) >= target) hi = mid;
+    else lo = mid;
+  }
+  return new Date(hi);
 }
 
 /** `date`'s calendar day (YYYY-MM-DD) in `tz`. */
@@ -131,7 +142,11 @@ function userEventsFragment(sql: Sql, userId: string, libraryId: string | null) 
       left join releases r on r.id = coalesce(pp.release_id, la.release_id)
      where pp.user_id = ${userId}::uuid
        and pp.heard = true
-       and (${libraryId}::uuid is null or coalesce(pp.library_id, la.library_id) = ${libraryId}::uuid)
+       -- a play the player server could not match to a local track has no library:
+       -- it is still this person's listening, so every library's ledger keeps it
+       and (${libraryId}::uuid is null
+            or coalesce(pp.library_id, la.library_id) = ${libraryId}::uuid
+            or coalesce(pp.library_id, la.library_id) is null)
     union all
     select pl.id as event_id,
            'album_listen'::text as kind,

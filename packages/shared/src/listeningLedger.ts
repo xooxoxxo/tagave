@@ -18,8 +18,16 @@ export const listeningLedgerWindowSchema = z
   )
   .default('month');
 
-/** An IANA time zone this runtime knows (Europe/Amsterdam, UTC). */
+/**
+ * The shape of an IANA zone name: an area, then `/`-separated parts (Europe/Amsterdam,
+ * America/Argentina/Buenos_Aires, Etc/GMT+5, UTC). Numeric offsets (+02:00, UTC+2)
+ * and POSIX strings (EST5EDT) are refused: Postgres reads them with other signs.
+ */
+const IANA_NAME_RE = /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/;
+
+/** An IANA time zone name this runtime knows (Europe/Amsterdam, UTC); never a numeric offset. */
 export function isValidTimeZone(tz: string): boolean {
+  if (!IANA_NAME_RE.test(tz)) return false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: tz });
     return true;
@@ -28,13 +36,19 @@ export function isValidTimeZone(tz: string): boolean {
   }
 }
 
+/** The zone's canonical IANA name (Asia/Calcutta becomes Asia/Kolkata, utc becomes UTC), the one sent to SQL. */
+export function canonicalTimeZone(tz: string): string {
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz }).resolvedOptions().timeZone;
+}
+
 /** The calendar the window and the timeline's days follow; UTC when absent. */
 export const listeningLedgerTimeZoneSchema = z
   .string()
   .trim()
   .min(1)
   .max(64)
-  .refine(isValidTimeZone, 'tz must be an IANA time zone name')
+  .refine(isValidTimeZone, 'tz must be an IANA time zone name (Europe/Amsterdam), not an offset')
+  .transform(canonicalTimeZone)
   .default('UTC');
 
 export const listeningLedgerQuerySchema = z.object({
