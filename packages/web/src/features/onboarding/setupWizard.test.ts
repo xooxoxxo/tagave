@@ -9,6 +9,7 @@ import {
   nextCodeAsked,
   normalizeAccount,
   setupCodeProblem,
+  accountBody,
   setupBlocked,
   stepNumber,
   validateAccount,
@@ -198,8 +199,20 @@ describe('setup code', () => {
   });
 
   it('stays valid with a code, and rejects one the server would (over 64 characters)', () => {
-    expect(validateAccount({ ...good, setupCode: 'ab12' })).toEqual({});
-    expect(validateAccount({ ...good, setupCode: 'x'.repeat(65) }).setupCode).toBeTruthy();
+    expect(validateAccount({ ...good, setupCode: 'ab12' }, { setupCodeShown: true })).toEqual({});
+    expect(validateAccount({ ...good, setupCode: 'x'.repeat(65) }, { setupCodeShown: true }).setupCode).toBeTruthy();
+  });
+
+  it('asks for the code when its field is shown and left empty, before anything is sent', () => {
+    expect(validateAccount(good, { setupCodeShown: true })).toEqual({ setupCode: 'Enter the setup code' });
+    expect(validateAccount({ ...good, setupCode: '  ' }, { setupCodeShown: true })).toEqual({ setupCode: 'Enter the setup code' });
+  });
+
+  it('neither checks nor sends the code while its field is hidden', () => {
+    expect(validateAccount(good)).toEqual({});
+    expect(validateAccount({ ...good, setupCode: 'x'.repeat(65) })).toEqual({});
+    expect('setupCode' in accountBody({ ...good, setupCode: 'ab12-cd34' }, false)).toBe(false);
+    expect(accountBody({ ...good, setupCode: ' ab12-cd34 ' }, true).setupCode).toBe('ab12-cd34');
   });
 
   it('reads the 403 "Setup code required" problem as a field error', () => {

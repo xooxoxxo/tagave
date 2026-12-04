@@ -49,15 +49,26 @@ export function setupCodeProblem(err: { status?: number; title?: string; detail?
  * Field errors for the owner account, from the shared request schema so the
  * wizard can never accept what POST /auth/setup rejects.
  */
-export function validateAccount(form: AccountForm): AccountErrors {
-  const result = setupRequestSchema.safeParse(normalizeAccount(form));
-  if (result.success) return {};
+export function validateAccount(form: AccountForm, opts: { setupCodeShown?: boolean } = {}): AccountErrors {
+  const checked = accountBody(form, opts.setupCodeShown === true);
+  const result = setupRequestSchema.safeParse(checked);
   const errors: AccountErrors = {};
-  for (const issue of result.error.issues) {
-    const field = issue.path[0] as keyof AccountForm | undefined;
-    if (field && field in MESSAGES && !errors[field]) errors[field] = MESSAGES[field];
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      const field = issue.path[0] as keyof AccountForm | undefined;
+      if (field && field in MESSAGES && !errors[field]) errors[field] = MESSAGES[field];
+    }
   }
+  // the schema allows no code (a direct client needs none); a visible field must be filled
+  if (opts.setupCodeShown && !checked.setupCode && !errors.setupCode) errors.setupCode = MESSAGES.setupCode;
   return errors;
+}
+
+/** What is sent: the trimmed form, with the setup code only while its field is shown. */
+export function accountBody(form: AccountForm, setupCodeShown: boolean): AccountForm {
+  const body = normalizeAccount(form);
+  if (!setupCodeShown) delete body.setupCode;
+  return body;
 }
 
 /** The contact rule on its own, for the settings that edit it after setup. */

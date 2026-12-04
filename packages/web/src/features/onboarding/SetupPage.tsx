@@ -12,10 +12,10 @@ import { Banner, Button, TextField } from '../../ui/primitives';
 import { SetupSteps } from './SetupSteps';
 import { SystemCheckList } from './SystemCheckList';
 import {
+  accountBody,
   clearFieldError,
   infrastructureChecks,
   nextCodeAsked,
-  normalizeAccount,
   setupBlocked,
   setupCodeProblem,
   validateAccount,
@@ -125,13 +125,12 @@ export function AccountScreen({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const found = validateAccount(form);
+    // a visible code field must be filled (an empty one would use up a try);
+    // a hidden one is neither checked nor sent
+    const found = validateAccount(form, { setupCodeShown: showCodeField });
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    const body = normalizeAccount(form);
-    // a code typed before the server stopped asking is not sent
-    if (!showCodeField) delete body.setupCode;
-    setupMutation.mutate(body, { onSuccess: onDone });
+    setupMutation.mutate(accountBody(form, showCodeField), { onSuccess: onDone });
   };
 
   const codeError = errors.setupCode ?? setupCodeProblem(serverError);
