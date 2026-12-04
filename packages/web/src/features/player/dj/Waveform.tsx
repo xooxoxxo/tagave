@@ -20,9 +20,9 @@ export interface WaveformProps {
   /** seconds into the track, read each frame */
   position: () => number;
   onSeek: (sec: number) => void;
+  /** in px: 72 on a deck, 96 for the phone's heard deck, 28 for its cue strip */
+  height?: number;
 }
-
-const HEIGHT = 72;
 
 function cssVar(name: string, fallback: string): string {
   try {
@@ -33,10 +33,10 @@ function cssVar(name: string, fallback: string): string {
   }
 }
 
-function draw(canvas: HTMLCanvasElement, width: number, peaks: number[] | null, ticks: number[], colour: string) {
+function draw(canvas: HTMLCanvasElement, width: number, height: number, peaks: number[] | null, ticks: number[], colour: string) {
   const dpr = globalThis.devicePixelRatio || 1;
   const W = Math.max(1, Math.round(width * dpr));
-  const H = Math.round(HEIGHT * dpr);
+  const H = Math.round(height * dpr);
   canvas.width = W;
   canvas.height = H;
   const c = canvas.getContext('2d');
@@ -54,11 +54,11 @@ function draw(canvas: HTMLCanvasElement, width: number, peaks: number[] | null, 
     c.fillRect(0, H / 2 - dpr * 0.5, W, dpr);
   }
   c.globalAlpha = 0.55;
-  for (const t of ticks) c.fillRect(Math.round(t * W), 0, Math.max(1, Math.round(dpr)), Math.round(5 * dpr));
+  for (const t of ticks) c.fillRect(Math.round(t * W), 0, Math.max(1, Math.round(dpr)), Math.round(Math.min(5, height / 6) * dpr));
   c.globalAlpha = 1;
 }
 
-export function Waveform({ label, peaks, durationSec, bpm, firstBeatSec, position, onSeek }: WaveformProps) {
+export function Waveform({ label, peaks, durationSec, bpm, firstBeatSec, position, onSeek, height = 72 }: WaveformProps) {
   const host = useRef<HTMLDivElement>(null);
   const base = useRef<HTMLCanvasElement>(null);
   const lit = useRef<HTMLCanvasElement>(null);
@@ -76,8 +76,8 @@ export function Waveform({ label, peaks, durationSec, bpm, firstBeatSec, positio
     const ticks = downbeats({ bpm, firstBeatSec }, durationSec);
     const paint = () => {
       const w = el.clientWidth;
-      if (base.current) draw(base.current, w, peaks, ticks, cssVar('--line-strong', '#999'));
-      if (lit.current) draw(lit.current, w, peaks, ticks, cssVar('--dew', '#276a82'));
+      if (base.current) draw(base.current, w, height, peaks, ticks, cssVar('--line-strong', '#999'));
+      if (lit.current) draw(lit.current, w, height, peaks, ticks, cssVar('--dew', '#276a82'));
     };
     paint();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(paint) : null;
@@ -87,7 +87,7 @@ export function Waveform({ label, peaks, durationSec, bpm, firstBeatSec, positio
     const mq = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
     mq?.addEventListener?.('change', paint);
     return () => { ro?.disconnect(); mo?.disconnect(); mq?.removeEventListener?.('change', paint); };
-  }, [peaks, bpm, firstBeatSec, durationSec]);
+  }, [peaks, bpm, firstBeatSec, durationSec, height]);
 
   // the playhead and the played part, each frame, by transform
   useEffect(() => {
@@ -149,6 +149,7 @@ export function Waveform({ label, peaks, durationSec, bpm, firstBeatSec, positio
     <div
       ref={host}
       className={styles.wave}
+      style={height !== 72 ? { height } : undefined}
       role="slider"
       tabIndex={durationSec ? 0 : -1}
       aria-label={label}

@@ -49,8 +49,6 @@ export interface DashboardViewProps {
   error?: boolean;
   libraryId?: string | undefined;
   showVaultShelf?: boolean;
-  /** true when the player module is enabled (guards the /settings/listening link) */
-  showListeningLink?: boolean;
   canCare?: boolean;
   setup?: boolean;
   setupDismissPending?: boolean;
@@ -154,7 +152,6 @@ export function DashboardView({
   error = false,
   libraryId,
   showVaultShelf = true,
-  showListeningLink = true,
   canCare = false,
   setup = false,
   setupDismissPending = false,
@@ -194,12 +191,20 @@ export function DashboardView({
           </section>
         )}
 
+        {/* Listening history but nothing left to jump back in to: the ledger still has a way in, with no empty shelf */}
+        {!loading && !error && jumpBackIn.length === 0 && home?.hasListening && (
+          <nav className={styles.quietLinks} aria-label="Listening">
+            <RouteLink to="/listening" className={styles.shelfLink}>Listening →</RouteLink>
+          </nav>
+        )}
+
         {/* Shelf 1: Jump back in (hidden when user has no play history) */}
         {!loading && !error && jumpBackIn.length > 0 && (
           <section className={styles.shelf} aria-labelledby="jump-heading">
             <div className={styles.shelfHead}>
               <h2 id="jump-heading" className={styles.shelfTitle}>Jump back in</h2>
-              {showListeningLink && <RouteLink to="/settings/listening" className={styles.shelfLink}>Listening ledger →</RouteLink>}
+              {/* everyone with listening history: plays, album listens and logged records, player or not */}
+              <RouteLink to="/listening" className={styles.shelfLink}>Listening ledger →</RouteLink>
             </div>
             <div className={styles.coverGrid}>
               {jumpBackIn.map((album) => (
@@ -411,7 +416,6 @@ export function DashboardPage() {
   const setup = showSetupChecklist(owner, setupSettings.data, setupRoots.data);
 
   const lidarrGet = useLidarrGet(libraryId);
-  const playerOn = useModuleOn('player');
   const listenOn = useModuleOn('listen-links');
   const listenPrefs = useListenPrefs(listenOn === true);
   const [gettingRgId, setGettingRgId] = useState<string | null>(null);
@@ -443,7 +447,6 @@ export function DashboardPage() {
       error={home.isError}
       libraryId={libraryId}
       showVaultShelf={prefs.homeVaultShelf}
-      showListeningLink={playerOn === true}
       canCare={canCare}
       setup={setup}
       setupDismissPending={dismissSetup.isPending}

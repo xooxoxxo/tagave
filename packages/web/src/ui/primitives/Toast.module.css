@@ -5,7 +5,8 @@
 .region {
   position: fixed;
   left: 50%;
-  bottom: max(24px, env(safe-area-inset-bottom));
+  /* --dj-sheet-h: the phone DJ view's sheet bar, set only while it shows */
+  bottom: calc(max(24px, env(safe-area-inset-bottom)) + var(--dj-sheet-h, 0px));
   transform: translateX(-50%);
   z-index: var(--z-toast);
   width: min(36rem, calc(100vw - 32px));
@@ -73,14 +74,14 @@
 
 /* The "tagave was updated." note holds the foot of the screen: sit above it. */
 :global(html[data-new-build]) .region {
-  bottom: calc(max(24px, env(safe-area-inset-bottom)) + 60px);
+  bottom: calc(max(24px, env(safe-area-inset-bottom)) + 60px + var(--dj-sheet-h, 0px));
 }
 
 /* the player bar holds the foot of the screen (PlayerBar sets its height) */
 :global(html[data-player-bar]) .region {
-  bottom: calc(24px + var(--player-bar-h, 0px));
+  bottom: calc(24px + var(--player-bar-h, 0px) + var(--dj-sheet-h, 0px));
 }
 
 :global(html[data-player-bar][data-new-build]) .region {
-  bottom: calc(24px + 60px + var(--player-bar-h, 0px));
+  bottom: calc(24px + 60px + var(--player-bar-h, 0px) + var(--dj-sheet-h, 0px));
 }

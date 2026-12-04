@@ -37,8 +37,18 @@ export function mainPageOf(pathname: string): MainPage | null {
   return aliases[first] ?? null;
 }
 
+/**
+ * Pages the phone's top bar names that have no sidebar link of their own
+ * (pageTitles is exactly the sidebar's list). Reached from Home and Settings.
+ */
+export const barOnlyTitles: Record<string, string> = {
+  '/listening': 'Listening',
+};
+
 /** The title the phone's top bar shows for a path, or null when it has none. */
 export function pageTitle(pathname: string): string | null {
   const page = mainPageOf(pathname);
-  return page ? pageTitles[page] : null;
+  if (page) return pageTitles[page];
+  const path = pathname.replace(/\/+$/, '') || '/';
+  return barOnlyTitles[`/${path.split('/')[1]}`] ?? null;
 }

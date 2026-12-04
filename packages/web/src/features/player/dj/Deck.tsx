@@ -3,7 +3,8 @@
  * names and the tempo heard (BPM after Pitch), the waveform, Play, Cue,
  * Sync and Pitch, then the deck's effects: Filter, the three EQ bands with
  * their kills, Echo. Driven by props (stories); DjPage connects it to
- * player/djDecks.ts.
+ * player/djDecks.ts. On a phone the heard deck is the "hero": a taller
+ * waveform and no effects (they are in the sheet, DeckEq).
  */
 import { useEffect, useRef } from 'react';
 import type { DeckView } from '../djDecks';
@@ -31,6 +32,8 @@ export interface DeckProps extends DeckHandlers {
   /** the crossfader favours this deck */
   heard: boolean;
   position: () => number;
+  /** "hero": the phone's heard deck, a taller waveform and no effects */
+  variant?: 'full' | 'hero';
 }
 
 const BANDS: Array<[EqBand, string]> = [['low', 'Low'], ['mid', 'Mid'], ['high', 'High']];
@@ -42,7 +45,7 @@ export function deckState(deck: DeckView, heard: boolean): string {
   return 'Loaded';
 }
 
-export function Deck({ letter, deck, heard, position, onToggle, onCue, onSync, onPitch, onSeek, onFilter, onBand, onKill, onEcho }: DeckProps) {
+export function Deck({ letter, deck, heard, position, onToggle, onCue, onSync, onPitch, onSeek, onFilter, onBand, onKill, onEcho, variant = 'full' }: DeckProps) {
   const name = `Deck ${letter}`;
   const bpm = effectiveBpm(deck.bpm, deck.rate);
   const empty = !deck.uid;
@@ -62,10 +65,10 @@ export function Deck({ letter, deck, heard, position, onToggle, onCue, onSync, o
         </div>
         <div className={styles.bpm}>
           <span className={styles.bpmValue}>{bpm != null ? bpm.toFixed(1) : '–'}</span>
-          <span className={styles.bpmLabel}>BPM</span>
+          <span className={styles.bpmLabel}>{deck.camelotKey ? `BPM · ${deck.camelotKey}` : 'BPM'}</span>
         </div>
       </div>
-      <Waveform label={`${name} position`} peaks={deck.peaks} durationSec={deck.durationSec} bpm={deck.bpm} firstBeatSec={deck.firstBeatSec} position={position} onSeek={onSeek} />
+      <Waveform label={`${name} position`} peaks={deck.peaks} durationSec={deck.durationSec} bpm={deck.bpm} firstBeatSec={deck.firstBeatSec} position={position} onSeek={onSeek} height={variant === 'hero' ? 96 : 72} />
       <DeckTimes position={position} duration={deck.durationSec} />
       <div className={styles.controls}>
         <EmbossIconButton label={`${deck.playing ? 'Pause' : 'Play'} ${name}`} className={styles.playKey} disabled={empty} onClick={onToggle} aria-busy={deck.loading || undefined}>
@@ -90,7 +93,7 @@ export function Deck({ letter, deck, heard, position, onToggle, onCue, onSync, o
           <span className={styles.ctlValue} aria-hidden="true">{pitchText(deck.rate)}</span>
         </div>
       </div>
-      <div className={styles.fx} role="group" aria-label={`${name} effects`}>
+      {variant === 'full' && <div className={styles.fx} role="group" aria-label={`${name} effects`}>
         <div className={styles.fxGroup}>
           <span className={styles.fxName} aria-hidden="true">Filter</span>
           <div className={styles.fxKnobs}>
@@ -116,8 +119,27 @@ export function Deck({ letter, deck, heard, position, onToggle, onCue, onSync, o
             <Knob label={`${name} echo mix`} caption="Mix" value={fx.echo.mix} min={0} max={1} step={0.01} defaultValue={0} format={(v) => (v < 0.005 ? 'Off' : `${Math.round(v * 100)} %`)} onChange={(v) => onEcho({ mix: v })} />
           </div>
         </div>
-      </div>
+      </div>}
     </section>
+  );
+}
+
+/** A deck's Filter and EQ with the kills (the phone's sheet). */
+export function DeckEq({ letter, deck, onFilter, onBand, onKill }: Pick<DeckProps, 'letter' | 'deck' | 'onFilter' | 'onBand' | 'onKill'>) {
+  const name = `Deck ${letter}`;
+  const fx = deck.fx;
+  return (
+    <div className={styles.eqRow} role="group" aria-label={`${name} EQ`}>
+      <div className={styles.band}>
+        <Knob label={`${name} filter`} caption="Filter" value={fx.filter} min={-1} max={1} step={0.01} defaultValue={0} format={filterText} onChange={onFilter} />
+      </div>
+      {BANDS.map(([band, label]) => (
+        <div key={band} className={styles.band}>
+          <Knob label={`${name} ${label.toLowerCase()}`} caption={label} value={fx.eq[band]} min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} defaultValue={0} format={dbText} onChange={(v) => onBand(band, v)} />
+          <button type="button" className={styles.kill} aria-pressed={fx.kills[band]} aria-label={`Kill ${name} ${label.toLowerCase()}`} onClick={() => onKill(band)}>Kill</button>
+        </div>
+      ))}
+    </div>
   );
 }
 

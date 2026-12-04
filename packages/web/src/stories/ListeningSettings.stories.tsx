@@ -48,7 +48,7 @@ const meta = {
   parameters: {
     docs: {
       description: {
-        component: 'Your settings › Listening, each person’s own: three groups. Player account (on the bundled player the user name and a phone password, a secret with its own Set, Replace and Forget; on the owner’s server the shared account or an own login, whose User name, Password and Server scrobbles save with one Save), Scrobbling (Last.fm by web sign-in, ListenBrainz by a pasted token, what was last sent, Loves saved when changed) and Recently played. Never shows a password, token or session key.',
+        component: 'Your settings › Listening, each person’s own: three groups. Player account (on the bundled player the user name and a phone password, a secret with its own Set, Replace and Forget; on the owner’s server the shared account or an own login, whose User name, Password and Server scrobbles save with one Save), Scrobbling (Last.fm by web sign-in, ListenBrainz by a pasted token, what was last sent, Loves saved when changed), History (Listening ledger, a link to /listening) and Recently played (each play with what was scrobbled). Never shows a password, token or session key.',
       },
     },
   },

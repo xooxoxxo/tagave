@@ -30,8 +30,12 @@
 
 .tick { position: absolute; left: 50%; top: 8px; width: 1px; height: 12px; background: var(--line-strong); }
 
-.runway { position: absolute; left: 7px; right: 7px; top: 0; height: 28px; pointer-events: none; }
-.runner { position: absolute; inset: 0; }
+/* the runner moves by transform and its box runs past the end: the runway
+   clips it so it never widens the page; the runway reaches 4px past the
+   fader's ends so the thumb's ring is never clipped, the runner runs
+   between the thumb's centres at either end */
+.runway { position: absolute; left: -4px; right: -4px; top: 0; height: 28px; pointer-events: none; overflow: clip; }
+.runner { position: absolute; top: 0; bottom: 0; left: 11px; right: 11px; }
 .thumb {
   position: absolute;
   left: -7px;
@@ -43,6 +47,26 @@
   box-shadow: 0 0 0 1px var(--line-strong), 0 1px 3px rgba(var(--shadow-tint), 0.3);
 }
 .fader:focus-visible .thumb { box-shadow: 0 0 0 2px var(--ring); }
+
+/* lg: a thumb-sized fader, its whole 44px height a hit area (the phone's crossfader) */
+.lg .fader { height: 44px; }
+.lg .rail { left: 12px; right: 12px; top: 20px; }
+.lg .tick { top: 14px; height: 16px; }
+.lg .runway { height: 44px; }
+.lg .runner { left: 16px; right: 16px; }
+.lg .thumb { left: -12px; top: 10px; width: 24px; height: 24px; }
+
+/* touch: a 40px hit area (the lg fader is 44px already) */
+@media (pointer: coarse) {
+  .fader { height: 40px; }
+  .rail { top: 18px; }
+  .tick { top: 14px; }
+  .runway { height: 40px; }
+  .thumb { top: 13px; }
+  .lg .fader, .lg .runway { height: 44px; }
+  .lg .rail { top: 20px; }
+  .lg .thumb { top: 10px; }
+}
 
 .wrap[data-disabled] { opacity: var(--opacity-disabled, 0.45); }
 .wrap[data-disabled] .fader { cursor: not-allowed; }

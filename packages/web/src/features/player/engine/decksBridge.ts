@@ -7,6 +7,8 @@
  */
 import type { PlayEventKind } from '@tagave/shared';
 import { bypassEffects, elementGain, setGainNow } from '../audioGraph';
+import { djWanted } from '../djSettings';
+import { applyLevel } from '../loudness';
 import { shownDuration, shownPosition } from '../logic';
 import { syncDjTimer } from './djMix';
 import { postEvent } from './events';
@@ -46,7 +48,9 @@ export function enterDecks(owner: DeckOwner): DeckStart | null {
 /**
  * The view closed: `deck` (the heard one) plays on as the engine's track,
  * the other element stops; the effects are bypassed and every gain is back
- * at 1. A pitched deck eases back to its own tempo over 8 bars.
+ * at 1. The heard deck keeps its loudness level while Simple mode's DJ
+ * runs; without it the levels ramp to 0 dB. A pitched deck eases back to
+ * its own tempo over 8 bars.
  */
 export function leaveDecks(owner: DeckOwner, back: { deck: 0 | 1; session: DeckSession | null; rampSec: number }) {
   if (rt.deckOwner !== owner) return;
@@ -59,6 +63,8 @@ export function leaveDecks(owner: DeckOwner, back: { deck: 0 | 1; session: DeckS
   rt.preloaded = null;
   bypassEffects();
   for (const e of els) { const g = elementGain(e); if (g) setGainNow(g, 1); }
+  // loudness matching goes on only while DJ mixing runs: without Simple mode, both levels ramp to 0 dB now
+  if (!djWanted()) for (const e of els) applyLevel(e, null);
   rt.generation++;
   const tracks = get().queue?.tracks ?? [];
   const index = back.session ? tracks.findIndex((t) => t.uid === back.session!.uid) : -1;

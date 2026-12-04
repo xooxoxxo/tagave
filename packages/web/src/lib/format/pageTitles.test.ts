@@ -13,6 +13,9 @@ describe('page titles (phone top bar)', () => {
     expect(pageTitle('/work')).toBe('Library care');
     expect(pageTitle('/plans')).toBe('Tag changes');
     expect(pageTitle('/settings')).toBe('Settings');
+    // no sidebar link of its own, still named in the phone's top bar
+    expect(pageTitle('/listening')).toBe('Listening');
+    expect(mainPageOf('/listening')).toBeNull();
     expect(pageTitle('/you')).toBe('Settings');
     expect(pageTitle('/you/account')).toBe('Settings');
   });

@@ -6,15 +6,26 @@
  */
 import type postgres from 'postgres';
 import type { PgBoss } from 'pg-boss';
-import type { QueueContext, QueueOrigin, QueueStateInput, QueueStateView, QueueTrack } from '@tagave/shared';
+import type { PlayerQueueView, QueueContext, QueueOrigin, QueueStateInput, QueueStateView, QueueTrack } from '@tagave/shared';
 import { albumById, albumQueue, backendFor, libraryById } from './player.js';
 
 type Sql = postgres.Sql<any>;
 
 export class PlayerNotInstalled extends Error {}
 
-/** The tracks with these ids, in the order asked; ids not in the library are left out. */
-export async function queueTracks(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null; fetchImpl?: typeof fetch }, ids: readonly string[]): Promise<QueueTrack[]> {
+/**
+ * The tracks with these ids, in the order asked; ids not in the library are
+ * left out. `requestScan: false`: a song the server lacks is not asked for
+ * (suggestions the person has not chosen; lib/player.ts albumQueue).
+ * `albums`: each album's queue as resolved, kept across calls by a caller
+ * that asks in batches (Mixes well), so an album is looked up once; null
+ * for an album that is gone.
+ */
+export async function queueTracks(
+  deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null; fetchImpl?: typeof fetch },
+  ids: readonly string[],
+  opts: { requestScan?: boolean; albums?: Map<string, PlayerQueueView | null> } = {},
+): Promise<QueueTrack[]> {
   if (ids.length === 0) return [];
   const rows = await deps.sql<Array<{ id: string; album: string }>>`
     select lt.id::text as id, lt.local_album_id::text as album from local_tracks lt where lt.id = any(${[...new Set(ids)]}::uuid[]) and lt.local_album_id is not null`;
@@ -22,17 +33,23 @@ export async function queueTracks(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> |
   const albums = [...new Set(rows.map((r) => r.album))];
   const byId = new Map<string, QueueTrack>();
   for (const albumId of albums) {
-    const album = await albumById(deps.sql, albumId);
-    if (!album) continue;
-    const lib = await libraryById(deps.sql, album.library_id);
-    const backend = backendFor(lib?.settings);
-    if (!backend) throw new PlayerNotInstalled();
-    const view = await albumQueue(deps, backend, album);
+    const view = opts.albums?.has(albumId) ? opts.albums.get(albumId)! : await resolveAlbum(deps, albumId, opts.requestScan);
+    opts.albums?.set(albumId, view);
+    if (!view) continue;
     for (const t of view.tracks) {
       byId.set(t.localTrackId, { ...t, albumId: view.albumId, coverUrl: view.coverUrl, artists: view.artists ?? [], year: view.year ?? null });
     }
   }
   return ids.filter((id) => albumOf.has(id) && byId.has(id)).map((id) => byId.get(id)!);
+}
+
+async function resolveAlbum(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null; fetchImpl?: typeof fetch }, albumId: string, requestScan?: boolean): Promise<PlayerQueueView | null> {
+  const album = await albumById(deps.sql, albumId);
+  if (!album) return null;
+  const lib = await libraryById(deps.sql, album.library_id);
+  const backend = backendFor(lib?.settings);
+  if (!backend) throw new PlayerNotInstalled();
+  return albumQueue(deps, backend, album, requestScan === false ? { requestScan: false } : {});
 }
 
 interface StateRow {

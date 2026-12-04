@@ -1,0 +1,527 @@
+/* The Listening ledger (/listening): ledger direction B "Cover shelf", revised.
+   Hairlines, no tiles; numbers tabular; the timeline lives in a sheet. */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  min-width: 0;
+}
+
+.muted {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--font-size-sm);
+}
+
+.none {
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--font-size-sm);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+
+/* ---- the window picker, in the page header ---- */
+.picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 16px;
+}
+
+.year { width: auto; min-width: 7.5rem; }
+
+/* ---- headline numbers: one row, hairline-separated ---- */
+.summary {
+  display: flex;
+  margin: 0;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.stat {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 24px;
+  border-left: 1px solid var(--line);
+}
+
+.stat:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.statValue {
+  margin: 0;
+  font: 600 32px / 1 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.statLabel {
+  font: 500 12px / 1.2 var(--font-body);
+  color: var(--ink-3);
+}
+
+/* ---- section heads ---- */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font: var(--type-title);
+  color: var(--ink);
+}
+
+.sectionMeta {
+  font: 400 12.5px / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+/* ---- top albums: a cover shelf ---- */
+.shelf {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 28px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shelfItem { min-width: 0; }
+
+.shelfLink {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: var(--r-cover);
+}
+
+.shelfLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.coverBox {
+  position: relative;
+  display: block;
+  margin-bottom: 8px;
+}
+
+.rank {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 400 11px / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.shelfTitle,
+.shelfArtist {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelfTitle { font: 500 14px / 1.3 var(--font-body); }
+
+.shelfArtist {
+  font: 400 13px / 1.3 var(--font-body);
+  color: var(--ink-2);
+}
+
+.shelfMeta {
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 400 12px / 1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+/* ---- top artists and labels: ranked hairline tables, side by side ---- */
+.lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 48px;
+}
+
+.rankSection { min-width: 0; }
+
+.rankTable { table-layout: fixed; }
+
+/* desktop: compact ranked lists, the column names for screen readers only */
+.rankHead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.rankTable tbody tr:first-child td { border-top: 1px solid var(--line); }
+
+.rankTable th {
+  position: static;
+  height: 32px;
+  background: transparent;
+}
+
+.rankTable td {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.rankTable th:first-child,
+.rankTable td:first-child { padding-left: 0; }
+
+.rankTable th:last-child,
+.rankTable td:last-child { padding-right: 0; }
+
+.colRank { width: 2.5rem; }
+.colNum { width: 4rem; }
+.colMinutes { width: 5.5rem; }
+
+.rankCol {
+  font: 400 11.5px / 1 var(--font-mono);
+  color: var(--ink-3);
+}
+
+.nameCol {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.numCol {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.rowLink {
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .rowLink:hover,
+  .shelfLink:hover .shelfTitle { text-decoration: underline; text-underline-offset: 3px; }
+}
+
+/* ---- release years: a slim strip ---- */
+.strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 14px;
+}
+
+.bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 28px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.bar {
+  flex: 1 1 0;
+  min-height: 1px;
+  background: var(--line-strong);
+}
+
+.barHigh { background: var(--ink-3); }
+
+/* a year between the ends without plays: an empty slot, so the axis stays true */
+.barEmpty {
+  min-height: 0;
+  background: transparent;
+}
+
+.loading {
+  margin: 0;
+  padding: 16px 0;
+  color: var(--ink-3);
+  font-size: var(--font-size-sm);
+}
+
+.stripEnd {
+  font: 400 11.5px / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+/* ---- the timeline sheet ---- */
+.sheet.sheet[data-sheet='right'] { width: min(480px, 100vw - 48px); }
+
+.sheet.sheet[data-sheet='bottom'] {
+  max-width: none;
+  height: calc(100dvh - 44px);
+  max-height: calc(100dvh - 44px);
+}
+
+.timeline { padding: 0 24px 32px; }
+
+[data-sheet='bottom'] .timeline { padding: 0 16px 24px; }
+
+.timelineHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 24px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+[data-sheet='bottom'] .timelineHead { padding-top: 8px; }
+
+.timelineTitleBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.day { margin-top: 20px; }
+
+.dayHead {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-strong);
+  font: var(--type-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.dayCount {
+  font: 400 12px / 1 var(--font-mono);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-3);
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 44px 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.time {
+  font: 400 12px / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.thumb {
+  position: relative;
+  display: block;
+  width: 24px;
+  height: 24px;
+  overflow: hidden;
+  border-radius: var(--r-tight);
+}
+
+.rowText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.rowTitle,
+.rowArtist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowTitle {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* a row with an album page: the whole row is the link (44px, a touch target) */
+.rowLinked {
+  color: inherit;
+  text-decoration: none;
+}
+
+.rowLinked:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .rowLinked:hover .rowTitle { text-decoration: underline; text-underline-offset: 3px; }
+}
+
+.rowArtist { color: var(--ink-2); }
+
+.format {
+  font: 400 12px / 1 var(--font-mono);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.moreError {
+  color: var(--danger);
+  font-size: var(--font-size-sm);
+}
+
+/* switching the window: the previous window's figures, dimmed, until the
+   new ones arrive. Text drops to ink-3 (still 4.5:1), covers and bars fade. */
+.busy .statValue,
+.busy .sectionMeta,
+.busy .numCol { color: var(--ink-3); }
+
+.busy .coverBox > :first-child,
+.busy .bars { opacity: 0.45; }
+
+.statValue,
+.coverBox > :first-child,
+.bars { transition: color var(--dur) ease, opacity var(--dur) ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  .statValue,
+  .coverBox > :first-child,
+  .bars { transition: none; }
+}
+
+/* ---- touch: every target at least 44px ---- */
+@media (pointer: coarse) {
+  .rankTable td { height: 44px; }
+  .rowLink {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    max-width: 100%;
+  }
+}
+
+/* ---- phone ---- */
+@media (max-width: 720px) {
+  .page { gap: 32px; }
+  .picker { margin-top: 0; }
+
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0;
+  }
+  .stat { padding: 14px 12px; }
+  .stat:nth-child(3n + 1) { padding-left: 0; border-left: 0; }
+  .stat:nth-child(n + 4) { border-top: 1px solid var(--line); }
+  .statValue { font-size: 26px; }
+
+  .sectionTitle { font-size: 19px; }
+
+  .shelf {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px 12px;
+  }
+  .shelfTitle { font-size: 13px; }
+  .shelfArtist { font-size: 12px; }
+  .shelfMeta { font-size: 11px; }
+  .shelfMinutes { display: none; }
+
+  .lists {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+  .minutesCol { display: none; }
+  /* phone: full-width hairline tables with their header row */
+  .rankHead {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+    display: table-header-group;
+  }
+  .rankTable tbody tr:first-child td { border-top: 0; }
+  .colRank { width: 1.75rem; }
+  .colNum { width: 4.25rem; }
+  .colMinutes { width: 0; }
+}
+
+@media (forced-colors: active) {
+  .bar,
+  .barHigh { background: CanvasText; }
+}
