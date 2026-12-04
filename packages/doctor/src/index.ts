@@ -15,10 +15,12 @@ import { checkBackups } from './backupCheck.js';
 import { checkPublicUrl } from './authCheck.js';
 import { checkDisk } from './diskCheck.js';
 import { checkForwardedHeaders } from './proxyCheck.js';
+import { checkPlayerBind, checkPublicHttps, checkSecondFactor, checkTunnel } from './publicChecks.js';
 
 export type { Check, CheckStatus } from './checks.js';
 export { remediationFor } from './remediation.js';
 export { checkPublicUrl } from './authCheck.js';
+export { checkPlayerBind, checkPublicHttps, checkSecondFactor, checkTunnel } from './publicChecks.js';
 export { checkForwardedHeaders, createForwardedObserver } from './proxyCheck.js';
 export {
   checkDisk,
@@ -143,6 +145,10 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
     checks.push(await checkProviders(databaseUrl, offline, timeoutMs, offlineDetail, sql));
     checks.push(await checkAppSecret(databaseUrl, sql));
     checks.push(await checkPublicUrl(databaseUrl, process.env, sql));
+    checks.push(checkPublicHttps(process.env));
+    checks.push(await checkSecondFactor(sql, process.env));
+    checks.push(checkPlayerBind(process.env));
+    checks.push(await checkTunnel(process.env));
     checks.push(await checkForwardedHeaders(cacheDir));
 
     // Determine if all checks passed (warnings are not failures)

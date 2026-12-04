@@ -145,14 +145,21 @@ export async function personServer(sql: Sql, backend: PlayerBackend, userId: str
 }
 
 /** Settings › Modules › Player: the person's account, never its password. */
-export async function accountView(sql: Sql, backend: PlayerBackend | null, userId: string): Promise<PlayerAccountView> {
-  if (!backend) return { kind: 'none', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null };
+export async function accountView(sql: Sql, backend: PlayerBackend | null, userId: string, env: NodeJS.ProcessEnv = process.env): Promise<PlayerAccountView> {
+  if (!backend) return { kind: 'none', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null };
   const row = await playerUserRow(sql, userId, backend.key);
   if (backend.managed === 'bundled') {
-    return { kind: 'bundled', username: row?.username ?? null, phonePassword: row?.phone_password ?? false, serverScrobbles: false, state: row?.state ?? null, lastError: row?.last_error ?? null };
+    return { kind: 'bundled', username: row?.username ?? null, phonePassword: row?.phone_password ?? false, serverScrobbles: false, state: row?.state ?? null, lastError: row?.last_error ?? null, serverAddress: publicOrigin(env) };
   }
-  if (row) return { kind: 'own', username: row.username, phonePassword: false, serverScrobbles: row.server_scrobbles, state: row.state, lastError: row.last_error };
-  return { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null };
+  if (row) return { kind: 'own', username: row.username, phonePassword: false, serverScrobbles: row.server_scrobbles, state: row.state, lastError: row.last_error, serverAddress: null };
+  return { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null };
+}
+
+/** PUBLIC_URL's origin: what a phone app is told to use (the /rest gateway is on whenever the player is bundled). */
+function publicOrigin(env: NodeJS.ProcessEnv): string | null {
+  const raw = env['PUBLIC_URL']?.trim();
+  if (!raw) return null;
+  try { return new URL(raw).origin; } catch { return null; }
 }
 
 /** The Navidrome id of the person's account (looked up by name when tagave lost it). */

@@ -12,7 +12,7 @@ import { ScrobblingSettingsPanel } from './SettingsPlaybackPage';
 const noop = () => undefined;
 const base: ListeningView = {
   playerInstalled: true,
-  account: { kind: 'bundled', username: 'anna', phonePassword: false, serverScrobbles: false, state: 'active', lastError: null },
+  account: { kind: 'bundled', username: 'anna', phonePassword: false, serverScrobbles: false, state: 'active', lastError: null, serverAddress: 'https://music.example.com' },
   lastfmAvailable: true,
   services: [
     { service: 'lastfm', connected: false, accountName: null, connectedAt: null, lastOkAt: null, lastError: null, lastErrorAt: null, pending: 0, loves: true },
@@ -33,6 +33,18 @@ describe('ListeningSettingsView', () => {
     expect(html).toContain('Connect ListenBrainz');
     expect(html).toMatch(/>Set<\/span>/);
     expect(html).toContain('>anna<');
+  });
+  it('shows the server address for phone apps, and no Subsonic port', () => {
+    const html = renderToStaticMarkup(<ListeningSettingsView {...props(base)} />);
+    expect(html).toContain('>Server address<');
+    expect(html).toContain('>https://music.example.com<');
+    expect(html).not.toContain('Subsonic port');
+  });
+  it('keeps the Subsonic port without a server address', () => {
+    const html = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: { ...base.account, serverAddress: null } })} />);
+    expect(html).toContain('>Subsonic port<');
+    expect(html).toContain('>4533<');
+    expect(html).not.toContain('Server address');
   });
   it('sends people to the owner when Last.fm has no API key', () => {
     const html = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, lastfmAvailable: false })} />);
@@ -55,7 +67,7 @@ describe('ListeningSettingsView', () => {
     expect(renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, playerInstalled: false })} />)).toContain('Player not set up');
   });
   it('explains the shared account on the owner’s server', () => {
-    const html = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null } })} />);
+    const html = renderToStaticMarkup(<ListeningSettingsView {...props({ ...base, account: { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null } })} />);
     expect(html).toContain('Shared account');
     expect(html).toContain('>User name<');
   });
@@ -74,8 +86,8 @@ describe('ListeningSettingsView', () => {
   });
 });
 
-const shared: ListeningView['account'] = { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null };
-const own: ListeningView['account'] = { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null };
+const shared: ListeningView['account'] = { kind: 'shared', username: null, phonePassword: false, serverScrobbles: false, state: null, lastError: null, serverAddress: null };
+const own: ListeningView['account'] = { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null, serverAddress: null };
 const lastfmOn: ListeningView = { ...base, services: [{ ...base.services[0]!, connected: true, accountName: 'robin-fm' }, base.services[1]!] };
 /** The markup with every closed help region taken out. */
 const visible = (html: string) => html.replace(/<div[^>]*hidden=""[^>]*>[\s\S]*?<\/div>/g, '');

@@ -69,6 +69,14 @@ export function remediationFor(check: Pick<Check, 'id' | 'status' | 'detail'>): 
       }
       return `If ${peer} is your reverse proxy (a cloud load balancer, say), set TRUST_PROXY=${peer} in .env and restart the app. If it is not, something sends the header straight to tagave: make tagave reachable only through your proxy.`;
     }
+    case 'publicHttps':
+      return 'Put tagave behind https (your tunnel or reverse proxy) and set PUBLIC_URL to the https address.';
+    case 'secondFactor':
+      return 'Ask each owner and editor to add a passkey or an authenticator app under Settings › Security.';
+    case 'playerBind':
+      return 'Set TAGAVE_PLAYER_BIND=127.0.0.1 in .env and run `docker compose up -d`.';
+    case 'tunnel':
+      return 'Run `docker compose logs tunnel`, and check the tunnel token in .env.';
     default:
       return null;
   }

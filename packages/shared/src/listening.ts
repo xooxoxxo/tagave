@@ -61,6 +61,8 @@ export interface PlayerAccountView {
   serverScrobbles: boolean;
   state: 'active' | 'disabled' | null;
   lastError: string | null;
+  /** bundled: the address to type into a phone app (PUBLIC_URL; apps reach the player through tagave's /rest); otherwise null */
+  serverAddress: string | null;
 }
 
 /** GET /api/v1/me/listening */

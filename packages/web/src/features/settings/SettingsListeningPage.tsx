@@ -117,6 +117,7 @@ function AccountGroup({ data, busy, errors, saves, onSetPhonePassword, onClearPh
     return (
       <PhonePasswordGroup
         username={a.username}
+        serverAddress={a.serverAddress}
         locked={a.state === 'disabled'}
         hasOne={a.phonePassword}
         busy={!!busy?.phone}
@@ -141,6 +142,7 @@ function AccountGroup({ data, busy, errors, saves, onSetPhonePassword, onClearPh
 
 interface PhonePasswordGroupProps {
   username: string | null;
+  serverAddress: string | null;
   locked: boolean;
   hasOne: boolean;
   busy: boolean;
@@ -151,7 +153,7 @@ interface PhonePasswordGroupProps {
 }
 
 /** The bundled player: who you are on it, and the phone password (a secret: its own Set / Replace / Forget). */
-function PhonePasswordGroup({ username, locked, hasOne, busy, error, saved, onSave, onClear }: PhonePasswordGroupProps) {
+function PhonePasswordGroup({ username, serverAddress, locked, hasOne, busy, error, saved, onSave, onClear }: PhonePasswordGroupProps) {
   const [password, setPassword] = useState('');
   const [invalid, setInvalid] = useState<string | null>(null);
   useOnSaved(saved, () => setPassword(''));
@@ -176,7 +178,9 @@ function PhonePasswordGroup({ username, locked, hasOne, busy, error, saved, onSa
     <form onSubmit={submit} noValidate>
       <SettingsGroup title="Player account" meta={locked ? <Badge tone="danger">Locked</Badge> : null}>
         <SettingsRow as="div" label="User name" value={<span className={styles.value}>{username ?? 'Unknown'}</span>} />
-        <SettingsRow as="div" label="Subsonic port" value={<span className={styles.value}>4533</span>} />
+        {serverAddress
+          ? <SettingsRow as="div" label="Server address" value={<span className={styles.value}>{serverAddress}</span>} />
+          : <SettingsRow as="div" label="Subsonic port" value={<span className={styles.value}>4533</span>} />}
         <SettingsRow
           as="div"
           label="Phone password"

@@ -32,7 +32,7 @@ const ALL: PersonalModules = { player: true, dj: true, listenElsewhere: true, co
 
 const listening: ListeningView = {
   playerInstalled: true,
-  account: { kind: 'bundled', username: 'robin', phonePassword: true, serverScrobbles: false, state: 'active', lastError: null },
+  account: { kind: 'bundled', username: 'robin', phonePassword: true, serverScrobbles: false, state: 'active', lastError: null, serverAddress: 'https://music.example.com' },
   lastfmAvailable: true,
   services: [
     { service: 'lastfm', connected: true, accountName: 'robin-fm', connectedAt: at(9000), lastOkAt: recent(3), lastError: null, lastErrorAt: null, pending: 0, loves: true },
