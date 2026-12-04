@@ -551,6 +551,7 @@ set_tunnel_user "$work/tun-user" 4242:4242
   || fail "enable-tunnel: a kept token does not set the tunnel user to the file's owner: $(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")"
 # As root (a stand-in id and chown): the kept file is handed to 65532.
 mkdir -p "$work/rootbin"
+# shellcheck disable=SC2016 # the stand-in script must keep its $1 and "$@" literal
 printf '#!/bin/sh\ncase "$1" in -u|-g) echo 0 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$work/rootbin/id"
 printf '#!/bin/sh\necho "$*" >>"%s"\n' "$work/chown.log" >"$work/rootbin/chown"
 chmod +x "$work/rootbin/id" "$work/rootbin/chown"
@@ -572,8 +573,9 @@ got="$(player_ports "$work/tun-http")"
 [ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel: --keep-player-port does not publish the player on every address as before (got: $got)"
 "$installer" enable-tunnel --dir "$work/tun-http" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-http2.log" 2>&1 \
   || { cat "$work/tun-http2.log" >&2; fail "enable-tunnel, player port"; }
-[ "$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env")" = "" ] && grep -q '^TAGAVE_PLAYER_BIND=$' "$work/tun-http/.env" \
-  || fail "enable-tunnel re-run: reset the kept player port (TAGAVE_PLAYER_BIND=$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env"))"
+if [ -n "$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env")" ] || ! grep -q '^TAGAVE_PLAYER_BIND=$' "$work/tun-http/.env"; then
+  fail "enable-tunnel re-run: reset the kept player port (TAGAVE_PLAYER_BIND=$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env"))"
+fi
 got="$(player_ports "$work/tun-http")"
 [ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel re-run: the player port kept by --keep-player-port was taken off the network (got: $got)"
 pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port, and a re-run keeps that choice"

@@ -35,7 +35,7 @@ You need a Cloudflare account (the free plan is enough) and a domain on it. The 
 - publishes the player's port on this computer only (`TAGAVE_PLAYER_BIND=127.0.0.1`). `--keep-player-port` leaves it on your network;
 - starts `cloudflared` (compose profile `tunnel`) and restarts the app.
 
-It works on the roles `all` and `app`. The app's own port (`TAGAVE_PORT`, 3100) stays published on the host's addresses. On a VPS, block it with the firewall.
+It works on the roles `all` and `app`. The app's own port (`TAGAVE_PORT`, 3100) stays published on the host's addresses. Block it with your provider's firewall: ufw does not close Docker's ports.
 
 `./install-tagave.sh disable-tunnel` removes the tunnel. It keeps the token file unless you add `--delete-data`, and it leaves `PUBLIC_URL` as it is.
 
