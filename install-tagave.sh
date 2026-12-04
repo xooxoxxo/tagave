@@ -770,6 +770,10 @@ DOCKER_WAIT=10
 SHARE_WAIT=5
 case "${TAGAVE_TEST_DOCKER_WAIT:-}" in ''|*[!0-9]*|0*) ;; *) DOCKER_WAIT="$TAGAVE_TEST_DOCKER_WAIT" ;; esac
 case "${TAGAVE_TEST_SHARE_WAIT:-}" in ''|*[!0-9]*|0*) ;; *) SHARE_WAIT="$TAGAVE_TEST_SHARE_WAIT" ;; esac
+# How long enable-tunnel waits for cloudflared to connect to Cloudflare
+# (TAGAVE_TEST_TUNNEL_WAIT, test only, whole seconds).
+TUNNEL_WAIT=60
+case "${TAGAVE_TEST_TUNNEL_WAIT:-}" in ''|*[!0-9]*|0*) ;; *) TUNNEL_WAIT="$TAGAVE_TEST_TUNNEL_WAIT" ;; esac
 
 docker_silent() {
   printf '%serror:%s %s\n' "$C_RED" "$C_OFF" "Docker isn't answering. Restart Docker or the computer, then run the installer again." >&2
@@ -3018,6 +3022,56 @@ show_setup_code() {
 # file_owner FILE: "uid:gid" of FILE (GNU stat, then BSD stat).
 file_owner() { stat -c '%u:%g' "$1" 2>/dev/null || stat -f '%u:%g' "$1" 2>/dev/null; }
 
+# docker_rootless: Docker runs rootless (its security options name rootless,
+# as the music layout check reads them; TAGAVE_TEST_DOCKER_SECURITY stands in
+# for them in tests). There the user who runs Docker is uid 0 in a container.
+docker_rootless() {
+  local security="${TAGAVE_TEST_DOCKER_SECURITY:-}"
+  [ -n "$security" ] \
+    || security="$(run_limited "$DOCKER_WAIT" docker info --format '{{range .SecurityOptions}}{{.}} {{end}}' 2>/dev/null)" \
+    || security=""
+  case " $security " in *name=rootless*) return 0 ;; esac
+  return 1
+}
+
+# tunnel_probe URL: asks URL from inside the app container (the image has node,
+# not curl) and succeeds when it answers 2xx within 5 seconds.
+tunnel_probe() {
+  compose exec -T app node -e '
+    fetch(process.argv[1], { signal: AbortSignal.timeout(5000) })
+      .then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1));
+  ' "$1" >/dev/null 2>&1
+}
+
+# tunnel_connected: cloudflared reports a connection to Cloudflare on its
+# metrics port (/ready answers 200 once at least one connection is up),
+# asked every 2 seconds for up to TUNNEL_WAIT seconds.
+tunnel_connected() {
+  local i=0
+  while [ "$i" -lt "$TUNNEL_WAIT" ]; do
+    tunnel_probe "$TUNNEL_URL/ready" && return 0
+    case "$(container_health tunnel)" in exited|dead|missing) return 1 ;; esac
+    sleep 2
+    i=$((i + 2))
+  done
+  return 1
+}
+
+# remove_tunnel_container: stops and removes cloudflared. No container is
+# fine; a docker error, or a container still there afterwards, stops the
+# installer before .env or the token change, so a connector that may still
+# serve the public address is never reported removed.
+remove_tunnel_container() {
+  local left
+  compose --profile tunnel config --services 2>/dev/null | grep -x tunnel >/dev/null || return 0
+  compose --profile tunnel rm --stop --force tunnel \
+    || die "docker compose could not stop and remove cloudflared (see above). Nothing changed; fix that and run this again."
+  left="$(compose --profile tunnel ps -a -q tunnel)" \
+    || die "could not check that cloudflared is gone (see above). Nothing changed; run this again."
+  [ -z "$left" ] \
+    || die "cloudflared is still there after removing it. Nothing changed; remove it with: cd $INSTALL_DIR && docker compose --profile tunnel rm --stop --force tunnel, then run this again."
+}
+
 # ---------------------------------------------------------------------------
 # enable-updater and disable-updater
 # ---------------------------------------------------------------------------
@@ -3312,7 +3366,7 @@ write_tunnel_token() {
 # computer only unless --keep-player-port. Then starts cloudflared and
 # restarts the app (and the player, for its port).
 run_enable_tunnel() {
-  local env_file token_file old_url origins keep_old="" drop_old="" new_origins bind="" default_url="" answer="" profiles tunnel_user="" start
+  local env_file token_file old_url origins keep_old="" drop_old="" new_origins bind="" default_url="" answer="" profiles tunnel_user="" start token_written=0 rootless=0
   say "${C_BOLD}tagave: serve it through a Cloudflare Tunnel${C_OFF}"
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
   load_install
@@ -3345,9 +3399,17 @@ run_enable_tunnel() {
   # cloudflared runs as the owner of the token file (TAGAVE_TUNNEL_USER). As
   # root the file goes to cloudflared's own user (65532, the image's default)
   # so the container needs no root; otherwise a new file is this user's, and a
-  # kept one keeps its owner, whoever wrote it.
+  # kept one keeps its owner, whoever wrote it. Rootless Docker maps the user
+  # who runs it to uid 0 inside the container: cloudflared runs as 0:0 there,
+  # which is this user on the computer, and the file stays mode 600.
+  if [ "$(id -u)" != 0 ] && docker_rootless; then rootless=1; fi
   if [ "$(id -u)" = 0 ]; then
     tunnel_user=""
+  elif [ "$rootless" = 1 ]; then
+    if [ -z "$TUNNEL_TOKEN" ] && [ "$(file_owner "$token_file")" != "$(id -u):$(id -g)" ]; then
+      die "Docker runs rootless, and $token_file belongs to another user, so cloudflared could not read it. Run this again with --tunnel-token-file FILE to write it as you."
+    fi
+    tunnel_user="0:0"
   elif [ -n "$TUNNEL_TOKEN" ]; then
     tunnel_user="$(id -u):$(id -g)"
   else
@@ -3363,12 +3425,15 @@ run_enable_tunnel() {
 
   # The first run takes the player's port off the network; a re-run keeps
   # what .env says (the owner may have chosen to keep the port before).
-  if [ "$KEEP_PLAYER_PORT" = "1" ]; then
-    bind=""
-  elif grep -q '^TAGAVE_PLAYER_BIND=' "$env_file" 2>/dev/null; then
+  # --keep-player-port keeps a network address the owner set (one LAN
+  # address, say) and otherwise publishes on every address, as before.
+  if grep -q '^TAGAVE_PLAYER_BIND=' "$env_file" 2>/dev/null; then
     bind="$(env_get TAGAVE_PLAYER_BIND "$env_file")"
   else
     bind="127.0.0.1"
+  fi
+  if [ "$KEEP_PLAYER_PORT" = "1" ]; then
+    case "$bind" in 127.0.0.1|localhost|::1) bind="" ;; esac
   fi
   if [ "$KEEP_PLAYER_PORT" != "1" ] && [ -n "$TTY" ] && has_player_profile "$env_file"; then
     if [ "$bind" = "127.0.0.1" ]; then
@@ -3388,6 +3453,8 @@ run_enable_tunnel() {
   say "  address, at home too, streams through Cloudflare. In the Cloudflare dashboard,"
   say "  the tunnel's Published application route has the Service URL http://app:3000."
   say "  - tagave's address becomes $PUBLIC_URL (PUBLIC_URL)."
+  say "  - The first account can no longer be made over plain http (ALLOW_INSECURE_HTTP=false):"
+  say "    its password and setup code go over https only."
   [ -z "$keep_old" ] || say "  - $keep_old keeps working for password sign-in (ALLOWED_ORIGINS)."
   [ -z "$drop_old" ] || say "  - $drop_old stops working for sign-in: over https the session cookie is Secure, and browsers drop it over plain http."
   say "  - Passkeys belong to the address they were made at: add your passkeys again at $PUBLIC_URL."
@@ -3402,12 +3469,14 @@ run_enable_tunnel() {
     fi
   fi
   say "  - The tunnel token goes in secrets/tunnel-token (readable only by you), never in .env."
+  [ "$rootless" != 1 ] || say "  - Docker runs rootless: cloudflared runs as uid 0 in its container, which is you on this computer."
   say "  Remove it any time: ./install-tagave.sh disable-tunnel"
   confirm "Turn on the tunnel?"
 
   step "Configuring"
   if [ -n "$TUNNEL_TOKEN" ]; then
     write_tunnel_token "$token_file"
+    token_written=1
     ok "secrets/tunnel-token (readable only by you)"
   else
     ok "secrets/tunnel-token is kept (--tunnel-token-file replaces it)"
@@ -3425,18 +3494,28 @@ run_enable_tunnel() {
   set_env_key "$env_file" TAGAVE_TUNNEL_URL "$TUNNEL_URL"
   set_env_key "$env_file" TAGAVE_TUNNEL_USER "$tunnel_user"
   set_env_key "$env_file" TAGAVE_PLAYER_BIND "$bind"
-  ok "COMPOSE_PROFILES=$(env_get COMPOSE_PROFILES "$env_file"), PUBLIC_URL=$PUBLIC_URL, ALLOWED_ORIGINS=$new_origins, TAGAVE_TUNNEL_URL, TAGAVE_PLAYER_BIND=$bind in .env"
+  # Over the tunnel tagave is https: no first-account setup over plain http
+  # on the port that stays published on the network.
+  set_env_key "$env_file" ALLOW_INSECURE_HTTP false
+  ok "COMPOSE_PROFILES=$(env_get COMPOSE_PROFILES "$env_file"), PUBLIC_URL=$PUBLIC_URL, ALLOWED_ORIGINS=$new_origins, TAGAVE_TUNNEL_URL, TAGAVE_PLAYER_BIND=$bind, ALLOW_INSECURE_HTTP=false in .env"
   validate_compose
 
   if [ "$NO_START" = "1" ]; then
     step "Configuration written; nothing started (--no-start)"
     say "  Start it with:  cd $INSTALL_DIR && docker compose up -d"
+    # The secret's path and the service did not change: compose would keep
+    # a running cloudflared on the old token.
+    [ "$token_written" != 1 ] || say "  then, for the new token:  docker compose up -d --force-recreate tunnel"
     return 0
   fi
   step "Starting the tunnel and restarting the app"
   start="tunnel app"
   if has_service player; then start="$start player"; fi
   compose pull tunnel || die "downloading the cloudflared image failed (see above)."
+  # A new token is in the same file: recreate cloudflared, or a running one keeps the old token.
+  if [ "$token_written" = 1 ]; then
+    compose up -d --no-deps --force-recreate tunnel || die "docker compose could not start the tunnel (see above)."
+  fi
   # shellcheck disable=SC2086 # service names, one word each
   compose up -d $start || die "docker compose could not start the tunnel (see above)."
   if wait_for app healthy 600; then
@@ -3446,11 +3525,21 @@ run_enable_tunnel() {
     die "the web app did not become healthy after the restart. The log above says why."
   fi
   sleep 5
-  if [ "$(container_health tunnel)" != "running" ]; then
+  case "$(container_health tunnel)" in
+    running|healthy) ;;
+    *) compose logs --tail 20 tunnel >&2 || true
+       die "cloudflared did not keep running. The log above says why (a wrong token says so); fix it and run this again, or remove it with ./install-tagave.sh disable-tunnel." ;;
+  esac
+  if ! tunnel_connected; then
     compose logs --tail 20 tunnel >&2 || true
-    die "cloudflared did not keep running. The log above says why (a wrong token says so); fix it and run this again, or remove it with ./install-tagave.sh disable-tunnel."
+    warn "cloudflared runs but is not connected to Cloudflare yet (after ${TUNNEL_WAIT}s). The log above says why: outbound connections blocked, or a wrong token. Settings > Status shows when it connects; ./install-tagave.sh disable-tunnel removes it."
+  elif tunnel_probe "$PUBLIC_URL/api/v1/health"; then
+    ok "cloudflared is connected; tagave answers at $PUBLIC_URL"
+  else
+    ok "cloudflared is connected to Cloudflare"
+    say "  $PUBLIC_URL did not answer from here yet. Check the tunnel's Published application"
+    say "  route in Cloudflare: hostname ${PUBLIC_URL#https://}, Service URL http://app:3000."
   fi
-  ok "cloudflared runs; tagave answers at $PUBLIC_URL (the route's Service URL: http://app:3000)"
   [ -z "$(pending_setup_code)" ] || say "  Setup pending: ./install-tagave.sh status shows the setup code"
 }
 
@@ -3466,7 +3555,7 @@ run_disable_tunnel() {
   token_file="$INSTALL_DIR/secrets/tunnel-token"
   check_docker
   if [ "$NO_START" != "1" ]; then
-    compose rm --stop --force tunnel >/dev/null 2>&1 || true
+    remove_tunnel_container
   fi
   profiles="$(env_get COMPOSE_PROFILES "$env_file" | tr ',' '\n' | grep -vx tunnel | paste -sd, - || true)"
   set_env_key "$env_file" COMPOSE_PROFILES "$profiles"

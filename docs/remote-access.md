@@ -32,12 +32,14 @@ You need a Cloudflare account (the free plan is enough) and a domain on it. The 
 
 - keeps the token in `secrets/tunnel-token` in the install folder, mode 600, mounted read-only into `cloudflared`;
 - sets `PUBLIC_URL` to the public address. See [Changing the address](#changing-the-address);
-- publishes the player's port on this computer only (`TAGAVE_PLAYER_BIND=127.0.0.1`). `--keep-player-port` leaves it on your network;
-- starts `cloudflared` (compose profile `tunnel`) and restarts the app.
+- sets `ALLOW_INSECURE_HTTP=false`, so the first account cannot be made over plain http on the app's port;
+- publishes the player's port on this computer only (`TAGAVE_PLAYER_BIND=127.0.0.1`). `--keep-player-port` leaves it on your network, on the address `TAGAVE_PLAYER_BIND` names if you set one;
+- starts `cloudflared` (compose profile `tunnel`), recreating it when the token is new, and restarts the app;
+- waits up to a minute for `cloudflared` to connect, then says whether it connected and whether the public address answers.
 
 It works on the roles `all` and `app`. The app's own port (`TAGAVE_PORT`, 3100) stays published on the host's addresses. Block it with your provider's firewall: ufw does not close Docker's ports.
 
-`./install-tagave.sh disable-tunnel` removes the tunnel. It keeps the token file unless you add `--delete-data`, and it leaves `PUBLIC_URL` as it is.
+`./install-tagave.sh disable-tunnel` removes the tunnel. It keeps the token file unless you add `--delete-data`, and it leaves `PUBLIC_URL` as it is. If Docker cannot remove `cloudflared`, it stops and changes nothing.
 
 Settings › Status shows **Tunnel** as passed once `cloudflared` is connected.
 

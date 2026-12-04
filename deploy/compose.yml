@@ -145,6 +145,10 @@ services:
       # apps), which tagave-doctor reports.
       TAGAVE_PLAYER_BIND: ${TAGAVE_PLAYER_BIND:-}
       TAGAVE_PLAYER_PORT: ${TAGAVE_PLAYER_PORT:-}
+      # Phone apps through /rest: streams at once per person, and for the
+      # whole server (the gateway's defaults are 6 and 48).
+      TAGAVE_PHONE_MAX_STREAMS: ${TAGAVE_PHONE_MAX_STREAMS:-6}
+      TAGAVE_PHONE_MAX_STREAMS_TOTAL: ${TAGAVE_PHONE_MAX_STREAMS_TOTAL:-48}
       # Set (by install-tagave.sh enable-tunnel) when the "tunnel" profile
       # runs: cloudflared's metrics address, which tagave-doctor checks.
       TAGAVE_TUNNEL_URL: ${TAGAVE_TUNNEL_URL:-}
@@ -395,7 +399,8 @@ services:
   # The token stays out of .env and out of every command line: it lives in
   # secrets/tunnel-token (mode 600) in this folder, mounted read-only and read
   # with --token-file. The container runs as the user who owns that file
-  # (TAGAVE_TUNNEL_USER, written by the installer), so it can read it. The
+  # (TAGAVE_TUNNEL_USER, written by the installer; 0:0 on rootless Docker,
+  # where that is the user who runs Docker), so it can read it. The
   # metrics port answers only on the compose network, for tagave-doctor.
   #
   # The image is pinned per tagave release to the newest cloudflared release

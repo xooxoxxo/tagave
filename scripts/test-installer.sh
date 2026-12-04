@@ -461,23 +461,35 @@ t = c["services"]["tunnel"]
 a = c["services"]["app"]["environment"]
 print(t["image"], json.dumps(t.get("ports")), sorted(t["networks"]), t["restart"], " ".join(t["command"]),
       [s["source"] for s in t["secrets"]], c["secrets"]["tunnel-token"]["file"], t.get("user"),
-      a.get("TAGAVE_TUNNEL_URL"), a.get("TAGAVE_PLAYER_BIND"))'
+      a.get("TAGAVE_TUNNEL_URL"), a.get("TAGAVE_PLAYER_BIND"), a.get("ALLOW_INSECURE_HTTP"))'
 }
 # player_ports DIR: the player's published ports as (address, port).
 player_ports() {
   (cd "$1" && docker compose config --format json) \
     | python3 -c 'import json,sys; print([(p.get("host_ip"), p["published"]) for p in json.load(sys.stdin)["services"]["player"]["ports"]])'
 }
+# The tunnel runs as the installer's user, so these runs see a fixed non-root
+# one (a stand-in id: 4321:4321) whoever runs the tests, and a Docker that
+# says it is not rootless (TAGAVE_TEST_DOCKER_SECURITY; TUN_SECURITY changes it).
+mkdir -p "$work/nonroot"
+# shellcheck disable=SC2016 # the stand-in script must keep its $1 and "$@" literal
+printf '#!/bin/sh\ncase "$1" in -u|-g) echo 4321 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$work/nonroot/id"
+chmod +x "$work/nonroot/id"
+tun() {
+  PATH="$work/nonroot:$PATH" TAGAVE_TEST_DOCKER_SECURITY="${TUN_SECURITY:-name=seccomp,profile=builtin}" "$installer" "$@"
+}
+# owner_of FILE: "uid:gid" of FILE (GNU stat, then BSD stat).
+owner_of() { stat -c '%u:%g' "$1" 2>/dev/null || stat -f '%u:%g' "$1"; }
 cp -R "$work/all" "$work/tun"
 set_public_url "$work/tun" https://nas.tail.ts.net
 cp "$work/tun/.env" "$work/tun-env-before"
 tunnel_args=(--tunnel-token-file "$work/tunnel-token-src" --public-url https://music.example.com)
-if "$installer" enable-tunnel --dir "$work/tun" --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-noyes.log" 2>&1; then
+if tun enable-tunnel --dir "$work/tun" --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-noyes.log" 2>&1; then
   fail "enable-tunnel: went ahead without --yes and without a terminal"
 fi
 cmp -s "$work/tun/.env" "$work/tun-env-before" || fail "enable-tunnel: changed .env without confirmation"
 [ ! -e "$work/tun/secrets" ] || fail "enable-tunnel: wrote the token without confirmation"
-"$installer" enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun.log" 2>&1 \
+tun enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun.log" 2>&1 \
   || { cat "$work/tun.log" >&2; fail "enable-tunnel"; }
 [ "$(mode_of "$work/tun/secrets/tunnel-token")" = "600" ] || fail "enable-tunnel: the token file is not mode 600"
 [ "$(mode_of "$work/tun/secrets")" = "700" ] || fail "enable-tunnel: the secrets folder is not mode 700"
@@ -498,17 +510,21 @@ grep -qF 'https://nas.tail.ts.net' "$work/tun.log" || fail "enable-tunnel: does 
 [ "$(services "$work/tun")" = "app postgres tunnel worker-files worker-identify " ] || fail "enable-tunnel: services are $(services "$work/tun")"
 got="$(tunnel_json "$work/tun")"
 # (compose prints the folder without the // a TMPDIR ending in / leaves in $work)
-[ "$got" = "cloudflare/cloudflared:2026.10.7 null ['default'] unless-stopped tunnel --no-autoupdate --metrics 0.0.0.0:2000 run --token-file /run/secrets/tunnel-token ['tunnel-token'] $(cd "$work/tun" && pwd)/secrets/tunnel-token $(id -u):$(id -g) http://tunnel:2000 127.0.0.1" ] \
-  || fail "enable-tunnel: the tunnel must run the pinned cloudflared with the token file, on the app network only, no port, as this user, and the app must get TAGAVE_TUNNEL_URL and TAGAVE_PLAYER_BIND (got: $got)"
+[ "$got" = "cloudflare/cloudflared:2026.10.7 null ['default'] unless-stopped tunnel --no-autoupdate --metrics 0.0.0.0:2000 run --token-file /run/secrets/tunnel-token ['tunnel-token'] $(cd "$work/tun" && pwd)/secrets/tunnel-token 4321:4321 http://tunnel:2000 127.0.0.1 false" ] \
+  || fail "enable-tunnel: the tunnel must run the pinned cloudflared with the token file, on the app network only, no port, as this user, and the app must get TAGAVE_TUNNEL_URL, TAGAVE_PLAYER_BIND and ALLOW_INSECURE_HTTP=false (got: $got)"
+[ "$(env_value ALLOW_INSECURE_HTTP "$work/tun/.env")" = "false" ] || fail "enable-tunnel: ALLOW_INSECURE_HTTP is not false"
+grep -q 'ALLOW_INSECURE_HTTP=false' "$work/tun.log" || fail "enable-tunnel: does not say plain-http setup is turned off"
+grep -qF 'docker compose up -d --force-recreate tunnel' "$work/tun.log" || fail "enable-tunnel --no-start: does not say to recreate cloudflared for the new token"
 # Twice: no second profile, no second origin, the token kept without asking again.
-"$installer" enable-tunnel --dir "$work/tun" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun2.log" 2>&1 \
+tun enable-tunnel --dir "$work/tun" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun2.log" 2>&1 \
   || { cat "$work/tun2.log" >&2; fail "enable-tunnel, again"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a second run doubled the profile"
 [ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "enable-tunnel: a second run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 cmp -s "$work/tun/secrets/tunnel-token" "$work/tunnel-token-src" || fail "enable-tunnel: a second run lost the token"
 grep -qF "$tunnel_token" "$work/tun2.log" && fail "enable-tunnel: the second run printed the token"
-"$installer" enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun3.log" 2>&1 \
+grep -q 'force-recreate' "$work/tun2.log" && fail "enable-tunnel --no-start: asks to recreate cloudflared although the token was kept"
+tun enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun3.log" 2>&1 \
   || { cat "$work/tun3.log" >&2; fail "enable-tunnel, third run"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a third run doubled the profile"
 [ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
@@ -531,7 +547,7 @@ pass "re-running the installer keeps the tunnel, its settings and the allowed or
 cp -R "$work/all" "$work/tun-case"
 set_public_url "$work/tun-case" https://NAS.Tail.ts.net/
 printf 'ALLOWED_ORIGINS=HTTP://LOCALHOST:3100/,https://nas.tail.ts.net,https://Music.Example.com/\n' >>"$work/tun-case/.env"
-"$installer" enable-tunnel --dir "$work/tun-case" --yes --no-start --tunnel-token-file "$work/tunnel-token-src" --public-url HTTPS://Music.Example.COM/ </dev/null >"$work/tun-case.log" 2>&1 \
+tun enable-tunnel --dir "$work/tun-case" --yes --no-start --tunnel-token-file "$work/tunnel-token-src" --public-url HTTPS://Music.Example.COM/ </dev/null >"$work/tun-case.log" 2>&1 \
   || { cat "$work/tun-case.log" >&2; fail "enable-tunnel, origins in mixed case"; }
 [ "$(env_value PUBLIC_URL "$work/tun-case/.env")" = "https://music.example.com" ] || fail "enable-tunnel: PUBLIC_URL not in lower case: $(env_value PUBLIC_URL "$work/tun-case/.env")"
 [ "$(env_value ALLOWED_ORIGINS "$work/tun-case/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
@@ -545,9 +561,9 @@ set_tunnel_user() {
 }
 cp -R "$work/tun-case" "$work/tun-user"
 set_tunnel_user "$work/tun-user" 4242:4242
-"$installer" enable-tunnel --dir "$work/tun-user" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun-user.log" 2>&1 \
+tun enable-tunnel --dir "$work/tun-user" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun-user.log" 2>&1 \
   || { cat "$work/tun-user.log" >&2; fail "enable-tunnel, kept token"; }
-[ "$(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")" = "$(id -u):$(id -g)" ] \
+[ "$(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")" = "$(owner_of "$work/tun-user/secrets/tunnel-token")" ] \
   || fail "enable-tunnel: a kept token does not set the tunnel user to the file's owner: $(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")"
 # As root (a stand-in id and chown): the kept file is handed to 65532.
 mkdir -p "$work/rootbin"
@@ -561,40 +577,70 @@ PATH="$work/rootbin:$PATH" "$installer" enable-tunnel --dir "$work/tun-user" --y
 grep -qx "65532:65532 $work/tun-user/secrets/tunnel-token" "$work/chown.log" || fail "enable-tunnel as root: a kept token file was not handed to 65532 ($(cat "$work/chown.log" 2>/dev/null))"
 pass "the tunnel user follows the token file, also when the token is kept or the installer runs as root"
 
+# Rootless Docker: the user who runs it is uid 0 in a container, so cloudflared
+# runs as 0:0 and the token stays mode 600. A kept token another user owns is refused.
+cp -R "$work/tun-case" "$work/tun-rootless"
+TUN_SECURITY="name=seccomp,profile=builtin name=rootless name=cgroupns" \
+  tun enable-tunnel --dir "$work/tun-rootless" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-rootless.log" 2>&1 \
+  || { cat "$work/tun-rootless.log" >&2; fail "enable-tunnel on rootless Docker"; }
+[ "$(env_value TAGAVE_TUNNEL_USER "$work/tun-rootless/.env")" = "0:0" ] \
+  || fail "enable-tunnel on rootless Docker: TAGAVE_TUNNEL_USER is $(env_value TAGAVE_TUNNEL_USER "$work/tun-rootless/.env"), not 0:0"
+got="$(tunnel_json "$work/tun-rootless" | awk '{print $(NF-3)}')"
+[ "$got" = "0:0" ] || fail "enable-tunnel on rootless Docker: cloudflared does not run as 0:0 (got: $got)"
+[ "$(mode_of "$work/tun-rootless/secrets/tunnel-token")" = "600" ] || fail "enable-tunnel on rootless Docker: the token file is not mode 600"
+grep -q 'rootless' "$work/tun-rootless.log" || fail "enable-tunnel on rootless Docker: does not say so"
+# (the stand-in id is 4321; the kept file belongs to whoever runs the tests)
+cp "$work/tun-rootless/.env" "$work/tun-rootless-env-before"
+if TUN_SECURITY="name=rootless" tun enable-tunnel --dir "$work/tun-rootless" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun-rootless2.log" 2>&1; then
+  fail "enable-tunnel on rootless Docker: kept a token file another user owns, which cloudflared could not read"
+fi
+grep -qF -- '--tunnel-token-file' "$work/tun-rootless2.log" || fail "enable-tunnel on rootless Docker: refused a kept token without saying how to fix it"
+cmp -s "$work/tun-rootless/.env" "$work/tun-rootless-env-before" || fail "enable-tunnel on rootless Docker: changed .env before refusing"
+pass "on rootless Docker cloudflared runs as 0:0 with the token kept at mode 600"
+
 # A plain-http old address is not kept, and the log names it; --keep-player-port.
 cp -R "$work/player" "$work/tun-http"
 set_public_url "$work/tun-http" http://192.168.1.10:3100
-"$installer" enable-tunnel --dir "$work/tun-http" --yes --no-start --keep-player-port "${tunnel_args[@]}" </dev/null >"$work/tun-http.log" 2>&1 \
+tun enable-tunnel --dir "$work/tun-http" --yes --no-start --keep-player-port "${tunnel_args[@]}" </dev/null >"$work/tun-http.log" 2>&1 \
   || { cat "$work/tun-http.log" >&2; fail "enable-tunnel, old http address"; }
 case ",$(env_value ALLOWED_ORIGINS "$work/tun-http/.env")," in *192.168.1.10*) fail "enable-tunnel: kept the plain-http address in ALLOWED_ORIGINS" ;; esac
 grep -qF 'http://192.168.1.10:3100' "$work/tun-http.log" || fail "enable-tunnel: does not name the plain-http address that stops working"
 [ -z "$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env")" ] || fail "enable-tunnel: --keep-player-port still set TAGAVE_PLAYER_BIND"
 got="$(player_ports "$work/tun-http")"
 [ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel: --keep-player-port does not publish the player on every address as before (got: $got)"
-"$installer" enable-tunnel --dir "$work/tun-http" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-http2.log" 2>&1 \
+tun enable-tunnel --dir "$work/tun-http" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-http2.log" 2>&1 \
   || { cat "$work/tun-http2.log" >&2; fail "enable-tunnel, player port"; }
 if [ -n "$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env")" ] || ! grep -q '^TAGAVE_PLAYER_BIND=$' "$work/tun-http/.env"; then
   fail "enable-tunnel re-run: reset the kept player port (TAGAVE_PLAYER_BIND=$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env"))"
 fi
 got="$(player_ports "$work/tun-http")"
 [ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel re-run: the player port kept by --keep-player-port was taken off the network (got: $got)"
-pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port, and a re-run keeps that choice"
+# --keep-player-port keeps an address the owner chose for the player.
+cp -R "$work/player" "$work/tun-bind"
+printf 'TAGAVE_PLAYER_BIND=192.168.1.10\n' >>"$work/tun-bind/.env"
+tun enable-tunnel --dir "$work/tun-bind" --yes --no-start --keep-player-port "${tunnel_args[@]}" </dev/null >"$work/tun-bind.log" 2>&1 \
+  || { cat "$work/tun-bind.log" >&2; fail "enable-tunnel --keep-player-port, player on one address"; }
+[ "$(env_value TAGAVE_PLAYER_BIND "$work/tun-bind/.env")" = "192.168.1.10" ] \
+  || fail "enable-tunnel --keep-player-port: cleared the player's address (TAGAVE_PLAYER_BIND=$(env_value TAGAVE_PLAYER_BIND "$work/tun-bind/.env"))"
+got="$(player_ports "$work/tun-bind")"
+[ "$got" = "[('192.168.1.10', '4533')]" ] || fail "enable-tunnel --keep-player-port: the player is no longer published on its one address only (got: $got)"
+pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port, which keeps a chosen address, and a re-run keeps that choice"
 
 # Refusals: the file worker computer, and a token on the command line.
-if "$installer" enable-tunnel --dir "$work/files" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-files.log" 2>&1; then
+if tun enable-tunnel --dir "$work/files" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-files.log" 2>&1; then
   fail "enable-tunnel: accepted the file worker computer"
 fi
 grep -q 'app computer' "$work/tun-files.log" || fail "enable-tunnel: role files refused without saying where to run it"
 for form in "--tunnel-token $tunnel_token" "--tunnel-token=$tunnel_token"; do
   # shellcheck disable=SC2086 # the form is two words or one on purpose
-  if "$installer" enable-tunnel --dir "$work/tun" --yes --no-start $form </dev/null >"$work/tun-argv.log" 2>&1; then
+  if tun enable-tunnel --dir "$work/tun" --yes --no-start $form </dev/null >"$work/tun-argv.log" 2>&1; then
     fail "enable-tunnel: accepted the token on the command line ($form)"
   fi
   grep -qF -- '--tunnel-token-file' "$work/tun-argv.log" || fail "enable-tunnel: a token on the command line is refused without pointing at --tunnel-token-file"
   grep -qF "$tunnel_token" "$work/tun-argv.log" && fail "enable-tunnel: the refusal printed the token"
 done
 # A bare word is refused without being repeated (it could be a token typed in the wrong place).
-if "$installer" enable-tunnel --dir "$work/tun" --yes --no-start "$tunnel_token" </dev/null >"$work/tun-bare.log" 2>&1; then
+if tun enable-tunnel --dir "$work/tun" --yes --no-start "$tunnel_token" </dev/null >"$work/tun-bare.log" 2>&1; then
   fail "enable-tunnel: accepted a bare argument"
 fi
 grep -q 'unexpected argument' "$work/tun-bare.log" || fail "enable-tunnel: a bare argument is refused without saying so"
@@ -604,7 +650,7 @@ cp -R "$work/all" "$work/tun-old"
 # (an older release's compose file: no service named tunnel)
 sed 's/^  tunnel:$/  not-the-tunnel:/' "$repo/deploy/compose.yml" >"$work/tun-old/compose.yml"
 cp "$work/tun-old/.env" "$work/tun-old-env-before"
-if "$installer" enable-tunnel --dir "$work/tun-old" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-old.log" 2>&1; then
+if tun enable-tunnel --dir "$work/tun-old" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-old.log" 2>&1; then
   fail "enable-tunnel: went ahead with compose files that have no tunnel service"
 fi
 grep -q 'no tunnel service' "$work/tun-old.log" || fail "enable-tunnel: old compose files refused without saying why"
@@ -613,7 +659,7 @@ cmp -s "$work/tun-old/.env" "$work/tun-old-env-before" || fail "enable-tunnel: c
 pass "enable-tunnel refuses the file worker computer, a token on the command line, a bare argument and old compose files"
 
 # disable-tunnel keeps the token file and PUBLIC_URL; --delete-data removes the token.
-"$installer" disable-tunnel --dir "$work/tun" --yes --no-start </dev/null >"$work/tun-off.log" 2>&1 \
+tun disable-tunnel --dir "$work/tun" --yes --no-start </dev/null >"$work/tun-off.log" 2>&1 \
   || { cat "$work/tun-off.log" >&2; fail "disable-tunnel"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files" ] || fail "disable-tunnel: profiles"
 [ -z "$(env_value TAGAVE_TUNNEL_URL "$work/tun/.env")" ] || fail "disable-tunnel: TAGAVE_TUNNEL_URL still set"
@@ -621,11 +667,18 @@ pass "enable-tunnel refuses the file worker computer, a token on the command lin
 [ "$(env_value PUBLIC_URL "$work/tun/.env")" = "https://music.example.com" ] || fail "disable-tunnel: changed PUBLIC_URL"
 grep -q 'PUBLIC_URL' "$work/tun-off.log" || fail "disable-tunnel: does not say PUBLIC_URL stays"
 [ "$(services "$work/tun")" = "app postgres worker-files worker-identify " ] || fail "disable-tunnel: services are $(services "$work/tun")"
-"$installer" disable-tunnel --dir "$work/tun" --yes --no-start --delete-data </dev/null >"$work/tun-off2.log" 2>&1 \
+tun disable-tunnel --dir "$work/tun" --yes --no-start --delete-data </dev/null >"$work/tun-off2.log" 2>&1 \
   || { cat "$work/tun-off2.log" >&2; fail "disable-tunnel --delete-data"; }
 [ ! -e "$work/tun/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token file"
 # Without the profile the app gets no tunnel URL.
 render "$work/all" | grep -q '"TAGAVE_TUNNEL_URL": ""' || fail "tunnel: the app has a tunnel URL without the profile"
+# The phone gateway's stream limits reach the app: the code's defaults, or .env's.
+render "$work/all" | grep -q '"TAGAVE_PHONE_MAX_STREAMS": "6"' || fail "compose: the app does not get TAGAVE_PHONE_MAX_STREAMS (default 6)"
+render "$work/all" | grep -q '"TAGAVE_PHONE_MAX_STREAMS_TOTAL": "48"' || fail "compose: the app does not get TAGAVE_PHONE_MAX_STREAMS_TOTAL (default 48)"
+cp -R "$work/all" "$work/phone-limits"
+printf 'TAGAVE_PHONE_MAX_STREAMS=3\nTAGAVE_PHONE_MAX_STREAMS_TOTAL=20\n' >>"$work/phone-limits/.env"
+render "$work/phone-limits" | grep -q '"TAGAVE_PHONE_MAX_STREAMS": "3"' || fail "compose: TAGAVE_PHONE_MAX_STREAMS in .env does not reach the app"
+render "$work/phone-limits" | grep -q '"TAGAVE_PHONE_MAX_STREAMS_TOTAL": "20"' || fail "compose: TAGAVE_PHONE_MAX_STREAMS_TOTAL in .env does not reach the app"
 pass "disable-tunnel removes the profile and the URL, keeps PUBLIC_URL and the token unless --delete-data"
 
 # --- version pinning ----------------------------------------------------------
@@ -704,13 +757,20 @@ case "$1" in
   compose) shift ;;
   *) exit 0 ;;
 esac
+# --profile NAME before the command: kept for the real compose config.
+profile=()
+while [ "${1:-}" = --profile ]; do profile+=("$1" "$2"); shift 2; done
 case "$1" in
   version) echo 2.29.0 ;;
   config)
     case "$*" in *--services*) [ "${FAKE_SERVICES_FAIL:-0}" != 1 ] || exit 1 ;; esac
-    exec "$REAL_DOCKER" compose "$@" ;;
+    exec "$REAL_DOCKER" compose "${profile[@]}" "$@" ;;
+  # FAKE_RM_FAIL=1: removing a container fails. FAKE_TUNNEL_LEFT=1: cloudflared's
+  # container is still listed afterwards.
+  rm) [ "${FAKE_RM_FAIL:-0}" != 1 ] || { echo 'fake docker: Error response from daemon: cannot stop container' >&2; exit 1; } ;;
   ps)
-    if [ "${2:-}" = "--format" ]; then printf 'SERVICE STATE STATUS\napp running Up\n'
+    if [ "$*" = "ps -a -q tunnel" ]; then [ "${FAKE_TUNNEL_LEFT:-0}" != 1 ] || echo fakeid-tunnel
+    elif [ "${2:-}" = "--format" ]; then printf 'SERVICE STATE STATUS\napp running Up\n'
     elif [ -n "${FAKE_UNHEALTHY:-}" ] && [ "${3:-}" = "$FAKE_UNHEALTHY" ]; then echo fakeid-down
     else echo fakeid; fi ;;
   logs) echo '{"msg":"worker ready"}' ;;
@@ -723,6 +783,10 @@ case "$1" in
     case "$*" in
       # FAKE_SETUP_CODE: the pending setup code the doctor prints.
       *"cli.js setup-code"*) [ "${FAKE_APP_DOWN:-0}" = "1" ] || echo "${FAKE_SETUP_CODE:-No setup pending}" ;;
+      # FAKE_TUNNEL_READY=0: cloudflared's /ready does not answer 200.
+      # FAKE_PUBLIC_OK=0: the public address does not answer.
+      *"/ready"*) [ "${FAKE_TUNNEL_READY:-1}" = 1 ] || exit 1 ;;
+      *"/api/v1/health"*) [ "${FAKE_PUBLIC_OK:-1}" = 1 ] || exit 1 ;;
       *" app node "*) [ "${FAKE_APP_DOWN:-0}" = "1" ] || printf '%s ok ok ok pass\n' "$(cat "$FAKE_STATE/version")" ;;
       *psql*) cat >/dev/null; echo "${FAKE_FILE_WORKERS:-0}" ;;
       *pg_dump*) printf 'PGDMP fake dump' ;;
@@ -748,6 +812,54 @@ at_version() {
 line_of() { { grep -nx -- "$1" "$work/docker.log" || true; } | head -n 1 | cut -d: -f1; }
 # count TEXT FILE: how many lines of FILE hold TEXT.
 count() { grep -cF -- "$1" "$2" || true; }
+
+# --- enable-tunnel and disable-tunnel with something to start, against the stand-in
+mkdir -p "$work/tun-state"
+tunfake() {
+  PATH="$work/bin:$work/nonroot:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/tun-docker.log" FAKE_STATE="$work/tun-state" \
+    TAGAVE_TEST_DOCKER_SECURITY=name=seccomp TAGAVE_TEST_TUNNEL_WAIT=2 "$installer" "$@" </dev/null
+}
+cp -R "$work/tun-case" "$work/tun-live"
+: >"$work/tun-docker.log"
+tunfake enable-tunnel --dir "$work/tun-live" --yes "${tunnel_args[@]}" >"$work/tun-live.log" 2>&1 \
+  || { cat "$work/tun-live.log" >&2; fail "enable-tunnel, started"; }
+grep -qx 'compose up -d --no-deps --force-recreate tunnel' "$work/tun-docker.log" \
+  || { cat "$work/tun-docker.log" >&2; fail "enable-tunnel: a new token did not recreate cloudflared"; }
+grep -q 'connected; tagave answers at https://music.example.com' "$work/tun-live.log" \
+  || { cat "$work/tun-live.log" >&2; fail "enable-tunnel: does not say the tunnel is connected and the address answers"; }
+# Token kept, cloudflared never connects: said plainly, no claim that the address answers.
+: >"$work/tun-docker.log"
+FAKE_TUNNEL_READY=0 tunfake enable-tunnel --dir "$work/tun-live" --yes --public-url https://music.example.com >"$work/tun-live2.log" 2>&1 \
+  || { cat "$work/tun-live2.log" >&2; fail "enable-tunnel, not connected"; }
+grep -q 'force-recreate' "$work/tun-docker.log" && fail "enable-tunnel: recreated cloudflared although the token was kept"
+grep -q 'not connected to Cloudflare yet' "$work/tun-live2.log" || { cat "$work/tun-live2.log" >&2; fail "enable-tunnel: does not say cloudflared is not connected"; }
+grep -q 'answers at' "$work/tun-live2.log" && fail "enable-tunnel: says the address answers while cloudflared is not connected"
+# Connected, but the public address does not answer (the route is missing): says that.
+FAKE_PUBLIC_OK=0 tunfake enable-tunnel --dir "$work/tun-live" --yes --public-url https://music.example.com >"$work/tun-live3.log" 2>&1 \
+  || { cat "$work/tun-live3.log" >&2; fail "enable-tunnel, route missing"; }
+grep -q 'connected to Cloudflare' "$work/tun-live3.log" || fail "enable-tunnel: does not say cloudflared is connected"
+grep -q 'did not answer from here' "$work/tun-live3.log" || fail "enable-tunnel: does not say the public address did not answer"
+grep -q 'answers at' "$work/tun-live3.log" && fail "enable-tunnel: says the address answers although it did not"
+pass "enable-tunnel recreates cloudflared for a new token and says whether it connected and whether the address answers"
+
+# disable-tunnel: a removal that fails, or leaves the container, changes nothing.
+cp "$work/tun-live/.env" "$work/tun-live-env-before"
+for failure in FAKE_RM_FAIL FAKE_TUNNEL_LEFT; do
+  if env "$failure=1" PATH="$work/bin:$work/nonroot:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/tun-docker.log" FAKE_STATE="$work/tun-state" \
+      "$installer" disable-tunnel --dir "$work/tun-live" --yes --delete-data </dev/null >"$work/tun-live-off.log" 2>&1; then
+    fail "disable-tunnel: reported success although cloudflared was not removed ($failure)"
+  fi
+  cmp -s "$work/tun-live/.env" "$work/tun-live-env-before" || fail "disable-tunnel: changed .env although cloudflared was not removed ($failure)"
+  [ -f "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel: deleted the token although cloudflared was not removed ($failure)"
+  grep -q 'Nothing changed' "$work/tun-live-off.log" || fail "disable-tunnel: does not say nothing changed ($failure)"
+done
+: >"$work/tun-docker.log"
+tunfake disable-tunnel --dir "$work/tun-live" --yes --delete-data >"$work/tun-live-off.log" 2>&1 \
+  || { cat "$work/tun-live-off.log" >&2; fail "disable-tunnel, started"; }
+grep -qx 'compose --profile tunnel rm --stop --force tunnel' "$work/tun-docker.log" || { cat "$work/tun-docker.log" >&2; fail "disable-tunnel: did not remove cloudflared"; }
+case ",$(env_value COMPOSE_PROFILES "$work/tun-live/.env")," in *,tunnel,*) fail "disable-tunnel: kept the profile" ;; esac
+[ ! -e "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token"
+pass "disable-tunnel changes nothing unless cloudflared is gone, and removes it otherwise"
 
 at_version 0.4.1 --role all --dir "$work/upd" --music "$work/music" >"$work/upd-install.log" 2>&1 \
   || { cat "$work/upd-install.log" >&2; fail "update: install 0.4.1"; }
