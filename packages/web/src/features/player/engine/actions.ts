@@ -145,10 +145,20 @@ export function playResolvedTracks(tracks: readonly QueueTrack[], context: Queue
   begin(fresh, start, context, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: fresh, scanRequested: false }));
 }
 
+/** An upcoming entry by its track: at the same place after the playing one, else its first copy after it. */
+function anchorIndex(tracks: readonly QueueTrack[], index: number, anchor: { trackId: string; offset: number }): number {
+  const same = tracks[index + anchor.offset];
+  if (same?.localTrackId === anchor.trackId) return index + anchor.offset;
+  return tracks.findIndex((t, i) => i > index && t.localTrackId === anchor.trackId);
+}
+
 /**
  * Enqueue already-resolved QueueTracks right after the playing track or at
  * the end of the queue; with `after` (an upcoming entry's uid, the DJ
  * view's deck that plays next), right after that entry. One queue edit.
+ * The entry is found again by its track and its place after the playing
+ * one, so an edit made again on a synced queue (a 409: new uids) still
+ * lands after it.
  */
 export function enqueueResolvedTracks(tracks: readonly QueueTrack[], where: 'next' | 'end', after?: string): number {
   const added = tracks.map((t) => entry(t, 'queued'));
@@ -160,8 +170,10 @@ export function enqueueResolvedTracks(tracks: readonly QueueTrack[], where: 'nex
     begin(added, startIndex(added, null), null, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: added, scanRequested: false }));
     return added.length;
   }
+  const ai = after ? s.queue.tracks.findIndex((t) => t.uid === after) : -1;
+  const anchor = ai > s.index ? { trackId: s.queue.tracks[ai]!.localTrackId, offset: ai - s.index } : null;
   editQueue((current, index) => {
-    const at = after ? current.findIndex((t) => t.uid === after) : -1;
+    const at = anchor ? anchorIndex(current, index, anchor) : -1;
     return at > index ? [...current.slice(0, at + 1), ...added, ...current.slice(at + 1)] : insertQueued(current, index, added, where);
   });
   return added.length;

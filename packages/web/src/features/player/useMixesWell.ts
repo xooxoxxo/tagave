@@ -3,11 +3,12 @@
  * library that mix with the heard deck's track, best first. 404 while the
  * DJ module is off (the DJ view then shows no Mixes well tab).
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { DjMixesWellView } from '@tagave/shared';
 import { api } from '../../lib/api/api';
 import type { DecksState } from './djDecks';
+import { queueSaved, subscribeQueueSaved } from './engine';
 
 /** While the source is being measured: asked again this often, at most this many times. */
 const PENDING_EVERY_MS = 15_000;
@@ -36,7 +37,11 @@ export function mixesWellQuery(localTrackId: string | null, pending = false) {
   };
 }
 
-/** Mixes well for the heard track; asked again once more when its analysis finishes. */
+/**
+ * Mixes well for the heard track; asked again once more when its analysis
+ * finishes, and when a change to the queue is saved or synced (the server
+ * leaves the saved queue out: a track taken out of it may come back).
+ */
 export function useMixesWell(localTrackId: string | null, pending = false): UseQueryResult<DjMixesWellView> {
   const query = useQuery(mixesWellQuery(localTrackId, pending));
   const was = useRef(pending);
@@ -45,6 +50,13 @@ export function useMixesWell(localTrackId: string | null, pending = false): UseQ
     if (was.current && !pending && localTrackId) void refetch();
     was.current = pending;
   }, [pending, localTrackId, refetch]);
+  const saved = useSyncExternalStore(subscribeQueueSaved, queueSaved, queueSaved);
+  const seen = useRef(saved);
+  useEffect(() => {
+    if (saved === seen.current) return;
+    seen.current = saved;
+    if (localTrackId) void refetch();
+  }, [saved, localTrackId, refetch]);
   return query;
 }
 

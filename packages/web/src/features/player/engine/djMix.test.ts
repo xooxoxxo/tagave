@@ -101,8 +101,23 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 let infos = new Map<string, DjTrackInfo>();
 let held: Array<() => void> = [];
 let hold = false;
-const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+/** The queue another device saved (GET /me/player/queue after a 409), and a PUT refused once. */
+let serverQueue: { items: Array<QueueTrack & { origin: 'context' | 'queued' }>; index: number; deviceId: string | null } | null = null;
+let conflictOnce = false;
+let lastDevice: string | null = null;
+const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
   const u = String(url);
+  if (u.includes('/me/player/queue') && init?.method === 'PUT') {
+    lastDevice = (JSON.parse(String(init.body)) as { deviceId?: string }).deviceId ?? lastDevice;
+    if (conflictOnce) {
+      conflictOnce = false;
+      return new Response(JSON.stringify({ title: 'Conflict', status: 409 }), { status: 409, headers: { 'content-type': 'application/problem+json' } });
+    }
+  }
+  if (u.includes('/me/player/queue/stamp')) return json({ deviceId: lastDevice, revision: serverQueue ? 50 : 0, updatedAt: 'now' });
+  if (u.endsWith('/me/player/queue') && (!init?.method || init.method === 'GET') && serverQueue) {
+    return json({ ...serverQueue, context: null, positionMs: 0, deviceId: lastDevice, revision: 50, updatedAt: 'now' });
+  }
   if (u.includes('/me/dj/tracks')) {
     const ids = decodeURIComponent(u.split('ids=')[1] ?? '').split(',');
     const answer = () => json(ids.map((id) => infos.get(id) ?? null));
@@ -162,7 +177,7 @@ function at(a: FakeAudio, sec: number) {
   a.dispatchEvent(new Event('timeupdate'));
 }
 
-afterEach(() => { vi.unstubAllGlobals(); fetchMock.mockClear(); infos = new Map(); });
+afterEach(() => { vi.unstubAllGlobals(); fetchMock.mockClear(); infos = new Map(); serverQueue = null; conflictOnce = false; });
 
 describe('loudness matching in Simple mode', () => {
   it('sets the incoming element to -6 dB before its fade starts', async () => {
@@ -639,6 +654,138 @@ describe('the ask budget starts again on a later playback or deck load', () => {
       for (let k = 0; k < 40; k++) { vi.setSystemTime(Date.now() + 21_000); vi.advanceTimersByTime(40); await flush(); }
       const n = asked('b');
       vi.setSystemTime(Date.now() + 21_000);
+      b.engine.playAt(1);
+      await flush();
+      expect(asked('b')).toBe(n + 1);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+});
+
+describe('codex round 3', () => {
+  const ids = (b: Booted) => b.engine.usePlayerStore.getState().queue!.tracks.map((t) => t.localTrackId);
+  const asked = (id: string) => fetchMock.mock.calls.filter(([u]) => String(u).includes('/me/dj/tracks') && decodeURIComponent(String(u).split('ids=')[1] ?? '').split(',').includes(id)).length;
+
+  /** Deck A plays a, deck B took b by itself; Auto mix as asked; the tick on fake time. */
+  async function opened(autoMix: boolean, list = ['a', 'b', 'c']) {
+    infos = new Map([...list, 'x', 'y'].map((id) => [id, info(id)]));
+    const b = await boot();
+    const { a } = await playFirst(b, list);
+    a.duration = 100;
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance', 'Date'] });
+    expect(decks.openDecks()).toBe(true);
+    await flush();
+    if (autoMix) decks.setAutoMix(true);
+    vi.advanceTimersByTime(1700);
+    await flush();
+    vi.advanceTimersByTime(40);
+    return { b, a, decks };
+  }
+
+  it('Play next: a standby deck that took its track by itself takes the new next track at once', async () => {
+    const { b, decks } = await opened(false);
+    try {
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('b');
+      b.engine.enqueueResolvedTracks([track('x')], 'next');
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('Next checks the standby deck against the queue before it plays it', async () => {
+    const { b, decks } = await opened(false);
+    try {
+      // the queue changed without the decks hearing of it
+      const s = b.engine.usePlayerStore.getState();
+      const tracks = [...s.queue!.tracks];
+      tracks.splice(1, 0, { ...track('x'), origin: 'queued', uid: 'ux' });
+      b.engine.usePlayerStore.setState({ queue: { ...s.queue!, tracks } });
+      b.engine.next();
+      await flush();
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+      expect(decks.useDecks.getState().heard).toBe(1);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('a loaded suggestion taken out of the queue before the fade: the waiting mix goes to the next track', async () => {
+    const { b, decks } = await opened(true);
+    try {
+      decks.loadFreeDeck(track('x'));
+      vi.advanceTimersByTime(40);
+      expect(decks.autoMixPhase()).toBe('wait');
+      expect(ids(b)).toEqual(['a', 'x', 'b', 'c']);
+      b.engine.removeFromQueue(1);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('b');
+      vi.advanceTimersByTime(40);
+      expect(decks.autoMixPhase()).toBe('wait');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('a loaded suggestion taken out with nothing after it: the deck is emptied', async () => {
+    const { b, decks } = await opened(false, ['a']);
+    try {
+      decks.loadFreeDeck(track('x'));
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+      b.engine.removeFromQueue(1);
+      expect(decks.useDecks.getState().decks[1].trackId).toBeNull();
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('Load deck during a fade, refused once (409): made again after the incoming track on the synced queue', async () => {
+    const { b, a, decks } = await opened(true);
+    try {
+      for (let t = 60; t < 100 && decks.autoMixPhase() !== 'fading'; t += 0.1) { a.currentTime = t; vi.advanceTimersByTime(20); }
+      expect(decks.autoMixPhase()).toBe('fading');
+      // another device added z at the end meanwhile
+      serverQueue = { items: ['a', 'b', 'c', 'z'].map((id) => ({ ...track(id), origin: 'context' as const })), index: 0, deviceId: null };
+      conflictOnce = true;
+      decks.loadFreeDeck(track('x'));
+      for (let k = 0; k < 4; k++) await flush();
+      expect(ids(b)).toEqual(['a', 'b', 'x', 'c', 'z']);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('a queue edit saved or synced is announced (Mixes well asks again); a saved place is not', async () => {
+    const { b, decks } = await opened(false);
+    try {
+      const before = b.engine.queueSaved();
+      b.engine.enqueueResolvedTracks([track('y')], 'end');
+      await flush();
+      expect(b.engine.queueSaved()).toBe(before + 1);
+      b.engine.persistOnHide();
+      await flush();
+      expect(b.engine.queueSaved()).toBe(before + 1);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('a failed analysis: no asks while it plays, asked again when it plays again', async () => {
+    infos = new Map([['a', info('a')], ['b', info('b')]]);
+    const b = await boot();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { a } = await playFirst(b, ['a', 'b']);
+      at(a, 10);
+      await flush();
+      const n = asked('a');
+      vi.setSystemTime(Date.now() + 21_000);
+      at(a, 11);
+      await flush();
+      expect(asked('a')).toBe(n);
+      b.engine.playAt(1);
+      await flush();
+      b.engine.playAt(0);
+      await flush();
+      expect(asked('a')).toBe(n + 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('the decks: a failed analysis is asked for again when its track loads again', async () => {
+    const { b, decks } = await opened(false);
+    try {
+      const n = asked('b');
+      vi.setSystemTime(Date.now() + 21_000);
+      vi.advanceTimersByTime(40);
+      await flush();
+      expect(asked('b')).toBe(n);
       b.engine.playAt(1);
       await flush();
       expect(asked('b')).toBe(n + 1);

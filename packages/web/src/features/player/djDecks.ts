@@ -36,7 +36,7 @@ import { chooseFormat, heardDelta, nextPlayable, previousPlayable, streamUrl, ty
 import { getPlayerQuality } from './quality';
 import { allRouted, deckEffects, elementGain, existingContext, routeElements, startContext } from './audioGraph';
 import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from './deckFx';
-import { DJ_MAX_ASKS, RAMP_BEATS, analysisDone, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
+import { DJ_MAX_ASKS, RAMP_BEATS, analysisDone, analysisEmpty, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
 import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
 import { djModuleOn, getDjSettings, subscribeDj } from './djSettings';
@@ -172,6 +172,8 @@ const TICK_MS = 20;
 const infos = new Map<string, DjTrackInfo | null>();
 const infoAsked = new Map<string, number>();
 const infoAsks = new Map<string, number>();
+/** Rows with nothing measured, asked for once more (a track loaded again). */
+const infoRecheck = new Set<string>();
 const peaks = new Map<string, number[]>();
 const peaksAsked = new Map<string, number>();
 const ASK_AGAIN_MS = 20_000;
@@ -181,12 +183,12 @@ function askInfo(ids: readonly string[]) {
   if (serverOff) return;
   const now = Date.now();
   const want = [...new Set(ids)].filter((id) => {
-    if (analysisDone(infos.get(id)) || (infoAsks.get(id) ?? 0) >= DJ_MAX_ASKS) return false;
+    if ((analysisDone(infos.get(id)) && !infoRecheck.has(id)) || (infoAsks.get(id) ?? 0) >= DJ_MAX_ASKS) return false;
     const at = infoAsked.get(id);
     return at == null || now - at > ASK_AGAIN_MS;
   });
   if (want.length === 0) return;
-  for (const id of want) { infoAsked.set(id, now); infoAsks.set(id, (infoAsks.get(id) ?? 0) + 1); }
+  for (const id of want) { infoAsked.set(id, now); infoAsks.set(id, (infoAsks.get(id) ?? 0) + 1); infoRecheck.delete(id); }
   void api.get<Array<DjTrackInfo | null>>(`/me/dj/tracks?ids=${want.map(encodeURIComponent).join(',')}`).then(
     (list) => {
       for (const info of Array.isArray(list) ? list : []) if (info?.localTrackId) infos.set(info.localTrackId, info);
@@ -336,6 +338,7 @@ function loadDeck(i: DeckIndex, index: number, opts: { offset?: number; autoplay
   // a track loaded again: a new budget of asks
   infoAsks.delete(entry.localTrackId);
   infoAsked.delete(entry.localTrackId);
+  if (analysisEmpty(infos.get(entry.localTrackId))) infoRecheck.add(entry.localTrackId);
   askInfo([entry.localTrackId, ...(next ? [next.localTrackId] : [])]);
   askPeaks(entry.localTrackId);
   if (opts.autoplay) void playDeck(i);
@@ -815,23 +818,79 @@ function placeTrack(track: QueueTrack, mode: 'load' | 'next'): void {
 export function loadFreeDeck(track: QueueTrack): void { placeTrack(track, 'load'); }
 export function playNextInDecks(track: QueueTrack): void { placeTrack(track, 'next'); }
 
-/**
- * The queue changed (Play next, a reorder): an Auto mix transition still
- * waiting into a track that is no longer next lets it go; the free deck
- * loads the new next track now and the transition is planned again.
- */
-function queueChangedDecks() {
-  const t = trans;
-  if (!isOpen || !t || t.phase !== 'wait') return;
-  const d = decks[t.inc];
-  const h = decks[heard];
-  if (d.byHand || t.out !== heard) return;
+/** The queue track after the heard deck's: what the free deck should hold. */
+function wantedNext(): { n: number; uid: string } | null {
   const tracks = queueTracks();
+  const h = decks[heard];
   const hi = h.entry ? indexOf(h) : usePlayerStore.getState().index;
   const n = hi >= 0 ? nextPlayable(tracks, hi) : -1;
-  if (n < 0 || tracks[n]!.uid === d.entry?.uid) return;
-  cancelTransition();
-  if (d.el?.paused) loadDeck(t.inc, n);
+  return n >= 0 ? { n, uid: tracks[n]!.uid } : null;
+}
+
+/** A deck lets its track go and holds nothing (what it held left the queue, nothing comes after it). */
+function clearDeck(i: DeckIndex) {
+  const d = decks[i];
+  letGo(i);
+  try { d.el?.pause(); } catch { /* not playing */ }
+  d.entry = null;
+  d.byHand = false;
+  d.atCue = false;
+  d.freeSince = null;
+  refresh();
+}
+
+/**
+ * A synced queue (a merge) has new uids: each deck finds its track again,
+ * the heard one at the queue's place, the other after it.
+ */
+function rebindDecks() {
+  const tracks = queueTracks();
+  const h = decks[heard];
+  if (h.entry && indexOf(h) < 0) {
+    const id = h.entry.localTrackId;
+    const s = usePlayerStore.getState();
+    const at = tracks[s.index]?.localTrackId === id ? s.index : tracks.findIndex((t) => t.localTrackId === id);
+    if (at >= 0) h.entry = tracks[at]!;
+  }
+  const d = decks[other(heard)];
+  if (d.entry && indexOf(d) < 0) {
+    const id = d.entry.localTrackId;
+    const hi = indexOf(h);
+    const at = tracks.findIndex((t, k) => k > hi && t.localTrackId === id);
+    if (at >= 0) d.entry = tracks[at]!;
+  }
+}
+
+/**
+ * The free deck, checked against the queue: a track it holds by hand stays
+ * while it is still in the queue; otherwise it holds the queue's next track
+ * (at once, not after the autoload's wait), or nothing when none comes.
+ * An Auto mix transition still waiting into it is planned again. A deck
+ * that plays, or that played, is left to the autoload. True: it changed.
+ */
+function checkFreeDeck(): boolean {
+  const i = other(heard);
+  const d = decks[i];
+  if (trans && (trans.phase !== 'wait' || trans.inc !== i)) return false;
+  if (!d.el || !d.el.paused || d.started) return false;
+  if (d.byHand && d.entry && indexOf(d) >= 0) return false;
+  const want = wantedNext();
+  if (want && d.entry?.uid === want.uid) return false;
+  if (!want && !d.entry) return false;
+  if (trans) cancelTransition();
+  if (want) loadDeck(i, want.n);
+  else clearDeck(i);
+  return true;
+}
+
+/**
+ * The queue changed (Play next, a reorder, a removal, a sync): the decks
+ * find their tracks again and the free deck follows the queue.
+ */
+function queueChangedDecks() {
+  if (!isOpen) return;
+  rebindDecks();
+  checkFreeDeck();
 }
 
 /** Auto mix's transition: waiting, pre-roll, fading, or none (tests). */
@@ -939,6 +998,8 @@ const owner: DeckOwner = {
   next() {
     const i = other(heard);
     const d = decks[i];
+    // what the free deck holds, checked against the queue first (a change it has not followed yet)
+    checkFreeDeck();
     if (!d.entry) {
       const n = nextPlayable(queueTracks(), indexOf(decks[heard]));
       if (n >= 0) loadDeck(heard, n, { autoplay: true });

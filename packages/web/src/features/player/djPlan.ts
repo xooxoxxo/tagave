@@ -103,6 +103,15 @@ export function analysisDone(info: DjTrackInfo | null | undefined): boolean {
   return !!info && !info.analysisPending;
 }
 
+/**
+ * A finished row with nothing measured (a failed analysis, most likely):
+ * not asked for again while it plays, but once more when it plays or loads
+ * again (it may have been measured since).
+ */
+export function analysisEmpty(info: DjTrackInfo | null | undefined): boolean {
+  return !!info && !info.analysisPending && info.bpm == null && info.trimEndMs == null && info.lufsIntegrated == null;
+}
+
 /** How often a track's analysis is asked for while it stays pending (every 20 s: about five minutes). */
 export const DJ_MAX_ASKS = 15;
 

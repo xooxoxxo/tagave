@@ -30,7 +30,7 @@ import {
   startContext as resumeGraph,
 } from '../audioGraph';
 import { applyLevel } from '../loudness';
-import { DJ_MAX_ASKS, analysisDone, equalPowerFrom, expectedIncoming, lockRate, planTransition, preloadAtSec, rampRate, trackFacts, type DjTransition } from '../djPlan';
+import { DJ_MAX_ASKS, analysisDone, analysisEmpty, equalPowerFrom, expectedIncoming, lockRate, planTransition, preloadAtSec, rampRate, trackFacts, type DjTransition } from '../djPlan';
 import { djWanted, getDjSettings, subscribeDj } from '../djSettings';
 import { heardDelta, nextPlayable, shownDuration, shownPosition } from '../logic';
 import { sendEvent } from './events';
@@ -56,6 +56,8 @@ const DJ_ASK_AGAIN_MS = 20_000;
 
 /** How many times each track was asked for (bounded: DJ_MAX_ASKS). */
 const djAsks = new Map<string, number>();
+/** Rows with nothing measured, asked for once more (the track plays again). */
+const djRecheck = new Set<string>();
 
 /** DJ runs now: wanted, this device plays its own elements, and the graph runs. */
 export function djOn(): boolean {
@@ -101,17 +103,21 @@ export function djPrepare(index: number, fresh = false) {
   const tracks = get().queue?.tracks ?? [];
   // a later playback of the track: a new budget of asks (the cap is for the asks while it plays)
   const now0 = tracks[index];
-  if (fresh && now0) { djAsks.delete(now0.localTrackId); rt.djAskedAt.delete(now0.localTrackId); }
+  if (fresh && now0) {
+    djAsks.delete(now0.localTrackId);
+    rt.djAskedAt.delete(now0.localTrackId);
+    if (analysisEmpty(rt.djInfo.get(now0.localTrackId))) djRecheck.add(now0.localTrackId);
+  }
   const ids: string[] = [];
   const now = Date.now();
   for (let i = index, k = 0; i >= 0 && k < 3; i = nextPlayable(tracks, i), k++) {
     const t = tracks[i];
-    if (!t || ids.includes(t.localTrackId) || analysisDone(rt.djInfo.get(t.localTrackId)) || (djAsks.get(t.localTrackId) ?? 0) >= DJ_MAX_ASKS) continue;
+    if (!t || ids.includes(t.localTrackId) || (analysisDone(rt.djInfo.get(t.localTrackId)) && !djRecheck.has(t.localTrackId)) || (djAsks.get(t.localTrackId) ?? 0) >= DJ_MAX_ASKS) continue;
     const at = rt.djAskedAt.get(t.localTrackId);
     if (at == null || now - at > DJ_ASK_AGAIN_MS) ids.push(t.localTrackId);
   }
   if (ids.length === 0) return;
-  for (const id of ids) { rt.djAskedAt.set(id, now); djAsks.set(id, (djAsks.get(id) ?? 0) + 1); if (!rt.djInfo.has(id)) rt.djInfo.set(id, null); }
+  for (const id of ids) { rt.djAskedAt.set(id, now); djAsks.set(id, (djAsks.get(id) ?? 0) + 1); djRecheck.delete(id); if (!rt.djInfo.has(id)) rt.djInfo.set(id, null); }
   void api.get<Array<DjTrackInfo | null>>(`/me/dj/tracks?ids=${ids.map(encodeURIComponent).join(',')}`).then(
     (list) => {
       for (const info of Array.isArray(list) ? list : []) if (info?.localTrackId) rt.djInfo.set(info.localTrackId, info);
