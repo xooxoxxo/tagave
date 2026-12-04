@@ -22,6 +22,12 @@ describe('parseDjSettings', () => {
     expect(parseDjSettings({ crossfade: 'auto', lengthSec: 40 })).toEqual({ ...DJ_DEFAULTS, crossfade: 'auto', lengthSec: 12 });
     expect(parseDjSettings({ crossfade: 'loud', lengthSec: 0.4, beatAligned: 'yes', gaplessAlbums: false })).toEqual({ ...DJ_DEFAULTS, lengthSec: 2, gaplessAlbums: false });
   });
+  it('keeps loudness matching, On unless turned off', () => {
+    expect(DJ_DEFAULTS.loudnessMatch).toBe(true);
+    expect(parseDjSettings({ crossfade: 'fixed' }).loudnessMatch).toBe(true);
+    expect(parseDjSettings({ loudnessMatch: false }).loudnessMatch).toBe(false);
+    expect(parseDjSettings({ loudnessMatch: 'no' }).loudnessMatch).toBe(true);
+  });
   it('defaults to Off with gapless albums on', () => {
     expect(DJ_DEFAULTS.crossfade).toBe('off');
     expect(DJ_DEFAULTS.gaplessAlbums).toBe(true);
@@ -34,7 +40,8 @@ describe('trackFacts', () => {
     expect(trackFacts(q, null)).toMatchObject({ durationSec: 180, albumKey: 'alb', discNo: 1, trackNo: 3, bpm: null, trimEndSec: null });
   });
   it('lays the analysis over them, in seconds', () => {
-    const info: DjTrackInfo = { localTrackId: 'a', bpm: 124, bpmConfidence: 0.9, firstBeatMs: 250, trimStartMs: 1200, trimEndMs: 176_500, durationMs: 180_100, albumKey: 'k', trackNo: 3, discNo: 1 };
+    const info: DjTrackInfo = { localTrackId: 'a', bpm: 124, bpmConfidence: 0.9, firstBeatMs: 250, trimStartMs: 1200, trimEndMs: 176_500, durationMs: 180_100, albumKey: 'k', trackNo: 3, discNo: 1,
+      lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null, analysisPending: false };
     expect(trackFacts(q, info)).toMatchObject({ durationSec: 180.1, bpm: 124, firstBeatSec: 0.25, trimStartSec: 1.2, trimEndSec: 176.5, albumKey: 'k' });
   });
   it('prefers the element\'s own length (the original file)', () => {

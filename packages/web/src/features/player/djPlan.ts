@@ -71,6 +71,7 @@ export function parseDjSettings(raw: unknown): DjSimpleSettings {
     lengthSec: clamp(len, DJ_LENGTH_MIN_SEC, DJ_LENGTH_MAX_SEC),
     beatAligned: typeof o.beatAligned === 'boolean' ? o.beatAligned : DJ_DEFAULTS.beatAligned,
     gaplessAlbums: typeof o.gaplessAlbums === 'boolean' ? o.gaplessAlbums : DJ_DEFAULTS.gaplessAlbums,
+    loudnessMatch: typeof o.loudnessMatch === 'boolean' ? o.loudnessMatch : DJ_DEFAULTS.loudnessMatch,
   };
 }
 
@@ -90,6 +91,29 @@ export const RAMP_BEATS = 32;
 export const MIN_CONFIDENCE = 0.5;
 /** The next track loads at least this long before its fade begins (plus the fade's own length). */
 export const PRELOAD_LEAD_SEC = 30;
+
+
+/**
+ * The analysis of a track is as far as it goes: the server says it is not
+ * pending (measured, failed, or a track with no tempo or key). A pending row
+ * may already carry its tempo (0105 keeps the old one while key and
+ * loudness are measured): it is asked for again, at most DJ_MAX_ASKS times.
+ */
+export function analysisDone(info: DjTrackInfo | null | undefined): boolean {
+  return !!info && !info.analysisPending;
+}
+
+/**
+ * A finished row with nothing measured (a failed analysis, most likely):
+ * not asked for again while it plays, but once more when it plays or loads
+ * again (it may have been measured since).
+ */
+export function analysisEmpty(info: DjTrackInfo | null | undefined): boolean {
+  return !!info && !info.analysisPending && info.bpm == null && info.trimEndMs == null && info.lufsIntegrated == null;
+}
+
+/** How often a track's analysis is asked for while it stays pending (every 20 s: about five minutes). */
+export const DJ_MAX_ASKS = 15;
 
 /** A beat grid planning can use: a plausible tempo, a first beat, enough confidence. */
 export function beatGrid(t: DjTrackFacts): { firstBeat: number; period: number } | null {

@@ -15,12 +15,20 @@
  *                   the first grid beat where the sound starts
  *   trim            first and last 20 ms window above −45 dBFS RMS
  *   peaks           the largest sample per bin, ~900 bins, 0–255
+ *   key             KeyEstimator (camelot.ts): chroma against the 24 key
+ *                   profiles; null when unclear
+ *   loudness        not here: this signal is an 11,025 Hz mono downmix,
+ *                   which reads true peaks low and loudness off. The worker
+ *                   has ffmpeg's ebur128 filter measure the file at its own
+ *                   rate and channels in the same decode
+ *                   (parseFfmpegEbur128); the analyzer leaves both null
  *
  * Ported from the DJ Directions prototype's trimSilence, estimateBpm and
  * peaks, and hardened: streaming, an FFT in place of the O(n·lags) loop,
  * the tempo-octave choice, sub-hop phase, a confidence, nulls when there is
  * nothing to measure.
  */
+import { KeyEstimator } from './camelot.js';
 
 /** What the worker decodes to: mono, this rate, 32-bit float. */
 export const DJ_SAMPLE_RATE = 11025;
@@ -49,6 +57,23 @@ export interface DjAnalysis {
   trimEndMs: number | null;
   /** waveform: the largest |sample| per bin, 0–255 (255 = full scale) */
   peaks: Uint8Array;
+  /** integrated loudness of the file at its own rate and channels (ffmpeg's ebur128, the decoder fills it); null: silent or not measured */
+  lufsIntegrated: number | null;
+  /** true peak of the file at its own rate and channels, dBTP (as lufsIntegrated); null: silent or not measured */
+  truePeakDbtp: number | null;
+  /** 'A minor' and its Camelot code '8A'; null with confidence under 0.25 */
+  musicalKey: string | null;
+  camelotKey: string | null;
+  keyConfidence: number | null;
+}
+
+/** The estimators refuse sample rates too low for them; the analyzer then leaves their fields null. */
+function tryCreate<T>(make: () => T): T | null {
+  try {
+    return make();
+  } catch {
+    return null;
+  }
 }
 
 /** A Float32Array that grows: the per-hop summaries. */
@@ -92,6 +117,7 @@ export class DjAnalyzer {
   private readonly energy = new Series();
   private readonly maxAbs = new Series();
   private finished = false;
+  private readonly key: KeyEstimator | null;
 
   constructor(sampleRate = DJ_SAMPLE_RATE) {
     if (!(sampleRate >= 2000)) throw new Error(`sample rate ${sampleRate} is too low`);
@@ -99,6 +125,7 @@ export class DjAnalyzer {
     this.hop = Math.max(1, Math.round(sampleRate * 0.004));
     this.window = Math.max(1, Math.round(sampleRate * 0.02));
     this.threshold = 10 ** (DJ_TRIM_DBFS / 20);
+    this.key = tryCreate(() => new KeyEstimator(sampleRate));
   }
 
   push(chunk: Float32Array): void {
@@ -135,6 +162,9 @@ export class DjAnalyzer {
       }
     }
     this.samples += chunk.length;
+    // NaN counts as silence here too
+    const clean = chunk.some((x) => x !== x) ? chunk.map((x) => (x !== x ? 0 : x)) : chunk;
+    this.key?.push(clean);
     Object.assign(this, { hopN, hopEnergy, hopMax, prev, winN, winSq });
   }
 
@@ -156,8 +186,17 @@ export class DjAnalyzer {
     }
     const durationMs = (this.samples / sr) * 1000;
     const peaks = peakBins(this.maxAbs.view(), DJ_PEAK_BINS);
+    const key = this.key?.finish();
+    const measured = {
+      // the decoder's (parseFfmpegEbur128)
+      lufsIntegrated: null,
+      truePeakDbtp: null,
+      musicalKey: key?.musicalKey ?? null,
+      camelotKey: key?.camelotKey ?? null,
+      keyConfidence: key?.keyConfidence ?? null,
+    };
     if (this.firstLoud < 0) {
-      return { durationMs: round(durationMs), bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, peaks };
+      return { durationMs: round(durationMs), bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, peaks, ...measured };
     }
     const trimStartMs = ((this.firstLoud * this.window) / sr) * 1000;
     const trimEndMs = (Math.min(this.samples, (this.lastLoud + 1) * this.window) / sr) * 1000;
@@ -170,6 +209,7 @@ export class DjAnalyzer {
       trimStartMs: round(trimStartMs),
       trimEndMs: round(trimEndMs),
       peaks,
+      ...measured,
     };
   }
 }
@@ -482,4 +522,34 @@ function fft(re: Float64Array, im: Float64Array, inverse: boolean): void {
     re[i] = re[i]! / n;
     im[i] = im[i]! / n;
   }
+}
+
+/** ffmpeg's ebur128 reports silence as this integrated loudness (its gate's floor). */
+const EBUR128_SILENT_LUFS = -70;
+
+/**
+ * Integrated loudness and true peak from the summary ffmpeg's ebur128 filter
+ * (peak=true) writes at the end of a decode, at log level info:
+ *
+ *   Integrated loudness:
+ *     I:         -20.7 LUFS
+ *   ...
+ *   True peak:
+ *     Peak:       -0.6 dBFS
+ *
+ * Each on its own: -70 LUFS (silence, or a clip shorter than one 400 ms
+ * block) is no loudness, a peak of -inf no peak; a missing summary is null.
+ */
+export function parseFfmpegEbur128(stderr: string): { lufsIntegrated: number | null; truePeakDbtp: number | null } {
+  const at = stderr.lastIndexOf('Summary:');
+  const summary = at < 0 ? '' : stderr.slice(at);
+  const i = /Integrated loudness:\s*\n\s*I:\s*(-?[\d.]+)\s*LUFS/.exec(summary);
+  const p = /True peak:\s*\n\s*Peak:\s*(-?[\d.]+)\s*dBFS/.exec(summary);
+  const lufs = i ? Number(i[1]) : NaN;
+  const peak = p ? Number(p[1]) : NaN;
+  return {
+    lufsIntegrated: Number.isFinite(lufs) && lufs > EBUR128_SILENT_LUFS ? lufs : null,
+    // independent of I: a clip under one 400 ms block has no integrated loudness, but its peak is real
+    truePeakDbtp: Number.isFinite(peak) ? peak : null,
+  };
 }
