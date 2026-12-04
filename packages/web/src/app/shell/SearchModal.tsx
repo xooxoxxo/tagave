@@ -31,11 +31,11 @@ import {
   EMPTY_INPUT, absorb, actDef, apiKind, dropChip, fold, scopeDef, shownKinds, suggestions,
   type ActKind, type GoTarget, type GrammarContext, type ScopeKind, type SearchInput, type Suggestion,
 } from './searchGrammar';
-import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
 import { useAppDown } from '../../lib/api/appDown';
 import { usePocketReaderId, usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
-import { answerWithPocket, type PocketSearchRow, pocketHasRows, pocketLibraryFor, pocketSearch, pocketSearchRows } from '../../lib/offline/pocketAnswer';
+import { type PocketSearchRow, pocketHasRows, pocketLibraryFor, pocketSearchRows } from '../../lib/offline/pocketAnswer';
+import { evictStalePocketSearches, pocketRowsShown, searchQuery } from './searchPocket';
 import styles from './SearchModal.module.css';
 
 export interface SearchResult {
@@ -85,9 +85,6 @@ function creditSecondary(item: CreditsBrowseItem): string {
   const roles = item.roleGroups.map((r) => CREDIT_ROLE_LABEL[r] ?? r).slice(0, 2).join(', ');
   return [roles || (item.kind === 'studio' ? 'Studio' : 'Credit'), albumsWord(item.albumCount)].filter(Boolean).join(' · ');
 }
-
-/** The search's answer: the server's, or the pocket index's rows. */
-type SearchAnswer = { network: SearchResult } | { pocket: PocketRow[] };
 
 export interface RowOptions {
   /** the kinds shown (searchGrammar shownKinds): all but labels by default */
@@ -216,24 +213,14 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
   const pocketLib = pocketLibraryFor(pocketStatus, libraryId, usePocketReaderId());
   const hasIndex = !!pocketLib && pocketHasRows(pocketStatus);
   const reachable = pocketStatus.online && !down;
+  // another person's copy, or an older one: its answers go (searchPocket)
+  useEffect(() => {
+    evictStalePocketSearches(queryClient, pocketStatus.userId, pocketStatus.snapshot);
+  }, [queryClient, pocketStatus.userId, pocketStatus.snapshot]);
   const { data: answer, isFetching, isError, refetch } = useQuery({
-    // !!libraryId: a pocket answer taken while the library was loading is not reused once it is known
-    queryKey: ['search', libraryId ?? pocketLib, !!libraryId, debounced, kind, hasIndex, hasIndex && reachable],
-    queryFn: async ({ queryKey }): Promise<SearchAnswer> => {
-      const online = async (): Promise<SearchAnswer> => {
-        // offline at load the library is not known: only the pocket can answer
-        if (!libraryId) throw new TypeError('library not known');
-        return { network: await api.get<SearchResult>(`/libraries/${libraryId}/search?q=${encodeURIComponent(debounced)}${kind ? `&kind=${kind}` : ''}`) };
-      };
-      if (!hasIndex) return online();
-      const { value } = await answerWithPocket<SearchAnswer>(
-        online,
-        async () => ({ pocket: await pocketSearch(await openPocket(), pocketLib!, debounced) }),
-        (late) => queryClient.setQueryData(queryKey, late),
-        { isOnline: () => reachable },
-      );
-      return value;
-    },
+    ...searchQuery(queryClient, {
+      libraryId, pocketLib, words: debounced, kind, hasIndex, reachable, owner: pocketStatus.userId, snapshot: pocketStatus.snapshot,
+    }),
     enabled: (!!libraryId || hasIndex) && asks && debounced.trim().length >= 2,
   });
   const data = answer && 'network' in answer ? answer.network : undefined;
@@ -247,7 +234,8 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
     () => suggested ?? (pocketOn
       ? [
         ...searchRows(undefined, words, q === debounced, pageScoped, { kinds: shownKinds(input), playlists: playlistList }),
-        ...(q === debounced && words.length >= 2 ? pocketSearchRows(pocketRows ?? []) : []),
+        // records only where a search for records is asked, and never with an action
+        ...(q === debounced && words.length >= 2 ? pocketSearchRows(pocketRowsShown(input, pocketRows ?? [])) : []),
       ]
       : searchRows(asks ? data : undefined, words, q === debounced, pageScoped, { kinds: shownKinds(input), playlists: playlistList })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
