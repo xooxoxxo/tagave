@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
 import type { AuthHandle } from '@tagave/auth';
-import { ensureSetupCode, readSetupCode } from '@tagave/core/setup-code';
+import { clearSetupCode, ensureSetupCode, readSetupCode } from '@tagave/core/setup-code';
 import { TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -111,5 +111,25 @@ describe.skipIf(!url)('setup code (integration)', () => {
     expect(proxied.json()).toEqual({ setupRequired: true, setupCodeRequired: true });
     const direct = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required', remoteAddress: '192.168.1.20' });
     expect(direct.json()).toEqual({ setupRequired: true, setupCodeRequired: false });
+  });
+
+  it('writes a new code when the file is gone while no owner exists', async () => {
+    const { app } = await freshApp();
+    await ensureSetupCode(cacheDir);
+    await clearSetupCode(cacheDir);
+    const required = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required', headers: { 'x-forwarded-for': '203.0.113.7' } });
+    expect(required.json()).toEqual({ setupRequired: true, setupCodeRequired: true });
+    const code = await readSetupCode(cacheDir);
+    expect(code).not.toBeNull();
+    const res = await setup(app, '127.0.0.3', PROXIED, { ...owner, setupCode: code! });
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('a setup that finds no code writes one (and still refuses this try)', async () => {
+    const { app } = await freshApp();
+    await clearSetupCode(cacheDir);
+    const res = await setup(app, '127.0.0.4', PROXIED, { ...owner, setupCode: 'ABCD-EFGH' });
+    expect(res.statusCode).toBe(403);
+    expect(await readSetupCode(cacheDir)).not.toBeNull();
   });
 });

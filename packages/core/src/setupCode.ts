@@ -9,7 +9,7 @@
  * alphabet leaves out I, L, O, 0 and 1, which read alike.
  */
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const SETUP_CODE_FILE = 'setup-code';
@@ -47,14 +47,14 @@ export async function readSetupCode(cacheDir: string): Promise<string | null> {
   return VALID.test(code) ? code : null;
 }
 
-/** Creates the code if none is pending and returns it. */
+/** Creates the code if none is pending and returns it. A valid code already there is kept. */
 export async function ensureSetupCode(cacheDir: string): Promise<string> {
+  const path = join(cacheDir, SETUP_CODE_FILE);
   const existing = await readSetupCode(cacheDir);
   if (existing) return existing;
+  // A file that holds something other than a code is replaced; a missing one is written.
+  if (await fileExists(path)) await rm(path, { force: true });
   await mkdir(cacheDir, { recursive: true });
-  const path = join(cacheDir, SETUP_CODE_FILE);
-  // A file holding something that is not a code is replaced.
-  await rm(path, { force: true });
   try {
     await writeFile(path, `${newCode()}\n`, { mode: 0o600, flag: 'wx' });
   } catch (err) {
@@ -64,6 +64,16 @@ export async function ensureSetupCode(cacheDir: string): Promise<string> {
   const code = await readSetupCode(cacheDir);
   if (!code) throw new Error(`Could not write the setup code to ${path}`);
   return code;
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
 }
 
 export async function clearSetupCode(cacheDir: string): Promise<void> {

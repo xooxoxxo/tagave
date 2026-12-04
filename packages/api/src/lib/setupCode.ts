@@ -7,6 +7,7 @@
  */
 import os from 'node:os';
 import { defaultCacheDir } from '@tagave/core';
+import { ensureSetupCode, formatSetupCode, readSetupCode } from '@tagave/core/setup-code';
 import { hasProxyHeaders, isPrivateClientAddress, isPublicHost } from '@tagave/core/net';
 
 export function setupCodeRequired(
@@ -20,4 +21,19 @@ export function setupCodeRequired(
 /** CACHE_DIR, then ~/tagave-cache: where the setup code lives (the doctor resolves it the same way). */
 export function setupCodeDir(env: NodeJS.ProcessEnv = process.env): string {
   return env['CACHE_DIR'] || defaultCacheDir(os.homedir());
+}
+
+/** The one log line that shows the code: at start, and when a lost code file is written again. */
+export function setupCodeLogLine(code: string): string {
+  return `Setup code: ${formatSetupCode(code)} (needed to create the owner from outside your network)`;
+}
+
+/**
+ * Writes a new code when none is pending (the file was removed while the app
+ * runs and no owner exists) and logs it, so a remote setup is not refused
+ * until a restart.
+ */
+export async function ensurePendingSetupCode(cacheDir: string, log: { info: (msg: string) => void }): Promise<void> {
+  if (await readSetupCode(cacheDir)) return;
+  log.info(setupCodeLogLine(await ensureSetupCode(cacheDir)));
 }

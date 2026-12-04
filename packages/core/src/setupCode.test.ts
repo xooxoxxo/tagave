@@ -33,6 +33,20 @@ describe('setup code file', () => {
     expect(await readSetupCode(dir)).toBe(code);
   });
 
+  it('keeps a valid code already in the file', async () => {
+    await writeFile(join(dir, SETUP_CODE_FILE), 'abcd-efgh\n', { mode: 0o600 });
+    expect(await ensureSetupCode(dir)).toBe('ABCDEFGH');
+    expect(await readFile(join(dir, SETUP_CODE_FILE), 'utf8')).toBe('abcd-efgh\n');
+  });
+
+  it('replaces a file that holds something other than a code', async () => {
+    await writeFile(join(dir, SETUP_CODE_FILE), 'not a code\n', { mode: 0o644 });
+    const code = await ensureSetupCode(dir);
+    expect(code).toMatch(/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/);
+    expect(await readSetupCode(dir)).toBe(code);
+    expect((await stat(join(dir, SETUP_CODE_FILE))).mode & 0o777).toBe(0o600);
+  });
+
   it('creates the cache folder when missing', async () => {
     const nested = join(dir, 'a', 'b');
     const code = await ensureSetupCode(nested);

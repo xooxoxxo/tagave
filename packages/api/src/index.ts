@@ -9,8 +9,8 @@ import { APPS, ledgerEntries } from '@tagave/core/facets';
 import { turnOffDisallowedDevApps } from './lib/devApps.js';
 import { AuthConfigError, fastifyTrustProxy, parseTrustProxy, createAuth, ensureCredentialAccounts, passkeysCanWork, readAuthEnv } from '@tagave/auth';
 import { readBuildInfo } from '@tagave/core';
-import { ensureSetupCode, formatSetupCode } from '@tagave/core/setup-code';
-import { setupCodeDir } from './lib/setupCode.js';
+import { clearSetupCode, ensureSetupCode } from '@tagave/core/setup-code';
+import { setupCodeDir, setupCodeLogLine } from './lib/setupCode.js';
 import { createForwardedObserver, migrateOnBoot } from '@tagave/doctor';
 import { startUpdateChecks } from './routes/core/updates.js';
 import { startPlayerScanWorker } from './lib/player.js';
@@ -159,7 +159,10 @@ try {
     const anyUser = await authHandle.sql`select 1 from users limit 1`;
     if (anyUser.length === 0) {
       const code = await ensureSetupCode(setupCodeDir());
-      logger.info(`Setup code: ${formatSetupCode(code)} (needed to create the owner from outside your network)`);
+      logger.info(setupCodeLogLine(code));
+    } else {
+      // An owner exists: a code left from an earlier start is no longer pending.
+      await clearSetupCode(setupCodeDir());
     }
   } catch (err) {
     logger.error({ err }, 'Could not write the setup code: make CACHE_DIR writable and restart');

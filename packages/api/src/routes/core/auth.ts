@@ -14,7 +14,7 @@ import { ACCOUNT_SIGN_IN_LIMITED, accountTries, emailPasswordTryKey } from './be
 import { resetHealthCache } from './health.js';
 import { clearSetupCode, setupCodeMatches } from '@tagave/core/setup-code';
 import { RateLimiter } from '../../lib/rateLimit.js';
-import { setupCodeDir, setupCodeRequired } from '../../lib/setupCode.js';
+import { ensurePendingSetupCode, setupCodeDir, setupCodeRequired } from '../../lib/setupCode.js';
 
 /** Held (transaction-scoped) while setup checks for and creates the owner. */
 export const SETUP_LOCK_KEY = 7_302_026_101;
@@ -63,10 +63,12 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
       const h = tryGetAuthHandle();
       const rows = h ? await h.sql`select 1 from users limit 1` : await getDb().select({ one: sql<number>`1` }).from(users).limit(1);
       const setupRequired = rows.length === 0;
-      return reply.status(200).send({
-        setupRequired,
-        setupCodeRequired: setupRequired && codeRequiredFor(request),
-      });
+      const codeRequired = setupRequired && codeRequiredFor(request);
+      if (codeRequired) {
+        await ensurePendingSetupCode(setupCodeDir(), request.log).catch((err: unknown) =>
+          request.log.error({ err }, 'setup-required: could not write the setup code; make CACHE_DIR writable'));
+      }
+      return reply.status(200).send({ setupRequired, setupCodeRequired: codeRequired });
     } catch (err) {
       request.log.error({ err }, 'setup-required: user lookup failed');
       return reply.status(503).send({
@@ -97,6 +99,8 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     // from the server log or `tagave-doctor setup-code`.
     const cacheDir = setupCodeDir();
     if (codeRequiredFor(request)) {
+      // Only while there is no owner: a code written after setup would stay pending.
+      if ((await sql`select 1 from users limit 1`).length === 0) await ensurePendingSetupCode(cacheDir, request.log);
       const tryKey = request.ip;
       const tryAt = Date.now();
       setupCodeTries.check(tryKey, tryAt, 'Too many wrong setup codes. Try again in 15 minutes.');
