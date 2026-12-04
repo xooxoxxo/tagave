@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import type { ListeningView } from '@tagave/shared';
+import type { ListeningHistoryView, ListeningView } from '@tagave/shared';
 import { ListeningSettingsView } from '../features/settings/SettingsListeningPage';
 
 const at = (min: number) => new Date(Date.UTC(2026, 9, 16, 19, 30) - min * 60_000).toISOString();
@@ -18,6 +18,16 @@ const connected: ListeningView = {
   pollError: null,
 };
 
+const history: ListeningHistoryView = {
+  plays: [
+    { id: 'p1', title: 'Flamenco Sketches', artist: 'Miles Davis', album: 'Kind of Blue', localAlbumId: 'a', startedAt: at(3), source: 'web', scrobbles: true, scrobbled: [{ service: 'lastfm', status: 'sent', error: null }, { service: 'listenbrainz', status: 'pending', error: null }] },
+    { id: 'p2', title: 'All Blues', artist: 'Miles Davis', album: 'Kind of Blue', localAlbumId: 'a', startedAt: at(15), source: 'web', scrobbles: true, scrobbled: [{ service: 'lastfm', status: 'sent', error: null }, { service: 'listenbrainz', status: 'sent', error: null }] },
+    { id: 'p3', title: 'Blue in Green', artist: 'Miles Davis', album: 'Kind of Blue', localAlbumId: 'a', startedAt: at(26), source: 'web', scrobbles: false, scrobbled: [] },
+    { id: 'p4', title: 'Teen Town', artist: 'Weather Report', album: 'Heavy Weather', localAlbumId: 'b', startedAt: at(600), source: 'server', scrobbles: true, scrobbled: [{ service: 'lastfm', status: 'sent', error: null }, { service: 'listenbrainz', status: 'sent', error: null }] },
+  ],
+  listens: [{ id: 'l1', localAlbumId: 'a', album: 'Kind of Blue', artist: 'Miles Davis', startedAt: at(40), endedAt: at(3), tracksHeard: 4, tracksTotal: 5 }],
+};
+
 const meta = {
   title: 'Pages/Settings › Modules › Player',
   component: ListeningSettingsView,
@@ -25,6 +35,7 @@ const meta = {
   tags: ['no-shot'],
   args: {
     data: connected,
+    history,
     lastfmReturn: null,
     onConnectLastfm: () => undefined,
     onConnectListenbrainz: () => undefined,
@@ -37,7 +48,7 @@ const meta = {
   parameters: {
     docs: {
       description: {
-        component: 'Your settings › Listening, each person’s own: three groups. Player account (on the bundled player the user name and a phone password, a secret with its own Set, Replace and Forget; on the owner’s server the shared account or an own login, whose User name, Password and Server scrobbles save with one Save), Scrobbling (Last.fm by web sign-in, ListenBrainz by a pasted token, what was last sent, Loves saved when changed) and History (one row, Listening ledger, that opens /listening). Never shows a password, token or session key.',
+        component: 'Your settings › Listening, each person’s own: three groups. Player account (on the bundled player the user name and a phone password, a secret with its own Set, Replace and Forget; on the owner’s server the shared account or an own login, whose User name, Password and Server scrobbles save with one Save), Scrobbling (Last.fm by web sign-in, ListenBrainz by a pasted token, what was last sent, Loves saved when changed) and Recently played. Never shows a password, token or session key.',
       },
     },
   },
@@ -51,6 +62,7 @@ export const NothingConnected: Story = {
   name: 'Nothing connected yet',
   args: {
     data: { ...connected, account: { ...connected.account, phonePassword: false }, services: connected.services.map((s) => ({ ...s, connected: false, accountName: null, lastOkAt: null, pending: 0 })) },
+    history: { plays: [], listens: [] },
   },
 };
 export const NoLastfmKey: Story = {
@@ -81,8 +93,8 @@ const notSetUp = { ...connected, lastfmAvailable: false, services: connected.ser
 export const DesktopSharedAccount: Story = { name: 'Desktop, shared account', tags: ['viewport-1440', '!no-shot'], args: { data: { ...connected, account: shared } } };
 export const DesktopOwnLogin: Story = { name: 'Desktop, own login', tags: ['viewport-1440', '!no-shot'], args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null } } } };
 export const DesktopLastfmConnected: Story = { name: 'Desktop, Last.fm connected, Loves saved', tags: ['viewport-1440', '!no-shot'], args: { saves: { loves: { state: 'saved' } } } };
-export const DesktopNotSetUp: Story = { name: 'Desktop, Last.fm not set up', tags: ['viewport-1440', '!no-shot'], args: { data: notSetUp } };
+export const DesktopNotSetUp: Story = { name: 'Desktop, Last.fm not set up', tags: ['viewport-1440', '!no-shot'], args: { data: notSetUp, history: { plays: [], listens: [] } } };
 export const PhoneSharedAccount: Story = { name: 'Phone, shared account', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: { ...connected, account: shared } } };
 export const PhoneOwnLogin: Story = { name: 'Phone, own login', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: { ...connected, account: { kind: 'own', username: 'robin', phonePassword: false, serverScrobbles: true, state: 'active', lastError: null } } } };
 export const PhoneLastfmConnected: Story = { name: 'Phone, Last.fm connected', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: {} };
-export const PhoneNotSetUp: Story = { name: 'Phone, Last.fm not set up', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: notSetUp } };
+export const PhoneNotSetUp: Story = { name: 'Phone, Last.fm not set up', tags: ['phone', '!no-shot'], globals: { viewport: { value: 'phone' } }, args: { data: notSetUp, history: { plays: [], listens: [] } } };

@@ -34,33 +34,53 @@ type Sql = postgres.Sql;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const YEAR_RE = /^(19|20)\d{2}$/;
 
-/** Pure window bounds calculation (UTC calendar windows; `[from, to)`). */
+/** `date`'s wall-clock fields in `tz`. */
+function zonedParts(date: Date, tz: string): { y: number; m: number; d: number; h: number; min: number; s: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  }).formatToParts(date);
+  const n = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return { y: n('year'), m: n('month') - 1, d: n('day'), h: n('hour'), min: n('minute'), s: n('second') };
+}
+
+/** How far `tz` is ahead of UTC at `date`, in ms. */
+function zoneOffsetMs(date: Date, tz: string): number {
+  const p = zonedParts(date, tz);
+  return Date.UTC(p.y, p.m, p.d, p.h, p.min, p.s) - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+/** The instant of local midnight on y-m-d (month 0-based, may overflow) in `tz`. */
+export function zonedMidnight(y: number, m: number, d: number, tz: string): Date {
+  const wall = Date.UTC(y, m, d, 0, 0, 0, 0);
+  let at = wall - zoneOffsetMs(new Date(wall), tz);
+  // a DST change between the guess and the answer: correct once with the offset there
+  at = wall - zoneOffsetMs(new Date(at), tz);
+  return new Date(at);
+}
+
+/** `date`'s calendar day (YYYY-MM-DD) in `tz`. */
+export function zonedDay(date: Date, tz: string): string {
+  const p = zonedParts(date, tz);
+  return `${String(p.y).padStart(4, '0')}-${String(p.m + 1).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+}
+
+/** Pure window bounds calculation (calendar windows in `tz`, UTC by default; `[from, to)`). */
 export function resolveLedgerWindow(
   window: string,
   now: Date = new Date(),
+  tz = 'UTC',
 ): { from: Date | null; to: Date | null } {
   if (window === 'all') return { from: null, to: null };
+  const here = zonedParts(now, tz);
   if (window === 'month') {
-    const y = now.getUTCFullYear();
-    const m = now.getUTCMonth();
-    return {
-      from: new Date(Date.UTC(y, m, 1, 0, 0, 0, 0)),
-      to: new Date(Date.UTC(y, m + 1, 1, 0, 0, 0, 0)),
-    };
+    return { from: zonedMidnight(here.y, here.m, 1, tz), to: zonedMidnight(here.y, here.m + 1, 1, tz) };
   }
   if (window === 'year') {
-    const y = now.getUTCFullYear();
-    return {
-      from: new Date(Date.UTC(y, 0, 1, 0, 0, 0, 0)),
-      to: new Date(Date.UTC(y + 1, 0, 1, 0, 0, 0, 0)),
-    };
+    return { from: zonedMidnight(here.y, 0, 1, tz), to: zonedMidnight(here.y + 1, 0, 1, tz) };
   }
   if (YEAR_RE.test(window)) {
     const y = Number(window);
-    return {
-      from: new Date(Date.UTC(y, 0, 1, 0, 0, 0, 0)),
-      to: new Date(Date.UTC(y + 1, 0, 1, 0, 0, 0, 0)),
-    };
+    return { from: zonedMidnight(y, 0, 1, tz), to: zonedMidnight(y + 1, 0, 1, tz) };
   }
   return { from: null, to: null };
 }
@@ -216,7 +236,7 @@ export async function createListeningLedgerRoutes(fastify: FastifyInstance) {
       throw new ApiError(400, 'Bad Request', parsed.error.issues[0]?.message ?? 'Invalid query');
     }
 
-    const { window, libraryId = null, cursor: rawCursor, limit } = parsed.data;
+    const { window, tz, libraryId = null, cursor: rawCursor, limit } = parsed.data;
     const cursor = rawCursor ? parseCursor(rawCursor) : null;
     if (rawCursor && !cursor) {
       throw new ApiError(400, 'Bad Request', 'Invalid timeline cursor');
@@ -229,7 +249,7 @@ export async function createListeningLedgerRoutes(fastify: FastifyInstance) {
       if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
     }
 
-    const bounds = resolveLedgerWindow(window);
+    const bounds = resolveLedgerWindow(window, new Date(), tz);
     const fromIso = bounds.from ? bounds.from.toISOString() : null;
     const toIso = bounds.to ? bounds.to.toISOString() : null;
     const eventsSql = userEventsFragment(sql, user.id, libraryId);
@@ -441,7 +461,7 @@ export async function createListeningLedgerRoutes(fastify: FastifyInstance) {
       // 7. Available calendar years with listening activity for THIS user
       sql<Array<{ year: number }>>`
         with all_events as (${eventsSql})
-        select distinct extract(year from occurred_at at time zone 'UTC')::int as year
+        select distinct extract(year from occurred_at at time zone ${tz}::text)::int as year
           from all_events
          order by year desc`,
 
@@ -552,7 +572,7 @@ export async function createListeningLedgerRoutes(fastify: FastifyInstance) {
 
     const byDate = new Map<string, ListeningLedgerTimelineItem[]>();
     for (const item of items) {
-      const date = item.occurredAt.slice(0, 10);
+      const date = zonedDay(new Date(item.occurredAt), tz);
       const bucket = byDate.get(date);
       if (bucket) bucket.push(item);
       else byDate.set(date, [item]);
@@ -567,6 +587,7 @@ export async function createListeningLedgerRoutes(fastify: FastifyInstance) {
 
     return {
       window,
+      tz,
       libraryId,
       availableYears,
       summary,

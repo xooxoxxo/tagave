@@ -18,8 +18,28 @@ export const listeningLedgerWindowSchema = z
   )
   .default('month');
 
+/** An IANA time zone this runtime knows (Europe/Amsterdam, UTC). */
+export function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The calendar the window and the timeline's days follow; UTC when absent. */
+export const listeningLedgerTimeZoneSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(isValidTimeZone, 'tz must be an IANA time zone name')
+  .default('UTC');
+
 export const listeningLedgerQuerySchema = z.object({
   window: listeningLedgerWindowSchema,
+  tz: listeningLedgerTimeZoneSchema,
   libraryId: z.string().uuid().optional(),
   cursor: z.string().trim().min(1).max(128).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
@@ -83,13 +103,15 @@ export interface ListeningLedgerTimelineItem {
 }
 
 export interface ListeningLedgerTimelineDay {
-  /** UTC calendar date (YYYY-MM-DD) */
+  /** calendar date (YYYY-MM-DD) in the requested time zone (`tz`, UTC by default) */
   date: string;
   items: ListeningLedgerTimelineItem[];
 }
 
 export interface ListeningLedgerView {
   window: string;
+  /** the time zone the window's bounds and the timeline's days follow (absent from older servers: UTC) */
+  tz?: string;
   libraryId: string | null;
   availableYears: number[];
   summary: ListeningLedgerSummary;

@@ -21,6 +21,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
 
   const aliceId = randomUUID();
   const bobId = randomUUID();
+  const carolId = randomUUID(); // one listen at 00:30 on 1 January 2026, Amsterdam time
   const libA = randomUUID();
   const libB = randomUUID();
 
@@ -72,7 +73,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
 
     await sql`insert into users (id, email, password_hash) values
       (${aliceId}, ${`alice-${aliceId}@t.com`}, 'x'),
-      (${bobId}, ${`bob-${bobId}@t.com`}, 'x')`;
+      (${bobId}, ${`bob-${bobId}@t.com`}, 'x'),
+      (${carolId}, ${`carol-${carolId}@t.com`}, 'x')`;
     await sql`insert into libraries (id, owner_user_id, name, settings) values
       (${libA}, ${aliceId}, 'Main', '{}'::jsonb),
       (${libB}, ${aliceId}, 'Archive', '{}'::jsonb)`;
@@ -166,6 +168,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
     await sql`insert into listens (library_id, user_id, release_group_id, release_id, listened_at, format, source) values
       (${libA}, ${bobId}, ${rgBob}, ${relBob}, ${inCurMonth(2, 16)}, 'cd', 'manual')`;
 
+    // --- Carol: a record logged at 00:30 on 1 January 2026 in Amsterdam (23:30 UTC on 31 December) ---
+    await sql`insert into listens (library_id, user_id, release_group_id, release_id, listened_at, format, source) values
+      (${libA}, ${carolId}, ${rg3}, ${rel3}, '2025-12-31T23:30:00.000Z', 'vinyl', 'manual')`;
+
     const { errorHandler } = await import('../../middleware/errorHandler.js');
     const { createListeningLedgerRoutes } = await import('./listeningLedger.js');
     const { createPlayerListeningRoutes } = await import('./playerListening.js');
@@ -189,7 +195,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
       await sql`delete from release_groups where id in (${rg1}, ${rg2}, ${rg3}, ${rgLibB}, ${rgBob})`;
       await sql`delete from labels where id in (${labelWarp}, ${labelNinja}, ${labelBob})`;
       await sql`delete from artists where id in (${artistA}, ${artistB}, ${artistBob})`;
-      await sql`delete from users where id in (${aliceId}, ${bobId})`;
+      await sql`delete from listens where user_id = ${carolId}`;
+      await sql`delete from users where id in (${aliceId}, ${bobId}, ${carolId})`;
       await sql.end({ timeout: 5 });
     }
   });
@@ -351,6 +358,29 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('listening ledger API', () => {
     expect((await app.inject({ method: 'GET', url: `/api/v1/me/listening/ledger?libraryId=${randomUUID()}`, headers: as(aliceId) })).statusCode).toBe(404);
     // Accessible as `self` even for viewer role
     expect((await app.inject({ method: 'GET', url: '/api/v1/me/listening/ledger', headers: as(aliceId, 'viewer') })).statusCode).toBe(200);
+  });
+
+  it('follows the requested time zone for the window, the years and the timeline days', async () => {
+    const get = async (q: string) => {
+      const res = await app.inject({ method: 'GET', url: `/api/v1/me/listening/ledger?${q}`, headers: as(carolId) });
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+    // Amsterdam: 00:30 on 1 January belongs to the new year
+    const ams2026 = await get('window=2026&tz=Europe/Amsterdam');
+    expect(ams2026.tz).toBe('Europe/Amsterdam');
+    expect(ams2026.summary.totalPlays).toBe(1);
+    expect(ams2026.timeline.map((d: { date: string }) => d.date)).toEqual(['2026-01-01']);
+    expect((await get('window=2025&tz=Europe/Amsterdam')).summary.totalPlays).toBe(0);
+    expect((await get('window=all&tz=Europe/Amsterdam')).availableYears).toEqual([2026]);
+    // no tz: UTC, as before (31 December 2025)
+    const utc2025 = await get('window=2025');
+    expect(utc2025.tz).toBe('UTC');
+    expect(utc2025.summary.totalPlays).toBe(1);
+    expect(utc2025.timeline.map((d: { date: string }) => d.date)).toEqual(['2025-12-31']);
+    expect((await get('window=2026')).summary.totalPlays).toBe(0);
+    // an unknown zone is refused
+    expect((await app.inject({ method: 'GET', url: '/api/v1/me/listening/ledger?tz=Mars/Olympus', headers: as(carolId) })).statusCode).toBe(400);
   });
 
   it('keeps legacy GET /api/v1/me/listening/history intact for backward compatibility', async () => {
