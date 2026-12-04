@@ -29,9 +29,32 @@ interface PocketComputed { at: number; buckets: PocketBucket[]; manifest: Pocket
 /** Insertion-ordered: the first key is the oldest entry. */
 const cache = new Map<string, PocketComputed>();
 
-/** Forget every computed index (tests; a change that must show at once). */
-export function clearPocketCache(): void {
-  cache.clear();
+/**
+ * Forget the computed index of one library (every person's), or of all with
+ * no library: a write that must show at once (the collection and wantlist
+ * routes, see clearPocketCacheOnWrite), tests.
+ */
+export function clearPocketCache(libraryId?: string): void {
+  if (libraryId === undefined) {
+    cache.clear();
+    return;
+  }
+  for (const key of [...cache.keys()]) if (key.startsWith(`${libraryId}:`)) cache.delete(key);
+}
+
+/**
+ * For a plugin of write routes: after a write that worked (not GET/HEAD,
+ * status under 400), the pocket index is computed afresh, before the answer
+ * goes, so a phone syncing right after sees the change. The library is the
+ * route's `:lib` or `:libraryId`; a route without one clears every library.
+ */
+export function clearPocketCacheOnWrite(fastify: FastifyInstance): void {
+  fastify.addHook('onSend', async (request, reply, payload) => {
+    if (request.method === 'GET' || request.method === 'HEAD' || reply.statusCode >= 400) return payload;
+    const params = (request.params ?? {}) as { lib?: string; libraryId?: string };
+    clearPocketCache(params.lib ?? params.libraryId);
+    return payload;
+  });
 }
 
 /** For tests: how long a computed index is kept (0: never). */
@@ -82,7 +105,8 @@ export async function createPocketIndexRoutes(fastify: FastifyInstance) {
     if (!lib) throw new ApiError(404, 'Not Found', 'Library not found');
 
     const { buckets, manifest } = await computed(db, libraryId, user.id);
-    reply.header('cache-control', 'private, no-cache');
+    // on the 304 too: a cache keyed on the encoding must see the same Vary
+    reply.header('cache-control', 'private, no-cache').header('vary', 'Accept-Encoding');
 
     if (wanted) {
       const body: PocketBucketsResponse = { version: manifest.version, buckets: wanted.map((n) => buckets[n]!) };

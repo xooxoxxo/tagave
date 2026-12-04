@@ -22,6 +22,7 @@ import {
 import { lookupBarcode } from '../../lib/barcodeLookup.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 import { canUserGetViaLidarr } from '../extensions/lidarr.js';
+import { clearPocketCacheOnWrite } from './pocketIndex.js';
 
 type Db = ReturnType<typeof getDb>;
 type ItemRow = typeof collectionItems.$inferSelect;
@@ -216,6 +217,8 @@ async function addTagaveCopy(db: Db, lib: string, body: AddBody, collector: Retu
 }
 
 export async function createCollectionRoutes(fastify: FastifyInstance) {
+  // a copy added, changed or removed shows in the pocket index at once
+  clearPocketCacheOnWrite(fastify);
   // GET /libraries/:lib/collection-sources — list sources with counts per view
   fastify.get('/libraries/:lib/collection-sources', async (request: FastifyRequest, reply: FastifyReply) => {
     const user = needUser(request);

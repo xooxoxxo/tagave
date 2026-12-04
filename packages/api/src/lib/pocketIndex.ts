@@ -42,7 +42,7 @@ const rgArtist = (rgRef: string) => sql.raw(`left join lateral (
       from release_group_artists rga
       join artists a on a.id = rga.artist_id
      where rga.release_group_id = ${rgRef}
-     order by rga.position limit 1
+     order by rga.position, rga.artist_id limit 1
   ) rga_a on ${rgRef} is not null`);
 
 const yearOf = (date: string | Date | null | undefined): number | null => {

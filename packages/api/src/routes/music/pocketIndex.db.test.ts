@@ -154,6 +154,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     expect(res.statusCode).toBe(304);
     expect(res.body).toBe('');
     expect(res.headers.etag).toBe(first.headers.etag);
+    // a cache keyed on the encoding sees the same Vary on both answers
+    expect(String(first.headers.vary).toLowerCase()).toContain('accept-encoding');
+    expect(String(res.headers.vary).toLowerCase()).toContain('accept-encoding');
   });
 
   it('sends the rows of the buckets asked for, canonical barcodes, quality and shelf', async () => {
@@ -201,8 +204,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     const shelf = await shelfOf();
     expect(reads).toHaveBeenCalledTimes(1);
     const next = shelf === 'D4' ? 'D5' : 'D4';
-    const res = await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: next } });
-    expect(res.statusCode).toBe(200);
+    // a change from elsewhere (a job, another process): no route clears the cache
+    await db.update(collectionItems).set({ shelfLocation: next }).where(eq(collectionItems.id, copyId));
     // within the 30 s: the same answer, no new read
     expect(await shelfOf()).toBe(shelf);
     expect((await manifest()).version).toBe(before.version);
@@ -217,10 +220,30 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
       now.mockRestore();
     }
     // and after clearing
-    await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: shelf } });
+    await db.update(collectionItems).set({ shelfLocation: shelf }).where(eq(collectionItems.id, copyId));
     clearPocketCache();
     expect(await shelfOf()).toBe(shelf);
     expect(reads).toHaveBeenCalledTimes(3);
+  });
+
+  it('a copy changed through the collection routes shows at once, cache or not', async () => {
+    const shelfOf = async () => {
+      const res = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=${hex(bucketOf(copyId))}`);
+      return (res.json() as PocketBucketsResponse).buckets[0]!.physical.find((r) => r[0] === copyId)![5];
+    };
+    const shelf = await shelfOf();
+    const next = shelf === 'E1' ? 'E2' : 'E1';
+    const res = await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: next } });
+    expect(res.statusCode).toBe(200);
+    expect(await shelfOf()).toBe(next);
+    // a refused write leaves the cache alone
+    const { readPocketRows } = await import('../../lib/pocketIndex.js');
+    const reads = vi.mocked(readPocketRows);
+    reads.mockClear();
+    const bad = await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${randomUUID()}`, payload: { shelfLocation: 'Z9' } });
+    expect(bad.statusCode).toBeGreaterThanOrEqual(400);
+    await shelfOf();
+    expect(reads).toHaveBeenCalledTimes(0);
   });
 
   it('gzips for a browser that accepts it', async () => {
