@@ -238,6 +238,31 @@ describe.skipIf(!url)('updater routes and step-up (integration)', () => {
     expect(received).toHaveLength(0);
   });
 
+  it('hides the internal routes from proxied or public requests, before any signature check', async () => {
+    const routes: Array<['GET' | 'POST', string, unknown]> = [
+      ['GET', '/api/v1/internal/updater/versions', undefined],
+      ['POST', '/api/v1/internal/updater/repair', { status: 'repaired', cause: null }],
+    ];
+    for (const [method, path, body] of routes) {
+      const text = body === undefined ? '' : JSON.stringify(body);
+      const signed = { ...signRequest(TEST_APP_SECRET, method, path, text), ...(text ? { 'content-type': 'application/json' } : {}) };
+      const send = (extra: { headers?: Record<string, string>; remoteAddress?: string }) =>
+        app.inject({ method, url: path, headers: { ...signed, ...extra.headers }, ...(text ? { payload: text } : {}), ...(extra.remoteAddress ? { remoteAddress: extra.remoteAddress } : {}) });
+      const proxied = await send({ headers: { 'x-forwarded-for': '203.0.113.7' } });
+      expect(proxied.statusCode, `${method} ${path} proxied`).toBe(404);
+      expect((await send({ headers: { 'cf-connecting-ip': '203.0.113.7' } })).statusCode, `${method} ${path} cf`).toBe(404);
+      expect((await send({ remoteAddress: '203.0.113.7' })).statusCode, `${method} ${path} public`).toBe(404);
+      // unsigned and public: still 404, not 401
+      expect((await app.inject({ method, url: path, remoteAddress: '203.0.113.7' })).statusCode).toBe(404);
+    }
+  });
+
+  it('still answers a direct private request with a valid signature', async () => {
+    const path = '/api/v1/internal/updater/versions';
+    const res = await app.inject({ method: 'GET', url: path, remoteAddress: '172.18.0.5', headers: signRequest(TEST_APP_SECRET, 'GET', path) });
+    expect(res.statusCode).toBe(200);
+  });
+
   it('answers the updater on the internal route only with its signature', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/v1/internal/updater/versions' })).statusCode).toBe(401);
     const path = '/api/v1/internal/updater/versions';
