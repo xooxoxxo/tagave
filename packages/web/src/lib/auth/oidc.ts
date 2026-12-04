@@ -10,6 +10,7 @@ import type { OidcLinkView, OidcPublicView, OidcStartResponse, OidcTestResult, S
 import { api } from '../api/api';
 import { getStepUp } from './stepUp';
 import { forgetPocketSession } from '../offline/pocketSession';
+import { clearPendingSignOut, flushPendingSignOut } from './pendingSignOut';
 
 export const OIDC_PUBLIC_KEY = ['oidc', 'public'] as const;
 export const OIDC_LINK_KEY = ['oidc', 'link'] as const;
@@ -26,7 +27,10 @@ export function useOidcLink(enabled = true) {
 
 /** Leave for the service's sign-in page (sign-in, or an invite's account). */
 export async function startOidcSignIn(invite?: string): Promise<void> {
+  // a session a sign-out could not end goes first; whoever comes back is a new session
+  await flushPendingSignOut();
   const { url } = await api.post<OidcStartResponse>('/auth/oidc/sign-in', invite ? { invite } : {});
+  clearPendingSignOut();
   // whoever comes back signed in, the remembered offline person is not them yet
   forgetPocketSession();
   window.location.assign(url);

@@ -11,6 +11,7 @@ import { SessionUser, SetupRequest, LoginRequest } from '@tagave/shared';
 import { setCurrentRole } from './usePermissions';
 import { answerWithPocket } from '../offline/pocketAnswer';
 import { forgetPocketSession, pocketSession, pocketSessionUser, type RememberedSession } from '../offline/pocketSession';
+import { clearPendingSignOut, flushPendingSignOut, markSignOutPending, serverSignOut, signOutPending } from './pendingSignOut';
 
 export const AUTH_QUERY_KEY = ['auth', 'me'];
 
@@ -31,7 +32,16 @@ export interface FetchMeDeps {
   onLate?: (user: SessionUser) => void;
   /** a late 401/403 after the remembered person answered */
   onSignedOut?: () => void;
+  /** this check is still the newest (no newer check or sign-in since): a late answer acts only then */
+  isCurrent?: () => boolean;
+  /** a sign-out the server has not taken yet (pendingSignOut) */
+  signOutPending?: () => boolean;
+  /** sends it: true once it is not pending any more */
+  flushSignOut?: () => Promise<boolean>;
 }
+
+/** The session is over here: what a 401 says, so the app shows /login. */
+const signedOutHere = () => Object.assign(new Error('signed out on this device'), { status: 401 });
 
 /**
  * The signed-in person. Offline, or when /auth/me fails for want of a
@@ -40,26 +50,37 @@ export interface FetchMeDeps {
  * /login. Never invented: without a pocket index the request's own result
  * stands. A 401/403, in time or late, forgets the remembered person (a late
  * one calls onSignedOut); the server naming someone else forgets them too.
+ * A late answer of a check that a newer check or a sign-in superseded
+ * (isCurrent false) changes nothing.
+ *
+ * After a sign-out the server did not get (pendingSignOut), the sign-out is
+ * sent first and the answer is a 401 either way: a cookie the server still
+ * takes signs no one in here.
  */
 export async function fetchMe(deps: FetchMeDeps = {}): Promise<SessionUser> {
+  if ((deps.signOutPending ?? signOutPending)()) {
+    await (deps.flushSignOut ?? (() => flushPendingSignOut()))();
+    throw signedOutHere();
+  }
   const get = deps.get ?? (() => api.get<{ user: SessionUser }>('/auth/me'));
   const session = deps.session ?? (() => pocketSessionUser());
   const remembered = deps.remembered ?? pocketSession;
   const forget = deps.forget ?? forgetPocketSession;
+  const isCurrent = deps.isCurrent ?? (() => true);
   const checked = (user: SessionUser) => {
     const note = remembered();
-    if (note && note.id !== user.id) forget();
+    if (note && note.id !== user.id && isCurrent()) forget();
     return user;
   };
   try {
     const { value } = await answerWithPocket(
       async () => checked((await get()).user),
       session,
-      (user) => deps.onLate?.(user),
+      (user) => { if (isCurrent()) deps.onLate?.(user); },
       {
         ...(deps.isOnline ? { isOnline: deps.isOnline } : {}),
         onLateError: (err) => {
-          if (!sessionOver(err)) return;
+          if (!sessionOver(err) || !isCurrent()) return;
           forget();
           deps.onSignedOut?.();
         },
@@ -72,11 +93,24 @@ export async function fetchMe(deps: FetchMeDeps = {}): Promise<SessionUser> {
   }
 }
 
+/**
+ * Each /auth/me check, and each sign-in, takes the next generation: a late
+ * answer (or late 401) of an older check is not acted on.
+ */
+let meGeneration = 0;
+
+/** A sign-in (or a new session set directly): checks still out are superseded. */
+export function supersedeMeChecks(): void {
+  meGeneration += 1;
+}
+
 /** useMe's query function: a late answer or sign-out reaches the auth query. */
 export function meQueryFn(queryClient: QueryClient, deps: FetchMeDeps = {}): () => Promise<SessionUser> {
   return async () => {
+    const generation = ++meGeneration;
     try {
       const user = await fetchMe({
+        isCurrent: () => generation === meGeneration,
         onLate: (fresh) => {
           setCurrentRole(fresh.role);
           queryClient.setQueryData(AUTH_QUERY_KEY, fresh);
@@ -98,6 +132,15 @@ export function meQueryFn(queryClient: QueryClient, deps: FetchMeDeps = {}): () 
 }
 
 /**
+ * A new session on this device: older /auth/me checks are superseded, and a
+ * pending sign-out is not for it.
+ */
+export function startedSession(): void {
+  supersedeMeChecks();
+  clearPendingSignOut();
+}
+
+/**
  * After a sign-in: the remembered offline person goes first, so the one who
  * just signed in never shows as the previous one while /auth/me is slow.
  */
@@ -106,6 +149,7 @@ export async function refreshAfterSignIn(
   forget: () => void = forgetPocketSession,
 ): Promise<void> {
   forget();
+  startedSession();
   await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
 }
 
@@ -143,6 +187,7 @@ export function useSetup() {
     onSuccess: (data) => {
       forgetPocketSession();
       setCurrentRole(data.user.role);
+      startedSession();
       queryClient.setQueryData(AUTH_QUERY_KEY, data.user);
     },
   });
@@ -153,6 +198,8 @@ export type SignInOutcome = { status: 'signed-in' } | { status: 'two-factor' };
 
 /** Email + password through Better Auth (never the legacy /api/v1/auth/login). */
 export async function signInWithPassword({ email, password }: LoginRequest): Promise<SignInOutcome> {
+  // the session a sign-out could not end goes first (its cookie is about to be replaced)
+  await flushPendingSignOut();
   const { authClient } = await import('./authClient');
   const { data, error } = await authClient().signIn.email({ email, password });
   if (error) throw error;
@@ -172,33 +219,47 @@ export function useLogin() {
 }
 
 /**
- * What sign-out leaves on this device: nothing of the person. The role, the
- * remembered offline person, and the pocket index (the database, the
- * last-library note, the status). Never throws, needs no network.
+ * What sign-out leaves on this device: nothing of the person. The role and
+ * the remembered offline person go at once; the pocket index (the database,
+ * the last-library note, the status) is cleared alongside, not waited for:
+ * deleteDatabase can stay blocked while another tab holds it open. Never
+ * throws, needs no network.
  */
-export async function signOutLocally(): Promise<void> {
+export function signOutLocally(): void {
+  supersedeMeChecks();
   setCurrentRole(null);
   forgetPocketSession();
   // Loaded here, not imported: pocketSync imports this module.
-  await import('../offline/pocketSync').then((m) => m.forgetPocket()).catch(() => undefined);
+  void import('../offline/pocketSync').then((m) => m.forgetPocket()).catch(() => undefined);
 }
 
 /**
  * Sign-out: this device first (signOutLocally, offline too), then the
- * server's session. Resolves only once the server ended it; a failure there
- * (no network) rejects, with this device already cleared.
+ * server's session. The server's part is marked pending first and cleared
+ * only once the server ended the session (pendingSignOut sends it again on
+ * the next start or `online`). Rejects when the server did not end it.
  */
-export async function signOut(): Promise<void> {
-  await signOutLocally();
-  const { authClient } = await import('./authClient');
-  const { error } = (await authClient().signOut()) ?? {};
-  if (error) throw error;
+export async function signOut(send: () => Promise<void> = serverSignOut): Promise<void> {
+  markSignOutPending();
+  signOutLocally();
+  await send();
+  clearPendingSignOut();
 }
 
-/** The sign-out mutation: 'always', so a tab offline runs it (its local part) instead of pausing. */
+/**
+ * The sign-out mutation: 'always', so a tab offline runs it (its local part)
+ * instead of pausing. A server that could not be reached leaves the sign-out
+ * pending: this device is signed out all the same, so it goes to /login.
+ */
 export function logoutMutation(queryClient: QueryClient) {
   return {
-    mutationFn: signOut,
+    mutationFn: async () => {
+      try {
+        await signOut();
+      } catch (err) {
+        if (!signOutPending()) throw err;
+      }
+    },
     networkMode: 'always' as const,
     onSuccess: () => {
       queryClient.removeQueries({ queryKey: AUTH_QUERY_KEY });

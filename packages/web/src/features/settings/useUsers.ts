@@ -9,7 +9,7 @@ import type {
   RemoveUserRequest, ResetSignInRequest, SessionUser, UsersOverview,
 } from '@tagave/shared';
 import { api } from '../../lib/api/api';
-import { AUTH_QUERY_KEY } from '../../lib/auth/useAuth';
+import { AUTH_QUERY_KEY, startedSession } from '../../lib/auth/useAuth';
 import { setCurrentRole } from '../../lib/auth/usePermissions';
 import { forgetPocketSession } from '../../lib/offline/pocketSession';
 
@@ -64,6 +64,7 @@ export function useAcceptInvite(token: string) {
     onSuccess: (data) => {
       forgetPocketSession();
       setCurrentRole(data.user.role);
+      startedSession();
       queryClient.setQueryData(AUTH_QUERY_KEY, data.user);
     },
   });
