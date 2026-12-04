@@ -14,6 +14,10 @@ const OFFLINE: PocketStatus = {
   counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'lib-1', userId: 'u1', complete: true, snapshot: 'u1:s',
 };
 
+/** A first sync cut off part way: what is stored still answers "owned", nothing else. */
+const INCOMPLETE: PocketStatus = { ...OFFLINE, complete: false };
+const NOTHING: BarcodeLookupView = { code: CODE, physical: [], digital: [], candidates: [], remote: { musicbrainz: 'skipped', discogs: 'skipped' } };
+
 const OWNED: BarcodeLookupView = {
   code: CODE,
   physical: [{ itemId: 'c1', title: 'Kid A', artist: 'Radiohead', format: 'Vinyl', shelfLocation: 'B3' }],
@@ -89,6 +93,14 @@ const STATES: Record<string, Partial<ScannerPanelProps>> = {
   owned: { torch: null, locked: CODE, field: CODE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
   offlineOwned: { torch: null, locked: CODE, field: CODE, status: OFFLINE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
   notOwned: { torch: null, locked: CODE, field: CODE, answer: { state: 'answer', view: NOT_OWNED, wanted: true, remotePending: false } },
+  incomplete: {
+    torch: null, locked: CODE, field: CODE, status: INCOMPLETE,
+    answer: { state: 'answer', view: NOTHING, wanted: false, remotePending: false, incomplete: true },
+  },
+  // a listener: Scan answers, nothing to add
+  readOnly: { torch: null, locked: CODE, field: CODE, add: 'none', answer: { state: 'answer', view: NOT_OWNED, wanted: false, remotePending: false } },
+  // offline at a cold start: the answer reads, the add waits for the server
+  offlineAddWaiting: { torch: null, locked: CODE, field: CODE, status: OFFLINE, add: 'waiting', answer: { state: 'answer', view: OWNED, wanted: true, remotePending: false } },
   insecure: { camera: 'insecure', stage: undefined, torch: null },
   denied: { camera: 'denied', stage: undefined, torch: null },
 };
@@ -130,9 +142,20 @@ export const NotOwnedPhoneDark: Story = { name: 'Not owned, pressings · Phone, 
 export const InsecurePhone: Story = { name: 'Camera needs https · Phone', tags: ['phone'], globals: phone, args: { state: 'insecure' } };
 export const InsecurePhoneDark: Story = { name: 'Camera needs https · Phone, dark', tags: ['phone'], globals: phoneDark, args: { state: 'insecure' } };
 
+export const IncompletePhone: Story = { name: 'Pocket index incomplete · Phone', tags: ['phone'], globals: phone, args: { state: 'incomplete' } };
+export const IncompletePhoneDark: Story = { name: 'Pocket index incomplete · Phone, dark', tags: ['phone'], globals: phoneDark, args: { state: 'incomplete' } };
+export const ReadOnlyPhone: Story = { name: 'Read-only (listener) · Phone', tags: ['phone'], globals: phone, args: { state: 'readOnly' } };
+export const ReadOnlyPhoneDark: Story = { name: 'Read-only (listener) · Phone, dark', tags: ['phone'], globals: phoneDark, args: { state: 'readOnly' } };
+export const OfflineAddWaitingPhone: Story = { name: 'Offline, add waits · Phone', tags: ['phone'], globals: phone, args: { state: 'offlineAddWaiting' } };
+export const OfflineAddWaitingPhoneDark: Story = { name: 'Offline, add waits · Phone, dark', tags: ['phone'], globals: phoneDark, args: { state: 'offlineAddWaiting' } };
+
 export const ScanningDesktop: Story = { name: 'Scanning · Desktop', tags: desk, args: { side: 'right' } };
 export const ScanningDesktopDark: Story = { name: 'Scanning · Desktop, dark', tags: desk, globals: { theme: 'dark' }, args: { side: 'right' } };
 export const NotOwnedDesktop: Story = { name: 'Not owned, pressings · Desktop', tags: desk, args: { side: 'right', state: 'notOwned' } };
 export const NotOwnedDesktopDark: Story = { name: 'Not owned, pressings · Desktop, dark', tags: desk, globals: { theme: 'dark' }, args: { side: 'right', state: 'notOwned' } };
 export const OfflineOwnedDesktop: Story = { name: 'Offline owned · Desktop', tags: desk, args: { side: 'right', state: 'offlineOwned' } };
 export const OfflineOwnedDesktopDark: Story = { name: 'Offline owned · Desktop, dark', tags: desk, globals: { theme: 'dark' }, args: { side: 'right', state: 'offlineOwned' } };
+export const IncompleteDesktop: Story = { name: 'Pocket index incomplete · Desktop', tags: desk, args: { side: 'right', state: 'incomplete' } };
+export const IncompleteDesktopDark: Story = { name: 'Pocket index incomplete · Desktop, dark', tags: desk, globals: { theme: 'dark' }, args: { side: 'right', state: 'incomplete' } };
+export const ReadOnlyDesktop: Story = { name: 'Read-only (listener) · Desktop', tags: desk, args: { side: 'right', state: 'readOnly' } };
+export const ReadOnlyDesktopDark: Story = { name: 'Read-only (listener) · Desktop, dark', tags: desk, globals: { theme: 'dark' }, args: { side: 'right', state: 'readOnly' } };

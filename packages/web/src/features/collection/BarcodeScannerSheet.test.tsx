@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BarcodeLookupView } from '@tagave/shared';
-import { ScannerPanel, scannerStatus, scannerTitleLine, type ScannerPanelProps } from './BarcodeScannerSheet';
+import { ScannerPanel, scannerAddState, scannerStatus, scannerTitleLine, type ScannerPanelProps } from './BarcodeScannerSheet';
 import type { PocketStatus } from '../../lib/offline/pocketSync';
 
 const noop = () => undefined;
@@ -121,6 +121,62 @@ describe('scannerTitleLine', () => {
     expect(scannerTitleLine(OWNED)).toBe('Kid A · Radiohead');
     expect(scannerTitleLine(NOT_OWNED)).toBe('Kid A · Radiohead');
     expect(scannerTitleLine({ ...NOT_OWNED, candidates: [] })).toBeNull();
+  });
+
+  it('names the pressing that is owned, not the first one, when a barcode is shared', () => {
+    const [first, second] = NOT_OWNED.candidates;
+    const shared: BarcodeLookupView = {
+      ...NOT_OWNED,
+      candidates: [{ ...first!, title: 'Kid A (Japan)' }, { ...second!, title: 'Kid A (EU)', ownedPhysical: true }],
+    };
+    expect(scannerTitleLine(shared)).toBe('Kid A (EU) · Radiohead');
+  });
+});
+
+describe('the incomplete pocket index', () => {
+  const NOTHING: BarcodeLookupView = { code: OWNED.code, physical: [], digital: [], candidates: [], remote: { musicbrainz: 'skipped', discogs: 'skipped' } };
+
+  it('says the index is incomplete, never "Not in your library"', () => {
+    const html = render({ status: { ...OFFLINE, complete: false }, answer: { state: 'answer', view: NOTHING, wanted: false, remotePending: false, incomplete: true } });
+    expect(html).toContain('Pocket index incomplete');
+    expect(html).not.toContain('Not in your library');
+    expect(html).toContain('Offline pocket index · Incomplete');
+  });
+
+  it('offers the lookup again while online', () => {
+    const answer = { state: 'answer' as const, view: NOTHING, wanted: false, remotePending: false, incomplete: true };
+    const online = render({ answer, onLookUpAgain: noop });
+    expect(online.match(/Look up/g)).toHaveLength(2);
+    expect(render({ answer }).match(/Look up/g)).toHaveLength(1);
+  });
+
+  it('a found record in an incomplete index is owned as usual', () => {
+    const html = render({ answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false, incomplete: false } });
+    expect(html).toContain('Already owned on Vinyl');
+  });
+});
+
+describe('adding from the scanner', () => {
+  const owned = { state: 'answer' as const, view: OWNED, wanted: false, remotePending: false };
+  const notOwned = { state: 'answer' as const, view: NOT_OWNED, wanted: false, remotePending: false };
+
+  it('a listener scans read-only: no Add a copy, no Add to shelf', () => {
+    expect(render({ answer: owned, add: 'none' })).not.toContain('Add a copy');
+    expect(render({ answer: notOwned, add: 'none' })).not.toContain('Add to shelf');
+    expect(render({ answer: notOwned, add: 'none' })).toContain('Scan again');
+  });
+
+  it('offline or before the library is known: the add is there but disabled', () => {
+    expect(render({ answer: notOwned, add: 'waiting' })).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Add to shelf/);
+    expect(render({ answer: owned, add: 'waiting' })).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Add a copy/);
+    expect(render({ answer: notOwned, add: 'ready' })).not.toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Add to shelf/);
+  });
+
+  it('scannerAddState: library.edit decides whether it shows; the server and the library whether it works', () => {
+    expect(scannerAddState({ canEdit: false, libraryId: 'lib', online: true })).toBe('none');
+    expect(scannerAddState({ canEdit: true, libraryId: undefined, online: true })).toBe('waiting');
+    expect(scannerAddState({ canEdit: true, libraryId: 'lib', online: false })).toBe('waiting');
+    expect(scannerAddState({ canEdit: true, libraryId: 'lib', online: true })).toBe('ready');
   });
 });
 

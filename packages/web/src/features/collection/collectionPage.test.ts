@@ -191,3 +191,17 @@ describe('the sheets', () => {
     expect((withSheets('page', false, false).props as { children: unknown[] }).children).toEqual(['page', false, false]);
   });
 });
+
+describe('the scanner on the page', () => {
+  const tsx = source('./CollectionPage.tsx');
+
+  it('Scan is for anyone who reads the catalog; adding from it needs library.edit', () => {
+    expect(tsx).toMatch(/const canScan = useCan\('catalog\.read'\);/);
+    expect(tsx).toMatch(/const scanAction = canScan && <ScanButton/);
+    expect(tsx).toMatch(/<BarcodeScannerSheet libraryId=\{libraryId\} canEdit=\{canCare\}/);
+  });
+
+  it('the offline list runs in a tab that went offline in place (offlineFirst, not paused)', () => {
+    expect(tsx).toMatch(/queryKey: \['pocket-collection'[^\n]*\n\s*networkMode: 'offlineFirst',/);
+  });
+});

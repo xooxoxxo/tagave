@@ -2,7 +2,7 @@
  * Library and album data hooks
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { AlbumSummary } from '@tagave/shared';
 import { api } from '../api/api';
 import { pocketChanged } from '../offline/pocketChanged';
@@ -553,16 +553,30 @@ export function useRemoveCollectionItem(libraryId: string | undefined) {
  * resolves after the collection has refetched without it. `keepalive` lets
  * the request outlive a closing tab.
  */
+/**
+ * A removal whose Undo window is over: the DELETE, then every page that shows
+ * physical ownership refreshes, and the pocket index syncs now (the copy goes
+ * from it too), only once the server took it.
+ */
+export async function commitCollectionRemoval(
+  queryClient: QueryClient,
+  libraryId: string | undefined,
+  itemId: string,
+  { keepalive }: { keepalive: boolean },
+  del: (path: string, init?: { keepalive: boolean }) => Promise<unknown> = (path, init) => api.delete(path, init),
+): Promise<void> {
+  await del(`/collection-items/${itemId}`, keepalive ? { keepalive } : undefined);
+  pocketChanged();
+  void queryClient.invalidateQueries({ queryKey: ['album'] });
+  void queryClient.invalidateQueries({ queryKey: ['albums'] });
+  void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
+  // Single active refetch (avoid invalidate + refetchQueries double-fetch)
+  await queryClient.invalidateQueries({ queryKey: COLLECTION_QUERY_KEY });
+}
+
 export function useCommitCollectionRemoval(libraryId: string | undefined) {
   const queryClient = useQueryClient();
-  return async (itemId: string, { keepalive }: { keepalive: boolean }) => {
-    await api.delete(`/collection-items/${itemId}`, keepalive ? { keepalive } : undefined);
-    void queryClient.invalidateQueries({ queryKey: ['album'] });
-    void queryClient.invalidateQueries({ queryKey: ['albums'] });
-    void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
-    // Single active refetch (avoid invalidate + refetchQueries double-fetch)
-    await queryClient.invalidateQueries({ queryKey: COLLECTION_QUERY_KEY });
-  };
+  return (itemId: string, opts: { keepalive: boolean }) => commitCollectionRemoval(queryClient, libraryId, itemId, opts);
 }
 
 /** "I own both": the copies of a Discogs release are all real, none is a duplicate. */

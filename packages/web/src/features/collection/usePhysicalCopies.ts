@@ -29,9 +29,22 @@ export function useUpdatePhysicalCopy(libraryId: string | undefined) {
  * once. `remote: false` asks the library alone, which answers at once.
  */
 export function useBarcodeLookup(libraryId: string | undefined, opts: { remote?: boolean } = {}) {
-  const remote = opts.remote ?? true;
-  return useMutation({
+  return useMutation(barcodeLookup(libraryId, opts.remote ?? true));
+}
+
+/**
+ * The lookup mutation. 'always': a tab that went offline in place runs it and
+ * fails at once (the scanner then answers from the pocket or says so); the
+ * default mode would pause it and leave the scanner spinning.
+ */
+export function barcodeLookup(
+  libraryId: string | undefined,
+  remote: boolean,
+  get: (path: string) => Promise<BarcodeLookupView> = (path) => api.get<BarcodeLookupView>(path),
+) {
+  return {
+    networkMode: 'always' as const,
     mutationFn: (code: string) =>
-      api.get<BarcodeLookupView>(`/libraries/${libraryId}/collection/barcode/${encodeURIComponent(code)}${remote ? '' : '?remote=0'}`),
-  });
+      get(`/libraries/${libraryId}/collection/barcode/${encodeURIComponent(code)}${remote ? '' : '?remote=0'}`),
+  };
 }

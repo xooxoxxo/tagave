@@ -121,3 +121,35 @@ describe('startScannerCamera', () => {
     expect(vi.mocked(h.deps.onProblem).mock.calls[0]![0]).toMatchObject({ name: 'NotAllowedError' });
   });
 });
+
+describe('two frames in a row', () => {
+  it('a blank frame between two reads of a code resets it: no lock', async () => {
+    const h = harness(['0724384960650', null, '0724384960650']);
+    await settle();
+    await h.tick();
+    await h.tick();
+    await h.tick();
+    expect(h.deps.onLock).not.toHaveBeenCalled();
+    h.camera.stop();
+  });
+
+  it('a frame the detector could not read resets it too', async () => {
+    const h = harness(['0724384960650']);
+    await settle();
+    await h.tick();
+    h.detect.mockImplementationOnce(async () => { throw new Error('unreadable'); });
+    await h.tick();
+    h.detect.mockImplementationOnce(async () => '0724384960650');
+    await h.tick();
+    expect(h.deps.onLock).not.toHaveBeenCalled();
+    h.camera.stop();
+  });
+
+  it('two reads in a row still lock', async () => {
+    const h = harness(['0724384960650', '0724384960650']);
+    await settle();
+    await h.tick();
+    await h.tick();
+    expect(h.deps.onLock).toHaveBeenCalledWith('0724384960650');
+  });
+});

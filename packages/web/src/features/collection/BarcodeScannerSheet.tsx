@@ -17,7 +17,8 @@ import { Sheet } from '../../ui/primitives/Sheet';
 import { cameraProblem, cameraRefusal } from '../../lib/offline/barcodeDetect';
 import { defaultCameraDeps, startScannerCamera } from './scannerCamera';
 import { openPocket } from '../../lib/offline/pocketDb';
-import { pocketBarcodeView, pocketHasRows, pocketLibraryFor, withPocketFallback } from '../../lib/offline/pocketAnswer';
+import { pocketBarcodeAnswer, pocketHasRows, pocketLibraryFor, withPocketFallback } from '../../lib/offline/pocketAnswer';
+import { useAppDown } from '../../lib/api/appDown';
 import { usePocketReaderId, usePocketStatus, type PocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
 import { useBarcodeLookup } from './usePhysicalCopies';
@@ -28,7 +29,11 @@ export type ScannerCamera = 'starting' | 'live' | 'insecure' | 'unsupported' | '
 export type ScannerAnswer =
   | { state: 'scanning' }
   | { state: 'looking'; code: string }
-  | { state: 'answer'; view: BarcodeLookupView; wanted: boolean; remotePending: boolean }
+  | {
+    state: 'answer'; view: BarcodeLookupView; wanted: boolean; remotePending: boolean;
+    /** answered by a pocket index a sync cut off, which found nothing: no "Not in your library" */
+    incomplete?: boolean;
+  }
   | { state: 'error'; message: string };
 
 export interface ScannerPanelProps {
@@ -52,7 +57,23 @@ export interface ScannerPanelProps {
   now?: Date | undefined;
   onScanAgain: () => void;
   onAdd: () => void;
+  /**
+   * Add to shelf / Add a copy: 'ready'; 'waiting' (disabled) until the server
+   * and the library answer, as offline; 'none' for a person who may not add
+   * (a listener scans read-only). Default 'ready'.
+   */
+  add?: ScannerAdd;
+  /** an incomplete pocket index found nothing: ask the library again (only while online) */
+  onLookUpAgain?: (() => void) | undefined;
   onClose: () => void;
+}
+
+export type ScannerAdd = 'ready' | 'waiting' | 'none';
+
+/** Whether the scanner's add actions show (library.edit) and work (the library known, online). */
+export function scannerAddState(opts: { canEdit: boolean; libraryId: string | undefined; online: boolean }): ScannerAdd {
+  if (!opts.canEdit) return 'none';
+  return opts.libraryId && opts.online ? 'ready' : 'waiting';
 }
 
 const CAMERA_LINE: Record<'insecure' | 'unsupported' | 'denied', string> = {
@@ -68,9 +89,14 @@ export function scannerStatus(status: PocketStatus): PocketStatus | null {
   return status.enabled && !status.online ? status : null;
 }
 
-/** "Kid A · Radiohead": the owned record, else the first pressing; null when there is neither. */
+/**
+ * "Kid A · Radiohead": the owned record, else the pressing that carries the
+ * ownership mark (the one barcodeOwnedLine read), else the first pressing;
+ * null when there is none.
+ */
 export function scannerTitleLine(view: BarcodeLookupView): string | null {
-  const first = view.physical[0] ?? view.digital[0] ?? view.candidates[0];
+  const first = view.physical[0] ?? view.digital[0]
+    ?? view.candidates.find((c) => c.ownedPhysical) ?? view.candidates.find((c) => c.ownedDigital) ?? view.candidates[0];
   if (!first?.title) return null;
   return [first.title, first.artist].filter(Boolean).join(' · ');
 }
@@ -88,7 +114,8 @@ function CameraOffIcon() {
 
 /** The sheet's content, driven by props (the sheet, stories, tests). */
 export function ScannerPanel({
-  camera, videoRef, stage, locked, field, onFieldChange, onLookUp, torch, onTorch, answer, status, now, onScanAgain, onAdd, onClose,
+  camera, videoRef, stage, locked, field, onFieldChange, onLookUp, torch, onTorch, answer, status, now, onScanAgain, onAdd, add = 'ready',
+  onLookUpAgain, onClose,
 }: ScannerPanelProps) {
   const code = canonicalBarcode(field);
   const noCamera = camera === 'insecure' || camera === 'unsupported' || camera === 'denied';
@@ -129,12 +156,12 @@ export function ScannerPanel({
         </div>
       )}
 
-      <ScannerAnswerView answer={answer} camera={camera} onScanAgain={onScanAgain} onAdd={onAdd} />
+      <ScannerAnswerView answer={answer} camera={camera} onScanAgain={onScanAgain} onAdd={onAdd} add={add} onLookUpAgain={onLookUpAgain} />
     </div>
   );
 }
 
-function ScannerAnswerView({ answer, camera, onScanAgain, onAdd }: Pick<ScannerPanelProps, 'answer' | 'camera' | 'onScanAgain' | 'onAdd'>) {
+function ScannerAnswerView({ answer, camera, onScanAgain, onAdd, add, onLookUpAgain }: Pick<ScannerPanelProps, 'answer' | 'camera' | 'onScanAgain' | 'onAdd' | 'onLookUpAgain'> & { add: ScannerAdd }) {
   if (answer.state === 'scanning') {
     return camera === 'live' || camera === 'starting' ? <p className={styles.hint}>Line the barcode up with the line</p> : null;
   }
@@ -152,6 +179,25 @@ function ScannerAnswerView({ answer, camera, onScanAgain, onAdd }: Pick<ScannerP
   const { view, wanted, remotePending } = answer;
   const owned = barcodeOwnedLine(view);
   const record = scannerTitleLine(view);
+  // a pocket index a sync cut off that found nothing: it cannot say "not owned"
+  if (!owned && answer.incomplete) {
+    return (
+      <div className={styles.answer} aria-live="polite">
+        <p className={styles.status}>
+          <span className={styles.dot} aria-hidden="true" />
+          Pocket index incomplete
+        </p>
+        {wanted && <p className={styles.record}>On your wantlist</p>}
+        <div className={styles.actions}>
+          <Button onClick={onScanAgain}>Scan again</Button>
+          {onLookUpAgain && <Button variant="quiet" onClick={onLookUpAgain}>Look up</Button>}
+        </div>
+      </div>
+    );
+  }
+  const addButton = (label: string, variant?: 'quiet') => add !== 'none' && (
+    <Button {...(variant ? { variant } : {})} onClick={onAdd} disabled={add === 'waiting'}>{label}</Button>
+  );
   return (
     <div className={styles.answer} aria-live="polite">
       <p className={styles.status}>
@@ -185,11 +231,13 @@ function ScannerAnswerView({ answer, camera, onScanAgain, onAdd }: Pick<ScannerP
         {owned ? (
           <>
             <Button onClick={onScanAgain}>Scan again</Button>
-            <Button variant="quiet" onClick={onAdd}>Add a copy</Button>
+            {addButton('Add a copy', 'quiet')}
           </>
+        ) : add === 'none' ? (
+          <Button onClick={onScanAgain}>Scan again</Button>
         ) : (
           <>
-            <Button onClick={onAdd}>Add to shelf</Button>
+            {addButton('Add to shelf')}
             <Button variant="quiet" onClick={onScanAgain}>Scan again</Button>
           </>
         )}
@@ -234,6 +282,8 @@ function hasTorch(track: MediaStreamTrack | undefined): boolean {
 
 export interface BarcodeScannerSheetProps {
   libraryId: string | undefined;
+  /** may add copies (library.edit): without it the scanner is read-only */
+  canEdit: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   side: 'bottom' | 'right';
@@ -242,8 +292,12 @@ export interface BarcodeScannerSheetProps {
   returnFocus?: RefObject<HTMLElement | null> | undefined;
 }
 
-export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd, returnFocus }: BarcodeScannerSheetProps) {
+export function BarcodeScannerSheet({ libraryId, canEdit, open, onOpenChange, side, onAdd, returnFocus }: BarcodeScannerSheetProps) {
   const status = usePocketStatus();
+  const { down } = useAppDown();
+  const reachable = status.online && !down;
+  // offline (a cold start too) the answer is readable, but nothing can be saved: no write queue
+  const addState = scannerAddState({ canEdit, libraryId, online: reachable });
   const readerId = usePocketReaderId();
   const localLookup = useBarcodeLookup(libraryId, { remote: false });
   const fullLookup = useBarcodeLookup(libraryId);
@@ -278,6 +332,7 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
     setAnswer({ state: 'looking', code });
     const pocketLib = pocketLibraryFor(status, libraryId, readerId);
     let wanted = false;
+    let incomplete = false;
     try {
       const first = await withPocketFallback<BarcodeLookupView>(
         async () => {
@@ -287,23 +342,26 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
         },
         async () => {
           if (!pocketLib || !pocketHasRows(status)) return null;
-          const rows = await (await openPocket()).findByBarcode(pocketLib, code);
-          wanted = rows.some((r) => r.kind === 'want');
-          // a synced pocket that holds nothing with this code is an answer too: not owned
-          return pocketBarcodeView(code, rows);
+          const pocket = await pocketBarcodeAnswer(await openPocket(), pocketLib, code, { complete: status.complete });
+          wanted = pocket.wanted;
+          // a whole pocket that holds nothing with this code is an answer too: not owned;
+          // one a sync cut off says it is incomplete instead
+          incomplete = pocket.incomplete;
+          return pocket.view;
         },
       );
       if (!current()) return;
       const view = first.value;
-      const isWanted = (v: BarcodeLookupView) => wanted || v.candidates.some((c) => c.inWantlist);
+      const fromPocket = first.from === 'pocket';
+      const isWanted = (v: BarcodeLookupView) => (fromPocket && wanted) || v.candidates.some((c) => c.inWantlist);
       const askRemote = !!libraryId && (globalThis.navigator?.onLine ?? true);
-      setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: askRemote });
+      setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: askRemote, incomplete: fromPocket && incomplete });
       if (!askRemote) return;
       try {
         const full = await fullLookup.mutateAsync(code);
         if (current()) setAnswer({ state: 'answer', view: full, wanted: isWanted(full), remotePending: false });
       } catch {
-        if (current()) setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: false });
+        if (current()) setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: false, incomplete: fromPocket && incomplete });
       }
     } catch {
       if (current()) setAnswer({ state: 'error', message: 'The lookup did not answer. Try again.' });
@@ -364,7 +422,7 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
   const close = () => onOpenChange(false);
   const add = () => {
     const code = locked ?? canonicalBarcode(field);
-    if (!code) return;
+    if (!code || addState !== 'ready') return;
     onAdd(code, answer.state === 'answer' ? answer.view : null);
   };
 
@@ -391,6 +449,8 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
         status: scannerStatus(status),
         onScanAgain: scanAgain,
         onAdd: add,
+        add: addState,
+        onLookUpAgain: reachable && locked ? () => { void lookUp(locked); } : undefined,
         onClose: close,
       }}
     />

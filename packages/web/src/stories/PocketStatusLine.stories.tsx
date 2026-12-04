@@ -9,6 +9,7 @@ const SYNCED: PocketStatus = {
   counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'lib-1', userId: 'u1', complete: true, snapshot: 'u1:s',
 };
 const EMPTY: PocketStatus = { ...SYNCED, syncedAt: null, counts: null };
+const INCOMPLETE: PocketStatus = { ...SYNCED, complete: false };
 
 const meta = {
   title: 'Shell/Offline pocket index line',
@@ -20,7 +21,7 @@ const meta = {
     layout: 'fullscreen',
     docs: {
       description: {
-        component: 'The hairline at the top of the page content while the device is offline: how old the pocket index is, or that there is none. Nothing while online.',
+        component: 'The hairline at the top of the page content while the device is offline: how old the pocket index is, that a sync cut it off (incomplete), or that there is none. Nothing while online.',
       },
     },
   },
@@ -36,3 +37,7 @@ export const OfflineEmptyDesktop: Story = { name: 'Offline, no index · Desktop'
 export const OfflineEmptyDesktopDark: Story = { name: 'Offline, no index · Desktop, dark', tags: ['shot-viewport', 'viewport-1280'], globals: { theme: 'dark' }, args: { status: EMPTY } };
 export const OfflineEmptyPhone: Story = { name: 'Offline, no index · Phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { status: EMPTY } };
 export const OfflineEmptyPhoneDark: Story = { name: 'Offline, no index · Phone, dark', tags: ['phone'], globals: { viewport: { value: 'phone' }, theme: 'dark' }, args: { status: EMPTY } };
+export const OfflineIncompleteDesktop: Story = { name: 'Offline, incomplete · Desktop', tags: ['shot-viewport', 'viewport-1280'], args: { status: INCOMPLETE } };
+export const OfflineIncompleteDesktopDark: Story = { name: 'Offline, incomplete · Desktop, dark', tags: ['shot-viewport', 'viewport-1280'], globals: { theme: 'dark' }, args: { status: INCOMPLETE } };
+export const OfflineIncompletePhone: Story = { name: 'Offline, incomplete · Phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { status: INCOMPLETE } };
+export const OfflineIncompletePhoneDark: Story = { name: 'Offline, incomplete · Phone, dark', tags: ['phone'], globals: { viewport: { value: 'phone' }, theme: 'dark' }, args: { status: INCOMPLETE } };

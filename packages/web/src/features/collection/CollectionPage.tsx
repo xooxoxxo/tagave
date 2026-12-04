@@ -214,6 +214,8 @@ export function CollectionPage() {
   const { libraryId } = useCurrentLibrary();
   // keeping the collection is library care; a listener browses it
   const canCare = useCan('library.edit');
+  // the scanner reads (catalog.read): a listener checks a record too; adding from it is care
+  const canScan = useCan('catalog.read');
   const canConnect = useCan('system.manage');
   // the tab lives in the URL (?view=), so Back from a record's album lands on it
   const navigate = useNavigate();
@@ -249,7 +251,7 @@ export function CollectionPage() {
   };
   const scanner = scanWanted && (
     <Suspense fallback={null}>
-      <BarcodeScannerSheet libraryId={libraryId} open={scanOpen} onOpenChange={setScanOpen} side={phone ? 'bottom' : 'right'}
+      <BarcodeScannerSheet libraryId={libraryId} canEdit={canCare} open={scanOpen} onOpenChange={setScanOpen} side={phone ? 'bottom' : 'right'}
         onAdd={addScanned} returnFocus={scanButton} />
     </Suspense>
   );
@@ -268,7 +270,7 @@ export function CollectionPage() {
     </Suspense>
   );
   const narrowHeader = useMediaQuery(HEADER_PHONE_QUERY);
-  const scanAction = canCare && <ScanButton ref={scanButton} narrow={narrowHeader} onClick={openScanner} />;
+  const scanAction = canScan && <ScanButton ref={scanButton} narrow={narrowHeader} onClick={openScanner} />;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Shelf without files refreshes while a Lidarr request moves, as the artist page does
   const [lidarrPolling, setLidarrPolling] = useState(false);
@@ -371,7 +373,8 @@ export function CollectionPage() {
   const hasIndex = !!pocketLib && pocketHasRows(pocketStatus) && (pocketStatus.counts?.physical ?? 0) > 0;
   const reachable = pocketStatus.online && !down;
   const pocketAnswer = useQuery({
-    queryKey: ['pocket-collection', pocketLib, view, pageSize, pocketStatus.syncedAt, reachable],
+    queryKey: ['pocket-collection', pocketLib, view, pageSize, pocketStatus.snapshot, pocketStatus.syncedAt, reachable],
+    networkMode: 'offlineFirst',
     queryFn: async ({ queryKey }) => (await answerWithPocket<PocketRow[] | 'network'>(
       async () => {
         // the same requests the page makes (shared while in flight): the libraries, then this list

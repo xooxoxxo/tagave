@@ -2,7 +2,8 @@
  * The scanner's camera, outside React (BarcodeScannerSheet runs one while the
  * sheet is open and nothing is locked). The back camera plays into the strip's
  * video and a detector reads it at most every SCAN_INTERVAL_MS; the same code
- * on two frames in a row locks it. The tracks stop on stop() (close, unmount),
+ * on two frames in a row locks it (a blank or unreadable frame between them
+ * starts over). The tracks stop on stop() (close, unmount),
  * while the page is hidden (and start again when it is shown), and on lock,
  * which keeps the last frame on the strip.
  */
@@ -102,8 +103,14 @@ export function startScannerCamera(deps: ScannerCameraDeps): { stop: (opts?: { f
             deps.onLock(next.code);
             return;
           }
+        } else {
+          // no code on this frame: the next read starts over (two frames in a row lock)
+          prev = null;
         }
-      } catch { /* a frame the detector could not read */ }
+      } catch {
+        // a frame the detector could not read: the same
+        if (mine === run) prev = null;
+      }
     }
     if (mine === run) timer = schedule(() => { void tick(mine); }, SCAN_INTERVAL_MS);
   };
