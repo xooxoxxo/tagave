@@ -14,7 +14,7 @@ describe('isPublicHost', () => {
   it.each(['music.example.com', 'tagave.duckdns.org', '203.0.113.7'])('%s is a public host', (h) => {
     expect(isPublicHost(h)).toBe(true);
   });
-  it.each(['localhost', '192.168.1.10', 'nas.local', 'box.lan', 'x.home.arpa', 'svc.internal', 'g9.tail1234.ts.net', '[::1]', 'MUSIC.LAN'])('%s is not public', (h) => {
+  it.each(['localhost', '192.168.1.10', 'nas.local', 'box.lan', 'x.home.arpa', 'svc.internal', 'nas.tail1234.ts.net', '[::1]', 'MUSIC.LAN'])('%s is not public', (h) => {
     expect(isPublicHost(h)).toBe(false);
   });
 });

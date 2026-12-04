@@ -148,7 +148,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
     checks.push(checkPublicHttps(process.env));
     checks.push(await checkSecondFactor(sql, process.env));
     checks.push(checkPlayerBind(process.env));
-    checks.push(await checkTunnel(process.env));
+    checks.push(await checkTunnel(process.env, fetch, { offline, ...(offlineDetail ? { offlineDetail } : {}) }));
     checks.push(await checkForwardedHeaders(cacheDir));
 
     // Determine if all checks passed (warnings are not failures)

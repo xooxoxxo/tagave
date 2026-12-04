@@ -29,7 +29,7 @@ export function checkPublicHttps(env: NodeJS.ProcessEnv = process.env): Check {
   if (!url) return done('skip', 'PUBLIC_URL is not a public address');
   return url.protocol === 'https:'
     ? done('pass', url.origin)
-    : done('fail', `${url.origin} is open to the internet over http`);
+    : done('fail', `${url.host} is a public address over http`);
 }
 
 export async function checkSecondFactor(sql: postgres.Sql, env: NodeJS.ProcessEnv = process.env): Promise<Check> {
@@ -56,15 +56,22 @@ export function checkPlayerBind(env: NodeJS.ProcessEnv = process.env): Check {
   if (!publicUrl(env)) return done('skip', 'PUBLIC_URL is not a public address');
   if (!env['TAGAVE_PLAYER_URL']?.trim()) return done('skip', 'No bundled player');
   const bind = env['TAGAVE_PLAYER_BIND']?.trim() || '0.0.0.0';
+  const port = env['TAGAVE_PLAYER_PORT']?.trim() || '4533';
   return bind === '127.0.0.1' || bind === 'localhost' || bind === '::1'
     ? done('pass', `Listens on ${bind} only`)
-    : done('warn', `Port 4533 listens on ${bind}`);
+    : done('warn', `Port ${port} listens on ${bind}`);
 }
 
-export async function checkTunnel(env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<Check> {
+/** Offline (the health route, --offline): not asked, so a tunnel that is down adds no wait. */
+export async function checkTunnel(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  opts: { offline?: boolean; offlineDetail?: string } = {},
+): Promise<Check> {
   const done = result('tunnel', 'Tunnel', Date.now());
   const base = env['TAGAVE_TUNNEL_URL']?.trim();
   if (!publicUrl(env) || !base) return done('skip', 'No tunnel');
+  if (opts.offline) return done('skip', opts.offlineDetail ?? 'Skipped (--offline)');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TUNNEL_TIMEOUT_MS);
   try {

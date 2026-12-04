@@ -469,7 +469,7 @@ player_ports() {
     | python3 -c 'import json,sys; print([(p.get("host_ip"), p["published"]) for p in json.load(sys.stdin)["services"]["player"]["ports"]])'
 }
 cp -R "$work/all" "$work/tun"
-set_public_url "$work/tun" https://g9.tail.ts.net
+set_public_url "$work/tun" https://nas.tail.ts.net
 cp "$work/tun/.env" "$work/tun-env-before"
 tunnel_args=(--tunnel-token-file "$work/tunnel-token-src" --public-url https://music.example.com)
 if "$installer" enable-tunnel --dir "$work/tun" --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-noyes.log" 2>&1; then
@@ -486,14 +486,14 @@ for f in "$work"/tun*.log; do grep -qF "$tunnel_token" "$f" && fail "enable-tunn
 [ "$(grep -rlF "$tunnel_token" "$work/tun")" = "$work/tun/secrets/tunnel-token" ] \
   || fail "enable-tunnel: the token is somewhere other than secrets/tunnel-token: $(grep -rlF "$tunnel_token" "$work/tun" | tr '\n' ' ')"
 [ "$(env_value PUBLIC_URL "$work/tun/.env")" = "https://music.example.com" ] || fail "enable-tunnel: PUBLIC_URL"
-[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "enable-tunnel: the old https address is not kept in ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: profiles"
 [ "$(env_value TAGAVE_TUNNEL_URL "$work/tun/.env")" = "http://tunnel:2000" ] || fail "enable-tunnel: TAGAVE_TUNNEL_URL"
 [ "$(env_value TAGAVE_PLAYER_BIND "$work/tun/.env")" = "127.0.0.1" ] || fail "enable-tunnel: TAGAVE_PLAYER_BIND"
 grep -qi 'passkey' "$work/tun.log" || fail "enable-tunnel: does not say passkeys must be added again"
 grep -qF 'https://music.example.com/api/auth/callback/oidc' "$work/tun.log" || fail "enable-tunnel: does not name the new OIDC redirect URI"
-grep -qF 'https://g9.tail.ts.net' "$work/tun.log" || fail "enable-tunnel: does not say the old https address keeps working"
+grep -qF 'https://nas.tail.ts.net' "$work/tun.log" || fail "enable-tunnel: does not say the old https address keeps working"
 [ "$(mode_of "$work/tun/.env")" = "600" ] || fail "enable-tunnel: .env is no longer mode 600"
 [ "$(services "$work/tun")" = "app postgres tunnel worker-files worker-identify " ] || fail "enable-tunnel: services are $(services "$work/tun")"
 got="$(tunnel_json "$work/tun")"
@@ -504,14 +504,14 @@ got="$(tunnel_json "$work/tun")"
 "$installer" enable-tunnel --dir "$work/tun" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun2.log" 2>&1 \
   || { cat "$work/tun2.log" >&2; fail "enable-tunnel, again"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a second run doubled the profile"
-[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "enable-tunnel: a second run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 cmp -s "$work/tun/secrets/tunnel-token" "$work/tunnel-token-src" || fail "enable-tunnel: a second run lost the token"
 grep -qF "$tunnel_token" "$work/tun2.log" && fail "enable-tunnel: the second run printed the token"
 "$installer" enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun3.log" 2>&1 \
   || { cat "$work/tun3.log" >&2; fail "enable-tunnel, third run"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a third run doubled the profile"
-[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "enable-tunnel: a third run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 pass "enable-tunnel asks first, keeps the token private, moves the address, keeps an old https one, and runs twice cleanly"
 
@@ -522,19 +522,19 @@ run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>
 [ "$(env_value TAGAVE_TUNNEL_URL "$work/tun/.env")" = "http://tunnel:2000" ] || fail "tunnel: an installer re-run dropped TAGAVE_TUNNEL_URL"
 [ "$(env_value TAGAVE_PLAYER_BIND "$work/tun/.env")" = "127.0.0.1" ] || fail "tunnel: an installer re-run dropped TAGAVE_PLAYER_BIND"
 [ "$(env_value PUBLIC_URL "$work/tun/.env")" = "https://music.example.com" ] || fail "tunnel: an installer re-run changed PUBLIC_URL"
-[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "tunnel: an installer re-run dropped an allowed origin: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 [ "$(grep -c '^ALLOWED_ORIGINS=' "$work/tun/.env")" = 1 ] || fail "tunnel: an installer re-run wrote ALLOWED_ORIGINS twice"
 pass "re-running the installer keeps the tunnel, its settings and the allowed origins"
 
 # Origins differ only in case or a trailing slash: one entry each, lower case.
 cp -R "$work/all" "$work/tun-case"
-set_public_url "$work/tun-case" https://G9.Tail.ts.net/
-printf 'ALLOWED_ORIGINS=HTTP://LOCALHOST:3100/,https://g9.tail.ts.net,https://Music.Example.com/\n' >>"$work/tun-case/.env"
+set_public_url "$work/tun-case" https://NAS.Tail.ts.net/
+printf 'ALLOWED_ORIGINS=HTTP://LOCALHOST:3100/,https://nas.tail.ts.net,https://Music.Example.com/\n' >>"$work/tun-case/.env"
 "$installer" enable-tunnel --dir "$work/tun-case" --yes --no-start --tunnel-token-file "$work/tunnel-token-src" --public-url HTTPS://Music.Example.COM/ </dev/null >"$work/tun-case.log" 2>&1 \
   || { cat "$work/tun-case.log" >&2; fail "enable-tunnel, origins in mixed case"; }
 [ "$(env_value PUBLIC_URL "$work/tun-case/.env")" = "https://music.example.com" ] || fail "enable-tunnel: PUBLIC_URL not in lower case: $(env_value PUBLIC_URL "$work/tun-case/.env")"
-[ "$(env_value ALLOWED_ORIGINS "$work/tun-case/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+[ "$(env_value ALLOWED_ORIGINS "$work/tun-case/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "enable-tunnel: origins differing in case or a trailing slash were kept twice: $(env_value ALLOWED_ORIGINS "$work/tun-case/.env")"
 pass "enable-tunnel compares origins without case or a trailing slash"
 
@@ -572,9 +572,11 @@ got="$(player_ports "$work/tun-http")"
 [ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel: --keep-player-port does not publish the player on every address as before (got: $got)"
 "$installer" enable-tunnel --dir "$work/tun-http" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-http2.log" 2>&1 \
   || { cat "$work/tun-http2.log" >&2; fail "enable-tunnel, player port"; }
+[ "$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env")" = "" ] && grep -q '^TAGAVE_PLAYER_BIND=$' "$work/tun-http/.env" \
+  || fail "enable-tunnel re-run: reset the kept player port (TAGAVE_PLAYER_BIND=$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env"))"
 got="$(player_ports "$work/tun-http")"
-[ "$got" = "[('127.0.0.1', '4533')]" ] || fail "enable-tunnel: the player port is still published on every address (got: $got)"
-pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port"
+[ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel re-run: the player port kept by --keep-player-port was taken off the network (got: $got)"
+pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port, and a re-run keeps that choice"
 
 # Refusals: the file worker computer, and a token on the command line.
 if "$installer" enable-tunnel --dir "$work/files" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-files.log" 2>&1; then

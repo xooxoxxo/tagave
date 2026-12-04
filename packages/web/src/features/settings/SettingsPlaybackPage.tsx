@@ -72,7 +72,6 @@ export function SettingsPlaybackContent() {
     <>
       <SettingsGroup
         title="Player server"
-        help={installed && settings.data?.bundled ? 'Phone and desktop apps reach the bundled player' : null}
         after={owner && settings.isError ? <Banner tone="danger">Couldn’t load playback settings. {problem(settings.error, '')}</Banner> : null}
       >
         <SettingsRow as="div" label="Connection" value={<span className={styles.values} role="status">

@@ -140,9 +140,11 @@ services:
       TAGAVE_PLAYER_URL: ${TAGAVE_PLAYER_URL:-}
       TAGAVE_PLAYER_USER: ${TAGAVE_PLAYER_USER:-}
       TAGAVE_PLAYER_PASSWORD: ${TAGAVE_PLAYER_PASSWORD:-}
-      # The address the player's port is published on (empty: every address;
-      # 127.0.0.1: this computer only, once the tunnel serves phone apps).
+      # The address and port the player is published on (empty: every
+      # address; 127.0.0.1: this computer only, once the tunnel serves phone
+      # apps), which tagave-doctor reports.
       TAGAVE_PLAYER_BIND: ${TAGAVE_PLAYER_BIND:-}
+      TAGAVE_PLAYER_PORT: ${TAGAVE_PLAYER_PORT:-}
       # Set (by install-tagave.sh enable-tunnel) when the "tunnel" profile
       # runs: cloudflared's metrics address, which tagave-doctor checks.
       TAGAVE_TUNNEL_URL: ${TAGAVE_TUNNEL_URL:-}

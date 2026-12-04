@@ -3361,11 +3361,25 @@ run_enable_tunnel() {
   origins="$(env_get ALLOWED_ORIGINS "$env_file")"
   new_origins="$(merge_origins "$PUBLIC_URL" "$(merge_origins "$drop_old" "$origins")" "$keep_old")"
 
-  [ "$KEEP_PLAYER_PORT" = "1" ] || bind="127.0.0.1"
-  if [ -n "$bind" ] && [ -n "$TTY" ] && has_player_profile "$env_file"; then
-    printf '%s' "Stop publishing the player's port on your network? Phone apps then use $PUBLIC_URL. [Y/n]: " >"$TTY"
-    IFS= read -r answer <"$TTY" || answer=""
-    case "$answer" in n|N|no|No|NO) bind="" ;; esac
+  # The first run takes the player's port off the network; a re-run keeps
+  # what .env says (the owner may have chosen to keep the port before).
+  if [ "$KEEP_PLAYER_PORT" = "1" ]; then
+    bind=""
+  elif grep -q '^TAGAVE_PLAYER_BIND=' "$env_file" 2>/dev/null; then
+    bind="$(env_get TAGAVE_PLAYER_BIND "$env_file")"
+  else
+    bind="127.0.0.1"
+  fi
+  if [ "$KEEP_PLAYER_PORT" != "1" ] && [ -n "$TTY" ] && has_player_profile "$env_file"; then
+    if [ "$bind" = "127.0.0.1" ]; then
+      printf '%s' "Stop publishing the player's port on your network? Phone apps then use $PUBLIC_URL. [Y/n]: " >"$TTY"
+      IFS= read -r answer <"$TTY" || answer=""
+      case "$answer" in n|N|no|No|NO) bind="" ;; esac
+    elif [ -z "$bind" ]; then
+      printf '%s' "Stop publishing the player's port on your network? Phone apps then use $PUBLIC_URL. [y/N]: " >"$TTY"
+      IFS= read -r answer <"$TTY" || answer=""
+      case "$answer" in y|Y|yes|Yes|YES) bind="127.0.0.1" ;; esac
+    fi
   fi
 
   say ""
@@ -3379,8 +3393,10 @@ run_enable_tunnel() {
   say "  - Passkeys belong to the address they were made at: add your passkeys again at $PUBLIC_URL."
   say "  - A login service (OIDC) needs the redirect URI $PUBLIC_URL/api/auth/callback/oidc."
   if has_player_profile "$env_file"; then
-    if [ -n "$bind" ]; then
+    if [ "$bind" = "127.0.0.1" ]; then
       say "  - The player's port is published on this computer only; phone apps use $PUBLIC_URL."
+    elif [ -n "$bind" ]; then
+      say "  - The player's port stays published on $bind (TAGAVE_PLAYER_BIND)."
     else
       say "  - The player's port stays published on your network."
     fi

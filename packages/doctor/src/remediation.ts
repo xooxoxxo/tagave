@@ -76,7 +76,7 @@ export function remediationFor(check: Pick<Check, 'id' | 'status' | 'detail'>): 
     case 'playerBind':
       return 'Set TAGAVE_PLAYER_BIND=127.0.0.1 in .env and run `docker compose up -d`.';
     case 'tunnel':
-      return 'Run `docker compose logs tunnel`, and check the tunnel token in .env.';
+      return 'Run `docker compose logs tunnel`, and check the tunnel token in secrets/tunnel-token (`./install-tagave.sh enable-tunnel` writes it again).';
     default:
       return null;
   }

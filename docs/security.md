@@ -258,6 +258,8 @@ Without an owner, whoever creates the first account owns the install. A fresh in
 
 The code is 8 characters (shown as `ABCD-EFGH`), random, and used once. The app creates it at start while no owner exists, keeps it in `CACHE_DIR` (mode 600) and writes it to its log once. `tagave-doctor setup-code` (run in the app container) and `install-tagave.sh status` print it. Wrong codes are limited to 10 per address in 15 minutes. The code is deleted once the owner exists.
 
+A client that reaches a published port over IPv6 arrives from Docker's gateway, a private address. With a private `PUBLIC_URL`, that request counts as local and needs no code: finish setup before you expose the port.
+
 `*.ts.net` counts as a private host, because Tailscale Serve reaches only your tailnet. Tailscale Funnel makes it public: finish setup before you turn Funnel on.
 
 ## Music Connections

@@ -5,7 +5,9 @@ const pub = 'https://music.example.com';
 
 describe('checkPublicHttps', () => {
   it('fails a public address on http', () => {
-    expect(checkPublicHttps({ PUBLIC_URL: 'http://music.example.com' })).toMatchObject({ id: 'publicHttps', title: 'Public address https', status: 'fail' });
+    expect(checkPublicHttps({ PUBLIC_URL: 'http://music.example.com' })).toMatchObject({
+      id: 'publicHttps', title: 'Public address https', status: 'fail', detail: 'music.example.com is a public address over http',
+    });
   });
   it('passes https', () => {
     expect(checkPublicHttps({ PUBLIC_URL: pub })).toMatchObject({ status: 'pass' });
@@ -21,6 +23,10 @@ describe('checkPlayerBind', () => {
   it('warns when the player port is open to the world', () => {
     expect(checkPlayerBind(on)).toMatchObject({ id: 'playerBind', title: 'Player port', status: 'warn' });
     expect(checkPlayerBind({ ...on, TAGAVE_PLAYER_BIND: '0.0.0.0' }).status).toBe('warn');
+  });
+  it('names the published player port', () => {
+    expect(checkPlayerBind(on).detail).toBe('Port 4533 listens on 0.0.0.0');
+    expect(checkPlayerBind({ ...on, TAGAVE_PLAYER_PORT: '14533' }).detail).toBe('Port 14533 listens on 0.0.0.0');
   });
   it('passes on loopback', () => {
     expect(checkPlayerBind({ ...on, TAGAVE_PLAYER_BIND: '127.0.0.1' }).status).toBe('pass');
@@ -50,6 +56,10 @@ describe('checkTunnel', () => {
     const t = Date.now();
     expect((await checkTunnel(env, hang)).status).toBe('fail');
     expect(Date.now() - t).toBeLessThan(4000);
+  });
+  it('skips offline without asking the tunnel', async () => {
+    const never = (async () => { throw new Error('asked'); }) as typeof fetch;
+    expect(await checkTunnel(env, never, { offline: true })).toMatchObject({ status: 'skip', detail: 'Skipped (--offline)' });
   });
   it('skips without a tunnel, or on a private address', async () => {
     expect((await checkTunnel({ PUBLIC_URL: pub }, reply(200))).status).toBe('skip');
