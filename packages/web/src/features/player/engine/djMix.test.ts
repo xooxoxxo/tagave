@@ -443,3 +443,81 @@ describe('Mixes well › Load deck with Auto mix on', () => {
     } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
 });
+
+describe('a row whose analysis is pending (0105: its tempo served, key and loudness to come)', () => {
+  /** How many times /me/dj/tracks was asked about `id`. */
+  const asked = (id: string) => fetchMock.mock.calls.filter(([u]) => String(u).includes('/me/dj/tracks') && decodeURIComponent(String(u).split('ids=')[1] ?? '').split(',').includes(id)).length;
+
+  it('Simple mode asks again while it is pending, then stops; a finished row without tempo or key is not asked again', async () => {
+    infos = new Map([['a', info('a', { bpm: 120, trimEndMs: 99_000, analysisPending: true })], ['b', info('b')]]);
+    const b = await boot();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { a } = await playFirst(b, ['a', 'b']);
+      at(a, 10);
+      await flush();
+      const first = asked('a');
+      expect(first).toBeGreaterThan(0);
+      const bAsked = asked('b');
+      vi.setSystemTime(Date.now() + 21_000);
+      at(a, 11);
+      await flush();
+      expect(asked('a')).toBe(first + 1);
+      // b finished (no tempo, no key): never again
+      expect(asked('b')).toBe(bAsked);
+      // measured now: one more answer, then no more asks
+      infos.set('a', info('a', { bpm: 120, trimEndMs: 99_000, lufsIntegrated: -8, truePeakDbtp: -0.5, camelotKey: '8A', analysisPending: false }));
+      vi.setSystemTime(Date.now() + 21_000);
+      at(a, 12);
+      await flush();
+      const done = asked('a');
+      vi.setSystemTime(Date.now() + 21_000);
+      at(a, 13);
+      await flush();
+      expect(asked('a')).toBe(done);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('Simple mode gives up on a row still pending after its tries', async () => {
+    infos = new Map([['a', info('a', { bpm: 120, analysisPending: true })], ['b', info('b')]]);
+    const b = await boot();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { a } = await playFirst(b, ['a', 'b']);
+      for (let k = 0; k < 40; k++) { vi.setSystemTime(Date.now() + 21_000); at(a, 10 + k / 10); await flush(); }
+      const n = asked('a');
+      expect(n).toBeLessThanOrEqual(15);
+      vi.setSystemTime(Date.now() + 21_000);
+      at(a, 20);
+      await flush();
+      expect(asked('a')).toBe(n);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('the decks ask again for a pending deck track while the view is open, and stop once it is measured', async () => {
+    infos = new Map([['a', info('a', { bpm: 120, analysisPending: true })], ['b', info('b')]]);
+    const b = await boot();
+    await playFirst(b, ['a', 'b']);
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance', 'Date'] });
+    try {
+      expect(decks.openDecks()).toBe(true);
+      await flush();
+      const first = asked('a');
+      expect(first).toBeGreaterThan(0);
+      vi.setSystemTime(Date.now() + 21_000);
+      vi.advanceTimersByTime(40);
+      await flush();
+      expect(asked('a')).toBe(first + 1);
+      infos.set('a', info('a', { bpm: 120, lufsIntegrated: -8, truePeakDbtp: -0.5, analysisPending: false }));
+      vi.setSystemTime(Date.now() + 21_000);
+      vi.advanceTimersByTime(40);
+      await flush();
+      const done = asked('a');
+      vi.setSystemTime(Date.now() + 21_000);
+      vi.advanceTimersByTime(40);
+      await flush();
+      expect(asked('a')).toBe(done);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+});

@@ -36,7 +36,7 @@ import { chooseFormat, heardDelta, nextPlayable, previousPlayable, streamUrl, ty
 import { getPlayerQuality } from './quality';
 import { allRouted, deckEffects, elementGain, existingContext, routeElements, startContext } from './audioGraph';
 import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from './deckFx';
-import { RAMP_BEATS, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
+import { DJ_MAX_ASKS, RAMP_BEATS, analysisDone, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
 import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, moveInQueue, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
 import { djModuleOn, getDjSettings, subscribeDj } from './djSettings';
@@ -169,6 +169,7 @@ const TICK_MS = 20;
 
 const infos = new Map<string, DjTrackInfo | null>();
 const infoAsked = new Map<string, number>();
+const infoAsks = new Map<string, number>();
 const peaks = new Map<string, number[]>();
 const peaksAsked = new Map<string, number>();
 const ASK_AGAIN_MS = 20_000;
@@ -178,13 +179,12 @@ function askInfo(ids: readonly string[]) {
   if (serverOff) return;
   const now = Date.now();
   const want = [...new Set(ids)].filter((id) => {
-    const i = infos.get(id);
-    if (i && (i.bpm != null || i.trimEndMs != null)) return false;
+    if (analysisDone(infos.get(id)) || (infoAsks.get(id) ?? 0) >= DJ_MAX_ASKS) return false;
     const at = infoAsked.get(id);
     return at == null || now - at > ASK_AGAIN_MS;
   });
   if (want.length === 0) return;
-  for (const id of want) infoAsked.set(id, now);
+  for (const id of want) { infoAsked.set(id, now); infoAsks.set(id, (infoAsks.get(id) ?? 0) + 1); }
   void api.get<Array<DjTrackInfo | null>>(`/me/dj/tracks?ids=${want.map(encodeURIComponent).join(',')}`).then(
     (list) => {
       for (const info of Array.isArray(list) ? list : []) if (info?.localTrackId) infos.set(info.localTrackId, info);
@@ -820,6 +820,8 @@ function tick() {
   }
   autoTick();
   autoload(performance.now());
+  // a deck's track still being measured (key, loudness): asked for again now and then
+  askInfo(decks.flatMap((d) => (d.entry ? [d.entry.localTrackId] : [])));
   if (heard !== before) refresh();
   else refreshQuiet();
   show(heard !== before);
