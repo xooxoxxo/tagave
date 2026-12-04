@@ -458,16 +458,30 @@ describe('Mixes well › Load deck with Auto mix on', () => {
     } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
 
-  const puts = () => (fetchMock.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(([u, init]) => String(u).includes('/me/player/queue') && init?.method === 'PUT').length;
+  /**
+   * The queue contents this engine sent (PUT /me/player/queue), in order, one per change. Only this
+   * test's device: an earlier test's engine (another module instance, another device id) can still
+   * save its place on a real timer into the shared fetch mock. A place saved again is not a change.
+   */
+  const edits = (device: string) => {
+    const mine = (fetchMock.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit | undefined]>)
+      .filter(([u, init]) => String(u).includes('/me/player/queue') && init?.method === 'PUT')
+      .map(([, init]) => JSON.parse(String(init!.body)) as { deviceId: string; items: Array<{ id: string }> })
+      .filter((body) => body.deviceId === device)
+      .map((body) => body.items.map((t) => t.id).join(','));
+    return mine.filter((items, k) => k === 0 || items !== mine[k - 1]);
+  };
 
   it('Load deck during the fade is one queue edit', async () => {
     const { decks, a } = await mixing();
     try {
       for (let t = 60; t < 100 && decks.autoMixPhase() !== 'fading'; t += 0.1) { a.currentTime = t; vi.advanceTimersByTime(20); }
-      const before = puts();
+      const device = (await import('../deviceIdentity')).deviceId();
+      const before = edits(device);
+      expect(before).toEqual(['a,b,c']);
       decks.loadFreeDeck(track('x'));
       await flush();
-      expect(puts()).toBe(before + 1);
+      expect(edits(device)).toEqual([...before, 'a,b,x,c']);
     } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
 
