@@ -13,8 +13,16 @@ type Sql = postgres.Sql<any>;
 
 export class PlayerNotInstalled extends Error {}
 
-/** The tracks with these ids, in the order asked; ids not in the library are left out. */
-export async function queueTracks(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null; fetchImpl?: typeof fetch }, ids: readonly string[]): Promise<QueueTrack[]> {
+/**
+ * The tracks with these ids, in the order asked; ids not in the library are
+ * left out. `requestScan: false`: a song the server lacks is not asked for
+ * (suggestions the person has not chosen; lib/player.ts albumQueue).
+ */
+export async function queueTracks(
+  deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null; fetchImpl?: typeof fetch },
+  ids: readonly string[],
+  opts: { requestScan?: boolean } = {},
+): Promise<QueueTrack[]> {
   if (ids.length === 0) return [];
   const rows = await deps.sql<Array<{ id: string; album: string }>>`
     select lt.id::text as id, lt.local_album_id::text as album from local_tracks lt where lt.id = any(${[...new Set(ids)]}::uuid[]) and lt.local_album_id is not null`;
@@ -27,7 +35,7 @@ export async function queueTracks(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> |
     const lib = await libraryById(deps.sql, album.library_id);
     const backend = backendFor(lib?.settings);
     if (!backend) throw new PlayerNotInstalled();
-    const view = await albumQueue(deps, backend, album);
+    const view = await albumQueue(deps, backend, album, opts.requestScan === false ? { requestScan: false } : {});
     for (const t of view.tracks) {
       byId.set(t.localTrackId, { ...t, albumId: view.albumId, coverUrl: view.coverUrl, artists: view.artists ?? [], year: view.year ?? null });
     }

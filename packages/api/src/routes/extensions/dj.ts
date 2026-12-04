@@ -22,7 +22,8 @@
  * every library, lib/player.ts libraryById) within 6% of its BPM, or of half
  * or double it, inside 80–180 BPM; in a key that mixes with its key (any key
  * while it has none); not in the caller's queue; only tracks that can be
- * queued and play now (no cue track, none on an offline folder). Best
+ * queued and play now (no cue track, none on an offline folder or marked
+ * for deletion; read a page at a time until the limit is filled). Best
  * first: the BPM gap in percent, plus the key's distance, less a shared
  * artist or genre.
  */
@@ -113,6 +114,8 @@ interface TrackRow {
   first_beat_ms: number | null;
   trim_start_ms: number | null;
   trim_end_ms: number | null;
+  lab_lufs: number | null;
+  lab_peak: number | null;
   lufs: number | null;
   true_peak: number | null;
   camelot_key: string | null;
@@ -198,7 +201,7 @@ export async function createDjRoutes(fastify: FastifyInstance) {
              coalesce(lt.duration_ms, f.duration_ms, d.duration_ms) as duration_ms,
              (d.local_track_id is not null and d.error is null) as ok,
              d.bpm::text as bpm, d.bpm_confidence, d.first_beat_ms, d.trim_start_ms, d.trim_end_ms,
-             coalesce(faa.lufs_integrated, d.lufs_integrated) as lufs, coalesce(faa.true_peak_dbtp, d.true_peak_dbtp) as true_peak,
+             faa.lufs_integrated as lab_lufs, faa.true_peak_dbtp as lab_peak, d.lufs_integrated as lufs, d.true_peak_dbtp as true_peak,
              d.camelot_key, d.musical_key,
              (f.status = 'present' and ${sql.unsafe(NEEDS_ANALYSIS)}) as needs
         from local_tracks lt
@@ -221,14 +224,16 @@ export async function createDjRoutes(fastify: FastifyInstance) {
         firstBeatMs: r.ok ? r.first_beat_ms : null,
         trimStartMs: r.ok ? r.trim_start_ms : null,
         trimEndMs: r.ok ? r.trim_end_ms : null,
-        lufsIntegrated: r.ok ? r.lufs : null,
-        truePeakDbtp: r.ok ? r.true_peak : null,
+        // the lab's, served even before dj.analyze has a row; the analysis' own only from a clean row
+        lufsIntegrated: r.lab_lufs ?? (r.ok ? r.lufs : null),
+        truePeakDbtp: r.lab_peak ?? (r.ok ? r.true_peak : null),
         camelotKey: r.ok ? r.camelot_key : null,
         musicalKey: r.ok ? r.musical_key : null,
         durationMs: r.duration_ms ?? 0,
         albumKey: r.album,
         trackNo: r.track_no,
         discNo: r.disc_no,
+        analysisPending: r.needs === true,
       }];
     });
   });
@@ -297,8 +302,10 @@ export async function createDjRoutes(fastify: FastifyInstance) {
     const leaveOut = [localTrackId, ...(await queuedIds(sql, me.id))];
     // with a key: index range scans on idx_dj_analysis_bpm_key (camelot_key, bpm), ≤ 4 keys × 3 windows
     const byKey = keys.length ? sql`and d.camelot_key = any(${keys}::text[])` : sql``;
-    // only what can be queued: no cue track (a window of a file), none without an album; best first, a spare for those that cannot play now
-    const rows = await sql<MixCandidate[]>`
+    // only what can be queued: no cue track (a window of a file), none without an album, none on a music folder that is
+    // not online or marked for deletion; best first, a page at a time
+    const pageSize = limit * 3;
+    const page = (offset: number) => sql<MixCandidate[]>`
       select c.id, c.bpm, c.camelot_key, c.tempo
         from (
           select lt.id::text as id, d.bpm::float8 as bpm, d.camelot_key, lt.artist_guess, lt.local_album_id, d.bpm as exact,
@@ -307,11 +314,13 @@ export async function createDjRoutes(fastify: FastifyInstance) {
             from dj_track_analysis d
             join local_tracks lt on lt.id = d.local_track_id and lt.origin <> 'cue' and lt.local_album_id is not null
             join files f on f.id = lt.audio_file_id and f.status = 'present' and f.library_id = ${src.library_id}
+            join scan_roots sr on sr.id = f.scan_root_id and not (sr.enabled and sr.reach in ('offline', 'unmounted'))
            where d.error is null and d.bpm is not null
              and (d.bpm between ${sLo}::numeric and ${sHi}::numeric or d.bpm between ${hLo}::numeric and ${hHi}::numeric
                   or d.bpm between ${dLo}::numeric and ${dHi}::numeric)
              ${byKey}
              and lt.id <> all(${leaveOut}::uuid[])
+             and not exists (select 1 from file_deletions fd where fd.file_id = f.id)
         ) c
         left join album_filter_counts afc on afc.album_id = c.local_album_id
         cross join lateral (select ${src.bpm}::numeric * case c.tempo when 'half' then 0.5 when 'double' then 2 else 1 end as target) t
@@ -321,13 +330,21 @@ export async function createDjRoutes(fastify: FastifyInstance) {
               - case when lower(c.artist_guess) = lower(${src.artist}::text) then ${SAME_ARTIST}::numeric else 0 end
               - case when afc.genres && ${src.genres}::text[] then ${SAME_GENRE}::numeric else 0 end,
                 c.id
-       limit ${limit * 3}`;
-    // in order, a limit's worth at a time (each album asked once per batch); a track that cannot play now (an offline folder, not on the server yet) gives way to the next
+       limit ${pageSize} offset ${offset}`;
+    // page by page, a limit's worth at a time within it (each album asked once per batch), until the limit is filled or
+    // the matches run out: a track the server cannot play yet gives way to the next. Never a scan request for a
+    // suggestion nobody chose.
+    const rows: MixCandidate[] = [];
     const tracks: QueueTrack[] = [];
     try {
-      for (let i = 0; i < rows.length && tracks.length < limit; i += limit) {
-        const batch = await queueTracks({ sql, boss: null }, rows.slice(i, i + limit).map((r) => r.id));
-        tracks.push(...batch.filter((t) => t.available));
+      for (let offset = 0; tracks.length < limit; offset += pageSize) {
+        const got = await page(offset);
+        rows.push(...got);
+        for (let i = 0; i < got.length && tracks.length < limit; i += limit) {
+          const batch = await queueTracks({ sql, boss: null }, got.slice(i, i + limit).map((r) => r.id), { requestScan: false });
+          tracks.push(...batch.filter((t) => t.available));
+        }
+        if (got.length < pageSize) break;
       }
     } catch (err) {
       if (err instanceof PlayerNotInstalled) throw new ApiError(404, 'Not Found', 'The player is not installed on this server');

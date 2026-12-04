@@ -83,7 +83,7 @@ const MINUS_6 = Math.pow(10, -6 / 20);
 function info(id: string, o: Partial<DjTrackInfo> = {}): DjTrackInfo {
   return {
     localTrackId: id, bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, durationMs: 100_000,
-    albumKey: `al-${id}`, trackNo: 1, discNo: 1, lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null, ...o,
+    albumKey: `al-${id}`, trackNo: 1, discNo: 1, lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null, analysisPending: false, ...o,
   };
 }
 

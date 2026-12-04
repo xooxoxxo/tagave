@@ -41,7 +41,7 @@ describe('trackFacts', () => {
   });
   it('lays the analysis over them, in seconds', () => {
     const info: DjTrackInfo = { localTrackId: 'a', bpm: 124, bpmConfidence: 0.9, firstBeatMs: 250, trimStartMs: 1200, trimEndMs: 176_500, durationMs: 180_100, albumKey: 'k', trackNo: 3, discNo: 1,
-      lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null };
+      lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null, analysisPending: false };
     expect(trackFacts(q, info)).toMatchObject({ durationSec: 180.1, bpm: 124, firstBeatSec: 0.25, trimStartSec: 1.2, trimEndSec: 176.5, albumKey: 'k' });
   });
   it('prefers the element\'s own length (the original file)', () => {

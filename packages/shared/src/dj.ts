@@ -41,6 +41,14 @@ export interface DjTrackInfo {
   camelotKey: string | null;
   /** the same key by name ('A minor') */
   musicalKey: string | null;
+  /**
+   * dj.analyze will (re)measure this track: no analysis yet, its file changed,
+   * or analysed before key and loudness (migration 0105), so the fields above
+   * may still fill in; ask again later. False once measured (a track with no
+   * key or tempo stays that way), for a failure within the week, or a file
+   * that is gone.
+   */
+  analysisPending: boolean;
 }
 
 /** GET /api/v1/me/dj/peaks/:localTrackId (player.use): the Advanced decks' waveform. */

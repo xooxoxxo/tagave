@@ -137,15 +137,16 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     const body = res.json() as DjTrackInfo[];
     const none = { bpm: null, bpmConfidence: null, firstBeatMs: null, trimStartMs: null, trimEndMs: null, lufsIntegrated: null, truePeakDbtp: null, camelotKey: null, musicalKey: null };
     expect(body).toEqual([
-      { localTrackId: missing, ...none, durationMs: 241000, albumKey: albumId, trackNo: 2, discNo: 1 },
+      // not measured yet, and on its way: pending
+      { localTrackId: missing, ...none, durationMs: 241000, albumKey: albumId, trackNo: 2, discNo: 1, analysisPending: true },
       { localTrackId: measured, bpm: 124.5, bpmConfidence: expect.closeTo(0.91, 5), firstBeatMs: 312, trimStartMs: 40, trimEndMs: 239000,
-        lufsIntegrated: -10.2, truePeakDbtp: -1.1, camelotKey: '8A', musicalKey: 'A minor', durationMs: 240500, albumKey: albumId, trackNo: 1, discNo: 1 },
+        lufsIntegrated: -10.2, truePeakDbtp: -1.1, camelotKey: '8A', musicalKey: 'A minor', durationMs: 240500, albumKey: albumId, trackNo: 1, discNo: 1, analysisPending: false },
       // a failure is served as missing; it is not asked for again within the week
-      { localTrackId: failed, ...none, durationMs: 241000, albumKey: albumId, trackNo: 3, discNo: 1 },
+      { localTrackId: failed, ...none, durationMs: 241000, albumKey: albumId, trackNo: 3, discNo: 1, analysisPending: false },
       // a file that is gone: its facts, nothing queued
-      { localTrackId: gone, ...none, durationMs: 241000, albumKey: albumId, trackNo: 4, discNo: 1 },
+      { localTrackId: gone, ...none, durationMs: 241000, albumKey: albumId, trackNo: 4, discNo: 1, analysisPending: false },
     ]);
-    expect(Object.keys(body[0]!).sort()).toEqual(['albumKey', 'bpm', 'bpmConfidence', 'camelotKey', 'discNo', 'durationMs', 'firstBeatMs', 'localTrackId', 'lufsIntegrated', 'musicalKey', 'trackNo', 'trimEndMs', 'trimStartMs', 'truePeakDbtp']);
+    expect(Object.keys(body[0]!).sort()).toEqual(['albumKey', 'analysisPending', 'bpm', 'bpmConfidence', 'camelotKey', 'discNo', 'durationMs', 'firstBeatMs', 'localTrackId', 'lufsIntegrated', 'musicalKey', 'trackNo', 'trimEndMs', 'trimStartMs', 'truePeakDbtp']);
     expect(sent).toEqual([{ name: 'dj.analyze', data: { localTrackId: missing }, opts: expect.objectContaining({ singletonKey: `dj:now:${missing}`, priority: 10 }) }]);
     // a changed file keeps its analysis while dj.analyze checks it (a re-tag), and is queued
     await sql`update files set mtime = 6 where id = (select audio_file_id from local_tracks where id = ${measured})`;
@@ -153,7 +154,7 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     const changed = (await tracks(anna, [measured])).json()[0];
     expect(changed.bpm).toBe(124.5);
     // the lab's loudness is of the file as it was: the analysis' own is served
-    expect(changed).toMatchObject({ lufsIntegrated: -9.5, truePeakDbtp: -0.8 });
+    expect(changed).toMatchObject({ lufsIntegrated: -9.5, truePeakDbtp: -0.8, analysisPending: true });
     expect(sent.map((s) => (s.data as { localTrackId: string }).localTrackId)).toEqual([measured]);
     await sql`update files set mtime = 5 where id = (select audio_file_id from local_tracks where id = ${measured})`;
   });
@@ -281,6 +282,20 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       await add('play2', { ...plain, bpm: 142, key: '5B' });
       await add('play3', { ...plain, bpm: 143, key: '5B' });
       await add('play4', { ...plain, bpm: 144, key: '5B' });
+      // limit 1 behind three better matches that cannot play: an offline folder, a file marked for deletion
+      await add('sp', { ...src, bpm: 160, key: '6A' });
+      await add('off1', { ...away, bpm: 160.5, key: '6A' });
+      await add('off2', { ...away, bpm: 161, key: '6A' });
+      await add('marked', { ...plain, bpm: 161.5, key: '6A' });
+      await sql`insert into file_deletions (file_id, library_id, scan_root_id, kind, state, rel_path)
+                select f.id, f.library_id, f.scan_root_id, 'mark', 'marked', f.rel_path from files f join local_tracks lt on lt.audio_file_id = f.id where lt.id = ${T.marked!}`;
+      await add('pPlay', { ...plain, bpm: 163, key: '6A' });
+      // a match whose album has a song the server lacks: looking it up must not ask the server to scan
+      const lonely = { ...m, album: await album(m, 'Lonely', ['ambient']) };
+      await add('sx', { ...src, bpm: 100, key: '11B' });
+      await add('scanMate', { ...lonely, bpm: 101, key: '11B' });
+      await add('unmapped', { ...lonely, analysed: false });
+      await sql`delete from player_track_map where local_track_id = ${T.unmapped!}`;
       await sql`insert into player_queue_state (user_id, items, device_id) values
         (${anna.userId}, ${sql.json([{ id: T.queued, origin: 'queued' }])}, 'phone'),
         (${owner.userId}, ${sql.json([{ id: T.sameNear, origin: 'queued' }])}, 'laptop')`;
@@ -289,6 +304,7 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     afterAll(async () => {
       await sql`delete from player_queue_state where user_id in (${anna.userId}, ${owner.userId})`;
       await sql`delete from file_audio_analysis where file_id = any(${madeFiles}::uuid[])`;
+      await sql`delete from file_deletions where file_id = any(${madeFiles}::uuid[])`;
       await sql`delete from local_tracks where id = any(${madeTracks}::uuid[])`;
       await sql`delete from files where id = any(${madeFiles}::uuid[])`;
       await sql`delete from local_albums where library_id = any(${libs}::uuid[])`;
@@ -313,6 +329,21 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       expect((await tracks(anna, [T.same!])).json()[0]).toMatchObject({ lufsIntegrated: -7, truePeakDbtp: -0.3 });
     });
 
+    it('a track the lab measured but dj.analyze has not: the lab’s loudness is served, the analysis pending', async () => {
+      await sql`insert into file_audio_analysis (file_id, library_id, file_size_bytes, file_mtime, lufs_integrated, true_peak_dbtp)
+                select audio_file_id, ${libs[0]!}, 1000, 5, -12.5, -1.5 from local_tracks where id = ${T.unmeasured!}`;
+      expect((await tracks(anna, [T.unmeasured!])).json()[0]).toMatchObject({ bpm: null, camelotKey: null, lufsIntegrated: -12.5, truePeakDbtp: -1.5, analysisPending: true });
+    });
+
+    it('a row analysed before key and loudness (0105 cleared its mtime): its tempo served, the analysis pending; a keyless finished row is not', async () => {
+      await sql`update dj_track_analysis set file_mtime = null, audio_hash = null where local_track_id = ${T.s3!}`;
+      expect((await tracks(anna, [T.s3!, T.keyless!])).json()).toEqual([
+        expect.objectContaining({ localTrackId: T.s3, bpm: 90, analysisPending: true }),
+        expect.objectContaining({ localTrackId: T.keyless, bpm: 122, camelotKey: null, analysisPending: false }),
+      ]);
+      await sql`update dj_track_analysis set file_mtime = 5 where local_track_id = ${T.s3!}`;
+    });
+
     it('same library, ±6% BPM, a mixing key; best first, a shared artist or genre ahead of an equal track', async () => {
       const res = await mixesWell(anna, T.s1!);
       expect(res.statusCode).toBe(200);
@@ -334,6 +365,25 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       expect(body.items.every((i) => i.track.available)).toBe(true);
       const all = ids((await mixesWell(anna, T.s7!, '?limit=20')).json());
       for (const n of ['cueMatch', 'noAlbum', 'offline']) expect(all).not.toContain(T[n]);
+    });
+
+    it('limit 1 behind three better matches that cannot play: the playable one, not none', async () => {
+      const body = (await mixesWell(anna, T.sp!, '?limit=1')).json() as DjMixesWellView;
+      expect(ids(body)).toEqual([T.pPlay]);
+    });
+
+    it('looking up suggestions never asks the server for a scan', async () => {
+      const ok = () => new Response(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: {}, album: { song: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      vi.stubGlobal('fetch', vi.fn(async () => ok()));
+      try {
+        const before = (await sql`select count(*)::int as n from player_scan_requests`)[0]!.n;
+        const res = await mixesWell(anna, T.sx!);
+        expect(res.statusCode).toBe(200);
+        expect(ids(res.json())).toContain(T.scanMate);
+        expect((await sql`select count(*)::int as n from player_scan_requests`)[0]!.n).toBe(before);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('half and double time, inside 80–180 BPM', async () => {
