@@ -6,6 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { WantlistDecision, WantlistSuggestionView, WantlistView } from '@tagave/shared';
 import { api } from '../../lib/api/api';
+import { pocketChanged } from '../../lib/offline/pocketChanged';
 
 export const wantlistKey = ['wantlist'] as const;
 
@@ -24,7 +25,10 @@ export function useWantlistDecision(libraryId: string | undefined) {
   return useMutation({
     mutationFn: ({ id, decision }: { id: string; decision: WantlistDecision }) =>
       api.post<WantlistSuggestionView>(`/me/wantlist-suggestions/${encodeURIComponent(id)}/decision`, { decision, libraryId }),
-    onSuccess: () => { void client.invalidateQueries({ queryKey: wantlistKey }); },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: wantlistKey });
+      pocketChanged();
+    },
   });
 }
 
@@ -33,6 +37,9 @@ export function useWantlistRemove() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/me/wantlist/${encodeURIComponent(id)}`),
-    onSuccess: () => { void client.invalidateQueries({ queryKey: wantlistKey }); },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: wantlistKey });
+      pocketChanged();
+    },
   });
 }

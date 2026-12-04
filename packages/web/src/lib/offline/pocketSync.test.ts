@@ -10,6 +10,8 @@ import {
 import { openPocket, type PocketDb } from './pocketDb';
 import { pocketSession } from './pocketSession';
 import { forgetPocket, getPocketStatus, pocketEnabled, pocketFetch, startPocketSync, syncPocket, type PocketGet } from './pocketSync';
+import { pocketChanged } from './pocketChanged';
+import { pocketHasRows } from './pocketAnswer';
 
 vi.stubGlobal('IDBKeyRange', IDBKeyRange);
 
@@ -135,7 +137,13 @@ describe('pocketEnabled', () => {
 describe('startPocketSync', () => {
   function harness(
     session: { userId: string; libraryId: string } | null,
-    opts: { get?: PocketGet; controller?: () => boolean; online?: () => boolean } = {},
+    opts: {
+      get?: PocketGet;
+      controller?: () => boolean;
+      online?: () => boolean;
+      worker?: () => { postMessage: (message: unknown) => void } | null;
+      workerEvents?: EventTarget;
+    } = {},
   ) {
     const target = new EventTarget();
     const posted: unknown[] = [];
@@ -154,7 +162,8 @@ describe('startPocketSync', () => {
       visible: () => true,
       get,
       db: async () => db,
-      worker: () => (opts.controller?.() ?? true ? { postMessage: (msg: unknown) => posted.push(msg) } : null),
+      worker: opts.worker ?? (() => (opts.controller?.() ?? true ? { postMessage: (msg: unknown) => posted.push(msg) } : null)),
+      workerEvents: opts.workerEvents ?? null,
       now: () => clock,
       win: target,
       doc: target,
@@ -247,6 +256,87 @@ describe('startPocketSync', () => {
     h.target.dispatchEvent(new Event('online'));
     await settle();
     expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.stop();
+  });
+
+  it('warms the new worker at once after an app update (controllerchange)', async () => {
+    const events = new EventTarget();
+    const oldPosts: unknown[] = [];
+    const newPosts: unknown[] = [];
+    let active: unknown[] = oldPosts;
+    const h = harness({ userId: USER, libraryId: LIB }, { worker: () => ({ postMessage: (m: unknown) => active.push(m) }), workerEvents: events });
+    await settle();
+    expect(oldPosts).toEqual([{ type: 'pocket-warm' }]);
+    // the new worker takes over (and deletes the old cache): it is asked at once, no 15 minutes
+    active = newPosts;
+    events.dispatchEvent(new Event('controllerchange'));
+    await settle();
+    expect(newPosts).toEqual([{ type: 'pocket-warm' }]);
+    h.stop();
+    events.dispatchEvent(new Event('controllerchange'));
+    await settle();
+    expect(newPosts).toEqual([{ type: 'pocket-warm' }]);
+  });
+
+  it('warms the worker as soon as one first controls the page (first install)', async () => {
+    const events = new EventTarget();
+    let controlled = false;
+    const h = harness({ userId: USER, libraryId: LIB }, { controller: () => controlled, workerEvents: events });
+    await settle();
+    expect(h.posted).toEqual([]);
+    controlled = true;
+    events.dispatchEvent(new Event('controllerchange'));
+    await settle();
+    expect(h.posted).toEqual([{ type: 'pocket-warm' }]);
+    h.stop();
+  });
+
+  it('another person signed in: the previous person\'s copy goes before anything else, even when the sync fails', async () => {
+    const coded = (n: number): PocketBucket => ({
+      bucket: n, hash: `h${n}`, physical: [], wantlist: [],
+      albums: [[`${hex(n)}000000-0000-4000-8000-000000000000`, 'Kid A', 'Radiohead', 2000, null, 'FLAC', '0724384960650']],
+    });
+    const m = manifest('v1', (n) => (n === 0 ? 'h0' : ''));
+    await db.applyBuckets(LIB, USER, [coded(0)], m);
+    expect(await db.findByBarcode(LIB, '0724384960650')).toHaveLength(1);
+    const refusing: PocketGet = async () => { throw Object.assign(new Error('pocket index: 503'), { status: 503 }); };
+    const h = harness({ userId: 'user-2', libraryId: LIB }, { get: refusing });
+    await settle();
+    expect(await db.meta(LIB)).toBeNull();
+    expect(await db.search(LIB, 'kid a')).toEqual([]);
+    expect(await db.list(LIB, 'album')).toEqual([]);
+    expect(await db.findByBarcode(LIB, '0724384960650')).toEqual([]);
+    expect(getPocketStatus()).toMatchObject({ syncedAt: null, counts: null, userId: null });
+    expect(pocketHasRows(getPocketStatus())).toBe(false);
+    h.stop();
+  });
+
+  it('a change made here syncs at once, not after 15 minutes', async () => {
+    const h = harness({ userId: USER, libraryId: LIB });
+    await settle();
+    const first = h.s.calls.length;
+    pocketChanged();
+    await settle();
+    expect(h.s.calls.length).toBe(first + 1);
+    h.stop();
+    pocketChanged();
+    await settle();
+    expect(h.s.calls.length).toBe(first + 1);
+  });
+
+  it('a change made while offline waits for the network', async () => {
+    let up = true;
+    const h = harness({ userId: USER, libraryId: LIB }, { online: () => up });
+    await settle();
+    const first = h.s.calls.length;
+    up = false;
+    pocketChanged();
+    await settle();
+    expect(h.s.calls.length).toBe(first);
+    up = true;
+    h.target.dispatchEvent(new Event('online'));
+    await settle();
+    expect(h.s.calls.length).toBe(first + 1);
     h.stop();
   });
 

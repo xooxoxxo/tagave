@@ -279,9 +279,9 @@ test.describe('pocket index', () => {
       const search = page.getByRole('dialog', { name: 'Search your library' });
       await search.getByRole('combobox').fill('amnesiac');
       await expect(search.getByText('In your pocket')).toBeVisible();
-      await expect(search.getByText('Radiohead – Amnésiac').first()).toBeVisible();
-      await expect(search.getByText('On disk · FLAC 24/96')).toBeVisible();
-      await expect(search.getByText('Vinyl · Shelf B3')).toBeVisible();
+      await expect(search.getByText('Amnésiac', { exact: true }).first()).toBeVisible();
+      await expect(search.getByText('Radiohead · On disk · FLAC 24/96')).toBeVisible();
+      await expect(search.getByText('Radiohead · Vinyl · Shelf B3')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(search).toBeHidden();
 

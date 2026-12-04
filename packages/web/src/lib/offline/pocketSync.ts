@@ -7,10 +7,12 @@
  * what it got and the next one fetches only the rest.
  *
  * startPocketSync() runs it app-wide: once signed in with a library, then on
- * `online` and on the tab coming back, at most once per 15 minutes.
+ * `online` and on the tab coming back, at most once per 15 minutes, and at
+ * once after a change made here (pocketChanged).
  * usePocketStatus() is what the offline status line reads.
  */
 import { useSyncExternalStore } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   POCKET_BUCKET_COUNT,
   POCKET_MAX_BUCKETS_PER_REQUEST,
@@ -21,6 +23,7 @@ import {
 } from '@tagave/shared';
 import { clearPocket, openPocket, type PocketDb } from './pocketDb';
 import { forgetPocketSession, rememberPocketSession } from './pocketSession';
+import { onPocketChanged } from './pocketChanged';
 import { nativeReadsEan13 } from './barcodeSupport';
 import { readDisplayPrefs, subscribeDisplayPrefs, type PocketIndexPref } from '../prefs/displayPrefs';
 import { queryClient } from '../api/query-client';
@@ -134,6 +137,8 @@ export interface PocketStatus {
   syncing: boolean;
   /** The library the copy is for (the last one synced while the session is unknown, as offline). */
   libraryId: string | null;
+  /** The person the stored copy belongs to (its meta's userId); null with no copy. */
+  userId: string | null;
 }
 
 /** The library last synced on this device and when it was last confirmed current (a 304 writes no meta). */
@@ -166,6 +171,7 @@ let status: PocketStatus = {
   counts: null,
   syncing: false,
   libraryId: readLast()?.libraryId ?? null,
+  userId: null,
 };
 const statusListeners = new Set<() => void>();
 
@@ -193,10 +199,20 @@ function subscribeStatus(listener: () => void): () => void {
 const getStatus = () => status;
 /** The status now, outside React. */
 export const getPocketStatus = (): PocketStatus => status;
-const SERVER_STATUS: PocketStatus = { enabled: false, online: true, syncedAt: null, counts: null, syncing: false, libraryId: null };
+const SERVER_STATUS: PocketStatus = { enabled: false, online: true, syncedAt: null, counts: null, syncing: false, libraryId: null, userId: null };
 
 export function usePocketStatus(): PocketStatus {
   return useSyncExternalStore(subscribeStatus, getStatus, () => SERVER_STATUS);
+}
+
+/** The signed-in person's id, as /auth/me last answered (undefined until it has): for pocketLibraryFor. */
+export function usePocketReaderId(): string | undefined {
+  const client = useQueryClient();
+  return useSyncExternalStore(
+    (cb) => client.getQueryCache().subscribe(cb),
+    () => client.getQueryData<SessionUser>(AUTH_QUERY_KEY)?.id,
+    () => undefined,
+  );
 }
 
 /** The later of the stored copy's time and the last "unchanged" check, for one library. */
@@ -206,13 +222,13 @@ async function refreshStatus(db: PocketDb, libraryId: string, stillWanted: () =>
   const last = readLast();
   const checkedAt = last?.libraryId === libraryId ? last.checkedAt : null;
   const syncedAt = meta ? (checkedAt && checkedAt > meta.syncedAt ? checkedAt : meta.syncedAt) : null;
-  setStatus({ libraryId, syncedAt, counts: meta?.counts ?? null });
+  setStatus({ libraryId, syncedAt, counts: meta?.counts ?? null, userId: meta?.userId ?? null });
 }
 
 /** Settings › Appearance turned the pocket index Off: the copy goes from this device. */
 export async function turnPocketOff(): Promise<void> {
   forgetPocketSession();
-  setStatus({ enabled: false, syncedAt: null, counts: null });
+  setStatus({ enabled: false, syncedAt: null, counts: null, userId: null });
   const db = await openPocket();
   await db.clear();
 }
@@ -226,7 +242,7 @@ export async function forgetPocket(): Promise<void> {
     globalThis.localStorage?.removeItem(LAST_KEY);
   } catch { /* storage blocked */ }
   forgetPocketSession();
-  setStatus({ syncedAt: null, counts: null, syncing: false, libraryId: null });
+  setStatus({ syncedAt: null, counts: null, syncing: false, libraryId: null, userId: null });
   await clearPocket();
 }
 
@@ -246,6 +262,10 @@ export interface PocketSyncDeps {
   get: PocketGet;
   db: () => Promise<PocketDb>;
   worker: () => { postMessage: (message: unknown) => void } | null | undefined;
+  /** Where `controllerchange` fires (navigator.serviceWorker): a new worker controls the page. */
+  workerEvents: EventTarget | null | undefined;
+  /** Calls back after a change made here (pocketChanged). */
+  onChanged: (cb: () => void) => () => void;
   now: () => number;
   /** Where `online` (the window) and `visibilitychange` (the document) fire. */
   win: EventTarget;
@@ -281,6 +301,8 @@ function defaultDeps(): PocketSyncDeps {
     get: pocketFetch,
     db: () => openPocket(),
     worker: () => globalThis.navigator?.serviceWorker?.controller,
+    workerEvents: globalThis.navigator?.serviceWorker,
+    onChanged: onPocketChanged,
     now: () => Date.now(),
     win: globalThis as unknown as EventTarget,
     doc: (globalThis.document ?? new EventTarget()) as EventTarget,
@@ -292,7 +314,9 @@ function defaultDeps(): PocketSyncDeps {
  * Starts the sync for the app's lifetime; returns the stop. Does nothing
  * until signed in with a library and the setting is on. After the first
  * successful sync it asks the service worker to cache what the offline pages
- * need ({ type: 'pocket-warm' }).
+ * need ({ type: 'pocket-warm' }), and asks again at once whenever another
+ * worker takes control (the first install, an app update: the new worker
+ * starts from a new cache).
  */
 export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => void {
   const deps = { ...defaultDeps(), ...overrides };
@@ -300,6 +324,10 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   let stopped = false;
   let running = false;
   let warmed = false;
+  /** A sync worked during this load (the copy is current enough to warm for). */
+  let syncedThisLoad = false;
+  /** A change made here while a sync ran: one more runs after it. */
+  let changedWhileRunning = false;
   let scannerWarmed = false;
   /** The session last seen, and whether the setting was on, so cache chatter is ignored. */
   let seen: string | null | undefined;
@@ -315,6 +343,14 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   let retryOnOnline = false;
 
   const keyOf = (s: { userId: string; libraryId: string } | null) => (s ? `${s.userId}\n${s.libraryId}` : null);
+
+  function warmWorker(): void {
+    if (stopped) return;
+    const worker = deps.worker();
+    if (!worker) return;
+    worker.postMessage({ type: 'pocket-warm' });
+    warmed = true;
+  }
 
   async function run(trigger: 'session' | 'online' | 'visible'): Promise<void> {
     const session = deps.session();
@@ -332,6 +368,15 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     setStatus({ syncing: true, libraryId: session.libraryId });
     try {
       const db = await deps.db();
+      // another person's copy (they were not signed out here): it goes before anything is asked,
+      // so a slow or failed sync never leaves their rows for this person to read
+      const stored = await db.meta(session.libraryId);
+      if (stored && stored.userId !== session.userId) {
+        await db.clear();
+        forgetPocketSession();
+        writeLast({ libraryId: session.libraryId, checkedAt: null });
+        setStatus({ syncedAt: null, counts: null, userId: null });
+      }
       const result = await syncPocket({ ...session, get: deps.get, db });
       if (!deps.enabled()) {
         // turned Off while this ran: what it wrote goes too
@@ -355,13 +400,10 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
       }
       if (result === 'partial') {
         retryOnOnline = !deps.online();
-      } else if (!warmed && !stopped) {
-        // no controller yet (the first visit): the next successful sync asks
-        const worker = deps.worker();
-        if (worker) {
-          worker.postMessage({ type: 'pocket-warm' });
-          warmed = true;
-        }
+      } else {
+        syncedThisLoad = true;
+        // no controller yet (the first visit): controllerchange or the next successful sync asks
+        if (!warmed) warmWorker();
       }
     } catch (err) {
       // fetch rejects with a TypeError when there is no network: that one may retry on `online`
@@ -369,6 +411,11 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     } finally {
       running = false;
       setStatus({ syncing: false });
+      if (changedWhileRunning && !stopped) {
+        changedWhileRunning = false;
+        lastKey = null;
+        void run('session');
+      }
     }
   }
 
@@ -383,10 +430,23 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   };
   const onOnline = () => { void run('online'); };
   const onVisible = () => { if (deps.visible()) void run('visible'); };
+  // a new worker controls the page (its cache is new): warm it now if there is a copy to warm for
+  const onController = () => {
+    warmed = false;
+    if (syncedThisLoad || getPocketStatus().syncedAt) warmWorker();
+  };
+  // a change made here: the throttle does not apply (run still waits for the network)
+  const onChange = () => {
+    if (running) { changedWhileRunning = true; return; }
+    lastKey = null;
+    void run('session');
+  };
 
   const offSession = deps.onSessionChange(onSession);
+  const offChanged = deps.onChanged(onChange);
   deps.win.addEventListener('online', onOnline);
   deps.doc.addEventListener('visibilitychange', onVisible);
+  deps.workerEvents?.addEventListener('controllerchange', onController);
 
   // offline at start (the shop): show what is stored for the last library
   const last = readLast();
@@ -401,7 +461,9 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   return () => {
     stopped = true;
     offSession();
+    offChanged();
     deps.win.removeEventListener('online', onOnline);
     deps.doc.removeEventListener('visibilitychange', onVisible);
+    deps.workerEvents?.removeEventListener('controllerchange', onController);
   };
 }

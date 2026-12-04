@@ -7,7 +7,7 @@ const LIB = 'lib-1';
 
 describe('PocketStatusLine', () => {
   const NOW = new Date('2026-12-03T12:00:00.000Z');
-  const base: PocketStatus = { enabled: true, online: true, syncedAt: null, counts: null, syncing: false, libraryId: LIB };
+  const base: PocketStatus = { enabled: true, online: true, syncedAt: null, counts: null, syncing: false, libraryId: LIB, userId: 'u1' };
 
   it('says nothing while online', () => {
     expect(renderToStaticMarkup(<PocketStatusLine status={{ ...base, syncedAt: '2026-12-03T10:00:00.000Z' }} now={NOW} />)).toBe('');

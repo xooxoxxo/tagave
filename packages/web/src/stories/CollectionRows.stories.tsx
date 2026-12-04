@@ -157,7 +157,7 @@ const pocketRows: PocketRow[] = [
 ];
 const offlineStatus: PocketStatus = {
   enabled: true, online: false, syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
-  counts: { albums: 812, physical: 4, wantlist: 12 }, syncing: false, libraryId: 'l1',
+  counts: { albums: 812, physical: 4, wantlist: 12 }, syncing: false, libraryId: 'l1', userId: 'u1',
 };
 
 function OfflineRecords() {

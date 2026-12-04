@@ -5,6 +5,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AlbumSummary } from '@tagave/shared';
 import { api } from '../api/api';
+import { pocketChanged } from '../offline/pocketChanged';
 import { ScanRoot, Library, LibrarySettingsView, PatchLibrarySettings, CreateScanRootRequest, type StartScanResponse } from '@tagave/shared';
 
 export const dropPoolKey = (libraryId: string | undefined) => ['drop-pool', libraryId] as const;
@@ -417,6 +418,8 @@ export function useInvalidatePhysical(libraryId: string | undefined) {
     void queryClient.invalidateQueries({ queryKey: ['album'] });
     void queryClient.invalidateQueries({ queryKey: ['albums'] });
     void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
+    // the pocket index holds the copies too: it syncs now, not in 15 minutes
+    pocketChanged();
   };
 }
 

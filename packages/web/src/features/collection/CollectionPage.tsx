@@ -47,7 +47,7 @@ import { shortDate } from '../../lib/format/time';
 import { groupCopies, mediaOf, type CopyGroup } from './collectionGroups';
 import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './collectionRemoval';
 import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
-import { usePocketStatus } from '../../lib/offline/pocketSync';
+import { usePocketReaderId, usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
 import { answerWithPocket, filterPocketRows, pocketHasRows, pocketLibraryFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
 import { useAppDown } from '../../lib/api/appDown';
@@ -362,7 +362,7 @@ export function CollectionPage() {
 
   // offline (or the server out of reach): the records stored in the pocket index
   const pocketStatus = usePocketStatus();
-  const pocketLib = pocketLibraryFor(pocketStatus, libraryId);
+  const pocketLib = pocketLibraryFor(pocketStatus, libraryId, usePocketReaderId());
   // With records in it, the server has 2 s (none offline or while the app is
   // down) to answer the list before the pocket does; a later server answer
   // then takes its place on the next render (answerWithPocket).

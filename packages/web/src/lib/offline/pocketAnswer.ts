@@ -105,11 +105,17 @@ export function pocketCover(down: boolean, status: Pick<PocketStatus, 'enabled' 
 
 /**
  * The library whose pocket index this page may read: the stored one, unless
- * the page knows its library and it is another. Null while the index is off.
+ * the page knows its library and it is another, or knows the signed-in
+ * person and the copy is someone else's. Null while the index is off.
  */
-export function pocketLibraryFor(status: Pick<PocketStatus, 'enabled' | 'libraryId'>, currentLibraryId: string | null | undefined): string | null {
+export function pocketLibraryFor(
+  status: Pick<PocketStatus, 'enabled' | 'libraryId'> & { userId?: string | null },
+  currentLibraryId: string | null | undefined,
+  currentUserId?: string | null,
+): string | null {
   if (!status.enabled || !status.libraryId) return null;
   if (currentLibraryId && currentLibraryId !== status.libraryId) return null;
+  if (currentUserId && status.userId && currentUserId !== status.userId) return null;
   return status.libraryId;
 }
 
@@ -139,15 +145,20 @@ function pocketSecondary(row: PocketRow): string {
   return 'On your wantlist';
 }
 
-/** Search rows from the pocket ("In your pocket"): shown, never opened. */
-/** A Search row from the pocket (SearchModal's Row of type 'pocket'). */
 export interface PocketSearchRow { type: 'pocket'; id: string; primary: string; secondary: string }
 
+/**
+ * Search rows from the pocket ("In your pocket", SearchModal's Row of type
+ * 'pocket'): shown, never opened. Laid out as Search's own album rows: the
+ * title, then "Artist · …" (Unknown without one).
+ */
 export function pocketSearchRows(rows: PocketRow[]): PocketSearchRow[] {
-  return rows.map((r) => {
-    const title = r.title ?? 'Untitled';
-    return { type: 'pocket', id: r.id, primary: r.artist ? `${r.artist} – ${title}` : title, secondary: pocketSecondary(r) };
-  });
+  return rows.map((r) => ({
+    type: 'pocket',
+    id: r.id,
+    primary: r.title ?? 'Untitled',
+    secondary: [r.artist ?? 'Unknown', pocketSecondary(r)].filter(Boolean).join(' · '),
+  }));
 }
 
 const collator = new Intl.Collator(undefined, { sensitivity: 'base' });

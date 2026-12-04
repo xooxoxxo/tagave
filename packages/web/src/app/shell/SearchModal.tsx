@@ -33,7 +33,7 @@ import {
 } from './searchGrammar';
 import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
 import { useAppDown } from '../../lib/api/appDown';
-import { usePocketStatus } from '../../lib/offline/pocketSync';
+import { usePocketReaderId, usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
 import { answerWithPocket, type PocketSearchRow, pocketHasRows, pocketLibraryFor, pocketSearch, pocketSearchRows } from '../../lib/offline/pocketAnswer';
 import styles from './SearchModal.module.css';
@@ -213,7 +213,7 @@ export function SearchModal({ onClose, scope }: { onClose: () => void; scope?: S
   const queryClient = useQueryClient();
   const { down } = useAppDown();
   const pocketStatus = usePocketStatus();
-  const pocketLib = pocketLibraryFor(pocketStatus, libraryId);
+  const pocketLib = pocketLibraryFor(pocketStatus, libraryId, usePocketReaderId());
   const hasIndex = !!pocketLib && pocketHasRows(pocketStatus);
   const reachable = pocketStatus.online && !down;
   const { data: answer, isFetching, isError, refetch } = useQuery({

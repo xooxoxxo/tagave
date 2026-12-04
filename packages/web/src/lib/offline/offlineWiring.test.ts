@@ -19,6 +19,14 @@ describe('offline wiring', () => {
     }
   });
 
+  it('a copy or a wantlist entry changed here syncs the pocket at once (pocketChanged)', () => {
+    const physical = source('../hooks/useLibrary.ts').match(/export function useInvalidatePhysical[\s\S]*?\n}\n/)?.[0] ?? '';
+    expect(physical).toMatch(/pocketChanged\(\);/);
+    // the add and edit hooks go through it
+    expect(source('../../features/collection/usePhysicalCopies.ts').match(/onSuccess: invalidate,/g)).toHaveLength(2);
+    expect(source('../../features/collection/useWantlist.ts').match(/pocketChanged\(\);/g)).toHaveLength(2);
+  });
+
   it('/auth/me falls back to the pocket index\'s person, never to an invented one', () => {
     expect(source('../auth/useAuth.ts')).toMatch(/queryFn: meQueryFn\(queryClient\),/);
   });

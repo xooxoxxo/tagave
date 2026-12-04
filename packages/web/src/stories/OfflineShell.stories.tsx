@@ -17,7 +17,7 @@ const noop = () => undefined;
 const NOW = new Date('2026-12-03T12:00:00.000Z');
 const STATUS: PocketStatus = {
   enabled: true, online: true, syncedAt: '2026-12-03T10:00:00.000Z',
-  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'l1',
+  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'l1', userId: 'u1',
 };
 
 const row = (id: string, kind: PocketRow['kind'], title: string, artist: string, extra: Partial<PocketRow> = {}): PocketRow => ({

@@ -102,11 +102,13 @@ describe('pocket answers', () => {
   });
 
   it('labels pocket search rows', () => {
-    expect(pocketSearchRows([want]).map((r) => r.secondary)).toEqual(['On your wantlist']);
-    expect(pocketSearchRows([albumFlac, copyB3]).map((r) => r.secondary)).toEqual(['On disk · FLAC 24/96', 'Vinyl · Shelf B3']);
-    expect(pocketSearchRows([pocketRow({ id: 'a2', kind: 'album', title: 'X' })])[0]!.secondary).toBe('On disk');
-    expect(pocketSearchRows([pocketRow({ id: 'p2', kind: 'physical', title: 'X', shelfLocation: 'C1' })])[0]!.secondary).toBe('Shelf C1');
-    expect(pocketSearchRows([want])[0]).toMatchObject({ type: 'pocket', primary: 'Radiohead – Kid A' });
+    // as Search's own album rows: the title, then the artist (Unknown without one) and the rest after ·
+    expect(pocketSearchRows([want]).map((r) => r.secondary)).toEqual(['Radiohead · On your wantlist']);
+    expect(pocketSearchRows([albumFlac, copyB3]).map((r) => r.secondary)).toEqual(['Radiohead · On disk · FLAC 24/96', 'Radiohead · Vinyl · Shelf B3']);
+    expect(pocketSearchRows([pocketRow({ id: 'a2', kind: 'album', title: 'X' })])[0]!.secondary).toBe('Unknown · On disk');
+    expect(pocketSearchRows([pocketRow({ id: 'p2', kind: 'physical', title: 'X', shelfLocation: 'C1' })])[0]!.secondary).toBe('Unknown · Shelf C1');
+    expect(pocketSearchRows([want])[0]).toMatchObject({ type: 'pocket', primary: 'Kid A' });
+    expect(pocketSearchRows([pocketRow({ id: 'a3', kind: 'album' })])[0]!.primary).toBe('Untitled');
   });
 
   it('ranks exact titles, then titles starting with the words, then the rest, ties by title', () => {
@@ -127,6 +129,15 @@ describe('pocket answers', () => {
     expect(pocketLibraryFor(status, 'other')).toBeNull();
     expect(pocketLibraryFor({ enabled: false, libraryId: LIB }, LIB)).toBeNull();
     expect(pocketLibraryFor({ enabled: true, libraryId: null }, LIB)).toBeNull();
+  });
+
+  it('reads no pocket index of another person', () => {
+    const status = { enabled: true, libraryId: LIB, userId: 'user-a' };
+    expect(pocketLibraryFor(status, LIB, 'user-a')).toBe(LIB);
+    expect(pocketLibraryFor(status, LIB, 'user-b')).toBeNull();
+    expect(pocketLibraryFor(status, undefined, 'user-b')).toBeNull();
+    // the person not known yet (offline, before /auth/me): the copy's owner stands
+    expect(pocketLibraryFor(status, LIB, undefined)).toBe(LIB);
   });
 });
 
