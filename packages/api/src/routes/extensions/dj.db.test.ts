@@ -153,8 +153,8 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     sent.length = 0;
     const changed = (await tracks(anna, [measured])).json()[0];
     expect(changed.bpm).toBe(124.5);
-    // the lab's loudness is of the file as it was: the analysis' own is served
-    expect(changed).toMatchObject({ lufsIntegrated: -9.5, truePeakDbtp: -0.8, analysisPending: true });
+    // both loudness measurements are of the file as it was (it may be other audio now): none is served until it is measured again
+    expect(changed).toMatchObject({ lufsIntegrated: null, truePeakDbtp: null, camelotKey: '8A', analysisPending: true });
     expect(sent.map((s) => (s.data as { localTrackId: string }).localTrackId)).toEqual([measured]);
     await sql`update files set mtime = 5 where id = (select audio_file_id from local_tracks where id = ${measured})`;
   });
@@ -309,6 +309,13 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       // four matches on one album the server does not have: limit 1 walks them all, the album looked up once
       const ghosts = { ...m, album: await album(m, 'Ghosts', ['ambient']) };
       await add('sa', { ...src, bpm: 110, key: '1A' });
+      // fifteen matches, each on its own album the server does not have: the request's lookups are bounded
+      await add('sb', { ...src, bpm: 95, key: '4B' });
+      for (let i = 0; i < 15; i++) {
+        const far = { ...m, album: await album(m, `Far ${i}`, ['ambient']) };
+        await add(`far${i}`, { ...far, bpm: 95 + i * 0.1, key: '4B' });
+        await sql`delete from player_track_map where local_track_id = ${T[`far${i}`]!}`;
+      }
       for (const [i, bpm] of [110.5, 111, 111.5, 112].entries()) await add(`ghost${i}`, { ...ghosts, bpm, key: '1A' });
       await sql`delete from player_track_map where local_track_id = any(${[0, 1, 2, 3].map((i) => T[`ghost${i}`]!)}::uuid[])`;
       await sql`insert into player_queue_state (user_id, items, device_id) values
@@ -427,6 +434,46 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
         expect(albumSearches).toHaveLength(1);
       } finally {
         vi.unstubAllGlobals();
+      }
+    });
+
+    it('player-server lookups are bounded: at most 12 albums the server lacks per request', async () => {
+      const ok = () => new Response(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: {}, album: { song: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const fetchSpy = vi.fn(async (_url: string | URL | Request) => ok());
+      vi.stubGlobal('fetch', fetchSpy);
+      try {
+        const res = await mixesWell(anna, T.sb!, '?limit=20');
+        expect(res.statusCode).toBe(200);
+        const albumSearches = fetchSpy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('search3') && u.includes('albumCount=20'));
+        expect(albumSearches).toHaveLength(12);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('player-server lookups are bounded in time too: about 3 s, then the matches found so far', async () => {
+      const slow = async () => {
+        await new Promise((r) => setTimeout(r, 400));
+        return new Response(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: {}, album: { song: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+      const fetchSpy = vi.fn(async (_url: string | URL | Request) => slow());
+      vi.stubGlobal('fetch', fetchSpy);
+      try {
+        const started = Date.now();
+        const res = await mixesWell(anna, T.sb!, '?limit=20');
+        expect(res.statusCode).toBe(200);
+        const albumSearches = fetchSpy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('search3') && u.includes('albumCount=20'));
+        expect(albumSearches.length).toBeLessThan(12);
+        expect(Date.now() - started).toBeLessThan(6000);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }, 20_000);
+
+    it('every suggestion once, in rank order', async () => {
+      for (const [s, q] of [[T.s1!, '?limit=20'], [T.keyless!, '?limit=20'], [T.s7!, '?limit=3'], [T.sp!, '?limit=1']] as const) {
+        const got = ids((await mixesWell(anna, s, q)).json());
+        expect(new Set(got).size).toBe(got.length);
       }
     });
 

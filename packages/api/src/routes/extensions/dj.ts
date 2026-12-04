@@ -23,7 +23,9 @@
  * or double it, inside 80–180 BPM; in a key that mixes with its key (any key
  * while it has none); not in the caller's queue; only tracks that can be
  * queued and play now (no cue track, none on an offline folder or marked
- * for deletion; read a page at a time until the limit is filled). Best
+ * for deletion; one ranked set of up to 5 per suggestion asked, at most 100,
+ * resolved in order; the player server asked about at most 12 albums, for
+ * about 3 s, per request). Best
  * first: the BPM gap in percent, plus the key's distance, less a shared
  * artist or genre.
  */
@@ -121,9 +123,16 @@ interface TrackRow {
   camelot_key: string | null;
   musical_key: string | null;
   needs: boolean;
+  same_file: boolean;
 }
 
 const MIXES_WELL_DEFAULT = 12;
+/** The ranked set read per request: this many per suggestion asked, at most MIXES_WELL_CANDIDATES_MAX. */
+const MIXES_WELL_CANDIDATES = 5;
+const MIXES_WELL_CANDIDATES_MAX = 100;
+/** Per request, the player server is asked about at most this many albums, for about this long. */
+const MIXES_WELL_REMOTE_ALBUMS = 12;
+const MIXES_WELL_BUDGET_MS = 3000;
 /** How far a track's BPM may be from the source's (or half or double it), as a share of it. */
 const TEMPO_SPAN = 0.06;
 /** Added to the BPM gap (in percent) by how the keys mix; no key, or none to compare: 3. */
@@ -178,6 +187,7 @@ interface MixSource {
 
 interface MixCandidate {
   id: string;
+  album: string;
   bpm: number;
   camelot_key: string | null;
   tempo: DjMixesWellItem['tempo'];
@@ -203,7 +213,8 @@ export async function createDjRoutes(fastify: FastifyInstance) {
              d.bpm::text as bpm, d.bpm_confidence, d.first_beat_ms, d.trim_start_ms, d.trim_end_ms,
              faa.lufs_integrated as lab_lufs, faa.true_peak_dbtp as lab_peak, d.lufs_integrated as lufs, d.true_peak_dbtp as true_peak,
              d.camelot_key, d.musical_key,
-             (f.status = 'present' and ${sql.unsafe(NEEDS_ANALYSIS)}) as needs
+             (f.status = 'present' and ${sql.unsafe(NEEDS_ANALYSIS)}) as needs,
+             (d.file_size_bytes is not distinct from f.size_bytes and d.file_mtime is not distinct from f.mtime) as same_file
         from local_tracks lt
         join files f on f.id = lt.audio_file_id
         left join dj_track_analysis d on d.local_track_id = lt.id
@@ -224,9 +235,10 @@ export async function createDjRoutes(fastify: FastifyInstance) {
         firstBeatMs: r.ok ? r.first_beat_ms : null,
         trimStartMs: r.ok ? r.trim_start_ms : null,
         trimEndMs: r.ok ? r.trim_end_ms : null,
-        // the lab's, served even before dj.analyze has a row; the analysis' own only from a clean row
-        lufsIntegrated: r.lab_lufs ?? (r.ok ? r.lufs : null),
-        truePeakDbtp: r.lab_peak ?? (r.ok ? r.true_peak : null),
+        // the lab's, served even before dj.analyze has a row; the analysis' own only from a clean row of the file as it
+        // is now (a replaced file may be other audio: its old loudness would boost it wrongly; the grid stays meanwhile)
+        lufsIntegrated: r.lab_lufs ?? (r.ok && r.same_file ? r.lufs : null),
+        truePeakDbtp: r.lab_peak ?? (r.ok && r.same_file ? r.true_peak : null),
         camelotKey: r.ok ? r.camelot_key : null,
         musicalKey: r.ok ? r.musical_key : null,
         durationMs: r.duration_ms ?? 0,
@@ -303,13 +315,12 @@ export async function createDjRoutes(fastify: FastifyInstance) {
     // with a key: index range scans on idx_dj_analysis_bpm_key (camelot_key, bpm), ≤ 4 keys × 3 windows
     const byKey = keys.length ? sql`and d.camelot_key = any(${keys}::text[])` : sql``;
     // only what can be queued: no cue track (a window of a file), none without an album, none on a music folder that is
-    // not online or marked for deletion; best first, a page at a time
-    const pageSize = limit * 3;
-    const MIXES_WELL_PAGES = 5;
-    const page = (offset: number) => sql<MixCandidate[]>`
-      select c.id, c.bpm, c.camelot_key, c.tempo
+    // not online or marked for deletion; best first. One ranked set, read once (a snapshot: a track the sweep measures
+    // meanwhile never moves one already taken), then resolved against the player server in that order.
+    const rows = await sql<MixCandidate[]>`
+      select c.id, c.album, c.bpm, c.camelot_key, c.tempo
         from (
-          select lt.id::text as id, d.bpm::float8 as bpm, d.camelot_key, lt.artist_guess, lt.local_album_id, d.bpm as exact,
+          select lt.id::text as id, lt.local_album_id::text as album, d.bpm::float8 as bpm, d.camelot_key, lt.artist_guess, lt.local_album_id, d.bpm as exact,
                  case when d.bpm between ${sLo}::numeric and ${sHi}::numeric then 'same'
                       when d.bpm between ${hLo}::numeric and ${hHi}::numeric then 'half' else 'double' end as tempo
             from dj_track_analysis d
@@ -331,23 +342,41 @@ export async function createDjRoutes(fastify: FastifyInstance) {
               - case when lower(c.artist_guess) = lower(${src.artist}::text) then ${SAME_ARTIST}::numeric else 0 end
               - case when afc.genres && ${src.genres}::text[] then ${SAME_GENRE}::numeric else 0 end,
                 c.id
-       limit ${pageSize} offset ${offset}`;
-    // page by page, a limit's worth at a time within it (each album asked once per batch), until the limit is filled or
-    // the matches run out (at most MIXES_WELL_PAGES pages, then what it has): a track the server cannot play yet gives
-    // way to the next. Never a scan request for a suggestion nobody chose.
-    const rows: MixCandidate[] = [];
-    const tracks: QueueTrack[] = [];
-    // each album resolved once for the whole request, its unavailable tracks too
+       limit ${Math.min(limit * MIXES_WELL_CANDIDATES, MIXES_WELL_CANDIDATES_MAX)}`;
+    // a limit's worth at a time, each album resolved once for the whole request (its unavailable tracks too), until the
+    // limit is filled or the set runs out: a track the server cannot play yet gives way to the next. Never a scan
+    // request for a suggestion nobody chose. The player server is asked about MIXES_WELL_REMOTE_ALBUMS albums at most,
+    // for about MIXES_WELL_BUDGET_MS; then what was found is the answer.
     const albums = new Map<string, PlayerQueueView | null>();
+    const found = new Map<string, QueueTrack>();
+    let remote = 0;
+    let remoteAlbums = 0;
+    const deadline = Date.now() + MIXES_WELL_BUDGET_MS;
+    const deps = { sql, boss: null, fetchImpl: ((input, init) => { remote++; return fetch(input, init); }) as typeof fetch };
+    const tracks: QueueTrack[] = [];
+    let spent = false;
     try {
-      for (let offset = 0, pages = 0; tracks.length < limit && pages < MIXES_WELL_PAGES; offset += pageSize, pages++) {
-        const got = await page(offset);
-        rows.push(...got);
-        for (let i = 0; i < got.length && tracks.length < limit; i += limit) {
-          const batch = await queueTracks({ sql, boss: null }, got.slice(i, i + limit).map((r) => r.id), { requestScan: false, albums });
-          tracks.push(...batch.filter((t) => t.available));
+      for (let i = 0; i < rows.length && tracks.length < limit && !spent; i += limit) {
+        const batch = rows.slice(i, i + limit);
+        for (const album of [...new Set(batch.map((r) => r.album))]) {
+          if (albums.has(album)) continue;
+          if (remoteAlbums >= MIXES_WELL_REMOTE_ALBUMS || Date.now() > deadline) {
+            spent = true;
+            break;
+          }
+          const before = remote;
+          const got = await queueTracks(deps, batch.filter((r) => r.album === album).map((r) => r.id), { requestScan: false, albums });
+          if (remote > before) remoteAlbums++;
+          for (const t of got) found.set(t.localTrackId, t);
         }
-        if (got.length < pageSize) break;
+        // in rank order; an album left unresolved when the budget ran out is skipped
+        for (const r of batch) {
+          if (tracks.length >= limit) break;
+          if (!albums.has(r.album)) continue;
+          // a track of an album resolved for an earlier batch: from the cache, no lookup
+          const t = found.get(r.id) ?? (await queueTracks(deps, [r.id], { requestScan: false, albums }))[0];
+          if (t?.available) tracks.push(t);
+        }
       }
     } catch (err) {
       if (err instanceof PlayerNotInstalled) throw new ApiError(404, 'Not Found', 'The player is not installed on this server');
