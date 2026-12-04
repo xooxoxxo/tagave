@@ -523,7 +523,8 @@ tun enable-tunnel --dir "$work/tun" --yes --no-start --public-url https://music.
   || fail "enable-tunnel: a second run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 cmp -s "$work/tun/secrets/tunnel-token" "$work/tunnel-token-src" || fail "enable-tunnel: a second run lost the token"
 grep -qF "$tunnel_token" "$work/tun2.log" && fail "enable-tunnel: the second run printed the token"
-grep -q 'force-recreate' "$work/tun2.log" && fail "enable-tunnel --no-start: asks to recreate cloudflared although the token was kept"
+grep -qF 'docker compose up -d --force-recreate tunnel' "$work/tun2.log" || fail "enable-tunnel --no-start: does not say to recreate cloudflared (a kept token may be newer than the running one)"
+grep -qF 'docker compose up -d --wait app' "$work/tun2.log" || fail "enable-tunnel --no-start: does not say to start the app before cloudflared"
 tun enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun3.log" 2>&1 \
   || { cat "$work/tun3.log" >&2; fail "enable-tunnel, third run"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a third run doubled the profile"
@@ -531,7 +532,8 @@ tun enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/n
   || fail "enable-tunnel: a third run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 pass "enable-tunnel asks first, keeps the token private, moves the address, keeps an old https one, and runs twice cleanly"
 
-# Re-running the installer keeps the tunnel and its settings.
+# Re-running the installer keeps the tunnel and its settings, and the phone stream limits.
+printf 'TAGAVE_PHONE_MAX_STREAMS=3\nTAGAVE_PHONE_MAX_STREAMS_TOTAL=20\n' >>"$work/tun/.env"
 run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>&1 \
   || { cat "$work/tun-rerun.log" >&2; fail "enable-tunnel, installer re-run"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "tunnel: an installer re-run dropped the profile"
@@ -541,7 +543,9 @@ run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>
 [ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://nas.tail.ts.net" ] \
   || fail "tunnel: an installer re-run dropped an allowed origin: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
 [ "$(grep -c '^ALLOWED_ORIGINS=' "$work/tun/.env")" = 1 ] || fail "tunnel: an installer re-run wrote ALLOWED_ORIGINS twice"
-pass "re-running the installer keeps the tunnel, its settings and the allowed origins"
+[ "$(env_value TAGAVE_PHONE_MAX_STREAMS "$work/tun/.env")" = "3" ] || fail "an installer re-run reset TAGAVE_PHONE_MAX_STREAMS"
+[ "$(env_value TAGAVE_PHONE_MAX_STREAMS_TOTAL "$work/tun/.env")" = "20" ] || fail "an installer re-run reset TAGAVE_PHONE_MAX_STREAMS_TOTAL"
+pass "re-running the installer keeps the tunnel, its settings, the allowed origins and the phone stream limits"
 
 # Origins differ only in case or a trailing slash: one entry each, lower case.
 cp -R "$work/all" "$work/tun-case"
@@ -624,7 +628,15 @@ tun enable-tunnel --dir "$work/tun-bind" --yes --no-start --keep-player-port "${
   || fail "enable-tunnel --keep-player-port: cleared the player's address (TAGAVE_PLAYER_BIND=$(env_value TAGAVE_PLAYER_BIND "$work/tun-bind/.env"))"
 got="$(player_ports "$work/tun-bind")"
 [ "$got" = "[('192.168.1.10', '4533')]" ] || fail "enable-tunnel --keep-player-port: the player is no longer published on its one address only (got: $got)"
-pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port, which keeps a chosen address, and a re-run keeps that choice"
+# disable-tunnel names where the player's port really is.
+tun disable-tunnel --dir "$work/tun-bind" --yes --no-start </dev/null >"$work/tun-bind-off.log" 2>&1 \
+  || { cat "$work/tun-bind-off.log" >&2; fail "disable-tunnel, player on one address"; }
+grep -q 'published on 192.168.1.10' "$work/tun-bind-off.log" || { cat "$work/tun-bind-off.log" >&2; fail "disable-tunnel: does not say the player is published on its LAN address"; }
+grep -q 'this computer only' "$work/tun-bind-off.log" && fail "disable-tunnel: says a player on a LAN address is on this computer only"
+tun disable-tunnel --dir "$work/tun-http" --yes --no-start </dev/null >"$work/tun-http-off.log" 2>&1 \
+  || { cat "$work/tun-http-off.log" >&2; fail "disable-tunnel, player on every address"; }
+grep -q 'published on every address' "$work/tun-http-off.log" || { cat "$work/tun-http-off.log" >&2; fail "disable-tunnel: does not say the player is published on every address"; }
+pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port, which keeps a chosen address, and a re-run keeps that choice; disable-tunnel says where the player's port is"
 
 # Refusals: the file worker computer, and a token on the command line.
 if tun enable-tunnel --dir "$work/files" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-files.log" 2>&1; then
@@ -749,11 +761,21 @@ case "$1" in
         awk -v ref="$3" '$1 ":" $2 != ref' "$FAKE_IMAGES" >"$FAKE_IMAGES.new" && mv "$FAKE_IMAGES.new" "$FAKE_IMAGES" ;;
     esac
     exit 0 ;;
+  # FAKE_TUNNEL_LEFT=1: a cloudflared container with this install's labels stays
+  # listed. FAKE_TUNNEL_ORPHAN=1: one is listed until "docker rm" removes it.
   ps)
+    case "$*" in *com.docker.compose.service=tunnel*)
+      if [ "${FAKE_TUNNEL_LEFT:-0}" = 1 ] || { [ "${FAKE_TUNNEL_ORPHAN:-0}" = 1 ] && [ ! -e "$FAKE_STATE/orphan-removed" ]; }; then
+        echo fakeid-orphan
+      fi
+      exit 0 ;;
+    esac
     if [ -n "${FAKE_CONTAINERS:-}" ]; then
       case "$*" in *--format*) cat "$FAKE_CONTAINERS" ;; *) awk '{print "c" NR}' "$FAKE_CONTAINERS" ;; esac
     fi
     exit 0 ;;
+  rm) [ "${FAKE_RM_FAIL:-0}" != 1 ] || { echo 'fake docker: Error response from daemon: cannot remove container' >&2; exit 1; }
+     : >"$FAKE_STATE/orphan-removed"; exit 0 ;;
   compose) shift ;;
   *) exit 0 ;;
 esac
@@ -765,12 +787,10 @@ case "$1" in
   config)
     case "$*" in *--services*) [ "${FAKE_SERVICES_FAIL:-0}" != 1 ] || exit 1 ;; esac
     exec "$REAL_DOCKER" compose "${profile[@]}" "$@" ;;
-  # FAKE_RM_FAIL=1: removing a container fails. FAKE_TUNNEL_LEFT=1: cloudflared's
-  # container is still listed afterwards.
+  # FAKE_RM_FAIL=1: removing a container fails.
   rm) [ "${FAKE_RM_FAIL:-0}" != 1 ] || { echo 'fake docker: Error response from daemon: cannot stop container' >&2; exit 1; } ;;
   ps)
-    if [ "$*" = "ps -a -q tunnel" ]; then [ "${FAKE_TUNNEL_LEFT:-0}" != 1 ] || echo fakeid-tunnel
-    elif [ "${2:-}" = "--format" ]; then printf 'SERVICE STATE STATUS\napp running Up\n'
+    if [ "${2:-}" = "--format" ]; then printf 'SERVICE STATE STATUS\napp running Up\n'
     elif [ -n "${FAKE_UNHEALTHY:-}" ] && [ "${3:-}" = "$FAKE_UNHEALTHY" ]; then echo fakeid-down
     else echo fakeid; fi ;;
   logs) echo '{"msg":"worker ready"}' ;;
@@ -825,13 +845,26 @@ tunfake enable-tunnel --dir "$work/tun-live" --yes "${tunnel_args[@]}" >"$work/t
   || { cat "$work/tun-live.log" >&2; fail "enable-tunnel, started"; }
 grep -qx 'compose up -d --no-deps --force-recreate tunnel' "$work/tun-docker.log" \
   || { cat "$work/tun-docker.log" >&2; fail "enable-tunnel: a new token did not recreate cloudflared"; }
+# The app takes its new settings and is healthy before cloudflared starts.
+app_at="$({ grep -nx 'compose up -d app' "$work/tun-docker.log" || true; } | head -n 1 | cut -d: -f1)"
+tunnel_at="$({ grep -nx 'compose up -d --no-deps --force-recreate tunnel' "$work/tun-docker.log" || true; } | head -n 1 | cut -d: -f1)"
+[ -n "$app_at" ] && [ "$app_at" -lt "$tunnel_at" ] || { cat "$work/tun-docker.log" >&2; fail "enable-tunnel: cloudflared started before the app was restarted"; }
+grep '^compose up' "$work/tun-docker.log" | grep -w tunnel | grep -qvx 'compose up -d --no-deps --force-recreate tunnel' && fail "enable-tunnel: started cloudflared another way"
+# An app that does not become healthy: cloudflared is never started.
+: >"$work/tun-docker.log"
+if FAKE_UNHEALTHY=app tunfake enable-tunnel --dir "$work/tun-live" --yes --public-url https://music.example.com >"$work/tun-live-sick.log" 2>&1; then
+  fail "enable-tunnel: went on although the app did not become healthy"
+fi
+grep -q 'tunnel was not started' "$work/tun-live-sick.log" || { cat "$work/tun-live-sick.log" >&2; fail "enable-tunnel: does not say the tunnel was not started"; }
+grep -q 'tunnel' <(grep '^compose up' "$work/tun-docker.log") && { cat "$work/tun-docker.log" >&2; fail "enable-tunnel: started cloudflared although the app is not healthy"; }
 grep -q 'connected; tagave answers at https://music.example.com' "$work/tun-live.log" \
   || { cat "$work/tun-live.log" >&2; fail "enable-tunnel: does not say the tunnel is connected and the address answers"; }
 # Token kept, cloudflared never connects: said plainly, no claim that the address answers.
 : >"$work/tun-docker.log"
 FAKE_TUNNEL_READY=0 tunfake enable-tunnel --dir "$work/tun-live" --yes --public-url https://music.example.com >"$work/tun-live2.log" 2>&1 \
   || { cat "$work/tun-live2.log" >&2; fail "enable-tunnel, not connected"; }
-grep -q 'force-recreate' "$work/tun-docker.log" && fail "enable-tunnel: recreated cloudflared although the token was kept"
+grep -qx 'compose up -d --no-deps --force-recreate tunnel' "$work/tun-docker.log" \
+  || fail "enable-tunnel: a kept token did not recreate cloudflared (a pull that failed earlier left the old one)"
 grep -q 'not connected to Cloudflare yet' "$work/tun-live2.log" || { cat "$work/tun-live2.log" >&2; fail "enable-tunnel: does not say cloudflared is not connected"; }
 grep -q 'answers at' "$work/tun-live2.log" && fail "enable-tunnel: says the address answers while cloudflared is not connected"
 # Connected, but the public address does not answer (the route is missing): says that.
@@ -840,7 +873,25 @@ FAKE_PUBLIC_OK=0 tunfake enable-tunnel --dir "$work/tun-live" --yes --public-url
 grep -q 'connected to Cloudflare' "$work/tun-live3.log" || fail "enable-tunnel: does not say cloudflared is connected"
 grep -q 'did not answer from here' "$work/tun-live3.log" || fail "enable-tunnel: does not say the public address did not answer"
 grep -q 'answers at' "$work/tun-live3.log" && fail "enable-tunnel: says the address answers although it did not"
-pass "enable-tunnel recreates cloudflared for a new token and says whether it connected and whether the address answers"
+pass "enable-tunnel starts cloudflared only after the app is healthy, always recreates it, and says whether it connected and whether the address answers"
+
+# enable-player on a tunnel install: phones use the public address and their own password.
+cp -R "$work/tun-case" "$work/tun-addpl"
+tunfake enable-player --dir "$work/tun-addpl" --yes >"$work/tun-addpl.log" 2>&1 \
+  || { cat "$work/tun-addpl.log" >&2; fail "enable-player on a tunnel install"; }
+grep -qF 'Phone apps connect to https://music.example.com' "$work/tun-addpl.log" \
+  || { cat "$work/tun-addpl.log" >&2; fail "enable-player: does not send phones to the public address"; }
+grep -q 'Your settings > Listening' "$work/tun-addpl.log" || fail "enable-player: does not say where the phone password is set"
+grep -q 'with the user admin' "$work/tun-addpl.log" && fail "enable-player: sends phones to the admin account the gateway refuses"
+# The installer's summary on a tunnel install with the player: the same.
+TAGAVE_SKIP_IMAGE_CHECK=1 tunfake --yes --version edge --timezone UTC --role all --dir "$work/tun-addpl" --music "$work/music" >"$work/tun-addpl-rerun.log" 2>&1 \
+  || { cat "$work/tun-addpl-rerun.log" >&2; fail "installer re-run, tunnel and player"; }
+grep -qF 'Phone apps connect to https://music.example.com' "$work/tun-addpl-rerun.log" \
+  || { cat "$work/tun-addpl-rerun.log" >&2; fail "install summary: does not send phones to the public address"; }
+grep -q 'Your settings > Listening' "$work/tun-addpl-rerun.log" || fail "install summary: does not say where the phone password is set"
+grep -q 'with the user admin' "$work/tun-addpl-rerun.log" && fail "install summary: sends phones to the admin account the gateway refuses"
+grep -qF 'If it asks for a setup code' "$work/tun-addpl-rerun.log" || fail "install summary: does not say where the setup code is"
+pass "enable-player and the install summary on a tunnel install send phones to the public address with their own password"
 
 # disable-tunnel: a removal that fails, or leaves the container, changes nothing.
 cp "$work/tun-live/.env" "$work/tun-live-env-before"
@@ -853,13 +904,39 @@ for failure in FAKE_RM_FAIL FAKE_TUNNEL_LEFT; do
   [ -f "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel: deleted the token although cloudflared was not removed ($failure)"
   grep -q 'Nothing changed' "$work/tun-live-off.log" || fail "disable-tunnel: does not say nothing changed ($failure)"
 done
+# A configuration docker compose cannot read: nothing changed, the token stays.
+if FAKE_SERVICES_FAIL=1 tunfake disable-tunnel --dir "$work/tun-live" --yes --delete-data >"$work/tun-live-off.log" 2>&1; then
+  fail "disable-tunnel: went on although docker compose could not read the configuration"
+fi
+cmp -s "$work/tun-live/.env" "$work/tun-live-env-before" || fail "disable-tunnel: changed .env although the configuration could not be read"
+[ -f "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel: deleted the token although the configuration could not be read"
+grep -q 'Nothing changed' "$work/tun-live-off.log" || fail "disable-tunnel: a configuration error does not say nothing changed"
+# --no-start --delete-data while cloudflared runs: the token stays.
+rm -f "$work/tun-state/orphan-removed"
+if FAKE_TUNNEL_ORPHAN=1 tunfake disable-tunnel --dir "$work/tun-live" --yes --no-start --delete-data >"$work/tun-live-off.log" 2>&1; then
+  fail "disable-tunnel --no-start --delete-data: deleted the token of a cloudflared that still runs"
+fi
+[ -f "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel --no-start: deleted the token while cloudflared runs"
+cmp -s "$work/tun-live/.env" "$work/tun-live-env-before" || fail "disable-tunnel --no-start --delete-data: changed .env before refusing"
+# An orphan: compose files that no longer declare the tunnel (an older one put
+# back) while its container still runs. Found by its labels and removed.
+cp -R "$work/tun-live" "$work/tun-orphan"
+sed 's/^  tunnel:$/  not-the-tunnel:/' "$repo/deploy/compose.yml" >"$work/tun-orphan/compose.yml"
+rm -f "$work/tun-state/orphan-removed"
+: >"$work/tun-docker.log"
+FAKE_TUNNEL_ORPHAN=1 tunfake disable-tunnel --dir "$work/tun-orphan" --yes --delete-data >"$work/tun-orphan-off.log" 2>&1 \
+  || { cat "$work/tun-orphan-off.log" >&2; fail "disable-tunnel, orphaned cloudflared"; }
+grep -qx 'rm --force fakeid-orphan' "$work/tun-docker.log" || { cat "$work/tun-docker.log" >&2; fail "disable-tunnel: did not remove a cloudflared the compose files no longer declare"; }
+project="$(env_value COMPOSE_PROJECT_NAME "$work/tun-orphan/.env")"
+grep -qF "label=com.docker.compose.project=$project" "$work/tun-docker.log" || fail "disable-tunnel: did not look for cloudflared by this install's project label"
+[ ! -e "$work/tun-orphan/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token after removing an orphan"
 : >"$work/tun-docker.log"
 tunfake disable-tunnel --dir "$work/tun-live" --yes --delete-data >"$work/tun-live-off.log" 2>&1 \
   || { cat "$work/tun-live-off.log" >&2; fail "disable-tunnel, started"; }
 grep -qx 'compose --profile tunnel rm --stop --force tunnel' "$work/tun-docker.log" || { cat "$work/tun-docker.log" >&2; fail "disable-tunnel: did not remove cloudflared"; }
 case ",$(env_value COMPOSE_PROFILES "$work/tun-live/.env")," in *,tunnel,*) fail "disable-tunnel: kept the profile" ;; esac
 [ ! -e "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token"
-pass "disable-tunnel changes nothing unless cloudflared is gone, and removes it otherwise"
+pass "disable-tunnel changes nothing unless cloudflared is gone (also one the compose files no longer declare), and removes it otherwise"
 
 at_version 0.4.1 --role all --dir "$work/upd" --music "$work/music" >"$work/upd-install.log" 2>&1 \
   || { cat "$work/upd-install.log" >&2; fail "update: install 0.4.1"; }
