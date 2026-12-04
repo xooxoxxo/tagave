@@ -209,3 +209,8 @@ export function folderAdvice(
 export function clearFieldError(errors: AccountErrors, field: keyof AccountForm): AccountErrors {
   return errors[field] ? { ...errors, [field]: undefined } : errors;
 }
+
+/** Once the server has asked for a code the field stays, even after the error is reset. */
+export function nextCodeAsked(asked: boolean, err: Parameters<typeof setupCodeProblem>[0]): boolean {
+  return asked || setupCodeProblem(err) !== undefined;
+}

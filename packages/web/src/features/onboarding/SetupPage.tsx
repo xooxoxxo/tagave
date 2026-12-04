@@ -12,10 +12,11 @@ import { Banner, Button, TextField } from '../../ui/primitives';
 import { SetupSteps } from './SetupSteps';
 import { SystemCheckList } from './SystemCheckList';
 import {
+  clearFieldError,
   infrastructureChecks,
+  nextCodeAsked,
   normalizeAccount,
   setupBlocked,
-  clearFieldError,
   setupCodeProblem,
   validateAccount,
   type AccountErrors,
@@ -135,7 +136,11 @@ export function AccountScreen({
 
   const codeError = errors.setupCode ?? setupCodeProblem(serverError);
   // also shown when the server asks although the status query has not said so
-  const showCodeField = setupCodeRequired || !!setupCodeProblem(serverError);
+  // latched: resetting the mutation on the first keystroke must not hide the field
+  const [codeAsked, setCodeAsked] = useState(false);
+  const askedNow = nextCodeAsked(codeAsked, serverError);
+  if (askedNow !== codeAsked) setCodeAsked(askedNow);
+  const showCodeField = setupCodeRequired || askedNow;
 
   return (
     <section aria-labelledby="account-heading" className={styles.section}>

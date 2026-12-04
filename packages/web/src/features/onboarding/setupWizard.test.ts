@@ -6,6 +6,7 @@ import {
   folderCheckerLive,
   infrastructureChecks,
   clearFieldError,
+  nextCodeAsked,
   normalizeAccount,
   setupCodeProblem,
   setupBlocked,
@@ -218,5 +219,18 @@ describe('clearFieldError', () => {
     const errors = { email: 'bad', setupCode: 'Enter the setup code' };
     expect(clearFieldError(errors, 'setupCode')).toEqual({ email: 'bad', setupCode: undefined });
     expect(clearFieldError(errors, 'password')).toBe(errors);
+  });
+});
+
+describe('nextCodeAsked', () => {
+  const rejected = { status: 403, title: 'Setup code required' };
+  it('latches once the server has asked, even after the error is cleared', () => {
+    const asked = nextCodeAsked(false, rejected);
+    expect(asked).toBe(true);
+    expect(nextCodeAsked(asked, null)).toBe(true);
+  });
+  it('stays false for other errors and no error', () => {
+    expect(nextCodeAsked(false, null)).toBe(false);
+    expect(nextCodeAsked(false, { status: 409 })).toBe(false);
   });
 });
