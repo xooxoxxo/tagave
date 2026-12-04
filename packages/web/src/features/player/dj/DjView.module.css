@@ -77,6 +77,8 @@
 
 .queue { min-width: 0; }
 .queueTitle { margin: var(--space-sm) 0 var(--space-xs) 4px; font: var(--type-title); color: var(--ink); }
+.queueTabs { margin: var(--space-sm) 0 0; }
+.queuePanel { margin-top: var(--space-sm); min-width: 0; }
 
 /* ---- a phone: the decks stacked ---- */
 @media (max-width: 900px) {
@@ -88,6 +90,21 @@
   .heading { font: var(--type-headline); }
 }
 
+/* touch: Sync and Load 40px tall; Kill keeps its look, its hit area 40px around it */
+@media (pointer: coarse) {
+  .toggle { min-height: 40px; }
+  .kill { position: relative; }
+  .kill::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 40px);
+    height: max(100%, 40px);
+    transform: translate(-50%, -50%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .deck, .toggle, .kill { transition: none; }
 }
@@ -95,3 +112,6 @@
 @media (forced-colors: active) {
   .toggle[aria-pressed="true"], .kill[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: Highlight; }
 }
+
+/* a deck's Filter and EQ in a row (the phone's sheet, DeckEq) */
+.eqRow { display: flex; justify-content: space-between; align-items: flex-start; gap: 4px; }

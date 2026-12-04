@@ -2,9 +2,9 @@
  * The one Web Audio graph of the page, shared by the DJ module and the
  * equalizer glow (adaptive/levels.ts):
  *
- *   <audio> ─ MediaElementSource ─ [deck effects] ─ gain ─┐
- *   <audio> ─ MediaElementSource ─ [deck effects] ─ gain ─┴─ master ─ destination
- *                                                               └──── the glow's analyser
+ *   <audio> ─ MediaElementSource ─ [deck effects] ─ level ─ gain ─┐
+ *   <audio> ─ MediaElementSource ─ [deck effects] ─ level ─ gain ─┴─ master ─ destination
+ *                                                                       └──── the glow's analyser
  *
  * createMediaElementSource is once per element for the life of the page, so
  * an element routed here stays routed until a reload: DJ turned off sets the
@@ -16,16 +16,23 @@
  * to 1 so nothing stays half faded. Never built in an iOS home-screen app
  * (djSettings.ts › djAvailableHere; levels.ts never routes on iOS).
  *
+ * The level is the track's own loudness matching (loudness.ts,
+ * setElementLevel), kept apart from the gain so a fade never undoes it:
+ * resetGains leaves it, resetLevels puts it back to 1.
+ *
  * The deck effects (Filter, EQ, Echo: deckFx.ts) go in the first time the
- * DJ view opens (deckEffects), between the element's source and its gain,
+ * DJ view opens (deckEffects), between the element's source and its level,
  * so the gain stays the deck's crossfade gain. Out of the view they are
  * bypassed: what plays is heard as is.
  */
 import { DeckFx } from './deckFx';
+// loudness.ts imports setElementLevel from here: use its exports only inside functions (an import cycle)
+import { dbToLinear } from './loudness';
 
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 const gains = new Map<HTMLMediaElement, GainNode>();
+const levels = new Map<HTMLMediaElement, GainNode>();
 const sources = new Map<HTMLMediaElement, AudioNode>();
 const effects = new Map<HTMLMediaElement, DeckFx>();
 const graphWatchers = new Set<(master: GainNode) => void>();
@@ -77,6 +84,27 @@ export function elementGain(el: HTMLMediaElement | null | undefined): GainNode |
   return el ? gains.get(el) ?? null : null;
 }
 
+/** The element's level (loudness matching), or null when it is not routed. */
+export function elementLevel(el: HTMLMediaElement | null | undefined): GainNode | null {
+  return el ? levels.get(el) ?? null : null;
+}
+
+/** Moves the element's level to `db` over about `rampSec`; nothing when it is not routed. */
+export function setElementLevel(el: HTMLMediaElement, db: number, rampSec = 0.25): void {
+  const level = levels.get(el);
+  if (!level) return;
+  try {
+    const t = level.context.currentTime;
+    level.gain.cancelScheduledValues(t);
+    level.gain.setTargetAtTime(dbToLinear(db), t, rampSec / 3);
+  } catch { /* a closed context */ }
+}
+
+/** Every element's level back to 1 (loudness matching off). */
+export function resetLevels(): void {
+  for (const l of levels.values()) setGainNow(l, 1);
+}
+
 /**
  * Routes the elements through the graph, once the context runs. Resolves to
  * whether all of them are routed; false leaves them exactly as they were.
@@ -93,9 +121,12 @@ export async function routeElements(els: readonly HTMLMediaElement[]): Promise<b
       if (gains.has(el)) continue;
       const g = ctx.createGain();
       g.connect(master);
+      const level = ctx.createGain();
+      level.connect(g);
       const src = ctx.createMediaElementSource(el);
-      src.connect(g);
+      src.connect(level);
       gains.set(el, g);
+      levels.set(el, level);
       sources.set(el, src);
       el.addEventListener('play', wake);
     }
@@ -108,7 +139,7 @@ export async function routeElements(els: readonly HTMLMediaElement[]): Promise<b
 }
 
 /**
- * The element's deck effects, put in between its source and its gain the
+ * The element's deck effects, put in between its source and its level the
  * first time they are asked for (the DJ view). Null when it is not routed.
  */
 export function deckEffects(el: HTMLMediaElement | null | undefined): DeckFx | null {
@@ -116,13 +147,13 @@ export function deckEffects(el: HTMLMediaElement | null | undefined): DeckFx | n
   const have = effects.get(el);
   if (have) return have;
   const src = sources.get(el);
-  const g = gains.get(el);
-  if (!ctx || !src || !g) return null;
+  const level = levels.get(el);
+  if (!ctx || !src || !level) return null;
   try {
     const fx = new DeckFx(ctx);
-    fx.output.connect(g);
+    fx.output.connect(level);
     src.connect(fx.input);
-    src.disconnect(g);
+    src.disconnect(level);
     effects.set(el, fx);
     return fx;
   } catch {
@@ -148,7 +179,7 @@ export function onContextTrouble(watch: (state: string) => void): () => void {
   return () => { troubleWatchers.delete(watch); };
 }
 
-/** Every element at full gain, nothing scheduled: what plays is heard as is. */
+/** Every element's crossfade gain at full, nothing scheduled (the levels stay as they are). */
 export function resetGains(): void {
   for (const g of gains.values()) setGainNow(g, 1);
 }
