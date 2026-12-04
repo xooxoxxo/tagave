@@ -192,3 +192,63 @@ describe('meQueryFn: a session that is over clears the role', () => {
     expect(currentRole()).toBeNull();
   });
 });
+
+describe('an open tab that goes offline (TanStack pauses online-only work)', () => {
+  const within = <T,>(p: Promise<T>, ms = 300) => Promise.race([p, new Promise<'paused'>((r) => setTimeout(() => r('paused'), ms))]);
+
+  afterEach(async () => {
+    const { onlineManager } = await import('@tanstack/react-query');
+    onlineManager.setOnline(true);
+    vi.doUnmock('../offline/pocketSync');
+  });
+
+  it('signing out with no network still clears this device: the pocket, the remembered person, the role', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    const forgetPocket = vi.fn(async () => undefined);
+    vi.doMock('../offline/pocketSync', () => ({ forgetPocket }));
+    const { QueryClient, MutationObserver, onlineManager } = await import('@tanstack/react-query');
+    const { logoutMutation } = await import('./useAuth');
+    const { currentRole, setCurrentRole } = await import('./usePermissions');
+    const { rememberPocketSession, pocketSession } = await import('../offline/pocketSession');
+    rememberPocketSession({ id: 'u1', role: 'owner', displayName: 'A' }, 'lib-1');
+    setCurrentRole('owner');
+    onlineManager.setOnline(false);
+
+    const client = new QueryClient();
+    const observer = new MutationObserver(client, logoutMutation(client));
+    await within(observer.mutate().catch(() => 'failed'));
+    expect(forgetPocket).toHaveBeenCalledTimes(1);
+    expect(pocketSession()).toBeNull();
+    expect(currentRole()).toBeNull();
+    // the server did not confirm: no redirect as if it had
+    expect(observer.getCurrentResult().isError).toBe(true);
+  });
+
+  it('clears this device before the server answers (a hanging sign-out does not hold it)', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+    const forgetPocket = vi.fn(async () => undefined);
+    vi.doMock('../offline/pocketSync', () => ({ forgetPocket }));
+    const { signOut } = await import('./useAuth');
+    void signOut();
+    await vi.waitFor(() => expect(forgetPocket).toHaveBeenCalledTimes(1));
+  });
+
+  it('/auth/me still asks the pocket when the tab went offline in place', async () => {
+    const USER = { id: 'u1', email: '', displayName: 'A', role: 'owner' as const, createdAt: '' };
+    const { QueryClient, onlineManager } = await import('@tanstack/react-query');
+    const { meQuery } = await import('./useAuth');
+    onlineManager.setOnline(false);
+    const client = new QueryClient();
+    const answer = await within(client.fetchQuery(meQuery(client, {
+      get: () => Promise.reject(new TypeError('Failed to fetch')),
+      session: async () => USER, remembered: () => null, forget: vi.fn(), isOnline: () => false,
+    })));
+    expect(answer).toEqual(USER);
+  });
+});

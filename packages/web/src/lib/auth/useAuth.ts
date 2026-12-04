@@ -109,19 +109,30 @@ export async function refreshAfterSignIn(
   await queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
 }
 
-export function useMe() {
-  const queryClient = useQueryClient();
-  return useQuery({
+/**
+ * The auth query. offlineFirst: a tab that went offline in place still runs
+ * the query function once (it answers from the pocket index), where the
+ * default mode would pause it before it starts; its retries still wait for
+ * the network.
+ */
+export function meQuery(queryClient: QueryClient, deps: FetchMeDeps = {}) {
+  return {
     queryKey: AUTH_QUERY_KEY,
-    queryFn: meQueryFn(queryClient),
+    queryFn: meQueryFn(queryClient, deps),
     // A minute: an owner's role change reaches an open tab soon after.
     staleTime: 60 * 1000,
-    retry: (failureCount, error: any) => {
+    networkMode: 'offlineFirst' as const,
+    retry: (failureCount: number, error: unknown) => {
       // Don't retry on 401 (not logged in)
-      if (error?.status === 401) return false;
+      if ((error as { status?: number } | null)?.status === 401) return false;
       return failureCount < 3;
     },
-  });
+  };
+}
+
+export function useMe() {
+  const queryClient = useQueryClient();
+  return useQuery(meQuery(queryClient));
 }
 
 export function useSetup() {
@@ -160,24 +171,43 @@ export function useLogin() {
   });
 }
 
-export async function signOut(): Promise<void> {
-  const { authClient } = await import('./authClient');
-  await authClient().signOut();
+/**
+ * What sign-out leaves on this device: nothing of the person. The role, the
+ * remembered offline person, and the pocket index (the database, the
+ * last-library note, the status). Never throws, needs no network.
+ */
+export async function signOutLocally(): Promise<void> {
   setCurrentRole(null);
-  // the offline pocket index is this person's library: it goes with them, the
-  // database, the last-library note and the status (a failure never blocks
-  // signing out). Loaded here, not imported: pocketSync imports this module.
+  forgetPocketSession();
+  // Loaded here, not imported: pocketSync imports this module.
   await import('../offline/pocketSync').then((m) => m.forgetPocket()).catch(() => undefined);
 }
 
-export function useLogout() {
-  const queryClient = useQueryClient();
+/**
+ * Sign-out: this device first (signOutLocally, offline too), then the
+ * server's session. Resolves only once the server ended it; a failure there
+ * (no network) rejects, with this device already cleared.
+ */
+export async function signOut(): Promise<void> {
+  await signOutLocally();
+  const { authClient } = await import('./authClient');
+  const { error } = (await authClient().signOut()) ?? {};
+  if (error) throw error;
+}
 
-  return useMutation({
+/** The sign-out mutation: 'always', so a tab offline runs it (its local part) instead of pausing. */
+export function logoutMutation(queryClient: QueryClient) {
+  return {
     mutationFn: signOut,
+    networkMode: 'always' as const,
     onSuccess: () => {
       queryClient.removeQueries({ queryKey: AUTH_QUERY_KEY });
       window.location.href = '/login';
     },
-  });
+  };
+}
+
+export function useLogout() {
+  const queryClient = useQueryClient();
+  return useMutation(logoutMutation(queryClient));
 }

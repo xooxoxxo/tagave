@@ -331,7 +331,8 @@ const logoutRoute = new Route({
   getParentRoute: () => layoutRoute,
   path: '/logout',
   beforeLoad: async () => {
-    await signOut();
+    // this device is cleared either way (signOutLocally); the server's answer does not hold the redirect
+    await signOut().catch(() => undefined);
     window.location.replace('/login');
   },
 });
