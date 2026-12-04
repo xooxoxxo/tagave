@@ -33,7 +33,8 @@
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: var(--z-sticky);
+  /* under the phone navigation (its drawer and scrim are at --z-sticky, earlier in the page) */
+  z-index: calc(var(--z-sticky) - 1);
   padding: 0 var(--shell-gutter) calc(12px + env(safe-area-inset-bottom, 0px));
   background: var(--surface);
   border-top: 1px solid var(--line);

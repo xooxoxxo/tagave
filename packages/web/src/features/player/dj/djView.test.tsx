@@ -260,3 +260,12 @@ describe('the phone DJ view, fix round 1', () => {
     expect(/\.fader\s*\{[^}]*overflow:/.exec(fader)).toBeNull();
   });
 });
+
+describe('the phone sheet bar', () => {
+  it('sits under the phone navigation (its drawer and scrim are at --z-sticky)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync(new URL('./DjPortraitLayout.module.css', import.meta.url), 'utf8');
+    const bar = /\.sheetBar \{([\s\S]*?)\}/.exec(css)?.[1] ?? '';
+    expect(bar).toContain('z-index: calc(var(--z-sticky) - 1)');
+  });
+});
