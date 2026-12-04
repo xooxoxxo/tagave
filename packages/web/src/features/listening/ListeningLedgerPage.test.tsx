@@ -4,6 +4,7 @@
  * release-year strip, the timeline sheet's days and Show more, and an empty
  * window that still says something.
  */
+import { readFileSync } from 'node:fs';
 import type { ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -11,7 +12,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import type { ListeningLedgerTimelineItem, ListeningLedgerView } from '@tagave/shared';
 import { formatHours, groupTimelineByDay, LedgerTimeline, ListeningLedgerPageView, pickerYears, summaryItems, timelinePillLabel, yearSlots, type ListeningLedgerPageViewProps } from './ListeningLedgerPage';
 import { ledgerPath, ledgerPlaceholder, listeningLedgerKey, mergeLedgerPages, nextLedgerCursor } from './useListeningLedger';
-import { parseListeningSearch, searchForWindow, timelineNavigation, windowChoice } from './listeningSearch';
+import { openedHere, parseListeningSearch, readListeningSearch, searchForWindow, timelineEntryState, timelineNavigation, windowChoice } from './listeningSearch';
 
 const noop = () => undefined;
 
@@ -66,6 +67,62 @@ async function withRouter(children: ReactNode): Promise<string> {
 
 /** The text a person reads, tags out. */
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+/**
+ * What the page reads at `url`: a memory router whose /listening route uses
+ * the app's own validateSearch, then the leaf match's search (what
+ * useSearch({ strict: false }) hands useListeningSearch) through readListeningSearch.
+ */
+async function readAt(url: string) {
+  const root = createRootRoute();
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: '/listening', validateSearch: (q: Record<string, unknown>) => parseListeningSearch(q) }),
+    ]),
+    history: createMemoryHistory({ initialEntries: [url] }),
+  });
+  await router.load();
+  const matches = router.matchRoutes(router.state.location);
+  const leaf = matches[matches.length - 1]!;
+  return { raw: router.state.location.search as Record<string, unknown>, matched: leaf.search as Record<string, unknown>, read: readListeningSearch(leaf.search as Record<string, unknown>) };
+}
+
+describe('the address through the router', () => {
+  it('an invalid ?window=week reads as this month, for the page and so for the API', async () => {
+    const week = await readAt('/listening?window=week&view=grid');
+    // the raw address keeps the word; the validated search the page reads overwrites it
+    expect(week.raw['window']).toBe('week');
+    expect(week.matched['window']).toBeUndefined();
+    expect(week.matched['view']).toBeUndefined();
+    expect(week.read).toEqual({ window: 'month', timeline: false });
+    expect((await readAt('/listening?window=2024&view=timeline')).read).toEqual({ window: '2024', timeline: true });
+    expect((await readAt('/listening')).read).toEqual({ window: 'month', timeline: false });
+    // and the API is asked for the page's window
+    expect(ledgerPath(week.read.window, undefined, null)).toBe('/me/listening/ledger?window=month&limit=30');
+  });
+
+  it('the sheet entry this page pushed keeps its marker after an album and Back; a direct link has none', () => {
+    const history = createMemoryHistory({ initialEntries: ['/listening'] });
+    history.push('/listening?view=timeline', timelineEntryState('month') as never);
+    expect(openedHere(history.location.state, 'month')).toBe(true);
+    history.push('/albums/a1');
+    expect(openedHere(history.location.state, 'month')).toBe(false);
+    history.back();
+    expect(history.location.pathname).toBe('/listening');
+    // the page remounts with no memory of its own, but the entry remembers: Close goes back, not replace
+    expect(timelineNavigation('month', false, openedHere(history.location.state, 'month'))).toEqual({ action: 'back' });
+    expect(openedHere(history.location.state, 'all')).toBe(false);
+    const direct = createMemoryHistory({ initialEntries: ['/listening?view=timeline'] });
+    expect(openedHere(direct.location.state, 'month')).toBe(false);
+    expect(timelineNavigation('month', false, openedHere(direct.location.state, 'month'))).toEqual({ action: 'replace', search: {} });
+  });
+
+  it('the page pushes the marker with the entry that opens the sheet', () => {
+    const page = readFileSync(new URL('./ListeningLedgerPage.tsx', import.meta.url), 'utf8');
+    expect(page).toMatch(/nav\.action === 'push'\) go\(nav\.search, false, timelineEntryState\(window\)\)/);
+    expect(page).toMatch(/openedHere\(entryState, window\)/);
+  });
+});
 
 describe('the window and its address', () => {
   it('reads ?window= and ?view=timeline, dropping what the API would refuse', () => {

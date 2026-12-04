@@ -121,6 +121,18 @@ describe('Quiet Listener Home (Direction A)', () => {
     expect(emptyHistory).not.toContain('Jump back in');
     expect(emptyHistory).not.toContain('New from followed artists');
     expect(emptyHistory).toContain('Recently added');
+    expect(emptyHistory).not.toContain('href="/listening"');
+
+    // Listening history with no local album left: a quiet link to the ledger, no empty shelf
+    const ledgerOnly = renderToStaticMarkup(
+      <DashboardView home={{ ...sampleHome, jumpBackIn: [], hasListening: true }} libraryId="lib1" showVaultShelf />,
+    );
+    expect(ledgerOnly).not.toContain('Jump back in');
+    expect(ledgerOnly).toMatch(/<a[^>]*href="\/listening"[^>]*>Listening →<\/a>/);
+    expect(ledgerOnly).not.toContain('jump-heading');
+    // the shelf carries its own link: no second one
+    const both = renderToStaticMarkup(<DashboardView home={{ ...sampleHome, hasListening: true }} libraryId="lib1" showVaultShelf />);
+    expect(both.match(/href="\/listening"/g)).toHaveLength(1);
   });
 
   it('formats YYYY-MM-DD release dates cleanly without timezone drift', () => {

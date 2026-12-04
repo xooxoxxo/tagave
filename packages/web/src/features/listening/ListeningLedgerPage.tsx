@@ -17,15 +17,15 @@
  * the page alone, driven by props (stories, tests); ListeningLedgerPage
  * connects it to the address and the API.
  */
-import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
+import { useMemo, useRef, type ReactNode } from 'react';
+import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import type { ListeningLedgerSummary, ListeningLedgerTimelineItem, ListeningLedgerTopArtist, ListeningLedgerTopLabel, ListeningLedgerView, ListeningLedgerYearBucket } from '@tagave/shared';
 import { Banner, Button, CoverArt, PageShell, SegmentedControl, Select, Table, Td, Th, type SegmentedOption } from '../../ui/primitives';
 import { Sheet } from '../../ui/primitives/Sheet';
 import { PHONE_QUERY, useMediaQuery } from '../../lib/hooks/useMediaQuery';
 import type { ApiError } from '../../lib/api/api';
 import { mergeLedgerPages, useListeningLedger } from './useListeningLedger';
-import { searchForWindow, timelineNavigation, windowChoice, type LedgerSegment, type ListeningSearch } from './listeningSearch';
+import { openedHere, searchForWindow, timelineEntryState, timelineNavigation, useListeningSearch, windowChoice, type LedgerSegment, type ListeningSearch } from './listeningSearch';
 import styles from './ListeningLedgerPage.module.css';
 
 const SEGMENTS: SegmentedOption<LedgerSegment>[] = [
@@ -404,28 +404,25 @@ const problem = (err: unknown) => {
 };
 
 export function ListeningLedgerPage() {
-  const search = useSearch({ strict: false }) as ListeningSearch;
+  const { window, timeline: open } = useListeningSearch();
   const navigate = useNavigate();
   const router = useRouter();
-  const window = search.window ?? 'month';
-  const open = search.view === 'timeline';
-  // the window the sheet was opened in from this page (its history entry is ours to take back), else null
-  const openedHere = useRef<string | null>(null);
-  useEffect(() => { if (!open) openedHere.current = null; }, [open]);
+  const entryState = useRouterState({ select: (st) => st.location.state });
   const phone = useMediaQuery(PHONE_QUERY);
   const ledger = useListeningLedger(window);
   const data = useMemo(() => mergeLedgerPages(ledger.data?.pages), [ledger.data]);
-  const go = (next: ListeningSearch, replace: boolean) => void navigate({ to: '/listening', search: next as never, replace, resetScroll: false });
+  const go = (next: ListeningSearch, replace: boolean, state?: Record<string, string>) =>
+    void navigate({ to: '/listening', search: next as never, replace, resetScroll: false, ...(state ? { state: state as never } : {}) });
   return (
     <ListeningLedgerPageView
       data={data}
       window={window}
-      onWindowChange={(w) => go(searchForWindow(w, search.view), true)}
+      onWindowChange={(w) => go(searchForWindow(w, open ? 'timeline' : undefined), true)}
       timelineOpen={open}
       onTimelineOpenChange={(next) => {
-        // a window switched while the sheet was open replaced that entry: back would undo the switch
-        const nav = timelineNavigation(window, next, openedHere.current === window);
-        if (nav.action === 'push') { openedHere.current = window; go(nav.search, false); }
+        // the marker sits on the entry this page pushed: Back from an album and then Close still pops it
+        const nav = timelineNavigation(window, next, openedHere(entryState, window));
+        if (nav.action === 'push') go(nav.search, false, timelineEntryState(window));
         else if (nav.action === 'back') router.history.back();
         else go(nav.search, true);
       }}

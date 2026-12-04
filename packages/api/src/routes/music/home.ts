@@ -65,7 +65,7 @@ export async function createHomeRoutes(fastify: FastifyInstance) {
     const currentMonth = now.getUTCMonth() + 1;
     const currentDay = now.getUTCDate();
 
-    const [jumpRows, followedRows, recentRows, vaultRows, lidarrCanGet] = await Promise.all([
+    const [jumpRows, followedRows, recentRows, vaultRows, lidarrCanGet, listeningRows] = await Promise.all([
       // 1. Jump back in: distinct local albums most recently played by THIS user
       sql<Array<{
         id: string;
@@ -308,6 +308,12 @@ export async function createHomeRoutes(fastify: FastifyInstance) {
          limit 6`,
 
       canUserGetViaLidarr(sql, user.role),
+
+      // 5. Any listening history of THIS user (any library, unmatched plays too): Home's link to the ledger
+      sql<Array<{ has: boolean }>>`
+        select (exists (select 1 from player_plays pp where pp.user_id = ${user.id} and pp.heard = true)
+             or exists (select 1 from player_listens pl where pl.user_id = ${user.id})
+             or exists (select 1 from listens l where l.user_id = ${user.id})) as has`,
     ]);
 
     const jumpBackIn: HomeJumpBackInItem[] = jumpRows.map((r) => ({
@@ -372,6 +378,7 @@ export async function createHomeRoutes(fastify: FastifyInstance) {
       recentlyAdded,
       fromTheVault,
       canGetViaLidarr: lidarrCanGet,
+      hasListening: Boolean(listeningRows[0]?.has),
     };
   });
 }

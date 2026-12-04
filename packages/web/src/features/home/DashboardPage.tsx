@@ -191,6 +191,13 @@ export function DashboardView({
           </section>
         )}
 
+        {/* Listening history but nothing left to jump back in to: the ledger still has a way in, with no empty shelf */}
+        {!loading && !error && jumpBackIn.length === 0 && home?.hasListening && (
+          <nav className={styles.quietLinks} aria-label="Listening">
+            <RouteLink to="/listening" className={styles.shelfLink}>Listening →</RouteLink>
+          </nav>
+        )}
+
         {/* Shelf 1: Jump back in (hidden when user has no play history) */}
         {!loading && !error && jumpBackIn.length > 0 && (
           <section className={styles.shelf} aria-labelledby="jump-heading">

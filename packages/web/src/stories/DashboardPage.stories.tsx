@@ -211,6 +211,29 @@ export const ListenerEmptyHistory: Story = {
   },
 };
 
+/** Listening history whose albums are no longer local: no Jump back in shelf, a quiet link to the ledger. */
+export const ListenerHistoryNoLocalAlbums: Story = {
+  tags: ['viewport-1280', 'shot-full'],
+  args: {
+    person: LISTENER,
+    home: { ...FULL_HOME_LISTENER, jumpBackIn: [], newFromFollowed: [], hasListening: true },
+    showVaultShelf: true,
+    canCare: false,
+  },
+};
+
+export const ListenerHistoryNoLocalAlbumsPhone: Story = {
+  name: 'Listener History No Local Albums (Phone 390)',
+  tags: ['phone', 'shot-full'],
+  globals: { viewport: { value: 'phone' } },
+  args: {
+    person: LISTENER,
+    home: { ...FULL_HOME_LISTENER, jumpBackIn: [], newFromFollowed: [], hasListening: true },
+    showVaultShelf: true,
+    canCare: false,
+  },
+};
+
 export const OwnerWithCareAndShelves: Story = {
   tags: ['viewport-1280', 'shot-full'],
   args: {

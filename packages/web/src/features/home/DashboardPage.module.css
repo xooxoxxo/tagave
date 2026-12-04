@@ -53,6 +53,19 @@
   letter-spacing: -0.01em;
 }
 
+.quietLinks {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (pointer: coarse) {
+  .quietLinks .shelfLink {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}
+
 .shelfLink {
   font-size: var(--font-size-sm);
   font-weight: 500;

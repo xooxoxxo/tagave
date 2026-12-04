@@ -1,8 +1,9 @@
 /**
  * The Listening ledger's address (`/listening?window=…&view=timeline`): read
- * by the route's validateSearch, so this file stays free of hooks and the
- * API client (the router loads it with the app; the page is its own chunk).
+ * by the route's validateSearch, so this file stays free of the query client
+ * and the API (the router loads it with the app; the page is its own chunk).
  */
+import { useSearch } from '@tanstack/react-router';
 
 export type LedgerSegment = 'month' | 'year' | 'all';
 
@@ -15,18 +16,49 @@ export function isLedgerWindow(value: unknown): value is string {
 
 export interface ListeningSearch {
   /** absent: this month */
-  window?: string;
+  window?: string | undefined;
   /** the timeline sheet is open */
-  view?: 'timeline';
+  view?: 'timeline' | undefined;
 }
 
-/** The route's search: a valid window other than the default, and ?view=timeline. */
+/**
+ * The route's search: a valid window other than the default, and
+ * ?view=timeline. Both keys are always written (undefined when invalid):
+ * the router merges this over the raw search, so a key left out would keep
+ * ?window=week.
+ */
 export function parseListeningSearch(search: Record<string, unknown>): ListeningSearch {
-  const out: ListeningSearch = {};
   const w = typeof search['window'] === 'number' ? String(search['window']) : search['window'];
-  if (isLedgerWindow(w) && w !== 'month') out.window = w;
-  if (search['view'] === 'timeline') out.view = 'timeline';
-  return out;
+  return {
+    window: isLedgerWindow(w) && w !== 'month' ? w : undefined,
+    view: search['view'] === 'timeline' ? 'timeline' : undefined,
+  };
+}
+
+/** What the page shows: the window (this month unless a valid other one) and whether the sheet is open. */
+export function readListeningSearch(search: Record<string, unknown>): { window: string; timeline: boolean } {
+  const parsed = parseListeningSearch(search);
+  return { window: parsed.window ?? 'month', timeline: parsed.view === 'timeline' };
+}
+
+/** The page's window and sheet state from the address, never an invalid window (?window=week reads as this month). */
+export function useListeningSearch(): { window: string; timeline: boolean } {
+  return readListeningSearch(useSearch({ strict: false }) as Record<string, unknown>);
+}
+
+/** The history-entry state key that marks an entry this page pushed to open the sheet (its value: the window). */
+export const TIMELINE_STATE_KEY = 'ledgerTimelineOpenedIn';
+
+/** The state for the entry that opens the sheet from the page. */
+export const timelineEntryState = (window: string) => ({ [TIMELINE_STATE_KEY]: window });
+
+/**
+ * Whether the current entry is one this page pushed to open the sheet in
+ * this window. It lives on the history entry, so it holds after leaving and
+ * coming Back (the page remounts); a ?view=timeline link has no marker.
+ */
+export function openedHere(state: unknown, window: string): boolean {
+  return !!state && typeof state === 'object' && (state as Record<string, unknown>)[TIMELINE_STATE_KEY] === window;
 }
 
 /** The search for a window (the default left out), keeping the sheet's state. */

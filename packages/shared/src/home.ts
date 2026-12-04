@@ -56,4 +56,10 @@ export interface HomeView {
   recentlyAdded: HomeRecentlyAddedItem[];
   fromTheVault: HomeVaultItem[];
   canGetViaLidarr: boolean;
+  /**
+   * This person has any listening history (a heard play, an album listen or a
+   * logged record), so Home links the Listening ledger even when no album is
+   * left to Jump back in to. Absent from older servers.
+   */
+  hasListening?: boolean;
 }
