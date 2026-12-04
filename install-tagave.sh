@@ -44,6 +44,13 @@
 #   ./install-tagave.sh enable-player          on an existing install
 #   ./install-tagave.sh disable-player         turn it off again
 #
+# Optional: a Cloudflare Tunnel, so tagave answers at an https address outside
+# your home without opening a port (roles all and app):
+#
+#   ./install-tagave.sh enable-tunnel --public-url https://music.example.com \
+#     --tunnel-token-file FILE                   (or type the token when asked)
+#   ./install-tagave.sh disable-tunnel         turn it off again
+#
 # Any module of the release's signed catalogue (the player is one), the same
 # way Settings > Modules does it, for installs without the updater:
 #
@@ -105,6 +112,8 @@ DELETE_DATA=0
 DELETE_HISTORY=0
 REPAIR=0
 REPAIR_WAIT=""
+TUNNEL_TOKEN_FILE=""   # --tunnel-token-file: a file holding the tunnel token
+KEEP_PLAYER_PORT=0     # --keep-player-port: enable-tunnel leaves the player's port as it is
 
 PROJECT_NAME="tagave"
 # The first release whose updater image has "cli.js repair". Bump it if that
@@ -126,6 +135,8 @@ PLAYER_URL="http://player:4533"
 PLAYER_USER="admin"
 PLAYER_PASSWORD=""
 PLAYER_ENCRYPTION_KEY=""
+# Where tagave-doctor reaches the opt-in tunnel's (cloudflared's) metrics.
+TUNNEL_URL="http://tunnel:2000"
 
 # ---------------------------------------------------------------------------
 # Output
@@ -154,6 +165,7 @@ usage() {
   cat <<'EOF'
 Usage: install-tagave.sh [install|update|status|repair|enable-updater|
                           disable-updater|enable-player|disable-player|
+                          enable-tunnel|disable-tunnel|
                           enable-module ID|disable-module ID] [options]
 
   install                  set up or reconfigure tagave here (the default)
@@ -181,6 +193,15 @@ Usage: install-tagave.sh [install|update|status|repair|enable-updater|
                            the app.
   disable-player           remove the player again (asks before deleting its
                            data; --delete-data and --delete-history as below)
+  enable-tunnel            serve tagave outside your home through a Cloudflare
+                           Tunnel (cloudflared): no port is opened. Its https
+                           address (--public-url) becomes tagave's address;
+                           an old https one keeps working. Asks for the
+                           tunnel token without showing it, or reads it from
+                           --tunnel-token-file. Roles all and app. Restarts
+                           the app.
+  disable-tunnel           remove the tunnel again; PUBLIC_URL stays, and the
+                           token file too unless --delete-data
   enable-module ID         turn on a module of the release's signed catalogue
                            (Settings > Modules lists them): the release's
                            updater image checks the signature, pulls its
@@ -218,6 +239,14 @@ Usage: install-tagave.sh [install|update|status|repair|enable-updater|
                            COMPUTER'S ADDRESS:PORT). Passkeys are bound to its
                            host name, so use the name you will keep.
 
+  enable-tunnel only:
+  --tunnel-token-file FILE the tunnel token from the Cloudflare dashboard, in a
+                           file (never on the command line). Without it you
+                           are asked, and the token is not shown as you type.
+  --keep-player-port       keep publishing the player's port on your network
+                           (default: this computer only; phone apps use the
+                           public address)
+
   Split install, database computer (--role app):
   --advertise-address A    address the file worker uses to reach this computer
   --db-port N              port Postgres is published on (default: 5432)
@@ -241,11 +270,12 @@ Usage: install-tagave.sh [install|update|status|repair|enable-updater|
   --wait MINUTES           when the music share does not answer, keep waiting
                            for it up to MINUTES (1 to 120)
 
-  disable-module and disable-player only:
+  disable-module, disable-player and disable-tunnel only:
   --delete-data            also delete the module's data (cannot be undone):
                            its volumes and its rows in tagave's database (for
                            the player: its library, play counts and the
-                           Last.fm and ListenBrainz connections)
+                           Last.fm and ListenBrainz connections; for the
+                           tunnel: the token file)
   --delete-history         with --delete-data: also delete the history it
                            recorded in tagave (the player's listens); listens
                            you added yourself stay. Without it they stay.
@@ -270,7 +300,7 @@ EOF
 need_arg() { if [ "$#" -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value (see --help)"; fi; }
 
 case "${1:-}" in
-  install|update|status|repair|enable-updater|disable-updater|enable-player|disable-player) COMMAND="$1"; shift ;;
+  install|update|status|repair|enable-updater|disable-updater|enable-player|disable-player|enable-tunnel|disable-tunnel) COMMAND="$1"; shift ;;
   enable-module|disable-module)
     COMMAND="$1"
     case "${2:-}" in ''|-*) die "$1 needs the module's id, e.g. $1 player (Settings > Modules lists them)" ;; esac
@@ -306,11 +336,17 @@ while [ "$#" -gt 0 ]; do
     --music-parent)      need_arg "$@"; MUSIC_PARENT="$2"; shift 2 ;;
     --music-direct)      MUSIC_DIRECT=1; shift ;;
     --public-url)        need_arg "$@"; PUBLIC_URL="$2"; shift 2 ;;
+    --tunnel-token-file) need_arg "$@"; TUNNEL_TOKEN_FILE="$2"; shift 2 ;;
+    # Never the token itself: the command line ends up in shell history and
+    # in every process list. The value is not repeated.
+    --tunnel-token|--tunnel-token=*)
+      die "the tunnel token never goes on the command line (shell history and process lists keep it). Put it in a file readable only by you and pass --tunnel-token-file FILE, or leave both out and type it when asked." ;;
+    --keep-player-port)  KEEP_PLAYER_PORT=1; shift ;;
     --replace-secrets)   REPLACE_SECRETS=1; shift ;;
     --yes|-y)            ASSUME_YES=1; shift ;;
     --no-start)          NO_START=1; shift ;;
     --help|-h)           usage; exit 0 ;;
-    *)                   die "unknown option: $1 (see --help)" ;;
+    *)                   die "unknown option: ${1%%=*} (see --help)" ;;
   esac
 done
 
@@ -1654,7 +1690,7 @@ write_private() {
 
 # Settings a re-run keeps from the .env it replaces: set by hand, or renamed
 # from their pre-0.9 LINER_* names. Values are written as they were.
-KEPT_SETTINGS="TAGAVE_LIBRARY_ID TAGAVE_PREMIGRATE_BACKUP_KEEP TAGAVE_SKIP_PREMIGRATE_BACKUP TAGAVE_ALLOW_SCHEMA_SKEW"
+KEPT_SETTINGS="TAGAVE_LIBRARY_ID TAGAVE_PREMIGRATE_BACKUP_KEEP TAGAVE_SKIP_PREMIGRATE_BACKUP TAGAVE_ALLOW_SCHEMA_SKEW TAGAVE_TUNNEL_URL TAGAVE_TUNNEL_USER TAGAVE_PLAYER_BIND"
 carry_over_settings() {
   local file="$1" key header=0
   [ -f "$file" ] || return 0
@@ -1664,6 +1700,15 @@ carry_over_settings() {
     [ "$header" = 1 ] || { printf '\n# kept from the previous .env\n'; header=1; }
     printf '%s=%s\n' "$key" "$(env_get "$key" "$file")"
   done
+}
+
+# merge_origins EXCLUDE LIST...: the origins in the comma-separated LISTs,
+# once each and in order, without a trailing slash, an empty one or EXCLUDE.
+merge_origins() {
+  local exclude="${1%/}"
+  shift
+  printf '%s\n' "$@" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|/*$||' \
+    | awk -v ex="$exclude" 'NF && $0 != ex && !seen[$0]++' | paste -sd, - || true
 }
 
 # Modules turned on from Settings > Modules (or enable-module) stay on when
@@ -1705,6 +1750,9 @@ write_env() {
   if [ "$ROLE" != "files" ]; then
     if [ -z "$public_url" ]; then public_url="http://$(detect_address):$PORT"; fi
     if [ "$public_url" != "http://localhost:$PORT" ]; then local_origin="http://localhost:$PORT"; fi
+    # and the other addresses the previous .env allowed (an old https address
+    # that enable-tunnel kept, or one added by hand)
+    local_origin="$(merge_origins "$public_url" "$local_origin" "$(env_get ALLOWED_ORIGINS "$env_file")")"
   fi
 
   {
@@ -2922,6 +2970,7 @@ run_status() {
   elif [ "$ROLE" = "all" ]; then
     say "  Player:           off (./install-tagave.sh enable-player adds it)"
   fi
+  [ "$ROLE" = "files" ] || show_setup_code
 
   step "Containers"
   compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' || true
@@ -2941,6 +2990,17 @@ run_status() {
     ok "Up to date ($latest is the newest release)"
   else
     say "  Newest release: $latest (this install runs ${have:-an unknown version})"
+  fi
+}
+
+# show_setup_code: the setup code line, while tagave waits for its first
+# account (tagave-doctor setup-code in the app container). Nothing when no
+# setup is pending, or when the app does not answer.
+show_setup_code() {
+  local code
+  code="$(compose exec -T app node packages/doctor/dist/cli.js setup-code 2>/dev/null | tail -n 1 || true)"
+  if printf '%s' "$code" | grep -Eqx '[A-Za-z0-9]{4}-[A-Za-z0-9]+'; then
+    say "  Setup code:       $code (asked for when the first account is made)"
   fi
 }
 
@@ -3058,8 +3118,13 @@ run_enable_player() {
   say "  plays your albums inside tagave and lets phone apps stream your library."
   say "  - It reads your music folder read-only, and keeps its own database in a new"
   say "    Docker volume (player-data)."
-  say "  - It publishes port $PLAYER_PORT on this computer's network, for phone apps."
-  say "    Keep that port inside your home network or VPN; never forward it from your router."
+  if [ "$(env_get TAGAVE_PLAYER_BIND "$env_file")" = "127.0.0.1" ]; then
+    say "  - It publishes port $PLAYER_PORT on this computer only (TAGAVE_PLAYER_BIND, set by"
+    say "    enable-tunnel); phone apps use tagave's public address."
+  else
+    say "  - It publishes port $PLAYER_PORT on this computer's network, for phone apps."
+    say "    Keep that port inside your home network or VPN; never forward it from your router."
+  fi
   say "  - Its admin password is generated now and kept only in .env (TAGAVE_PLAYER_PASSWORD)."
   say "  Remove it any time: ./install-tagave.sh disable-player"
   confirm "Add the player?"
@@ -3177,6 +3242,215 @@ purge_module_rows() {
     *) printf '%s\n' "$out" | tail -n 3 >&2
        die "deleting the $id's rows in tagave's database failed (above); nothing else was deleted. Once the app runs: docker compose exec app node packages/doctor/dist/cli.js purge-module $id" ;;
   esac
+}
+
+# ---------------------------------------------------------------------------
+# enable-tunnel and disable-tunnel
+# ---------------------------------------------------------------------------
+
+# has_tunnel_profile FILE: COMPOSE_PROFILES in FILE includes "tunnel".
+has_tunnel_profile() {
+  case ",$(env_get COMPOSE_PROFILES "$1")," in *,tunnel,*) return 0 ;; esac
+  return 1
+}
+
+# read_tunnel_token: TUNNEL_TOKEN from --tunnel-token-file, else from the
+# terminal without echo. Only shell builtins touch the value, so it is never
+# in a process's arguments, and no message repeats it. A pasted dashboard
+# command ("cloudflared service install <token>") gives its last word.
+read_tunnel_token() {
+  local raw=""
+  if [ -n "$TUNNEL_TOKEN_FILE" ]; then
+    [ -f "$TUNNEL_TOKEN_FILE" ] && [ -r "$TUNNEL_TOKEN_FILE" ] \
+      || die "cannot read the tunnel token file $TUNNEL_TOKEN_FILE"
+    IFS= read -r raw <"$TUNNEL_TOKEN_FILE" || true
+  elif [ -n "$TTY" ]; then
+    say "  The tunnel token is on the tunnel's page in the Cloudflare dashboard (Zero Trust >"
+    say "  Networks > Tunnels > your tunnel > the install command). It is not shown as you type."
+    printf '%s' "Tunnel token: " >"$TTY"
+    IFS= read -rs raw <"$TTY" || raw=""
+    printf '\n' >"$TTY"
+  else
+    die "no tunnel token: pass --tunnel-token-file FILE (a file readable only by you), or run this in a terminal to type it."
+  fi
+  raw="${raw//$'\r'/}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  TUNNEL_TOKEN="${raw##*[[:space:]]}"
+  [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] \
+    || die "that does not look like a tunnel token (one long line of letters, digits and +/=_-). Copy it again from the Cloudflare dashboard."
+}
+
+# write_tunnel_token FILE: TUNNEL_TOKEN into FILE, mode 600, in a folder only
+# this user can open. cloudflared runs as this user (TAGAVE_TUNNEL_USER) so
+# it can read the file; when the installer runs as root, the file goes to
+# cloudflared's own user instead, so the container needs no root.
+write_tunnel_token() {
+  local file="$1" tmp
+  ( umask 077; mkdir -p "$(dirname "$file")" )
+  chmod 700 "$(dirname "$file")"
+  tmp="$(dirname "$file")/.tunnel-token.tmp.$$"
+  ( umask 077; printf '%s\n' "$TUNNEL_TOKEN" >"$tmp" )
+  chmod 600 "$tmp"
+  if [ "$(id -u)" = 0 ]; then
+    chown 65532:65532 "$tmp" || { rm -f "$tmp"; die "could not hand the token file to cloudflared's user (65532)"; }
+  fi
+  mv -f "$tmp" "$file"
+}
+
+# Serves tagave through a Cloudflare Tunnel: profile "tunnel", the token in
+# secrets/tunnel-token, the public https address as PUBLIC_URL (the old
+# https one stays in ALLOWED_ORIGINS), and the player's port on this
+# computer only unless --keep-player-port. Then starts cloudflared and
+# restarts the app (and the player, for its port).
+run_enable_tunnel() {
+  local env_file token_file old_url origins keep_old="" drop_old="" new_origins bind="" default_url="" answer="" profiles tunnel_user="" start
+  say "${C_BOLD}tagave: serve it through a Cloudflare Tunnel${C_OFF}"
+  case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
+  load_install
+  migrate_install_env
+  [ "$ROLE" != "files" ] || die "this computer runs only the file worker; run enable-tunnel on the app computer"
+  env_file="$INSTALL_DIR/.env"
+  token_file="$INSTALL_DIR/secrets/tunnel-token"
+  check_docker
+
+  old_url="$(env_get PUBLIC_URL "$env_file")"
+  old_url="${old_url%/}"
+  if [ -z "$PUBLIC_URL" ] && has_tunnel_profile "$env_file"; then
+    case "$old_url" in https://*) default_url="$old_url" ;; esac
+  fi
+  ask PUBLIC_URL "The tunnel's public address (its public hostname in Cloudflare), e.g. https://music.example.com" "$default_url"
+  PUBLIC_URL="${PUBLIC_URL%/}"
+  [ -n "$PUBLIC_URL" ] || die "enable-tunnel needs the tunnel's public address: --public-url https://music.example.com"
+  [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] \
+    || die "--public-url must be an https address with no path, e.g. https://music.example.com (not '$PUBLIC_URL')"
+
+  TUNNEL_TOKEN=""
+  if [ -n "$TUNNEL_TOKEN_FILE" ] || [ ! -s "$token_file" ]; then read_tunnel_token; fi
+
+  if [ -n "$old_url" ] && [ "$old_url" != "$PUBLIC_URL" ]; then
+    case "$old_url" in https://*) keep_old="$old_url" ;; *) drop_old="$old_url" ;; esac
+  fi
+  origins="$(env_get ALLOWED_ORIGINS "$env_file")"
+  new_origins="$(merge_origins "$PUBLIC_URL" "$(merge_origins "$drop_old" "$origins")" "$keep_old")"
+
+  [ "$KEEP_PLAYER_PORT" = "1" ] || bind="127.0.0.1"
+  if [ -n "$bind" ] && [ -n "$TTY" ] && has_player_profile "$env_file"; then
+    printf '%s' "Stop publishing the player's port on your network? Phone apps then use $PUBLIC_URL. [Y/n]: " >"$TTY"
+    IFS= read -r answer <"$TTY" || answer=""
+    case "$answer" in n|N|no|No|NO) bind="" ;; esac
+  fi
+
+  say ""
+  say "  cloudflared connects out to Cloudflare and serves tagave at $PUBLIC_URL;"
+  say "  no port is opened on this computer or your router. Everyone who opens that"
+  say "  address, at home too, streams through Cloudflare. In the Cloudflare dashboard,"
+  say "  the public hostname's service is http://app:3000."
+  say "  - tagave's address becomes $PUBLIC_URL (PUBLIC_URL)."
+  [ -z "$keep_old" ] || say "  - $keep_old keeps working for password sign-in (ALLOWED_ORIGINS)."
+  [ -z "$drop_old" ] || say "  - $drop_old stops working for sign-in: over https the session cookie is Secure, and browsers drop it over plain http."
+  say "  - Passkeys belong to the address they were made at: add your passkeys again at $PUBLIC_URL."
+  say "  - A login service (OIDC) needs the redirect URI $PUBLIC_URL/api/auth/callback/oidc."
+  if has_player_profile "$env_file"; then
+    if [ -n "$bind" ]; then
+      say "  - The player's port is published on this computer only; phone apps use $PUBLIC_URL."
+    else
+      say "  - The player's port stays published on your network."
+    fi
+  fi
+  say "  - The tunnel token goes in secrets/tunnel-token (readable only by you), never in .env."
+  say "  Remove it any time: ./install-tagave.sh disable-tunnel"
+  confirm "Turn on the tunnel?"
+
+  step "Configuring"
+  if [ -n "$TUNNEL_TOKEN" ]; then
+    write_tunnel_token "$token_file"
+    ok "secrets/tunnel-token (readable only by you)"
+  else
+    ok "secrets/tunnel-token is kept (--tunnel-token-file replaces it)"
+  fi
+  TUNNEL_TOKEN=""
+  [ "$(id -u)" = 0 ] || tunnel_user="$(id -u):$(id -g)"
+  profiles="$(env_get COMPOSE_PROFILES "$env_file")"
+  if ! has_tunnel_profile "$env_file"; then
+    set_env_key "$env_file" COMPOSE_PROFILES "${profiles:+$profiles,}tunnel"
+  fi
+  set_env_key "$env_file" PUBLIC_URL "$PUBLIC_URL"
+  set_env_key "$env_file" ALLOWED_ORIGINS "$new_origins"
+  set_env_key "$env_file" TAGAVE_TUNNEL_URL "$TUNNEL_URL"
+  set_env_key "$env_file" TAGAVE_TUNNEL_USER "$tunnel_user"
+  set_env_key "$env_file" TAGAVE_PLAYER_BIND "$bind"
+  ok "COMPOSE_PROFILES=$(env_get COMPOSE_PROFILES "$env_file"), PUBLIC_URL=$PUBLIC_URL, ALLOWED_ORIGINS=$new_origins, TAGAVE_TUNNEL_URL, TAGAVE_PLAYER_BIND=$bind in .env"
+  has_service tunnel \
+    || die "the compose files in $INSTALL_DIR have no tunnel service (they come from an older release). Run ./install-tagave.sh update to a release with the tunnel first; .env already has the settings."
+  validate_compose
+
+  if [ "$NO_START" = "1" ]; then
+    step "Configuration written; nothing started (--no-start)"
+    say "  Start it with:  cd $INSTALL_DIR && docker compose up -d"
+    return 0
+  fi
+  step "Starting the tunnel and restarting the app"
+  start="tunnel app"
+  if has_service player; then start="$start player"; fi
+  compose pull tunnel || die "downloading the cloudflared image failed (see above)."
+  # shellcheck disable=SC2086 # service names, one word each
+  compose up -d $start || die "docker compose could not start the tunnel (see above)."
+  if wait_for app healthy 600; then
+    ok "Web app is up"
+  else
+    compose logs --tail 40 app >&2 || true
+    die "the web app did not become healthy after the restart. The log above says why."
+  fi
+  sleep 5
+  if [ "$(container_health tunnel)" != "running" ]; then
+    compose logs --tail 20 tunnel >&2 || true
+    die "cloudflared did not keep running. The log above says why (a wrong token says so); fix it and run this again, or remove it with ./install-tagave.sh disable-tunnel."
+  fi
+  ok "cloudflared runs; tagave answers at $PUBLIC_URL (its public hostname's service: http://app:3000)"
+  show_setup_code
+}
+
+# Removes cloudflared and turns the profile off. PUBLIC_URL stays (the owner
+# picks the next address), and so does the token file unless --delete-data.
+run_disable_tunnel() {
+  local env_file token_file profiles public_url
+  say "${C_BOLD}tagave: remove the Cloudflare Tunnel${C_OFF}"
+  case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
+  load_install
+  migrate_install_env
+  env_file="$INSTALL_DIR/.env"
+  token_file="$INSTALL_DIR/secrets/tunnel-token"
+  check_docker
+  if [ "$NO_START" != "1" ]; then
+    compose rm --stop --force tunnel >/dev/null 2>&1 || true
+  fi
+  profiles="$(env_get COMPOSE_PROFILES "$env_file" | tr ',' '\n' | grep -vx tunnel | paste -sd, - || true)"
+  set_env_key "$env_file" COMPOSE_PROFILES "$profiles"
+  set_env_key "$env_file" TAGAVE_TUNNEL_URL ""
+  ok "COMPOSE_PROFILES=$profiles; TAGAVE_TUNNEL_URL cleared"
+  validate_compose
+  public_url="$(env_get PUBLIC_URL "$env_file")"
+  say "  PUBLIC_URL stays $public_url, unchanged: tagave answers there only while a tunnel"
+  say "  or proxy serves it. To open tagave at another address: ./install-tagave.sh --public-url URL"
+  if [ -n "$(env_get TAGAVE_PLAYER_BIND "$env_file")" ]; then
+    say "  The player's port stays on this computer only (TAGAVE_PLAYER_BIND in .env); empty"
+    say "  that line to publish it on your network again."
+  fi
+  if [ "$DELETE_DATA" = "1" ]; then
+    rm -f "$token_file"
+    ok "Deleted secrets/tunnel-token"
+  elif [ -f "$token_file" ]; then
+    say "  The tunnel token stays in secrets/tunnel-token, so enable-tunnel picks it up again;"
+    say "  --delete-data deletes it."
+  fi
+  if [ "$NO_START" = "1" ]; then
+    ok "The tunnel is off in .env; nothing was stopped (--no-start)"
+    return 0
+  fi
+  if [ "$ROLE" != "files" ]; then
+    compose up -d app || die "docker compose could not restart the app (see above)."
+  fi
+  ok "The tunnel is removed"
 }
 
 # ---------------------------------------------------------------------------
@@ -3425,4 +3699,6 @@ case "$COMMAND" in
   disable-updater) run_disable_updater ;;
   enable-player)   run_enable_player ;;
   disable-player)  run_disable_player ;;
+  enable-tunnel)   run_enable_tunnel ;;
+  disable-tunnel)  run_disable_tunnel ;;
 esac

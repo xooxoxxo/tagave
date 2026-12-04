@@ -13,6 +13,9 @@
 #   profile "player" optional: a bundled Navidrome that plays your albums in
 #                    tagave and serves phone apps. Single-computer installs
 #                    only for now; see docs/install.md.
+#   profile "tunnel" optional: a Cloudflare Tunnel (cloudflared) that serves
+#                    tagave at an https address outside your home without
+#                    opening a port; install-tagave.sh enable-tunnel.
 #
 # One computer runs both profiles. In a split install the computer with the
 # database runs "app" (plus compose.db-published.yml, so the file worker can
@@ -137,6 +140,12 @@ services:
       TAGAVE_PLAYER_URL: ${TAGAVE_PLAYER_URL:-}
       TAGAVE_PLAYER_USER: ${TAGAVE_PLAYER_USER:-}
       TAGAVE_PLAYER_PASSWORD: ${TAGAVE_PLAYER_PASSWORD:-}
+      # The address the player's port is published on (empty: every address;
+      # 127.0.0.1: this computer only, once the tunnel serves phone apps).
+      TAGAVE_PLAYER_BIND: ${TAGAVE_PLAYER_BIND:-}
+      # Set (by install-tagave.sh enable-tunnel) when the "tunnel" profile
+      # runs: cloudflared's metrics address, which tagave-doctor checks.
+      TAGAVE_TUNNEL_URL: ${TAGAVE_TUNNEL_URL:-}
       # Optional: a Last.fm API key and shared secret for scrobbling. Settings
       # > Playback > Scrobbling stores them in tagave instead (no restart);
       # those win over these.
@@ -359,8 +368,10 @@ services:
       # In the parent layout (writable installs only) a share mounted after
       # the player started comes in writable; Navidrome does not write music.
       - ${TAGAVE_MUSIC_BIND_SOURCE:-${MUSIC_DIR:-./music}}:${TAGAVE_PLAYER_BIND_TARGET:-/music}:ro,${TAGAVE_MUSIC_PROPAGATION:-rprivate}
+    # TAGAVE_PLAYER_BIND=127.0.0.1 (enable-tunnel) publishes it on this
+    # computer only. Unset, it is published on every address, IPv4 and IPv6.
     ports:
-      - "${TAGAVE_PLAYER_PORT:-4533}:4533"
+      - "${TAGAVE_PLAYER_BIND:+${TAGAVE_PLAYER_BIND}:}${TAGAVE_PLAYER_PORT:-4533}:4533"
     # A scan cannot starve Postgres on a small machine.
     mem_limit: 512m
     cpus: 1.0
@@ -372,6 +383,39 @@ services:
       timeout: 5s
       start_period: 60s
       retries: 3
+
+  # Opt-in: a Cloudflare Tunnel, an unmodified cloudflared
+  # (https://github.com/cloudflare/cloudflared). It connects out to Cloudflare
+  # and serves tagave at the https address set up in the Cloudflare dashboard;
+  # no port is opened on this computer or your router. One replica: more add
+  # failover only, and on one computer little of it.
+  #
+  # The token stays out of .env and out of every command line: it lives in
+  # secrets/tunnel-token (mode 600) in this folder, mounted read-only and read
+  # with --token-file. The container runs as the user who owns that file
+  # (TAGAVE_TUNNEL_USER, written by the installer), so it can read it. The
+  # metrics port answers only on the compose network, for tagave-doctor.
+  #
+  # The image is pinned per tagave release to the newest cloudflared release
+  # that is at least 30 days old: 2026.10.7 (2026-10-30), index digest
+  # sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba.
+  #
+  # Turn it on with install-tagave.sh enable-tunnel; off with disable-tunnel.
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2026.10.7${TAGAVE_DIGEST_TUNNEL:+@${TAGAVE_DIGEST_TUNNEL}}
+    command: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run", "--token-file", "/run/secrets/tunnel-token"]
+    user: "${TAGAVE_TUNNEL_USER:-65532:65532}"
+    secrets:
+      - tunnel-token
+    networks:
+      - default
+    restart: unless-stopped
+    logging: *logging
+
+secrets:
+  tunnel-token:
+    file: ${TAGAVE_INSTALL_DIR:-.}/secrets/tunnel-token
 
 networks:
   # The updater's only network: the app and the updater, nothing else, and no

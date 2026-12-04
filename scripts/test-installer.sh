@@ -443,6 +443,137 @@ for d in files app; do
 done
 pass "enable-player asks first and keeps its secrets; disable-player keeps them and clears the URL"
 
+# --- the opt-in tunnel: enable-tunnel and disable-tunnel -----------------------
+# A Cloudflare Tunnel (cloudflared, profile "tunnel") on an existing install,
+# nothing started. The token never reaches a log, .env or the command line.
+tunnel_token="eyJhIjoib2ZmbGluZXRlc3QtYWNjb3VudCIsInQiOiJvZmZsaW5ldGVzdC10dW5uZWwiLCJzIjoib2ZmbGluZXRlc3Qtc2VjcmV0In0="
+printf '%s\n' "$tunnel_token" >"$work/tunnel-token-src"
+# set_public_url DIR URL: an install that was opened at URL before the tunnel.
+set_public_url() {
+  sed "s|^PUBLIC_URL=.*|PUBLIC_URL=$2|" "$1/.env" >"$1/.env.new" && mv "$1/.env.new" "$1/.env" && chmod 600 "$1/.env"
+}
+# tunnel_json DIR: the tunnel service and the app's tunnel settings as compose renders them.
+tunnel_json() {
+  (cd "$1" && docker compose config --format json) | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+t = c["services"]["tunnel"]
+a = c["services"]["app"]["environment"]
+print(t["image"], json.dumps(t.get("ports")), sorted(t["networks"]), t["restart"], " ".join(t["command"]),
+      [s["source"] for s in t["secrets"]], c["secrets"]["tunnel-token"]["file"], t.get("user"),
+      a.get("TAGAVE_TUNNEL_URL"), a.get("TAGAVE_PLAYER_BIND"))'
+}
+# player_ports DIR: the player's published ports as (address, port).
+player_ports() {
+  (cd "$1" && docker compose config --format json) \
+    | python3 -c 'import json,sys; print([(p.get("host_ip"), p["published"]) for p in json.load(sys.stdin)["services"]["player"]["ports"]])'
+}
+cp -R "$work/all" "$work/tun"
+set_public_url "$work/tun" https://g9.tail.ts.net
+cp "$work/tun/.env" "$work/tun-env-before"
+tunnel_args=(--tunnel-token-file "$work/tunnel-token-src" --public-url https://music.example.com)
+if "$installer" enable-tunnel --dir "$work/tun" --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-noyes.log" 2>&1; then
+  fail "enable-tunnel: went ahead without --yes and without a terminal"
+fi
+cmp -s "$work/tun/.env" "$work/tun-env-before" || fail "enable-tunnel: changed .env without confirmation"
+[ ! -e "$work/tun/secrets" ] || fail "enable-tunnel: wrote the token without confirmation"
+"$installer" enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun.log" 2>&1 \
+  || { cat "$work/tun.log" >&2; fail "enable-tunnel"; }
+[ "$(mode_of "$work/tun/secrets/tunnel-token")" = "600" ] || fail "enable-tunnel: the token file is not mode 600"
+[ "$(mode_of "$work/tun/secrets")" = "700" ] || fail "enable-tunnel: the secrets folder is not mode 700"
+cmp -s "$work/tun/secrets/tunnel-token" "$work/tunnel-token-src" || fail "enable-tunnel: the token file does not hold the token"
+for f in "$work"/tun*.log; do grep -qF "$tunnel_token" "$f" && fail "enable-tunnel: $(basename "$f") holds the token"; done
+[ "$(grep -rlF "$tunnel_token" "$work/tun")" = "$work/tun/secrets/tunnel-token" ] \
+  || fail "enable-tunnel: the token is somewhere other than secrets/tunnel-token: $(grep -rlF "$tunnel_token" "$work/tun" | tr '\n' ' ')"
+[ "$(env_value PUBLIC_URL "$work/tun/.env")" = "https://music.example.com" ] || fail "enable-tunnel: PUBLIC_URL"
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+  || fail "enable-tunnel: the old https address is not kept in ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
+[ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: profiles"
+[ "$(env_value TAGAVE_TUNNEL_URL "$work/tun/.env")" = "http://tunnel:2000" ] || fail "enable-tunnel: TAGAVE_TUNNEL_URL"
+[ "$(env_value TAGAVE_PLAYER_BIND "$work/tun/.env")" = "127.0.0.1" ] || fail "enable-tunnel: TAGAVE_PLAYER_BIND"
+grep -qi 'passkey' "$work/tun.log" || fail "enable-tunnel: does not say passkeys must be added again"
+grep -qF 'https://music.example.com/api/auth/callback/oidc' "$work/tun.log" || fail "enable-tunnel: does not name the new OIDC redirect URI"
+grep -qF 'https://g9.tail.ts.net' "$work/tun.log" || fail "enable-tunnel: does not say the old https address keeps working"
+[ "$(mode_of "$work/tun/.env")" = "600" ] || fail "enable-tunnel: .env is no longer mode 600"
+[ "$(services "$work/tun")" = "app postgres tunnel worker-files worker-identify " ] || fail "enable-tunnel: services are $(services "$work/tun")"
+got="$(tunnel_json "$work/tun")"
+# (compose prints the folder without the // a TMPDIR ending in / leaves in $work)
+[ "$got" = "cloudflare/cloudflared:2026.10.7 null ['default'] unless-stopped tunnel --no-autoupdate --metrics 0.0.0.0:2000 run --token-file /run/secrets/tunnel-token ['tunnel-token'] $(cd "$work/tun" && pwd)/secrets/tunnel-token $(id -u):$(id -g) http://tunnel:2000 127.0.0.1" ] \
+  || fail "enable-tunnel: the tunnel must run the pinned cloudflared with the token file, on the app network only, no port, as this user, and the app must get TAGAVE_TUNNEL_URL and TAGAVE_PLAYER_BIND (got: $got)"
+# Twice: no second profile, no second origin, the token kept without asking again.
+"$installer" enable-tunnel --dir "$work/tun" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun2.log" 2>&1 \
+  || { cat "$work/tun2.log" >&2; fail "enable-tunnel, again"; }
+[ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a second run doubled the profile"
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+  || fail "enable-tunnel: a second run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
+cmp -s "$work/tun/secrets/tunnel-token" "$work/tunnel-token-src" || fail "enable-tunnel: a second run lost the token"
+grep -qF "$tunnel_token" "$work/tun2.log" && fail "enable-tunnel: the second run printed the token"
+"$installer" enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun3.log" 2>&1 \
+  || { cat "$work/tun3.log" >&2; fail "enable-tunnel, third run"; }
+[ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "enable-tunnel: a third run doubled the profile"
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+  || fail "enable-tunnel: a third run changed ALLOWED_ORIGINS: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
+pass "enable-tunnel asks first, keeps the token private, moves the address, keeps an old https one, and runs twice cleanly"
+
+# Re-running the installer keeps the tunnel and its settings.
+run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>&1 \
+  || { cat "$work/tun-rerun.log" >&2; fail "enable-tunnel, installer re-run"; }
+[ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "tunnel: an installer re-run dropped the profile"
+[ "$(env_value TAGAVE_TUNNEL_URL "$work/tun/.env")" = "http://tunnel:2000" ] || fail "tunnel: an installer re-run dropped TAGAVE_TUNNEL_URL"
+[ "$(env_value TAGAVE_PLAYER_BIND "$work/tun/.env")" = "127.0.0.1" ] || fail "tunnel: an installer re-run dropped TAGAVE_PLAYER_BIND"
+[ "$(env_value PUBLIC_URL "$work/tun/.env")" = "https://music.example.com" ] || fail "tunnel: an installer re-run changed PUBLIC_URL"
+[ "$(env_value ALLOWED_ORIGINS "$work/tun/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+  || fail "tunnel: an installer re-run dropped an allowed origin: $(env_value ALLOWED_ORIGINS "$work/tun/.env")"
+[ "$(grep -c '^ALLOWED_ORIGINS=' "$work/tun/.env")" = 1 ] || fail "tunnel: an installer re-run wrote ALLOWED_ORIGINS twice"
+pass "re-running the installer keeps the tunnel, its settings and the allowed origins"
+
+# A plain-http old address is not kept, and the log names it; --keep-player-port.
+cp -R "$work/player" "$work/tun-http"
+set_public_url "$work/tun-http" http://192.168.1.10:3100
+"$installer" enable-tunnel --dir "$work/tun-http" --yes --no-start --keep-player-port "${tunnel_args[@]}" </dev/null >"$work/tun-http.log" 2>&1 \
+  || { cat "$work/tun-http.log" >&2; fail "enable-tunnel, old http address"; }
+case ",$(env_value ALLOWED_ORIGINS "$work/tun-http/.env")," in *192.168.1.10*) fail "enable-tunnel: kept the plain-http address in ALLOWED_ORIGINS" ;; esac
+grep -qF 'http://192.168.1.10:3100' "$work/tun-http.log" || fail "enable-tunnel: does not name the plain-http address that stops working"
+[ -z "$(env_value TAGAVE_PLAYER_BIND "$work/tun-http/.env")" ] || fail "enable-tunnel: --keep-player-port still set TAGAVE_PLAYER_BIND"
+got="$(player_ports "$work/tun-http")"
+[ "$got" = "[(None, '4533')]" ] || fail "enable-tunnel: --keep-player-port does not publish the player on every address as before (got: $got)"
+"$installer" enable-tunnel --dir "$work/tun-http" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-http2.log" 2>&1 \
+  || { cat "$work/tun-http2.log" >&2; fail "enable-tunnel, player port"; }
+got="$(player_ports "$work/tun-http")"
+[ "$got" = "[('127.0.0.1', '4533')]" ] || fail "enable-tunnel: the player port is still published on every address (got: $got)"
+pass "enable-tunnel drops a plain-http address and says so; the player port goes local unless --keep-player-port"
+
+# Refusals: the file worker computer, and a token on the command line.
+if "$installer" enable-tunnel --dir "$work/files" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-files.log" 2>&1; then
+  fail "enable-tunnel: accepted the file worker computer"
+fi
+grep -q 'app computer' "$work/tun-files.log" || fail "enable-tunnel: role files refused without saying where to run it"
+for form in "--tunnel-token $tunnel_token" "--tunnel-token=$tunnel_token"; do
+  # shellcheck disable=SC2086 # the form is two words or one on purpose
+  if "$installer" enable-tunnel --dir "$work/tun" --yes --no-start $form </dev/null >"$work/tun-argv.log" 2>&1; then
+    fail "enable-tunnel: accepted the token on the command line ($form)"
+  fi
+  grep -qF -- '--tunnel-token-file' "$work/tun-argv.log" || fail "enable-tunnel: a token on the command line is refused without pointing at --tunnel-token-file"
+  grep -qF "$tunnel_token" "$work/tun-argv.log" && fail "enable-tunnel: the refusal printed the token"
+done
+pass "enable-tunnel refuses the file worker computer and a token on the command line"
+
+# disable-tunnel keeps the token file and PUBLIC_URL; --delete-data removes the token.
+"$installer" disable-tunnel --dir "$work/tun" --yes --no-start </dev/null >"$work/tun-off.log" 2>&1 \
+  || { cat "$work/tun-off.log" >&2; fail "disable-tunnel"; }
+[ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files" ] || fail "disable-tunnel: profiles"
+[ -z "$(env_value TAGAVE_TUNNEL_URL "$work/tun/.env")" ] || fail "disable-tunnel: TAGAVE_TUNNEL_URL still set"
+[ -f "$work/tun/secrets/tunnel-token" ] || fail "disable-tunnel: deleted the token file without --delete-data"
+[ "$(env_value PUBLIC_URL "$work/tun/.env")" = "https://music.example.com" ] || fail "disable-tunnel: changed PUBLIC_URL"
+grep -q 'PUBLIC_URL' "$work/tun-off.log" || fail "disable-tunnel: does not say PUBLIC_URL stays"
+[ "$(services "$work/tun")" = "app postgres worker-files worker-identify " ] || fail "disable-tunnel: services are $(services "$work/tun")"
+"$installer" disable-tunnel --dir "$work/tun" --yes --no-start --delete-data </dev/null >"$work/tun-off2.log" 2>&1 \
+  || { cat "$work/tun-off2.log" >&2; fail "disable-tunnel --delete-data"; }
+[ ! -e "$work/tun/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token file"
+# Without the profile the app gets no tunnel URL.
+render "$work/all" | grep -q '"TAGAVE_TUNNEL_URL": ""' || fail "tunnel: the app has a tunnel URL without the profile"
+pass "disable-tunnel removes the profile and the URL, keeps PUBLIC_URL and the token unless --delete-data"
+
 # --- version pinning ----------------------------------------------------------
 # A fake GitHub releases API: install-tagave.sh reads $TAGAVE_RELEASES_API/latest.
 mkdir -p "$work/releases"
@@ -536,6 +667,8 @@ case "$1" in
     fi ;;
   exec)
     case "$*" in
+      # FAKE_SETUP_CODE: the pending setup code the doctor prints.
+      *"cli.js setup-code"*) [ "${FAKE_APP_DOWN:-0}" = "1" ] || echo "${FAKE_SETUP_CODE:-No setup pending}" ;;
       *" app node "*) [ "${FAKE_APP_DOWN:-0}" = "1" ] || printf '%s ok ok ok pass\n' "$(cat "$FAKE_STATE/version")" ;;
       *psql*) cat >/dev/null; echo "${FAKE_FILE_WORKERS:-0}" ;;
       *pg_dump*) printf 'PGDMP fake dump' ;;
@@ -569,7 +702,10 @@ printf '0.4.1' >"$work/state/version"
 fake status --dir "$work/upd" >"$work/status.log" 2>&1 || { cat "$work/status.log" >&2; fail "status"; }
 grep -q 'Running now: *0.4.1' "$work/status.log" || fail "status: does not show the running version"
 grep -q 'tagave 0.5.0 is out' "$work/status.log" || fail "status: does not offer 0.5.0"
-pass "status shows the running version and the newer release"
+grep -q 'Setup code' "$work/status.log" && fail "status: shows a setup code line when no setup is pending"
+FAKE_SETUP_CODE=ABCD-EFGH fake status --dir "$work/upd" >"$work/status-code.log" 2>&1 || { cat "$work/status-code.log" >&2; fail "status, setup pending"; }
+grep -q 'Setup code: *ABCD-EFGH' "$work/status-code.log" || fail "status: does not show the pending setup code"
+pass "status shows the running version, the newer release and a pending setup code"
 
 fake update --dir "$work/upd" --dry-run >"$work/dry.log" 2>&1 || { cat "$work/dry.log" >&2; fail "update --dry-run"; }
 grep -q 'Dry run: nothing changed' "$work/dry.log" || fail "update --dry-run: no dry-run notice"
