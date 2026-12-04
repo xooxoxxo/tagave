@@ -346,7 +346,9 @@ while [ "$#" -gt 0 ]; do
     --yes|-y)            ASSUME_YES=1; shift ;;
     --no-start)          NO_START=1; shift ;;
     --help|-h)           usage; exit 0 ;;
-    *)                   die "unknown option: ${1%%=*} (see --help)" ;;
+    -*)                  die "unknown option: ${1%%=*} (see --help)" ;;
+    # not repeated: it could be a token typed in the wrong place
+    *)                   die "unexpected argument (see --help)" ;;
   esac
 done
 
@@ -1704,10 +1706,13 @@ carry_over_settings() {
 
 # merge_origins EXCLUDE LIST...: the origins in the comma-separated LISTs,
 # once each and in order, without a trailing slash, an empty one or EXCLUDE.
+# An origin is a scheme, a host name and a port, none case-sensitive, so
+# they are compared and written in lower case.
 merge_origins() {
-  local exclude="${1%/}"
+  local exclude
+  exclude="$(printf '%s' "${1%/}" | tr '[:upper:]' '[:lower:]')"
   shift
-  printf '%s\n' "$@" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|/*$||' \
+  printf '%s\n' "$@" | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|/*$||' \
     | awk -v ex="$exclude" 'NF && $0 != ex && !seen[$0]++' | paste -sd, - || true
 }
 
@@ -2993,16 +2998,25 @@ run_status() {
   fi
 }
 
-# show_setup_code: the setup code line, while tagave waits for its first
+# pending_setup_code: the setup code, while tagave waits for its first
 # account (tagave-doctor setup-code in the app container). Nothing when no
 # setup is pending, or when the app does not answer.
-show_setup_code() {
+pending_setup_code() {
   local code
   code="$(compose exec -T app node packages/doctor/dist/cli.js setup-code 2>/dev/null | tail -n 1 || true)"
-  if printf '%s' "$code" | grep -Eqx '[A-Za-z0-9]{4}-[A-Za-z0-9]+'; then
-    say "  Setup code:       $code (asked for when the first account is made)"
-  fi
+  if printf '%s' "$code" | grep -Eqx '[A-Za-z0-9]{4}-[A-Za-z0-9]+'; then printf '%s' "$code"; fi
 }
+
+# show_setup_code: the setup code line of status. Only status, the app's log
+# and tagave-doctor setup-code show the code itself.
+show_setup_code() {
+  local code
+  code="$(pending_setup_code)"
+  [ -z "$code" ] || say "  Setup code:       $code (asked for when the first account is made)"
+}
+
+# file_owner FILE: "uid:gid" of FILE (GNU stat, then BSD stat).
+file_owner() { stat -c '%u:%g' "$1" 2>/dev/null || stat -f '%u:%g' "$1" 2>/dev/null; }
 
 # ---------------------------------------------------------------------------
 # enable-updater and disable-updater
@@ -3265,8 +3279,8 @@ read_tunnel_token() {
       || die "cannot read the tunnel token file $TUNNEL_TOKEN_FILE"
     IFS= read -r raw <"$TUNNEL_TOKEN_FILE" || true
   elif [ -n "$TTY" ]; then
-    say "  The tunnel token is on the tunnel's page in the Cloudflare dashboard (Zero Trust >"
-    say "  Networks > Tunnels > your tunnel > the install command). It is not shown as you type."
+    say "  The tunnel token is in the install command Cloudflare shows for the tunnel"
+    say "  (Networking > Tunnels > your tunnel): the long string at its end. It is not shown as you type."
     printf '%s' "Tunnel token: " >"$TTY"
     IFS= read -rs raw <"$TTY" || raw=""
     printf '\n' >"$TTY"
@@ -3281,9 +3295,7 @@ read_tunnel_token() {
 }
 
 # write_tunnel_token FILE: TUNNEL_TOKEN into FILE, mode 600, in a folder only
-# this user can open. cloudflared runs as this user (TAGAVE_TUNNEL_USER) so
-# it can read the file; when the installer runs as root, the file goes to
-# cloudflared's own user instead, so the container needs no root.
+# this user can open. (run_enable_tunnel settles who owns it.)
 write_tunnel_token() {
   local file="$1" tmp
   ( umask 077; mkdir -p "$(dirname "$file")" )
@@ -3291,9 +3303,6 @@ write_tunnel_token() {
   tmp="$(dirname "$file")/.tunnel-token.tmp.$$"
   ( umask 077; printf '%s\n' "$TUNNEL_TOKEN" >"$tmp" )
   chmod 600 "$tmp"
-  if [ "$(id -u)" = 0 ]; then
-    chown 65532:65532 "$tmp" || { rm -f "$tmp"; die "could not hand the token file to cloudflared's user (65532)"; }
-  fi
   mv -f "$tmp" "$file"
 }
 
@@ -3313,19 +3322,38 @@ run_enable_tunnel() {
   token_file="$INSTALL_DIR/secrets/tunnel-token"
   check_docker
 
-  old_url="$(env_get PUBLIC_URL "$env_file")"
+  old_url="$(env_get PUBLIC_URL "$env_file" | tr '[:upper:]' '[:lower:]')"
   old_url="${old_url%/}"
   if [ -z "$PUBLIC_URL" ] && has_tunnel_profile "$env_file"; then
     case "$old_url" in https://*) default_url="$old_url" ;; esac
   fi
-  ask PUBLIC_URL "The tunnel's public address (its public hostname in Cloudflare), e.g. https://music.example.com" "$default_url"
-  PUBLIC_URL="${PUBLIC_URL%/}"
+  ask PUBLIC_URL "The tunnel's public address (its Published application route in Cloudflare), e.g. https://music.example.com" "$default_url"
+  # Scheme and host name are case-insensitive: one spelling everywhere.
+  PUBLIC_URL="$(printf '%s' "${PUBLIC_URL%/}" | tr '[:upper:]' '[:lower:]')"
   [ -n "$PUBLIC_URL" ] || die "enable-tunnel needs the tunnel's public address: --public-url https://music.example.com"
   [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] \
     || die "--public-url must be an https address with no path, e.g. https://music.example.com (not '$PUBLIC_URL')"
 
+  # Before anything is asked for or written: compose files from an older
+  # release have no tunnel service, and an https PUBLIC_URL without the
+  # tunnel would leave tagave at an address nothing serves.
+  compose --profile tunnel config --services 2>/dev/null | grep -x tunnel >/dev/null \
+    || die "the compose files in $INSTALL_DIR have no tunnel service (they come from an older release). Run ./install-tagave.sh update to a release with the tunnel first, then run this again. Nothing changed."
+
   TUNNEL_TOKEN=""
   if [ -n "$TUNNEL_TOKEN_FILE" ] || [ ! -s "$token_file" ]; then read_tunnel_token; fi
+  # cloudflared runs as the owner of the token file (TAGAVE_TUNNEL_USER). As
+  # root the file goes to cloudflared's own user (65532, the image's default)
+  # so the container needs no root; otherwise a new file is this user's, and a
+  # kept one keeps its owner, whoever wrote it.
+  if [ "$(id -u)" = 0 ]; then
+    tunnel_user=""
+  elif [ -n "$TUNNEL_TOKEN" ]; then
+    tunnel_user="$(id -u):$(id -g)"
+  else
+    tunnel_user="$(file_owner "$token_file")" \
+      || die "cannot tell who owns $token_file. Run this again with sudo, or as the user who first ran enable-tunnel."
+  fi
 
   if [ -n "$old_url" ] && [ "$old_url" != "$PUBLIC_URL" ]; then
     case "$old_url" in https://*) keep_old="$old_url" ;; *) drop_old="$old_url" ;; esac
@@ -3344,7 +3372,7 @@ run_enable_tunnel() {
   say "  cloudflared connects out to Cloudflare and serves tagave at $PUBLIC_URL;"
   say "  no port is opened on this computer or your router. Everyone who opens that"
   say "  address, at home too, streams through Cloudflare. In the Cloudflare dashboard,"
-  say "  the public hostname's service is http://app:3000."
+  say "  the tunnel's Published application route has the Service URL http://app:3000."
   say "  - tagave's address becomes $PUBLIC_URL (PUBLIC_URL)."
   [ -z "$keep_old" ] || say "  - $keep_old keeps working for password sign-in (ALLOWED_ORIGINS)."
   [ -z "$drop_old" ] || say "  - $drop_old stops working for sign-in: over https the session cookie is Secure, and browsers drop it over plain http."
@@ -3369,7 +3397,9 @@ run_enable_tunnel() {
     ok "secrets/tunnel-token is kept (--tunnel-token-file replaces it)"
   fi
   TUNNEL_TOKEN=""
-  [ "$(id -u)" = 0 ] || tunnel_user="$(id -u):$(id -g)"
+  if [ "$(id -u)" = 0 ]; then
+    chown 65532:65532 "$token_file" || die "could not hand secrets/tunnel-token to cloudflared's user (65532)"
+  fi
   profiles="$(env_get COMPOSE_PROFILES "$env_file")"
   if ! has_tunnel_profile "$env_file"; then
     set_env_key "$env_file" COMPOSE_PROFILES "${profiles:+$profiles,}tunnel"
@@ -3380,8 +3410,6 @@ run_enable_tunnel() {
   set_env_key "$env_file" TAGAVE_TUNNEL_USER "$tunnel_user"
   set_env_key "$env_file" TAGAVE_PLAYER_BIND "$bind"
   ok "COMPOSE_PROFILES=$(env_get COMPOSE_PROFILES "$env_file"), PUBLIC_URL=$PUBLIC_URL, ALLOWED_ORIGINS=$new_origins, TAGAVE_TUNNEL_URL, TAGAVE_PLAYER_BIND=$bind in .env"
-  has_service tunnel \
-    || die "the compose files in $INSTALL_DIR have no tunnel service (they come from an older release). Run ./install-tagave.sh update to a release with the tunnel first; .env already has the settings."
   validate_compose
 
   if [ "$NO_START" = "1" ]; then
@@ -3406,8 +3434,8 @@ run_enable_tunnel() {
     compose logs --tail 20 tunnel >&2 || true
     die "cloudflared did not keep running. The log above says why (a wrong token says so); fix it and run this again, or remove it with ./install-tagave.sh disable-tunnel."
   fi
-  ok "cloudflared runs; tagave answers at $PUBLIC_URL (its public hostname's service: http://app:3000)"
-  show_setup_code
+  ok "cloudflared runs; tagave answers at $PUBLIC_URL (the route's Service URL: http://app:3000)"
+  [ -z "$(pending_setup_code)" ] || say "  Setup pending: ./install-tagave.sh status shows the setup code"
 }
 
 # Removes cloudflared and turns the profile off. PUBLIC_URL stays (the owner

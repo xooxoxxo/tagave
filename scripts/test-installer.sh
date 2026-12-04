@@ -527,6 +527,39 @@ run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>
 [ "$(grep -c '^ALLOWED_ORIGINS=' "$work/tun/.env")" = 1 ] || fail "tunnel: an installer re-run wrote ALLOWED_ORIGINS twice"
 pass "re-running the installer keeps the tunnel, its settings and the allowed origins"
 
+# Origins differ only in case or a trailing slash: one entry each, lower case.
+cp -R "$work/all" "$work/tun-case"
+set_public_url "$work/tun-case" https://G9.Tail.ts.net/
+printf 'ALLOWED_ORIGINS=HTTP://LOCALHOST:3100/,https://g9.tail.ts.net,https://Music.Example.com/\n' >>"$work/tun-case/.env"
+"$installer" enable-tunnel --dir "$work/tun-case" --yes --no-start --tunnel-token-file "$work/tunnel-token-src" --public-url HTTPS://Music.Example.COM/ </dev/null >"$work/tun-case.log" 2>&1 \
+  || { cat "$work/tun-case.log" >&2; fail "enable-tunnel, origins in mixed case"; }
+[ "$(env_value PUBLIC_URL "$work/tun-case/.env")" = "https://music.example.com" ] || fail "enable-tunnel: PUBLIC_URL not in lower case: $(env_value PUBLIC_URL "$work/tun-case/.env")"
+[ "$(env_value ALLOWED_ORIGINS "$work/tun-case/.env")" = "http://localhost:3100,https://g9.tail.ts.net" ] \
+  || fail "enable-tunnel: origins differing in case or a trailing slash were kept twice: $(env_value ALLOWED_ORIGINS "$work/tun-case/.env")"
+pass "enable-tunnel compares origins without case or a trailing slash"
+
+# The tunnel user follows the token file: a kept token keeps its owner, and as
+# root the file goes to cloudflared's user (65532) with the key left empty.
+set_tunnel_user() {
+  sed "s|^TAGAVE_TUNNEL_USER=.*|TAGAVE_TUNNEL_USER=$2|" "$1/.env" >"$1/.env.new" && mv "$1/.env.new" "$1/.env" && chmod 600 "$1/.env"
+}
+cp -R "$work/tun-case" "$work/tun-user"
+set_tunnel_user "$work/tun-user" 4242:4242
+"$installer" enable-tunnel --dir "$work/tun-user" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun-user.log" 2>&1 \
+  || { cat "$work/tun-user.log" >&2; fail "enable-tunnel, kept token"; }
+[ "$(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")" = "$(id -u):$(id -g)" ] \
+  || fail "enable-tunnel: a kept token does not set the tunnel user to the file's owner: $(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")"
+# As root (a stand-in id and chown): the kept file is handed to 65532.
+mkdir -p "$work/rootbin"
+printf '#!/bin/sh\ncase "$1" in -u|-g) echo 0 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$work/rootbin/id"
+printf '#!/bin/sh\necho "$*" >>"%s"\n' "$work/chown.log" >"$work/rootbin/chown"
+chmod +x "$work/rootbin/id" "$work/rootbin/chown"
+PATH="$work/rootbin:$PATH" "$installer" enable-tunnel --dir "$work/tun-user" --yes --no-start --public-url https://music.example.com </dev/null >"$work/tun-root.log" 2>&1 \
+  || { cat "$work/tun-root.log" >&2; fail "enable-tunnel as root, kept token"; }
+[ -z "$(env_value TAGAVE_TUNNEL_USER "$work/tun-user/.env")" ] || fail "enable-tunnel as root: TAGAVE_TUNNEL_USER is not empty (cloudflared would not run as 65532)"
+grep -qx "65532:65532 $work/tun-user/secrets/tunnel-token" "$work/chown.log" || fail "enable-tunnel as root: a kept token file was not handed to 65532 ($(cat "$work/chown.log" 2>/dev/null))"
+pass "the tunnel user follows the token file, also when the token is kept or the installer runs as root"
+
 # A plain-http old address is not kept, and the log names it; --keep-player-port.
 cp -R "$work/player" "$work/tun-http"
 set_public_url "$work/tun-http" http://192.168.1.10:3100
@@ -556,7 +589,24 @@ for form in "--tunnel-token $tunnel_token" "--tunnel-token=$tunnel_token"; do
   grep -qF -- '--tunnel-token-file' "$work/tun-argv.log" || fail "enable-tunnel: a token on the command line is refused without pointing at --tunnel-token-file"
   grep -qF "$tunnel_token" "$work/tun-argv.log" && fail "enable-tunnel: the refusal printed the token"
 done
-pass "enable-tunnel refuses the file worker computer and a token on the command line"
+# A bare word is refused without being repeated (it could be a token typed in the wrong place).
+if "$installer" enable-tunnel --dir "$work/tun" --yes --no-start "$tunnel_token" </dev/null >"$work/tun-bare.log" 2>&1; then
+  fail "enable-tunnel: accepted a bare argument"
+fi
+grep -q 'unexpected argument' "$work/tun-bare.log" || fail "enable-tunnel: a bare argument is refused without saying so"
+grep -qF "$tunnel_token" "$work/tun-bare.log" && fail "enable-tunnel: the refusal of a bare argument printed it"
+# Compose files from before the tunnel: refused before anything is asked or written.
+cp -R "$work/all" "$work/tun-old"
+# (an older release's compose file: no service named tunnel)
+sed 's/^  tunnel:$/  not-the-tunnel:/' "$repo/deploy/compose.yml" >"$work/tun-old/compose.yml"
+cp "$work/tun-old/.env" "$work/tun-old-env-before"
+if "$installer" enable-tunnel --dir "$work/tun-old" --yes --no-start "${tunnel_args[@]}" </dev/null >"$work/tun-old.log" 2>&1; then
+  fail "enable-tunnel: went ahead with compose files that have no tunnel service"
+fi
+grep -q 'no tunnel service' "$work/tun-old.log" || fail "enable-tunnel: old compose files refused without saying why"
+cmp -s "$work/tun-old/.env" "$work/tun-old-env-before" || fail "enable-tunnel: changed .env before finding there is no tunnel service"
+[ ! -e "$work/tun-old/secrets" ] || fail "enable-tunnel: wrote the token before finding there is no tunnel service"
+pass "enable-tunnel refuses the file worker computer, a token on the command line, a bare argument and old compose files"
 
 # disable-tunnel keeps the token file and PUBLIC_URL; --delete-data removes the token.
 "$installer" disable-tunnel --dir "$work/tun" --yes --no-start </dev/null >"$work/tun-off.log" 2>&1 \
