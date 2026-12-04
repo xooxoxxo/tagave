@@ -73,12 +73,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('first-run and system check rout
     const before = await getDb().select({ id: users.id }).from(users).limit(1);
     const first = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required' });
     expect(first.statusCode).toBe(200);
-    expect(first.json()).toEqual({ setupRequired: before.length === 0 });
+    expect(first.json()).toMatchObject({ setupRequired: before.length === 0 });
 
     await addUser('owner');
     const second = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required' });
     expect(second.statusCode).toBe(200);
-    expect(second.json()).toEqual({ setupRequired: false });
+    expect(second.json()).toEqual({ setupRequired: false, setupCodeRequired: false });
   });
 
   it('system checks need a signed-in owner', async () => {

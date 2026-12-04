@@ -18,6 +18,7 @@ export const setupRequestSchema = z.object({
   password: z.string().min(12).max(128).describe('Account password (12 to 128 characters, the Better Auth rule)'),
   displayName: z.string().min(1).describe('Display name for the owner'),
   contactString: z.string().url().or(z.string().email()).describe('Contact URL or email for provider User-Agent headers (required by spec Section 10.2.3)'),
+  setupCode: z.string().max(64).optional().describe('The setup code from the server log, needed from outside the network or through a proxy'),
 }).strict();
 
 export type SetupRequest = z.infer<typeof setupRequestSchema>;

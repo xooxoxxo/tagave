@@ -9,6 +9,8 @@ import { APPS, ledgerEntries } from '@tagave/core/facets';
 import { turnOffDisallowedDevApps } from './lib/devApps.js';
 import { AuthConfigError, fastifyTrustProxy, parseTrustProxy, createAuth, ensureCredentialAccounts, passkeysCanWork, readAuthEnv } from '@tagave/auth';
 import { readBuildInfo } from '@tagave/core';
+import { ensureSetupCode, formatSetupCode } from '@tagave/core/setup-code';
+import { setupCodeDir } from './lib/setupCode.js';
 import { createForwardedObserver, migrateOnBoot } from '@tagave/doctor';
 import { startUpdateChecks } from './routes/core/updates.js';
 import { startPlayerScanWorker } from './lib/player.js';
@@ -150,6 +152,18 @@ try {
   const healed = await ensureCredentialAccounts(authHandle.sql);
   if (healed > 0) logger.info(`Created the sign-in account for ${healed} user(s) written by an older version`);
   logger.info('Database initialized successfully');
+
+  // A fresh install: the setup code that creating the owner from outside the
+  // network (or through a proxy) asks for. The same check setup makes.
+  try {
+    const anyUser = await authHandle.sql`select 1 from users limit 1`;
+    if (anyUser.length === 0) {
+      const code = await ensureSetupCode(setupCodeDir());
+      logger.info(`Setup code: ${formatSetupCode(code)} (needed to create the owner from outside your network)`);
+    }
+  } catch (err) {
+    logger.error({ err }, 'Could not write the setup code: make CACHE_DIR writable and restart');
+  }
 
   // The module ledger: a row for every app and in-process module this build
   // carries (new ones at their default switch), versions brought up to date.

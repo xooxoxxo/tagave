@@ -52,6 +52,16 @@ async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
 
+  // The pending setup code (no database needed): CACHE_DIR, then ~/tagave-cache, as the api resolves it
+  if (command === 'setup-code') {
+    const os = await import('node:os');
+    const { defaultCacheDir } = await import('@tagave/core');
+    const { readSetupCode, formatSetupCode } = await import('@tagave/core/setup-code');
+    const code = await readSetupCode(process.env.CACHE_DIR || defaultCacheDir(os.homedir()));
+    console.log(code ? formatSetupCode(code) : 'No setup pending');
+    process.exit(0);
+  }
+
   // Check for DATABASE_URL
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {

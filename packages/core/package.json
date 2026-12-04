@@ -11,6 +11,7 @@
     "./tags": "./dist/tags/mapping.js",
     "./player": "./dist/player/index.js",
     "./net": "./dist/net/index.js",
+    "./setup-code": "./dist/setupCode.js",
     "./scrobble": "./dist/scrobble/index.js",
     "./mc": "./dist/mc/index.js",
     "./facets": "./dist/facets/index.js",
