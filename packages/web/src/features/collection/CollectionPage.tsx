@@ -24,15 +24,21 @@
  * purchase, matrix / runout and barcode ("Edit details" in its menu). Shelf
  * without files lists the records with no album on disk; the owner can Get
  * an album through Lidarr from there, one or up to 25 selected at once.
+ *
+ * Offline (or the server out of reach) with a pocket index on this device:
+ * the offline status line and a plain list of the stored records, narrowed
+ * by the search box above it; nothing to edit. Without one, the page's own
+ * loading and error states stay.
  */
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import type { CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
+import { forwardRef, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { BarcodeLookupView, CollectionLidarrView, CollectorFieldsView } from '@tagave/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCollectionSources, useCollection, useSyncCollection, useRemapCollection, useMapCollectionItem, useUnmapCollectionItem, useCollectionOptions, useAddCollectionItem, useCommitCollectionRemoval, useInvalidatePhysical, useRetryPush, useKeepBothCopies, useCollectionSuggestions, useLinkCollectionItem, isAlreadyOwned } from '../../lib/hooks/useLibrary';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import { useCan } from '../../lib/auth/usePermissions';
 import {
-  Badge, Button, Collapse, CoverArt, EmptyState, LinkButton, Menu, OnDiskIcon, PageShell, Tabs, confirmDialog, showToast, type MenuItem,
+  Badge, Button, Collapse, CoverArt, EmptyState, IconButton, LinkButton, Menu, OnDiskIcon, PageShell, ScanIcon, Tabs, confirmDialog, showToast, type MenuItem,
 } from '../../ui/primitives';
 import { WantlistSection } from './WantlistSection';
 import { useLidarrGet } from '../care/useLidarr';
@@ -40,10 +46,46 @@ import { useMediaQuery } from '../../lib/hooks/useMediaQuery';
 import { shortDate } from '../../lib/format/time';
 import { groupCopies, mediaOf, type CopyGroup } from './collectionGroups';
 import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './collectionRemoval';
+import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
+import { usePocketReaderId, usePocketStatus } from '../../lib/offline/pocketSync';
+import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
+import { answerWithPocket, filterPocketRows, pocketHasRows, pocketLibraryFor, pocketOwnerFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
+import { useAppDown } from '../../lib/api/appDown';
+import { collectionQuery, librariesQuery } from '../../lib/hooks/useLibrary';
+import { musicLibraryId } from '../../lib/hooks/useCurrentLibrary';
 import styles from './CollectionPage.module.css';
+
+export { pocketRecordLine };
 
 // loaded the first time a copy's details open
 const PhysicalCopyDrawer = lazy(() => import('./PhysicalCopyDrawer').then((m) => ({ default: m.PhysicalCopyDrawer })));
+/** The header's phone layout (PageShell.module.css): Scan is an icon there, so the actions keep one row. */
+export const HEADER_PHONE_QUERY = '(max-width: 640px)';
+
+/** Scan: its word on a desktop, the barcode icon on a phone. */
+export const ScanButton = forwardRef<HTMLButtonElement, { narrow: boolean; onClick: () => void }>(({ narrow, onClick }, ref) => (
+  narrow
+    ? <IconButton ref={ref} label="Scan a barcode" title="Scan a barcode" onClick={onClick}><ScanIcon /></IconButton>
+    : <Button ref={ref} variant="secondary" onClick={onClick}>Scan</Button>
+));
+ScanButton.displayName = 'ScanButton';
+
+/**
+ * The page and its two sheets, the sheets always at the same place in the
+ * tree: the pocket list and the full page swap as the network comes and goes,
+ * and an open scanner or a half-typed record must not be mounted again.
+ */
+export function withSheets(page: ReactNode, drawer: ReactNode, scanner: ReactNode) {
+  return <>{page}{drawer}{scanner}</>;
+}
+
+/** The header's actions: a tighter gap on a phone, so Add a record, Scan, Sync now and more share one row at 390px. */
+export function CollectionActions({ children }: { children: ReactNode }) {
+  return <div className={styles.headerActions}>{children}</div>;
+}
+
+// loaded the first time Scan is pressed (the camera and the barcode reader with it)
+const BarcodeScannerSheet = lazy(() => import('./BarcodeScannerSheet').then((m) => ({ default: m.BarcodeScannerSheet })));
 
 export type View = 'active' | 'physical_only' | 'unmapped' | 'duplicates';
 
@@ -172,6 +214,8 @@ export function CollectionPage() {
   const { libraryId } = useCurrentLibrary();
   // keeping the collection is library care; a listener browses it
   const canCare = useCan('library.edit');
+  // the scanner reads (catalog.read): a listener checks a record too; adding from it is care
+  const canScan = useCan('catalog.read');
   const canConnect = useCan('system.manage');
   // the tab lives in the URL (?view=), so Back from a record's album lands on it
   const navigate = useNavigate();
@@ -191,10 +235,42 @@ export function CollectionPage() {
   const hasCollection = !!source || !!localSource || relayedSources.length > 0;
   // the copy drawer: a sheet from the bottom on a phone, from the right on a desktop
   const phone = useMediaQuery('(max-width: 720px), (pointer: coarse)');
-  const [drawer, setDrawer] = useState<{ open: boolean; item: CollectionItem | null }>({ open: false, item: null });
+  const [drawer, setDrawer] = useState<{ open: boolean; item: CollectionItem | null; barcode?: string; lookup?: BarcodeLookupView | null }>({ open: false, item: null });
   const [drawerWanted, setDrawerWanted] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const openDrawer = (item: CollectionItem | null) => { setDrawerWanted(true); setDrawer({ open: true, item }); };
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanWanted, setScanWanted] = useState(false);
+  const scanButton = useRef<HTMLButtonElement>(null);
+  const openScanner = () => { setScanWanted(true); setScanOpen(true); };
+  // Add to shelf from the scanner: the add form starts with its barcode and its answer
+  const addScanned = (code: string, view: BarcodeLookupView | null) => {
+    setScanOpen(false);
+    setDrawerWanted(true);
+    setDrawer({ open: true, item: null, barcode: code, lookup: view });
+  };
+  const scanner = scanWanted && (
+    <Suspense fallback={null}>
+      <BarcodeScannerSheet libraryId={libraryId} canEdit={canCare} open={scanOpen} onOpenChange={setScanOpen} side={phone ? 'bottom' : 'right'}
+        onAdd={addScanned} returnFocus={scanButton} />
+    </Suspense>
+  );
+  const copyDrawer = drawerWanted && (
+    <Suspense fallback={null}>
+      <PhysicalCopyDrawer
+        libraryId={libraryId}
+        open={drawer.open}
+        onOpenChange={(open) => setDrawer((d) => ({ ...d, open }))}
+        side={phone ? 'bottom' : 'right'}
+        item={drawer.item}
+        returnFocus={drawer.item ? undefined : drawer.barcode ? scanButton : addButton}
+        initialBarcode={drawer.barcode}
+        initialLookup={drawer.lookup}
+      />
+    </Suspense>
+  );
+  const narrowHeader = useMediaQuery(HEADER_PHONE_QUERY);
+  const scanAction = canScan && <ScanButton ref={scanButton} narrow={narrowHeader} onClick={openScanner} />;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Shelf without files refreshes while a Lidarr request moves, as the artist page does
   const [lidarrPolling, setLidarrPolling] = useState(false);
@@ -286,6 +362,54 @@ export function CollectionPage() {
     }
   };
 
+  // offline (or the server out of reach): the records stored in the pocket index
+  const pocketStatus = usePocketStatus();
+  const readerId = usePocketReaderId();
+  const pocketLib = pocketLibraryFor(pocketStatus, libraryId, readerId);
+  const pocketOwner = pocketOwnerFor(pocketStatus, readerId);
+  // With records in it, the server has 2 s (none offline or while the app is
+  // down) to answer the list before the pocket does; a later server answer
+  // then takes its place on the next render (answerWithPocket).
+  const queryClient = useQueryClient();
+  const { down } = useAppDown();
+  const hasIndex = !!pocketLib && !!pocketOwner && pocketHasRows(pocketStatus) && (pocketStatus.counts?.physical ?? 0) > 0;
+  const reachable = pocketStatus.online && !down;
+  const pocketAnswer = useQuery({
+    queryKey: ['pocket-collection', pocketLib, pocketOwner, view, pageSize, pocketStatus.snapshot, pocketStatus.syncedAt, reachable],
+    networkMode: 'offlineFirst',
+    queryFn: async ({ queryKey }) => (await answerWithPocket<PocketRow[] | 'network'>(
+      async () => {
+        // the same requests the page makes (shared while in flight): the libraries, then this list
+        const lib = musicLibraryId(await queryClient.fetchQuery(librariesQuery()));
+        if (lib && lib === pocketLib) await queryClient.fetchQuery(collectionQuery(lib, { view, limit: pageSize }));
+        return 'network';
+      },
+      async () => {
+        // only while the copy is still this owner's (pocketDb checks it with the rows)
+        const rows = await (await openPocket()).list(pocketLib!, pocketOwner!, 'physical');
+        return rows.length > 0 ? rows : null;
+      },
+      () => queryClient.setQueryData(queryKey, 'network'),
+      { isOnline: () => reachable },
+    )).value,
+    enabled: hasIndex,
+    retry: false,
+    gcTime: 0,
+  });
+  const pocketRecords = Array.isArray(pocketAnswer.data) ? pocketAnswer.data : null;
+
+  if (hasIndex && pocketRecords) {
+    return withSheets(
+      <PageShell title="Physical collection" alignActionsWithTitle actions={scanAction}>
+        {/* while the app is down, the app-wide line says it (AppDownHost) */}
+        {!down && <PocketStatusLine status={{ ...pocketStatus, online: false }} />}
+        <PocketRecords records={pocketRecords} />
+      </PageShell>,
+      copyDrawer,
+      scanner,
+    );
+  }
+
   const copyCount = Math.max(0, counts.total - counts.removed);
   const subtitle = hasCollection ? (
     <span className={styles.meta}>
@@ -297,38 +421,41 @@ export function CollectionPage() {
   ) : undefined;
 
   if (sources.isLoading) {
-    return <PageShell title="Physical collection" subtitle={subtitle}><p className={styles.loading}>Loading…</p></PageShell>;
+    return withSheets(<PageShell title="Physical collection" subtitle={subtitle}><p className={styles.loading}>Loading…</p></PageShell>, copyDrawer, scanner);
   }
 
   const visibleViews = VIEWS.filter((v) => v.key !== 'duplicates' || duplicates > 0 || view === 'duplicates');
   const current = VIEWS.find((v) => v.key === view)!;
 
-  return (
+  return withSheets(
     <PageShell
       title="Physical collection"
       subtitle={subtitle}
       alignActionsWithTitle
-      actions={hasCollection && canCare && (
-        <>
+      // Scan is reading (catalog.read): a listener has it without the care actions around it
+      actions={hasCollection && (canCare ? (
+        <CollectionActions>
           {source?.status === 'syncing' && <span className={styles.statusChip} role="status">Syncing…</span>}
           {source
             ? <Button variant="secondary" onClick={() => setShowAddForm(!showAddForm)} aria-expanded={showAddForm}>Add a record</Button>
             : <Button ref={addButton} variant="secondary" onClick={() => openDrawer(null)}>Add a record</Button>}
+          {scanAction}
           {source && <Button variant="secondary" onClick={() => sync.mutate()} disabled={sync.isPending || source.status === 'syncing'}>Sync now</Button>}
           {source && (
             <Menu label="More collection actions" items={[
               { key: 'remap', label: 'Re-run mapping', disabled: remap.isPending || source.status === 'syncing', onSelect: () => remap.mutate() },
             ]} />
           )}
-        </>
-      )}
+        </CollectionActions>
+      ) : scanAction)}
     >
       {!hasCollection ? (
         <EmptyState
           title="No records yet"
-          action={(canCare || canConnect) ? (
+          action={(canCare || canScan || canConnect) ? (
             <div className={styles.emptyActions}>
               {canCare && <Button ref={addButton} onClick={() => openDrawer(null)}>Add a record</Button>}
+              {canScan && <ScanButton ref={scanButton} narrow={false} onClick={openScanner} />}
               {canConnect && <LinkButton variant="secondary" to="/settings/$section" params={{ section: 'modules' }} hash="integrations">Connect Discogs</LinkButton>}
             </div>
           ) : undefined}
@@ -436,20 +563,72 @@ export function CollectionPage() {
           <p className={styles.footer}>Data provided by <a href="https://www.discogs.com" target="_blank" rel="noopener noreferrer">Discogs</a>. tagave uses the Discogs API but is not affiliated with, sponsored or endorsed by Discogs. Discogs is a trademark of Zink Media, LLC.</p>
         </>
       )}
-      {drawerWanted && (
-        <Suspense fallback={null}>
-          <PhysicalCopyDrawer
-            libraryId={libraryId}
-            open={drawer.open}
-            onOpenChange={(open) => setDrawer((d) => ({ ...d, open }))}
-            side={phone ? 'bottom' : 'right'}
-            item={drawer.item}
-            returnFocus={drawer.item ? undefined : addButton}
-          />
-        </Suspense>
-      )}
       <WantlistSection />
-    </PageShell>
+    </PageShell>,
+    copyDrawer,
+    scanner,
+  );
+}
+
+/**
+ * The offline list's page: every record narrowed (and ranked) by the words,
+ * then the first `shown` of them, and whether there are more. The search
+ * covers the whole index; only the rows rendered are cut.
+ */
+export function pocketPage(records: PocketRow[], words: string, shown: number): { rows: PocketRow[]; more: boolean } {
+  const all = words.trim() ? rankPocketRows(filterPocketRows(records, words), words) : records;
+  return { rows: all.slice(0, shown), more: all.length > shown };
+}
+
+/**
+ * The records in the pocket index with the search box above them: 50 at a
+ * time with Show more, as the online list pages; typing searches them all
+ * and starts again from the first page.
+ */
+export function PocketRecords({ records }: { records: PocketRow[] }) {
+  const [words, setWords] = useState('');
+  const [shown, setShown] = useState(PAGE_SIZE);
+  const page = pocketPage(records, words, shown);
+  return (
+    <>
+      <input
+        type="search"
+        className={`${styles.formInput} ${styles.pocketSearch}`}
+        aria-label="Search records"
+        placeholder="Title or artist"
+        value={words}
+        onChange={(e) => { setWords(e.target.value); setShown(PAGE_SIZE); }}
+      />
+      {page.rows.length === 0 ? <p className={styles.empty}>Nothing here.</p> : <PocketCollectionList rows={page.rows} />}
+      {page.more && (
+        <div className={styles.more}>
+          <Button size="sm" variant="secondary" onClick={() => setShown((n) => n + PAGE_SIZE)}>Show more</Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The offline list: the records stored in the pocket index, read only. */
+export function PocketCollectionList({ rows }: { rows: PocketRow[] }) {
+  return (
+    <ul className={styles.list} data-pocket-records="">
+      {rows.map((row) => {
+        const line = pocketRecordLine(row);
+        return (
+          <li key={row.key} className={`${styles.row} ${styles.pocketRow}`}>
+            <div className={styles.itemInfo}>
+              <div className={styles.itemTitle}>{row.title ?? 'Untitled record'}</div>
+              <div className={styles.details}>
+                <span className={styles.itemArtist}>{row.artist ?? 'Unknown artist'}</span>
+                {line && <span>{line}</span>}
+                {row.hasLocal && <span className={styles.onDisk}><OnDiskIcon /> On disk</span>}
+              </div>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

@@ -8,6 +8,10 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { groupCopies, mediaOf } from './collectionGroups';
 import { flushRemovals, hiddenRemovals, isPendingRemoval, scheduleRemoval, undoRemoval, UNDO_MS } from './collectionRemoval';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { PocketRow } from '../../lib/offline/pocketDb';
+import { PocketCollectionList, PocketRecords, pocketPage, pocketRecordLine } from './CollectionPage';
 
 const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const copy = (id: string, discogsReleaseId: number, duplicateOf: string | null = null, pushState: string | null = 'synced') => ({ id, discogsReleaseId, duplicateOf, pushState });
@@ -125,3 +129,110 @@ describe('the page', () => {
     expect(tsx).toMatch(/Data provided by <a href="https:\/\/www\.discogs\.com"/);
   });
 });
+
+describe('offline: the records from the pocket index', () => {
+  const pocket = (fields: Partial<PocketRow> & Pick<PocketRow, 'id'>): PocketRow => ({
+    key: `lib:${fields.id}`, libraryId: 'lib', kind: 'physical', bucket: 0, title: null, artist: null, year: null,
+    releaseGroupId: null, quality: null, formatLabel: null, shelfLocation: null, barcode: null, lookup: [], hasLocal: false, search: '',
+    ...fields,
+  });
+
+  it('a record\'s line is its format and shelf, missing parts dropped', () => {
+    expect(pocketRecordLine(pocket({ id: 'p1', formatLabel: 'Vinyl', shelfLocation: 'B3' }))).toBe('Vinyl · Shelf B3');
+    expect(pocketRecordLine(pocket({ id: 'p2', formatLabel: 'Vinyl' }))).toBe('Vinyl');
+    expect(pocketRecordLine(pocket({ id: 'p3', shelfLocation: 'A1' }))).toBe('Shelf A1');
+    expect(pocketRecordLine(pocket({ id: 'p4' }))).toBe('');
+  });
+
+  it('lists title, artist, format and shelf, and On disk, with no actions', () => {
+    const html = renderToStaticMarkup(createElement(PocketCollectionList, {
+      rows: [
+        pocket({ id: 'p1', title: 'OK Computer', artist: 'Radiohead', formatLabel: 'Vinyl', shelfLocation: 'B3', hasLocal: true }),
+        pocket({ id: 'p2', title: 'Kid A', artist: 'Radiohead', formatLabel: 'CD' }),
+      ],
+    }));
+    expect(html).toContain('OK Computer');
+    expect(html).toContain('Radiohead');
+    expect(html).toContain('Vinyl · Shelf B3');
+    expect(html.match(/On disk/g)).toHaveLength(1);
+    expect(html).not.toMatch(/<button|<a /);
+    expect(html).not.toContain('—');
+  });
+});
+
+describe('the Scan button', () => {
+  it('is the barcode icon in the phone header, its word on a desktop', async () => {
+    const { ScanButton, HEADER_PHONE_QUERY } = await import('./CollectionPage');
+    expect(HEADER_PHONE_QUERY).toBe('(max-width: 640px)');
+    const phone = renderToStaticMarkup(createElement(ScanButton, { narrow: true, onClick: () => undefined }));
+    expect(phone).toContain('aria-label="Scan a barcode"');
+    expect(phone).toContain('<svg');
+    expect(phone).not.toMatch(/>Scan</);
+    const desktop = renderToStaticMarkup(createElement(ScanButton, { narrow: false, onClick: () => undefined }));
+    expect(desktop).toMatch(/>Scan</);
+    expect(desktop).not.toContain('<svg');
+  });
+});
+
+describe('the sheets', () => {
+  it('stay at the same place whether the pocket list or the full page shows', async () => {
+    const { withSheets } = await import('./CollectionPage');
+    const drawer = createElement('i', { id: 'drawer' });
+    const scanner = createElement('i', { id: 'scanner' });
+    const pocket = withSheets(createElement('section', null, 'pocket'), drawer, scanner);
+    const full = withSheets(createElement('section', null, 'full'), drawer, scanner);
+    const kids = (el: ReturnType<typeof withSheets>) => (el.props as { children: unknown[] }).children;
+    expect(kids(pocket)).toHaveLength(3);
+    expect(kids(pocket)[1]).toBe(drawer);
+    expect(kids(full)[1]).toBe(drawer);
+    expect(kids(pocket)[2]).toBe(scanner);
+    expect(kids(full)[2]).toBe(scanner);
+    // not opened yet: the place is still held
+    expect((withSheets('page', false, false).props as { children: unknown[] }).children).toEqual(['page', false, false]);
+  });
+});
+
+describe('the scanner on the page', () => {
+  const tsx = source('./CollectionPage.tsx');
+
+  it('Scan is for anyone who reads the catalog; adding from it needs library.edit', () => {
+    expect(tsx).toMatch(/const canScan = useCan\('catalog\.read'\);/);
+    expect(tsx).toMatch(/const scanAction = canScan && <ScanButton/);
+    expect(tsx).toMatch(/<BarcodeScannerSheet libraryId=\{libraryId\} canEdit=\{canCare\}/);
+  });
+
+  it('the offline list runs in a tab that went offline in place (offlineFirst, not paused)', () => {
+    expect(tsx).toMatch(/queryKey: \['pocket-collection'[^\n]*\n\s*networkMode: 'offlineFirst',/);
+  });
+});
+
+describe('the offline list: pages of 50, the search over every record', () => {
+  const rec = (n: number, title = `Record ${n}`): PocketRow => ({
+    key: `l:${n}`, libraryId: 'l', id: `r${n}`, kind: 'physical', bucket: 0, title, artist: 'Robin', year: null, releaseGroupId: null,
+    quality: null, formatLabel: 'Vinyl', shelfLocation: null, barcode: null, lookup: [], hasLocal: false, search: `${title} robin`.toLowerCase(),
+  });
+  const many = [...Array.from({ length: 119 }, (_, n) => rec(n)), rec(119, 'Zebra Crossing')];
+
+  it('shows the first 50 and says there is more, as the online list does', () => {
+    const page = pocketPage(many, '', 50);
+    expect(page.rows).toHaveLength(50);
+    expect(page.more).toBe(true);
+    expect(pocketPage(many, '', 150)).toMatchObject({ more: false });
+    expect(pocketPage(many, '', 150).rows).toHaveLength(120);
+  });
+
+  it('a search reaches a record past the first page', () => {
+    const page = pocketPage(many, 'zebra', 50);
+    expect(page.rows.map((r) => r.id)).toEqual(['r119']);
+    expect(page.more).toBe(false);
+  });
+
+  it('renders 50 rows and Show more, not every record', () => {
+    const html = renderToStaticMarkup(createElement(PocketRecords, { records: many }));
+    expect(html.match(/<li /g)).toHaveLength(50);
+    expect(html).toContain('Show more');
+    expect(html).toContain('aria-label="Search records"');
+    expect(renderToStaticMarkup(createElement(PocketRecords, { records: many.slice(0, 3) }))).not.toContain('Show more');
+  });
+});
+

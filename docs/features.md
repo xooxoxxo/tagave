@@ -28,6 +28,12 @@ Sync your physical collection with Discogs so your shelf and your files are one 
 
 No Discogs account? Keep records in tagave alone: **Add a record** starts from the barcode on the sleeve, tells you at once whether you already own it (on the shelf or on disk), and lists the pressings MusicBrainz and Discogs know. Every copy can carry its shelf location, purchase date, price and shop, and its matrix / runout etching, and these details never leave tagave. **Shelf without files** lists the records with no album on disk; with Lidarr connected, the owner can get one via Lidarr, or up to 25 at once.
 
+## Record Store Mode
+
+In a record shop with no signal, your phone still knows what you own. **Settings › Appearance › Offline pocket index** keeps a copy of your library on the device (on by default for an installed app or a touch screen). Offline, Search, the Collection list and the scanner answer from that copy.
+
+**Scan** on the Collection page reads the barcode on a sleeve and says whether you own it, on the shelf or on disk. The camera needs https; without it, type the barcode by hand.
+
 ## Tag correction
 
 tagave safely corrects tags in your music files using metadata from MusicBrainz and Discogs. The workflow is journaled and fully revertible: preview the changes before applying them, or revert to the old tags later. You can lock specific fields on an album to keep your custom values, and the locks survive reverts and are respected by future corrections.

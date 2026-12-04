@@ -148,6 +148,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'DELETE /api/v1/saved-views/:viewId': 'catalog.read',
   // Quiet Listener Home shelves (routes/music/home.ts)
   'GET /api/v1/libraries/:libraryId/home': 'catalog.read',
+  // Record Store Mode pocket index (routes/music/pocketIndex.ts)
+  'GET /api/v1/libraries/:libraryId/pocket-index': 'catalog.read',
   // player.use: Listener and up: playing. Playback server settings are system.manage.
   'GET /api/v1/capabilities': 'player.use',
   'GET /api/v1/libraries/:libraryId/player': 'player.use',

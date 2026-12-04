@@ -488,9 +488,19 @@ describe.skipIf(!adminUrl)('music connections landing: wantlist decisions, revok
     // Bad UUID -> 404
     expect((await app.inject({ method: 'DELETE', url: '/api/v1/me/wantlist/not-a-uuid', headers: as(person) })).statusCode).toBe(404);
 
+    // the pocket index, computed (and kept for 30 s) before the delete
+    const pocketWants = async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/v1/libraries/${libraryId}/pocket-index`, headers: as(person) });
+      expect(res.statusCode).toBe(200);
+      return (res.json() as { counts: { wantlist: number } }).counts.wantlist;
+    };
+    const wantsBefore = await pocketWants();
+
     // Person deletes their own entry -> 204, removed_at set, disappears from GET /me/wantlist
     const del = await app.inject({ method: 'DELETE', url: `/api/v1/me/wantlist/${mine!.id}`, headers: as(person) });
     expect(del.statusCode).toBe(204);
+    // and from the pocket index at once, not after the cache lapses
+    expect(await pocketWants()).toBe(wantsBefore - 1);
     const [row] = await sql<Array<{ removed_at: Date | null }>>`select removed_at from wantlist_items where id = ${mine!.id}`;
     expect(row!.removed_at).not.toBeNull();
     const after = (await wantlistOf(person)).json();

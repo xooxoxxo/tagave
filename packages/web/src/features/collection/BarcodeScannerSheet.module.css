@@ -1,0 +1,201 @@
+/* Scan a barcode (BarcodeScannerSheet.tsx), the compact strip: a short
+   camera strip with a lock line, the barcode field and the answer below it,
+   always in view. The sheet's height follows its content. */
+.sheet[data-sheet="right"] {
+  width: min(440px, 100vw - 48px);
+}
+/* no grab handle on the side sheet: the title gets its room */
+.sheet[data-sheet="right"] .panel { padding-top: 16px; }
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 20px 20px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--h-control-sm);
+}
+.title {
+  font: 600 16px / 1.25 var(--font-body);
+  color: var(--ink);
+}
+
+/* the camera strip: the video, the lock line across its middle, the read code */
+.strip {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 240px;
+  border-radius: var(--r-panel);
+  background: var(--mist);
+}
+.video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.lockLine {
+  position: absolute;
+  top: 50%;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  transform: translateY(-50%);
+  background: var(--rim-a);
+  transition: height var(--dur-fast) ease-out, background-color var(--dur-fast) ease-out;
+}
+.strip[data-locked] .lockLine {
+  height: 3px;
+  background: var(--dew);
+}
+.pill {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: var(--dew);
+  color: var(--dew-ink);
+  font: 600 12px / 1.4 var(--font-body);
+  font-variant-numeric: tabular-nums;
+}
+
+/* no camera here: the strip's place, one muted line */
+.noCamera {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 120px;
+  padding: 16px;
+  border-radius: var(--r-panel);
+  background: var(--mist);
+  color: var(--ink-2);
+}
+.noCamera svg {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.noCameraLine {
+  margin: 0;
+  font: 400 14px / 1.4 var(--font-body);
+}
+
+/* the barcode and its Look up button on one line */
+.lookupRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm);
+  align-items: center;
+}
+.lookupButton { min-height: var(--h-control); }
+
+.torchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.torchLabel {
+  font: 500 13px / 1.2 var(--font-body);
+  color: var(--ink-2);
+}
+
+.hint {
+  margin: 4px 0 0;
+  font: 400 13px / 1.4 var(--font-body);
+  color: var(--ink-3);
+}
+
+.answer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 500 14px / 1.4 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--ink-3);
+}
+.dotOk { background: var(--ok); }
+.record {
+  margin: 0;
+  font: 400 13px / 1.4 var(--font-body);
+  color: var(--ink-3);
+}
+
+/* the pressings: the same rows as the add form's (PhysicalCopyDrawer) */
+.candidates {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.candidate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 56px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.candidateTitle {
+  font: 500 15px / 1.3 var(--font-body);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.candidateMeta {
+  font: 400 13px / 1.35 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.candidateMarks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+@media (pointer: coarse) {
+  .lookupButton { min-height: 44px; }
+  .head button { min-width: 40px; min-height: 40px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lockLine { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .lockLine { background: CanvasText; }
+  .strip[data-locked] .lockLine { background: Highlight; }
+  .pill { border: 1px solid CanvasText; }
+}

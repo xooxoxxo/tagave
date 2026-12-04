@@ -48,6 +48,20 @@ export function sinceLabel(iso: string, now: Date = new Date()): string {
 }
 
 /**
+ * How long ago, in the fewest characters: "now" under a minute, then "5m ago",
+ * "2h ago", "3d ago". A time ahead of `now` (a clock a little off) reads "now".
+ */
+export function shortAgo(iso: string, now: Date = new Date()): string {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return iso;
+  const s = Math.floor((now.getTime() - t) / 1000);
+  if (s < 60) return 'now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+/**
  * Humanize ETA in seconds (e.g., "~2 h 10 min", "~35 min", "<1 min")
  */
 export function formatEta(seconds: number | null): string {

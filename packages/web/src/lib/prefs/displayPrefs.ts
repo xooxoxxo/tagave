@@ -2,6 +2,8 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { DEFAULT_ALBUM_WIDGETS, parseAlbumWidgets, type AlbumWidgetLayout } from './albumWidgets';
 
 export type SidebarMode = 'expanded' | 'rail';
+/** The offline pocket index: 'auto' keeps it on an installed app or a touch screen (pocketEnabled). */
+export type PocketIndexPref = 'auto' | 'on' | 'off';
 
 /**
  * Display preferences from Your settings › Appearance: whether the desktop
@@ -34,6 +36,8 @@ export interface DisplayPrefs {
   homeVaultShelf: boolean;
   /** An equalizer of light rising from the player bar's top edge while music plays (BarGlow). */
   eqGlow: boolean;
+  /** A copy of the library on this device for offline answers (lib/offline/pocketSync.ts). */
+  pocketIndex: PocketIndexPref;
 }
 
 export const DISPLAY_STORAGE_KEY = 'tagave-display';
@@ -48,6 +52,7 @@ export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   adaptiveColour: true,
   homeVaultShelf: true,
   eqGlow: false,
+  pocketIndex: 'auto',
 };
 
 /** Migrates legacy stored sidebar values (auto-hide -> rail, always -> expanded) safely. */
@@ -81,6 +86,7 @@ export function parseDisplayPrefs(raw: string | null | undefined): DisplayPrefs 
     adaptiveColour: typeof stored['adaptiveColour'] === 'boolean' ? stored['adaptiveColour'] : true,
     homeVaultShelf: typeof stored['homeVaultShelf'] === 'boolean' ? stored['homeVaultShelf'] : true,
     eqGlow: stored['eqGlow'] === true,
+    pocketIndex: stored['pocketIndex'] === 'on' || stored['pocketIndex'] === 'off' ? stored['pocketIndex'] : 'auto',
   };
 }
 
@@ -110,6 +116,15 @@ function snapshot(): DisplayPrefs {
   current ??= read();
   return current;
 }
+
+/** The current preferences, outside React (app-wide services such as the pocket sync). */
+export const readDisplayPrefs = snapshot;
+
+/** Calls listener on every change, this tab's or another's; returns the unsubscribe. */
+export function subscribeDisplayPrefs(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   // another tab changed a preference

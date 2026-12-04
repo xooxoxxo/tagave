@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rollup } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -28,9 +28,36 @@ function bundleBuild(command: 'build' | 'serve'): { sha: string; version: string
 }
 
 /**
+ * The screens that answer "do I own this?" offline: the collection, the copy
+ * drawer, search, the barcode scanner and its reader (barcodeDetect, and the
+ * zxing-wasm reader it imports on demand where the browser has no BarcodeDetector).
+ */
+const POCKET_SCREENS = /features\/collection\/(CollectionPage|BarcodeScannerSheet|PhysicalCopyDrawer)\.tsx$|app\/shell\/SearchModal\.tsx$|lib\/offline\/barcodeDetect\.ts$|zxing-wasm\/dist\/es\/reader\/index\.js$/;
+
+/**
+ * Paths the service worker keeps once the pocket index has synced: the pocket
+ * screens' chunks, the chunks and CSS they import, and every .wasm file.
+ */
+export function pocketChunks(bundle: Rollup.OutputBundle): string[] {
+  const pocket = new Set<string>();
+  const visit = (fileName: string) => {
+    const out = bundle[fileName];
+    if (!out || out.type !== 'chunk' || pocket.has(`/${fileName}`)) return;
+    pocket.add(`/${fileName}`);
+    for (const css of out.viteMetadata?.importedCss ?? []) pocket.add(`/${css}`);
+    out.imports.forEach(visit);
+  };
+  for (const out of Object.values(bundle)) {
+    if (out.type === 'chunk' && out.facadeModuleId && POCKET_SCREENS.test(out.facadeModuleId)) visit(out.fileName);
+    else if (out.type === 'asset' && out.fileName.endsWith('.wasm')) pocket.add(`/${out.fileName}`);
+  }
+  return [...pocket].sort();
+}
+
+/**
  * dist/sw.js (the service worker, sw/sw.js) with the build's version and the
  * files the first screen needs: the entry script, the chunks it imports and
- * their CSS. The version hashes every output file's name (content-hashed)
+ * their CSS, and the pocket screens (SW_POCKET, kept on request). The version hashes every output file's name (content-hashed)
  * and index.html, so a build that changes anything is a new worker.
  */
 export function serviceWorkerPlugin(): Plugin {
@@ -55,7 +82,7 @@ export function serviceWorkerPlugin(): Plugin {
       if (html?.type === 'asset') hash.update(html.source);
       const version = hash.digest('hex').slice(0, 16);
       const body = readFileSync(resolve(import.meta.dirname, 'sw/sw.js'), 'utf8');
-      const head = `const SW_VERSION = ${JSON.stringify(version)};\nconst SW_PRECACHE = ${JSON.stringify([...precache].sort())};\n`;
+      const head = `const SW_VERSION = ${JSON.stringify(version)};\nconst SW_PRECACHE = ${JSON.stringify([...precache].sort())};\nconst SW_POCKET = ${JSON.stringify(pocketChunks(bundle))};\n`;
       writeFileSync(resolve(outDir, 'sw.js'), head + body);
     },
   };

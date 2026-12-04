@@ -7,6 +7,11 @@
  * the next moment nothing plays, never in the middle of a track.
  *
  * Not on Settings › Updates: the owner follows the run there.
+ *
+ * With a pocket index that has rows (a phone in a shop with no signal), the
+ * pages still answer from it: then only the offline status line shows, never
+ * the screen over them (pocketCover). The line sits in the page's flow above
+ * the content (PocketDownLine, beside the disk notice), covering nothing.
  */
 import { useEffect } from 'react';
 import { useLocation } from '@tanstack/react-router';
@@ -18,6 +23,9 @@ import { updaterKey, type SeenUpdaterView } from '../useUpdater';
 import { useNow } from '../InAppUpdate';
 import { UpdateGlyph } from './UpdateGlyph';
 import { runProgress } from './glyphPaint';
+import { usePocketStatus, type PocketStatus } from '../../../lib/offline/pocketSync';
+import { pocketCover } from '../../../lib/offline/pocketAnswer';
+import { PocketStatusLine } from '../../../lib/offline/PocketStatusLine';
 import styles from './UpdateDownScreen.module.css';
 
 export function UpdateDownScreen({ seed, version, progress, time }: { seed: string; version?: string | null | undefined; progress: number; time?: number | undefined }) {
@@ -41,6 +49,8 @@ export function AppDownHost() {
   const { pathname } = useLocation();
   const queryClient = useQueryClient();
   const now = useNow(down);
+  const pocket = usePocketStatus();
+  const cover = pocketCover(down, pocket);
 
   useEffect(() => onJobStreamDrop(() => { void noticeTrouble(); }), []);
 
@@ -48,15 +58,16 @@ export function AppDownHost() {
   useEffect(() => {
     const root = globalThis.document?.documentElement;
     if (!root) return;
-    if (down) root.setAttribute('data-app-down', '');
+    if (cover === 'screen') root.setAttribute('data-app-down', '');
     else root.removeAttribute('data-app-down');
     return () => root.removeAttribute('data-app-down');
-  }, [down]);
+  }, [cover]);
 
   // into the new build once nothing plays: now, or at the next pause, stop or end of the queue
   useEffect(() => (switchPending && !down ? reloadWhenQuiet() : undefined), [switchPending, down]);
 
   if (!down || pathname.startsWith('/settings/updates')) return null;
+  if (cover === 'line') return null; // PocketDownLine says it
   // the owner's tab knows the run; everyone else only that the app is away
   const run = queryClient.getQueryData<SeenUpdaterView>(updaterKey)?.updater?.run;
   const known = run?.status === 'running' ? run : null;
@@ -67,4 +78,18 @@ export function AppDownHost() {
       progress={known ? runProgress(known, now) : downProgress(now - (since ?? now))}
     />
   );
+}
+
+/** The app is down and the pocket index answers: its line, in the flow above the page (Layout). */
+export function PocketDownLineView({ status, now }: { status: PocketStatus; now?: Date }) {
+  return <div className={styles.pocketLine}><PocketStatusLine status={{ ...status, online: false }} {...(now ? { now } : {})} /></div>;
+}
+
+/** Mounted once in Layout, above <main>. */
+export function PocketDownLine() {
+  const { down } = useAppDown();
+  const pocket = usePocketStatus();
+  const { pathname } = useLocation();
+  if (pocketCover(down, pocket) !== 'line' || pathname.startsWith('/settings/updates')) return null;
+  return <PocketDownLineView status={pocket} />;
 }

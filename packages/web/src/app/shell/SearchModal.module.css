@@ -236,6 +236,15 @@ so it follows the app theme. */
   text-align: center;
 }
 
+/* offline: the pocket index line above the results */
+.pocketLine {
+  flex-shrink: 0;
+  padding: 0 0.85rem;
+}
+
+/* a pocket row answers "do I own this?" and opens nothing */
+.pocketRow { cursor: default; }
+
 .error {
   flex-shrink: 0;
   padding: 0.5rem 0.85rem 0.75rem;

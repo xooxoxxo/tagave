@@ -2,9 +2,10 @@
  * Library and album data hooks
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { AlbumSummary } from '@tagave/shared';
 import { api } from '../api/api';
+import { pocketChanged } from '../offline/pocketChanged';
 import { ScanRoot, Library, LibrarySettingsView, PatchLibrarySettings, CreateScanRootRequest, type StartScanResponse } from '@tagave/shared';
 
 export const dropPoolKey = (libraryId: string | undefined) => ['drop-pool', libraryId] as const;
@@ -41,19 +42,22 @@ export interface ScanRootWithStatus extends ScanRoot {
 }
 
 const LIBRARY_QUERY_KEY = ['library'];
-const LIBRARIES_QUERY_KEY = ['libraries'];
+export const LIBRARIES_QUERY_KEY = ['libraries'];
 const ALBUMS_QUERY_KEY = ['albums'];
 const SCAN_ROOTS_QUERY_KEY = ['scan-roots'];
 
+/** The libraries query, for useLibraries and for asking it outside a hook (the offline fallback). */
+export const librariesQuery = () => ({
+  queryKey: LIBRARIES_QUERY_KEY,
+  queryFn: async () => {
+    const response = await api.get<{ data: Library[] }>('/libraries');
+    return response.data;
+  },
+  staleTime: 1000 * 60 * 5, // 5 minutes
+});
+
 export function useLibraries() {
-  return useQuery({
-    queryKey: LIBRARIES_QUERY_KEY,
-    queryFn: async () => {
-      const response = await api.get<{ data: Library[] }>('/libraries');
-      return response.data;
-    },
-    staleTime: 1000 * 60 * 5, // 5 minutes
-  });
+  return useQuery(librariesQuery());
 }
 
 export function useLibrary(libraryId?: string) {
@@ -340,24 +344,29 @@ export function useCollectionSources(libraryId: string | undefined, opts?: { pol
   });
 }
 
+/** The collection list query, for useCollection and for asking it outside a hook (the offline fallback). */
+export const collectionQuery = (libraryId: string | undefined, filters: CollectionFilters = {}) => ({
+  queryKey: [...COLLECTION_QUERY_KEY, 'items', libraryId, filters],
+  queryFn: () => {
+    const params = new URLSearchParams();
+    if (filters.view) params.set('view', filters.view);
+    if (filters.folder) params.set('folder', filters.folder);
+    if (filters.q) params.set('q', filters.q);
+    if (filters.limit !== undefined) params.set('limit', String(filters.limit));
+    if (filters.offset !== undefined) params.set('offset', String(filters.offset));
+    return api.get<unknown>(`/libraries/${libraryId}/collection?${params}`);
+  },
+  staleTime: 1000 * 30, // 30 seconds
+});
+
 export function useCollection(
   libraryId: string | undefined,
   filters: CollectionFilters = {},
   opts?: { polling?: boolean },
 ) {
   return useQuery({
-    queryKey: [...COLLECTION_QUERY_KEY, 'items', libraryId, filters],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (filters.view) params.set('view', filters.view);
-      if (filters.folder) params.set('folder', filters.folder);
-      if (filters.q) params.set('q', filters.q);
-      if (filters.limit !== undefined) params.set('limit', String(filters.limit));
-      if (filters.offset !== undefined) params.set('offset', String(filters.offset));
-      return api.get(`/libraries/${libraryId}/collection?${params}`);
-    },
+    ...collectionQuery(libraryId, filters),
     enabled: !!libraryId,
-    staleTime: 1000 * 30, // 30 seconds
     refetchInterval: (query) => {
       if (opts?.polling) return 3000;
       const data = query.state.data as { items?: Array<{ pushState?: string | null }> } | undefined;
@@ -409,6 +418,8 @@ export function useInvalidatePhysical(libraryId: string | undefined) {
     void queryClient.invalidateQueries({ queryKey: ['album'] });
     void queryClient.invalidateQueries({ queryKey: ['albums'] });
     void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
+    // the pocket index holds the copies too: it syncs now, not in 15 minutes
+    pocketChanged();
   };
 }
 
@@ -542,16 +553,30 @@ export function useRemoveCollectionItem(libraryId: string | undefined) {
  * resolves after the collection has refetched without it. `keepalive` lets
  * the request outlive a closing tab.
  */
+/**
+ * A removal whose Undo window is over: the DELETE, then every page that shows
+ * physical ownership refreshes, and the pocket index syncs now (the copy goes
+ * from it too), only once the server took it.
+ */
+export async function commitCollectionRemoval(
+  queryClient: QueryClient,
+  libraryId: string | undefined,
+  itemId: string,
+  { keepalive }: { keepalive: boolean },
+  del: (path: string, init?: { keepalive: boolean }) => Promise<unknown> = (path, init) => api.delete(path, init),
+): Promise<void> {
+  await del(`/collection-items/${itemId}`, keepalive ? { keepalive } : undefined);
+  pocketChanged();
+  void queryClient.invalidateQueries({ queryKey: ['album'] });
+  void queryClient.invalidateQueries({ queryKey: ['albums'] });
+  void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
+  // Single active refetch (avoid invalidate + refetchQueries double-fetch)
+  await queryClient.invalidateQueries({ queryKey: COLLECTION_QUERY_KEY });
+}
+
 export function useCommitCollectionRemoval(libraryId: string | undefined) {
   const queryClient = useQueryClient();
-  return async (itemId: string, { keepalive }: { keepalive: boolean }) => {
-    await api.delete(`/collection-items/${itemId}`, keepalive ? { keepalive } : undefined);
-    void queryClient.invalidateQueries({ queryKey: ['album'] });
-    void queryClient.invalidateQueries({ queryKey: ['albums'] });
-    void queryClient.invalidateQueries({ queryKey: ['artist', libraryId] });
-    // Single active refetch (avoid invalidate + refetchQueries double-fetch)
-    await queryClient.invalidateQueries({ queryKey: COLLECTION_QUERY_KEY });
-  };
+  return (itemId: string, opts: { keepalive: boolean }) => commitCollectionRemoval(queryClient, libraryId, itemId, opts);
 }
 
 /** "I own both": the copies of a Discogs release are all real, none is a duplicate. */

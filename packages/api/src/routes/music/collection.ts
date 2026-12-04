@@ -22,6 +22,7 @@ import {
 import { lookupBarcode } from '../../lib/barcodeLookup.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 import { canUserGetViaLidarr } from '../extensions/lidarr.js';
+import { clearPocketCacheOnWrite } from './pocketIndex.js';
 
 type Db = ReturnType<typeof getDb>;
 type ItemRow = typeof collectionItems.$inferSelect;
@@ -48,7 +49,7 @@ type ItemRow = typeof collectionItems.$inferSelect;
  * never leaves through tagave: it is changed in the app it comes from.
  */
 // an album whose tracks were all deleted is not on disk (its local_albums row stays)
-const HAS_LOCAL = sql`exists (
+export const HAS_LOCAL = sql`exists (
   select 1 from local_albums la
    where la.library_id = ${collectionItems.libraryId} and la.state != 'ignored' and ${sql.raw(albumLiveSql('la.id'))}
      and (la.id = ${collectionItems.localAlbumId}
@@ -216,6 +217,8 @@ async function addTagaveCopy(db: Db, lib: string, body: AddBody, collector: Retu
 }
 
 export async function createCollectionRoutes(fastify: FastifyInstance) {
+  // a copy added, changed or removed shows in the pocket index at once
+  clearPocketCacheOnWrite(fastify);
   // GET /libraries/:lib/collection-sources — list sources with counts per view
   fastify.get('/libraries/:lib/collection-sources', async (request: FastifyRequest, reply: FastifyReply) => {
     const user = needUser(request);

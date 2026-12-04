@@ -102,6 +102,17 @@ export function draftOf(item: PhysicalCopyItem): PhysicalCopyDraft {
   };
 }
 
+/** The form's first values: the copy's, or an empty add (with the scanner's barcode when it opened this). */
+export function initialDraft(item: PhysicalCopyItem | null | undefined, initialBarcode?: string): PhysicalCopyDraft {
+  if (item) return draftOf(item);
+  return initialBarcode ? { ...EMPTY_DRAFT, barcode: initialBarcode } : EMPTY_DRAFT;
+}
+
+/** The lookup the add form shows: the drawer's own (the full one first), else the scanner's. */
+export function addLookupView(full: BarcodeLookupView | null | undefined, local: BarcodeLookupView | null | undefined, scanned: BarcodeLookupView | null | undefined): BarcodeLookupView | null {
+  return full ?? local ?? scanned ?? null;
+}
+
 /** What a picked pressing tells the add: the release tagave places the copy by. */
 type PressingPick = Pick<BarcodeCandidate, 'releaseMbid' | 'releaseGroupMbid' | 'discogsReleaseId'>;
 
@@ -406,9 +417,12 @@ export interface PhysicalCopyDrawerProps {
   /** the copy to edit; none: add a record */
   item?: PhysicalCopyItem | null;
   returnFocus?: RefObject<HTMLElement | null> | undefined;
+  /** adding from the scanner: the barcode it read, and what its lookup answered */
+  initialBarcode?: string | undefined;
+  initialLookup?: BarcodeLookupView | null | undefined;
 }
 
-export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, returnFocus }: PhysicalCopyDrawerProps) {
+export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, returnFocus, initialBarcode, initialLookup }: PhysicalCopyDrawerProps) {
   const add = useAddPhysicalCopy(libraryId);
   const update = useUpdatePhysicalCopy(libraryId);
   const lookup = useBarcodeLookup(libraryId);
@@ -459,13 +473,13 @@ export function PhysicalCopyDrawer({ libraryId, open, onOpenChange, side, item, 
         discogsCopy: !!item && !item.source?.local && !item.source?.relayed,
         linkedApp: item?.source?.relayed === true,
         formatLabel: item?.format,
-        initial: item ? draftOf(item) : EMPTY_DRAFT,
+        initial: initialDraft(item, initialBarcode),
         ...(item ? {} : {
           // the library answers at once; the pressings follow when MusicBrainz and Discogs do
           lookup: {
             pending: localLookup.isPending || (lookup.isPending && !localLookup.data),
             remotePending: lookup.isPending && !!localLookup.data,
-            view: lookup.data ?? localLookup.data ?? null,
+            view: addLookupView(lookup.data, localLookup.data, initialLookup),
             error: lookup.error ? detailOf(lookup.error, 'MusicBrainz and Discogs did not answer. Try again.') : localLookup.error ? detailOf(localLookup.error, 'The lookup did not answer. Try again.') : null,
           },
           onLookup: (code: string) => { localLookup.mutate(code); lookup.mutate(code); },

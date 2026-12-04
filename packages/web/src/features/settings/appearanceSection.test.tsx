@@ -47,6 +47,14 @@ describe('Your settings › Appearance', () => {
     expect(html).not.toMatch(/<\/section>\s*<div role="radiogroup"/);
   });
 
+  it('the offline pocket index: Off | On, the resolved value (auto, on a desktop: Off)', () => {
+    const offline = group(render(), 'Offline');
+    expect(offline).toContain('>Offline pocket index</span>');
+    expect(offline).toMatch(/role="radiogroup" aria-label="Offline pocket index"/);
+    expect(offline.indexOf('>Off<')).toBeLessThan(offline.indexOf('>On<'));
+    expect(offline).toMatch(/data-active="true"[^>]*>(?:(?!<\/label>).)*>Off</s);
+  });
+
   it('the album header link still lands', () => {
     expect(render()).toMatch(/<section id="album-widgets" aria-label="Albums"/);
   });

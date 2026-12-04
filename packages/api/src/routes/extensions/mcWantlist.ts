@@ -33,6 +33,7 @@ import { postToLinkedApp, type RemoteLink } from '../../lib/mcRemoteCall.js';
 import { sameSite } from '../../lib/sameSite.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 import { canUserGetViaLidarr } from './lidarr.js';
+import { clearPocketCacheOnWrite } from '../music/pocketIndex.js';
 
 type Sql = postgres.Sql;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -136,6 +137,8 @@ export function decisionProblem(service: string, r: { status: number | null; rea
 }
 
 export async function createMcWantlistRoutes(fastify: FastifyInstance) {
+  // an entry taken or removed shows in the pocket index at once
+  clearPocketCacheOnWrite(fastify);
   fastify.get('/me/wantlist', async (request): Promise<WantlistView> => {
     const user = request.user!;
     const { sql } = getAuthHandle();
