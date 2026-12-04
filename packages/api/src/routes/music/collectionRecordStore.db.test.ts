@@ -344,6 +344,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('record store mode (db)', () => 
       expect(view.physical.map((p) => p.title)).toEqual(['Upc']);
     });
 
+    it('a UPC-E typed by hand is found by the camera\'s expanded scan, and the other way round', async () => {
+      await add({ source: 'tagave', title: 'Compact', artist: 'Robin', barcode: '04252614' });
+      expect(((await lookup('0042100005264')).json() as BarcodeLookupView).physical.map((p) => p.title)).toEqual(['Compact']);
+      await add({ source: 'tagave', title: 'Expanded', artist: 'Robin', barcode: '0012345000065' });
+      expect(((await lookup('01234565')).json() as BarcodeLookupView).physical.map((p) => p.title)).toEqual(['Expanded']);
+    });
+
     it('marks a pressing "Wanted" only from this person’s wantlist (Codex P1)', async () => {
       const { lookupBarcode } = await import('../../lib/barcodeLookup.js');
       await add({ source: 'tagave', title: 'Seed', artist: 'Robin' });

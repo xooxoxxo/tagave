@@ -151,10 +151,12 @@ export async function readPocketRows(db: Db, libraryId: string, userId: string):
       select w.id::text as id,
              coalesce(rg.title, w.title) as title,
              coalesce(rga_a.artist, w.artist) as artist,
-             w.release_group_id::text as release_group_id
+             rg.id::text as release_group_id
         from wantlist_items w
+        -- as /me/wantlist resolves it: by id, else (none stored yet) by MusicBrainz id
         left join release_groups rg on rg.id = w.release_group_id
-        ${rgArtist('w.release_group_id')}
+                                    or (w.release_group_id is null and w.release_group_mbid is not null and rg.mbid = w.release_group_mbid)
+        ${rgArtist('rg.id')}
        where w.library_id = ${libraryId} and w.removed_at is null and ${WANT_VISIBLE(userId)}`) as unknown as Promise<Array<{
         id: string; title: string | null; artist: string | null; release_group_id: string | null;
       }>>,

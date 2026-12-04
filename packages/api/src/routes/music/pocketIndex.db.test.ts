@@ -374,4 +374,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
       clearPocketCache();
     }
   });
+
+  it('resolves a wanted release group stored by its MusicBrainz id, as /me/wantlist does', async () => {
+    const [want] = await db.insert(wantlistItems).values({
+      libraryId: lib, collectionSourceId: tagaveSourceId, releaseGroupMbid: rgMbid, title: 'kid a (wanted)', artist: 'radiohead',
+    }).returning({ id: wantlistItems.id });
+    try {
+      const rows = await allRows();
+      const row = rows.find((r) => r[0] === want!.id)!;
+      expect(row[3]).toBe(rgId);
+      expect(row.slice(1, 3)).toEqual(['Kid A', 'Radiohead']);
+    } finally {
+      await db.delete(wantlistItems).where(eq(wantlistItems.id, want!.id));
+      clearPocketCache();
+    }
+  });
 });
