@@ -60,6 +60,58 @@ const WINDOW_MS = 15 * 60_000;
 const userTries = new RateLimiter(10, WINDOW_MS);
 /** Failed phone sign-ins per client address. */
 const ipTries = new RateLimiter(30, WINDOW_MS);
+/** How long a sign-in waits for checks already running for its name or address before it is told to retry. */
+const VERIFY_WAIT_MS = 5_000;
+
+/**
+ * Sign-in checks running now, per limiter key. Each holds a hit in the failure
+ * count until it settles, so a burst of right passwords can find the count
+ * full without one failure: those wait here instead of being refused.
+ */
+class InFlight {
+  private readonly counts = new Map<string, number>();
+  private readonly waiters = new Map<string, Set<() => void>>();
+
+  count(key: string): number {
+    return this.counts.get(key) ?? 0;
+  }
+
+  start(key: string): void {
+    this.counts.set(key, this.count(key) + 1);
+  }
+
+  end(key: string): void {
+    const n = this.count(key) - 1;
+    if (n > 0) this.counts.set(key, n);
+    else this.counts.delete(key);
+    const wake = this.waiters.get(key);
+    if (!wake) return;
+    this.waiters.delete(key);
+    for (const w of wake) w();
+  }
+
+  /** Resolves when a check for the key settles, or after `ms`. */
+  settled(key: string, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let set = this.waiters.get(key);
+      if (!set) this.waiters.set(key, (set = new Set()));
+      const done = () => {
+        clearTimeout(timer);
+        set!.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, Math.max(0, ms));
+      set.add(done);
+    });
+  }
+
+  reset(): void {
+    this.counts.clear();
+    this.waiters.clear();
+  }
+}
+const verifying = new InFlight();
+
 /** Usernames whose lock was written to the audit log in this window (one row per lock). */
 const lockAudited = new TtlCache<true>(WINDOW_MS);
 
@@ -87,6 +139,7 @@ const NO_PASSWORD = 'tagave-gateway-no-password';
 export function resetGatewayLimits(): void {
   userTries.reset();
   ipTries.reset();
+  verifying.reset();
   lockAudited.reset();
 }
 
@@ -183,23 +236,48 @@ async function handle(request: FastifyRequest, reply: FastifyReply) {
     // past its 30 cannot go on locking any name it sends
     const ipKey = `phone:ip:${request.ip}`;
     const userKey = `phone:user:${cred.username}`;
-    const triedAt = Date.now();
-    const ipOk = ipTries.allow(ipKey, triedAt);
-    const userOk = ipOk && userTries.allow(userKey, triedAt);
-    if (!userOk) {
+    const waitUntil = Date.now() + VERIFY_WAIT_MS;
+    let triedAt: number;
+    for (;;) {
+      triedAt = Date.now();
+      const ipOk = ipTries.allow(ipKey, triedAt);
+      const userOk = ipOk && userTries.allow(userKey, triedAt);
+      if (userOk) break;
+      // this request tries nothing: hand back what allow took, so refusals never count as failures
+      ipTries.release(ipKey, triedAt);
+      if (ipOk) userTries.release(userKey, triedAt);
+      // over the limit only while checks for the same name or address are still running
+      // (a phone fetching art with fresh salts): wait for one to settle and look again
+      const busyKey = ipOk ? userKey : ipKey;
+      if (verifying.count(busyKey) > 0) {
+        if (Date.now() < waitUntil) {
+          await verifying.settled(busyKey, waitUntil - Date.now());
+          continue;
+        }
+        reply.header('retry-after', '2');
+        return sendError(reply, 429, 0, 'Signing in; try again in a moment', format);
+      }
       request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in refused: too many failures');
       if (ipOk) await auditLock(request, backend, cred.username);
       const retry = ipOk ? userTries.retryAfterS(userKey, triedAt) : ipTries.retryAfterS(ipKey, triedAt);
       reply.header('retry-after', String(retry));
       return sendError(reply, 429, 0, 'Too many failed sign-ins; try again later', format);
     }
-    userId = await verify(cred, backend);
-    if (!userId) {
-      request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in failed');
-      return wrongLogin(reply, format);
+    verifying.start(ipKey);
+    verifying.start(userKey);
+    try {
+      userId = await verify(cred, backend);
+      if (!userId) {
+        request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in failed');
+        return wrongLogin(reply, format);
+      }
+      ipTries.release(ipKey, triedAt);
+      userTries.release(userKey, triedAt);
+    } finally {
+      // after the hand-back, so a request waiting on this one sees the count it left
+      verifying.end(ipKey);
+      verifying.end(userKey);
     }
-    ipTries.release(ipKey, triedAt);
-    userTries.release(userKey, triedAt);
   }
 
   let release = () => {};

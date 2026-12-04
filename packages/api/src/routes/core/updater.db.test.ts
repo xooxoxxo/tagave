@@ -251,6 +251,8 @@ describe.skipIf(!url)('updater routes and step-up (integration)', () => {
       const proxied = await send({ headers: { 'x-forwarded-for': '203.0.113.7' } });
       expect(proxied.statusCode, `${method} ${path} proxied`).toBe(404);
       expect((await send({ headers: { 'cf-connecting-ip': '203.0.113.7' } })).statusCode, `${method} ${path} cf`).toBe(404);
+      expect((await send({ headers: { 'x-forwarded-proto': 'https' } })).statusCode, `${method} ${path} proto only`).toBe(404);
+      expect((await send({ headers: { 'x-real-ip': '203.0.113.7' } })).statusCode, `${method} ${path} real-ip only`).toBe(404);
       expect((await send({ remoteAddress: '203.0.113.7' })).statusCode, `${method} ${path} public`).toBe(404);
       // unsigned and public: still 404, not 401
       expect((await app.inject({ method, url: path, remoteAddress: '203.0.113.7' })).statusCode).toBe(404);

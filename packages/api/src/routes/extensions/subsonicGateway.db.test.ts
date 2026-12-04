@@ -296,6 +296,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the Subsonic gateway', () => {
     expect(c.cachedGatewayUser('k2', 1)).toBeNull();
   });
 
+  it('a burst of more than 10 right passwords with fresh salts at once never locks the name', async () => {
+    const burst = await Promise.all(Array.from({ length: 16 }, () => get(`/rest/ping?${tokenQuery(names.anna!, PHONE)}`, { ip: '10.6.0.1' })));
+    for (const res of burst) {
+      expect(res.statusCode).toBe(200);
+      expect(errorCode(res.body)).toBeUndefined();
+    }
+    // nothing was counted: 10 failures still pass through as error 40 before the lock
+    for (let i = 0; i < 10; i++) {
+      expect(errorCode((await get(`/rest/ping?${tokenQuery(names.anna!, 'wrong')}`, { ip: `10.6.1.${i + 1}` })).body)).toBe(40);
+    }
+    expect((await get(`/rest/ping?${tokenQuery(names.anna!, 'wrong')}`, { ip: '10.6.1.50' })).statusCode).toBe(429);
+    const rows = await sql`select 1 from audit_log where action = 'phone_login_locked' and payload->>'username' = ${names.anna}`;
+    expect(rows).toHaveLength(1);
+    await sql`delete from audit_log where action = 'phone_login_locked' and payload->>'username' = ${names.anna}`;
+  });
+
   it('a success gives its hit back', async () => {
     // 9 failures, then a success (the 10th try, handed back), then a failure: still under the limit of 10
     for (let i = 0; i < 9; i++) await get(`/rest/ping?${tokenQuery(names.dan!, 'wrong')}`);

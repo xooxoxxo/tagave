@@ -24,6 +24,9 @@ describe('hasProxyHeaders', () => {
     expect(hasProxyHeaders({ 'x-forwarded-for': '1.2.3.4' })).toBe(true);
     expect(hasProxyHeaders({ forwarded: 'for=1.2.3.4' })).toBe(true);
     expect(hasProxyHeaders({ 'cf-connecting-ip': '1.2.3.4' })).toBe(true);
+    expect(hasProxyHeaders({ 'x-forwarded-proto': 'https' })).toBe(true);
+    expect(hasProxyHeaders({ 'x-forwarded-host': 'music.example.com' })).toBe(true);
+    expect(hasProxyHeaders({ 'x-real-ip': '1.2.3.4' })).toBe(true);
     expect(hasProxyHeaders({ host: 'x' })).toBe(false);
   });
 });

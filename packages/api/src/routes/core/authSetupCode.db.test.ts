@@ -84,6 +84,30 @@ describe.skipIf(!url)('setup code (integration)', () => {
     expect(await readSetupCode(cacheDir)).toBeNull();
   });
 
+  it('asks a proxy that sends only X-Forwarded-Proto or X-Real-IP for the code (private PUBLIC_URL, private peer)', async () => {
+    const { app, sql } = await freshApp();
+    await ensureSetupCode(cacheDir);
+    const proto = await setup(app, '172.18.0.9', { origin: TEST_PUBLIC_URL, 'x-forwarded-proto': 'https' });
+    expect(proto.statusCode).toBe(403);
+    expect(proto.json()).toMatchObject({ title: 'Setup code required' });
+    const realIp = await setup(app, '172.18.0.9', { origin: TEST_PUBLIC_URL, 'x-real-ip': '203.0.113.7' });
+    expect(realIp.statusCode).toBe(403);
+    const required = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required', remoteAddress: '172.18.0.9', headers: { 'x-forwarded-proto': 'https' } });
+    expect(required.json()).toEqual({ setupRequired: true, setupCodeRequired: true });
+    expect(await sql`select count(*)::int as n from users`).toEqual([{ n: 0 }]);
+  });
+
+  it('answers 409 (not 403) to a second proxied setup once an owner exists', async () => {
+    const { app } = await freshApp();
+    const code = await ensureSetupCode(cacheDir);
+    expect((await setup(app, '127.0.0.5', PROXIED, { ...owner, setupCode: code })).statusCode).toBe(201);
+    const second = await setup(app, '127.0.0.6', PROXIED, { ...owner, email: 'late@example.com', setupCode: code });
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({ title: 'Conflict' });
+    // and no code is written again for an install that already has an owner
+    expect(await readSetupCode(cacheDir)).toBeNull();
+  });
+
   it('lets a direct private client set up without a code, as before', async () => {
     const { app } = await freshApp();
     await ensureSetupCode(cacheDir);

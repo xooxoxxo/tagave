@@ -99,8 +99,15 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     // from the server log or `tagave-doctor setup-code`.
     const cacheDir = setupCodeDir();
     if (codeRequiredFor(request)) {
-      // Only while there is no owner: a code written after setup would stay pending.
-      if ((await sql`select 1 from users limit 1`).length === 0) await ensurePendingSetupCode(cacheDir, request.log);
+      // An owner already exists (another browser finished setup): the same 409
+      // the locked check gives, so the wizard offers sign-in instead of asking
+      // for a code that was removed. The locked recheck below still covers a
+      // concurrent creation.
+      if ((await sql`select 1 from users limit 1`).length > 0) {
+        throw new ApiError(409, 'Conflict', 'An owner account already exists', '/api/v1/auth/setup');
+      }
+      // No owner yet: make sure a code is pending (a code written after setup would stay pending).
+      await ensurePendingSetupCode(cacheDir, request.log);
       const tryKey = request.ip;
       const tryAt = Date.now();
       setupCodeTries.check(tryKey, tryAt, 'Too many wrong setup codes. Try again in 15 minutes.');

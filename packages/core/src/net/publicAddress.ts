@@ -1,6 +1,18 @@
 import { BlockList, isIP } from 'node:net';
 
-export const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip'] as const;
+/**
+ * Any of these means a proxy handled the request. More headers here only make
+ * more requests count as proxied, which is the safe side: setup then asks for
+ * the code, and the updater's internal routes answer 404.
+ */
+export const PROXY_HEADERS = [
+  'x-forwarded-for',
+  'forwarded',
+  'cf-connecting-ip',
+  'x-forwarded-proto',
+  'x-forwarded-host',
+  'x-real-ip',
+] as const;
 
 const PRIVATE_V4: Array<[string, number]> = [
   ['0.0.0.0', 8],
