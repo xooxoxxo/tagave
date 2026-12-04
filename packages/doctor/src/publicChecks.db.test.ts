@@ -58,4 +58,16 @@ describe.skipIf(!url)('checkSecondFactor (integration)', () => {
     await sql`update auth_two_factors set verified = false where user_id = ${b!['id']}`;
     expect((await checkSecondFactor(sql, env)).detail).toBe('1 owner or editor without a second step');
   });
+
+  it('counts only passkeys made for the current public host', async () => {
+    await sql`delete from users`;
+    const [a] = await sql`insert into users (email, role) values ('moved@example.com', 'owner') returning id`;
+    // made before enable-tunnel changed PUBLIC_URL: no use at music.example.com
+    await sql`insert into auth_passkeys (user_id, public_key, credential_id, device_type, backed_up, rp_id)
+              values (${a!['id']}, 'pk', 'old-host', 'singleDevice', false, 'tagave.lan')`;
+    expect((await checkSecondFactor(sql, env)).detail).toBe('1 owner or editor without a second step');
+    await sql`insert into auth_passkeys (user_id, public_key, credential_id, device_type, backed_up, rp_id)
+              values (${a!['id']}, 'pk2', 'new-host', 'singleDevice', false, 'music.example.com')`;
+    expect((await checkSecondFactor(sql, env)).status).toBe('pass');
+  });
 });

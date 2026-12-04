@@ -34,14 +34,19 @@ export function checkPublicHttps(env: NodeJS.ProcessEnv = process.env): Check {
 
 export async function checkSecondFactor(sql: postgres.Sql, env: NodeJS.ProcessEnv = process.env): Promise<Check> {
   const done = result('secondFactor', 'Second sign-in step', Date.now());
-  if (!publicUrl(env)) return done('skip', 'PUBLIC_URL is not a public address');
+  const url = publicUrl(env);
+  if (!url) return done('skip', 'PUBLIC_URL is not a public address');
+  // A passkey works only on the RP ID it was made for (checkPublicUrl warns
+  // about the others): one made for an earlier host is no second step here.
+  // A passkey with no recorded RP ID is counted, as checkPublicUrl does.
+  const rpId = url.hostname;
   try {
     const rows = await sql<Array<{ n: number }>>`
       select count(*)::int as n
         from users u
        where u.role in ('owner', 'editor') and u.disabled_at is null and u.removed_at is null
          and not (u.two_factor_enabled and exists (select 1 from auth_two_factors t where t.user_id = u.id and t.verified is not false))
-         and not exists (select 1 from auth_passkeys p where p.user_id = u.id)`;
+         and not exists (select 1 from auth_passkeys p where p.user_id = u.id and (p.rp_id is null or p.rp_id = ${rpId}))`;
     const n = rows[0]?.n ?? 0;
     if (n === 0) return done('pass', 'Every owner and editor has one');
     return done('warn', `${n} ${n === 1 ? 'owner or editor' : 'owners or editors'} without a second step`);

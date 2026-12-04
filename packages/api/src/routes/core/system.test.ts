@@ -4,6 +4,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -111,6 +113,42 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('first-run and system check rout
       else expect(c.remediation, c.id).toMatch(/\w+/);
     }
     expect(body.ok).toBe(body.checks.every((c) => c.status !== 'fail'));
+  });
+
+  it('system checks ask the tunnel connector (Settings › Status); /health does not', async () => {
+    let answer = 200;
+    let asked = 0;
+    const ready = http.createServer((req, res) => {
+      if (req.url === '/ready') asked += 1;
+      res.statusCode = req.url === '/ready' ? answer : 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => ready.listen(0, '127.0.0.1', resolve));
+    const { port } = ready.address() as AddressInfo;
+    const saved = { PUBLIC_URL: process.env.PUBLIC_URL, TAGAVE_TUNNEL_URL: process.env.TAGAVE_TUNNEL_URL };
+    process.env.PUBLIC_URL = 'https://music.example.com';
+    process.env.TAGAVE_TUNNEL_URL = `http://127.0.0.1:${port}`;
+    try {
+      as = await addUser('owner');
+      const tunnel = async () =>
+        ((await app.inject({ method: 'GET', url: '/api/v1/system/checks' })).json() as { checks: Array<{ id: string; status: string; detail: string }> })
+          .checks.find((c) => c.id === 'tunnel');
+      expect(await tunnel()).toMatchObject({ status: 'pass', detail: 'Connected' });
+      answer = 503;
+      expect(await tunnel()).toMatchObject({ status: 'fail' });
+      expect(asked).toBe(2);
+      resetHealthCache();
+      const health = await app.inject({ method: 'GET', url: '/api/v1/health' });
+      expect(health.statusCode).toBeLessThan(600);
+      expect(asked).toBe(2);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      resetHealthCache();
+      await new Promise<void>((resolve) => ready.close(() => resolve()));
+    }
   });
 
   it('scopes music folders to the library asked for, in plain words', async () => {

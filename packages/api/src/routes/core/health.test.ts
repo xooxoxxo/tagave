@@ -98,6 +98,8 @@ describe('GET /health (B-05)', () => {
     // All three calls hit the 5s cache and passed the shared sql pool
     expect(runDoctorMock).toHaveBeenCalledTimes(1);
     expect(runDoctorMock).toHaveBeenCalledWith(expect.objectContaining({ sql: fakeSql, offline: true }));
+    // the health route never waits on the tunnel connector
+    expect(runDoctorMock.mock.calls[0]![0]).not.toHaveProperty('tunnelProbe', true);
   });
 
   it('coalesces concurrent /health probes into a single runDoctor execution', async () => {
