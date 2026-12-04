@@ -1,6 +1,6 @@
 # Share your library outside your home
 
-This guide puts tagave on a public https address, so the people you invite can listen from anywhere: in the browser, as an app on their home screen, and in Subsonic phone apps. It works the same for 5 listeners or 50. Nobody has to install a VPN.
+This guide puts tagave on a public https address, so the people you invite can listen from anywhere: in the browser, as an app on their home screen, and in Subsonic phone apps.
 
 The guided way is a Cloudflare Tunnel. Your own https reverse proxy works too ([below](#your-own-reverse-proxy-instead)).
 
@@ -18,7 +18,7 @@ Every listener streams through Cloudflare, you included if you use the public ad
 
 You need a Cloudflare account (the free plan is enough) and a domain on it. The examples use `music.example.com`.
 
-1. **Create the tunnel.** In the Cloudflare dashboard, open **Networking › Tunnels** and press **Create a tunnel**. Give it a name. Cloudflare shows an install command with a long token in it. Copy only the token, the part after `--token`. You do not run the command: tagave runs `cloudflared` for you.
+1. **Create the tunnel.** In the Cloudflare dashboard, open **Networking › Tunnels** and press **Create a tunnel**. Give it a name. Cloudflare shows an install command with a long token in it. Copy only the token: the long string at the end of the command. You do not run the command: tagave runs `cloudflared` for you.
 2. **Add the route.** Open the tunnel, then **Routes › Add route › Published application**. Set **Subdomain** to `music`, **Domain** to `example.com`, leave the path empty, and set **Service URL** to `http://app:3000`. Press **Add route**.
 3. **Turn it on in tagave.** From the install folder:
 
@@ -43,7 +43,7 @@ Settings › Status shows **Tunnel** as passed once `cloudflared` is connected.
 
 ### Finish setup
 
-On a public address, the setup wizard asks for a **Setup code** on the Owner account step. The code is in the app's log once at start (`Setup code: ABCD-EFGH`). To print it again, from the install folder:
+On a public address, the setup wizard asks for a **Setup code** on the Owner account step. The code is in the app's log once at start (`Setup code: ABCD-EFGH`). To print it again, run either of these from the install folder:
 
 ```sh
 ./install-tagave.sh status
@@ -56,20 +56,20 @@ Run `tagave-doctor setup-code` in the app container, as above. Elsewhere it may 
 
 tagave limits sign-in tries and phone-app logins itself. These settings add a layer in front and keep Cloudflare from getting in the way. Each one is a single rule in your zone's dashboard.
 
-**A rate limiting rule.** The free plan allows one. In **Security rules**, press **Create rule › Rate limiting rules**:
+**A rate limiting rule.** The free plan allows one. Use it for sign-in only. In **Security rules**, press **Create rule › Rate limiting rules**:
 
-- match **URI Path** starts with `/api/auth/`, or **URI Path** starts with `/rest/`;
+- match **URI Path** contains `/api/auth/`;
 - **With the same characteristics**: IP;
-- **When rate exceeds**: 50 requests per 10 seconds;
+- **When rate exceeds**: 30 requests per 10 seconds;
 - **Choose action**: Block, **Duration** 10 seconds.
 
-A phone app syncing a large album sends many requests. If an app reports errors while it syncs, raise the number.
+Leave `/rest/` out of it. The rule counts every request, not only failed ones, and a phone app loading covers or syncing an album sends many. A block would stop playback for everyone behind your home's address. tagave limits failed phone-app logins itself ([Phone apps](#phone-apps)).
 
 **A country rule (optional).** In **Security rules**, press **Create rule › Custom rules**. Match **Country** is not in the countries your listeners are in, and choose **Block**. A listener who travels is then blocked too.
 
 **Bot Fight Mode off.** It cannot be skipped for some paths, and it challenges phone apps and other clients that are not browsers. Phone apps then fail to sign in. Leave it off.
 
-**A Cache Rule.** On the **Cache Rules** page, press **Create rule**. Match **URI Path** starts with `/rest/`, or **URI Path** starts with `/api/v1/player/`, and under **Cache eligibility** select **Bypass cache**. Cloudflare does not cache these paths by default, and tagave marks the phone-app answers `private, no-store`. The rule keeps it that way if you change other cache settings later.
+**A Cache Rule.** On the **Cache Rules** page, press **Create rule**. Match **URI Path** contains `/rest/`, or **URI Path** contains `/api/v1/player/`, and under **Cache eligibility** select **Bypass cache**. Cloudflare does not cache these paths by default, and tagave marks the phone-app answers `private, no-store`. The rule keeps it that way if you change other cache settings later.
 
 ## Phone apps
 
@@ -124,7 +124,7 @@ Cloudflare refuses requests larger than 100 MB on the free plan. Large uploads t
 
 ## One-click platforms
 
-The Portainer, Dokploy, Coolify and Unraid templates do not include the tunnel. Add this service to the stack, next to `app`:
+The Portainer, Dokploy and Coolify templates, and the Compose Manager stack on Unraid, do not include the tunnel. Add this service to the stack, next to `app`:
 
 ```yaml
   tunnel:
@@ -135,7 +135,7 @@ The Portainer, Dokploy, Coolify and Unraid templates do not include the tunnel. 
     restart: unless-stopped
 ```
 
-Set `TUNNEL_TOKEN` as a secret variable in the platform, and set `PUBLIC_URL` to `https://music.example.com`. The route's **Service URL** is `http://app:3000`. These templates have no bundled player, so phone apps use a player server of your own.
+Set `TUNNEL_TOKEN` as a secret variable in the platform. A token in an environment variable shows in `docker inspect`; where the platform has file secrets, mount the token as a file and set `TUNNEL_TOKEN_FILE` to its path instead. Set `PUBLIC_URL` to `https://music.example.com` and `ALLOW_INSECURE_HTTP=false` (most templates default to `true`). The route's **Service URL** is `http://app:3000`. These templates have no bundled player, so phone apps use a player server of your own.
 
 ## Your own reverse proxy instead
 

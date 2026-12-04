@@ -25,6 +25,7 @@ export const GUIDES = [
   { slug: 'features', file: 'docs/features.md', title: 'Features', group: 'Start', blurb: 'What tagave does, one area at a time.' },
   { slug: 'tag-correction', file: 'docs/tag-correction.md', title: 'Tag correction', group: 'Use', blurb: 'How plans preview, write and revert tags.' },
   { slug: 'operations', file: 'docs/operations.md', title: 'Operations', group: 'Use', blurb: 'Health checks, updates, backups and restores.' },
+  { slug: 'remote-access', file: 'docs/remote-access.md', title: 'Remote access', group: 'Use', blurb: 'Listen from outside your home, phone apps included.' },
   { slug: 'security', file: 'docs/security.md', title: 'Security', group: 'Use', blurb: 'Secrets, sessions, backups and HTTPS.' },
   { slug: 'architecture', file: 'docs/architecture.md', title: 'Architecture', group: 'Project', blurb: 'The packages, the job flow and a dev setup.' },
   { slug: 'design-system', file: 'docs/design/system.md', title: 'Design system', group: 'Project', blurb: 'The tokens and components behind the interface.' },
