@@ -105,6 +105,72 @@ export function canonicalBarcode(code: string): string | null {
   return /^\d{12}$/.test(normal) ? `0${normal}` : normal;
 }
 
+/**
+ * A compact UPC-E (8 digits: number system, 6 digits, check) as the UPC-A it
+ * stands for; null for what is not one. Only the shape is read here: an EAN-8
+ * can have it too (upcEAlias checks the UPC check digit).
+ */
+export function upcEToUpcA(code: string): string | null {
+  if (!/^[01]\d{7}$/.test(code)) return null;
+  const ns = code[0]!;
+  const d = code.slice(1, 7);
+  const check = code[7]!;
+  const last = d[5]!;
+  let body: string;
+  if (last <= '2') body = `${d.slice(0, 2)}${last}0000${d.slice(2, 5)}`;
+  else if (last === '3') body = `${d.slice(0, 3)}00000${d.slice(3, 5)}`;
+  else if (last === '4') body = `${d.slice(0, 4)}00000${d[4]}`;
+  else body = `${d.slice(0, 5)}0000${last}`;
+  return `${ns}${body}${check}`;
+}
+
+/** A UPC-A (12 digits, number system 0 or 1) as its compact UPC-E, when it has one; else null. */
+export function upcAToUpcE(code: string): string | null {
+  if (!/^[01]\d{11}$/.test(code)) return null;
+  const ns = code[0]!;
+  const m = code.slice(1, 6);
+  const p = code.slice(6, 11);
+  const check = code[11]!;
+  let six: string | null = null;
+  if (/^\d\d[012]00$/.test(m) && p.startsWith('00')) six = `${m.slice(0, 2)}${p.slice(2, 5)}${m[2]}`;
+  else if (m.endsWith('00') && p.startsWith('000')) six = `${m.slice(0, 3)}${p.slice(3, 5)}3`;
+  else if (m.endsWith('0') && p.startsWith('0000')) six = `${m.slice(0, 4)}${p[4]}4`;
+  else if (p.startsWith('0000') && p[4]! >= '5') six = `${m}${p[4]}`;
+  if (six === null) return null;
+  const compact = `${ns}${six}${check}`;
+  // only the one spelling that expands back to this code
+  return upcEToUpcA(compact) === code ? compact : null;
+}
+
+/**
+ * The UPC-A an 8-digit code stands for when it is a UPC-E: number system 0
+ * or 1 and the expanded code's check digit right. An EAN-8 (another number
+ * system, or a check digit that only adds up as an EAN-8) is not one.
+ */
+export function upcEAlias(code: string): string | null {
+  const upcA = upcEToUpcA(code);
+  return upcA && gtinCheckDigitOk(upcA) ? upcA : null;
+}
+
+/**
+ * Every canonical spelling a barcode lookup matches: the code
+ * (canonicalBarcode) and, for a UPC-E, the other form: a compact UPC-E
+ * finds its expanded EAN-13 and the expanded code finds the compact one.
+ */
+export function barcodeLookupKeys(code: string): string[] {
+  const canonical = canonicalBarcode(code);
+  if (canonical === null) return [];
+  const out = [canonical];
+  if (/^\d{8}$/.test(canonical)) {
+    const upcA = upcEAlias(canonical);
+    if (upcA) out.push(`0${upcA}`);
+  } else if (/^0\d{12}$/.test(canonical) && gtinCheckDigitOk(canonical)) {
+    const compact = upcAToUpcE(canonical.slice(1));
+    if (compact) out.push(compact);
+  }
+  return out;
+}
+
 /** Search text folded like the web search grammar: accents stripped, lowercase. */
 export function pocketSearchText(...parts: Array<string | null>): string {
   return parts

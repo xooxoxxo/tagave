@@ -6,6 +6,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCAN_FORMATS, acceptScan, cameraProblem, cameraRefusal, createDetector, scannedCode, upcEToUpcA } from './barcodeDetect';
 
+// ZXing as the bundled reader answers: a UPC-E comes back already expanded
+const zxingReads = vi.hoisted(() => ({ results: [] as Array<{ text: string; format: string; isValid: boolean }> }));
+vi.mock('zxing-wasm/reader', () => ({
+  prepareZXingModule: vi.fn(async () => undefined),
+  readBarcodes: vi.fn(async () => zxingReads.results),
+}));
+
 describe('cameraProblem', () => {
   it('needs https, then a camera', () => {
     expect(cameraProblem({ isSecureContext: false, hasMediaDevices: true })).toBe('insecure');
@@ -56,6 +63,12 @@ describe('scannedCode', () => {
     expect(scannedCode('04252615', 'upc_e')).toBeNull();
   });
 
+  it('takes a UPC-E the reader already expanded (ZXing), checking it as it is', () => {
+    expect(scannedCode('0042100005264', 'upc_e')).toBe('0042100005264');
+    expect(scannedCode('042100005264', 'upc_e')).toBe('0042100005264');
+    expect(scannedCode('0042100005265', 'upc_e')).toBeNull();
+  });
+
   it('keeps a Code 128 as read', () => {
     expect(scannedCode('CAT-123', 'code_128')).toBe('CAT123');
   });
@@ -94,5 +107,18 @@ describe('createDetector', () => {
     stubNative([]);
     const detector = await createDetector();
     expect(await detector.detect({} as HTMLVideoElement)).toBeNull();
+  });
+
+  it('ZXing (no browser detector): its expanded UPC-E read of 04252614 is kept', async () => {
+    vi.stubGlobal('BarcodeDetector', undefined);
+    vi.stubGlobal('OffscreenCanvas', class {
+      width: number; height: number;
+      constructor(w: number, h: number) { this.width = w; this.height = h; }
+      getContext() { return { drawImage: () => undefined, getImageData: () => ({}) }; }
+    });
+    zxingReads.results = [{ text: '0042100005264', format: 'UPCE', isValid: true }];
+    const detector = await createDetector();
+    expect(detector.kind).toBe('zxing');
+    expect(await detector.detect({ videoWidth: 640, videoHeight: 480 } as HTMLVideoElement)).toBe('0042100005264');
   });
 });

@@ -8,7 +8,7 @@
  * A read becomes one spelling (canonicalBarcode: a UPC-A is its EAN-13) and
  * a GTIN with a wrong check digit is dropped, so a misread digit never locks.
  */
-import { canonicalBarcode, gtinCheckDigitOk } from '@tagave/shared';
+import { canonicalBarcode, gtinCheckDigitOk, upcEToUpcA } from '@tagave/shared';
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { nativeReadsEan13 } from './barcodeSupport';
 
@@ -42,25 +42,25 @@ export function acceptScan(prev: { code: string; hits: number } | null, code: st
   return { code, hits, locked: hits >= 2 };
 }
 
-/** A UPC-E (8 digits: number system, 6 digits, check) as the UPC-A it stands for; null for what is not one. */
-export function upcEToUpcA(code: string): string | null {
-  if (!/^[01]\d{7}$/.test(code)) return null;
-  const ns = code[0]!;
-  const d = code.slice(1, 7);
-  const check = code[7]!;
-  const last = d[5]!;
-  let body: string;
-  if (last <= '2') body = `${d.slice(0, 2)}${last}0000${d.slice(2, 5)}`;
-  else if (last === '3') body = `${d.slice(0, 3)}00000${d.slice(3, 5)}`;
-  else if (last === '4') body = `${d.slice(0, 4)}00000${d[4]}`;
-  else body = `${d.slice(0, 5)}0000${last}`;
-  return `${ns}${body}${check}`;
+/** A UPC-E (8 digits: number system, 6 digits, check) as the UPC-A it stands for (shared, re-exported). */
+export { upcEToUpcA };
+
+/**
+ * A UPC-E read as the code to check: a compact one (8 digits) expanded; one
+ * the reader already expanded (ZXing hands on 0042100005264 for 04252614)
+ * as it is. Anything else is not a UPC-E read.
+ */
+function upcERead(raw: string): string | null {
+  const text = raw.trim();
+  if (/^\d{8}$/.test(text)) return upcEToUpcA(text);
+  if (/^0?[01]\d{11}$/.test(text)) return text;
+  return null;
 }
 
 /** A detector's read as tagave spells it, or null for a misread. */
 export function scannedCode(raw: string, format: string): string | null {
   const retail = format !== 'code_128';
-  const text = format === 'upc_e' ? upcEToUpcA(raw.trim()) : raw;
+  const text = format === 'upc_e' ? upcERead(raw) : raw;
   if (text === null) return null;
   const code = canonicalBarcode(text);
   if (code === null) return null;
