@@ -397,25 +397,13 @@ export function CollectionPage() {
     gcTime: 0,
   });
   const pocketRecords = Array.isArray(pocketAnswer.data) ? pocketAnswer.data : null;
-  const [pocketWords, setPocketWords] = useState('');
 
   if (hasIndex && pocketRecords) {
-    const shown = pocketWords.trim()
-      ? rankPocketRows(filterPocketRows(pocketRecords, pocketWords), pocketWords)
-      : pocketRecords;
     return withSheets(
       <PageShell title="Physical collection" alignActionsWithTitle actions={scanAction}>
         {/* while the app is down, the app-wide line says it (AppDownHost) */}
         {!down && <PocketStatusLine status={{ ...pocketStatus, online: false }} />}
-        <input
-          type="search"
-          className={`${styles.formInput} ${styles.pocketSearch}`}
-          aria-label="Search records"
-          placeholder="Title or artist"
-          value={pocketWords}
-          onChange={(e) => setPocketWords(e.target.value)}
-        />
-        {shown.length === 0 ? <p className={styles.empty}>Nothing here.</p> : <PocketCollectionList rows={shown} />}
+        <PocketRecords records={pocketRecords} />
       </PageShell>,
       copyDrawer,
       scanner,
@@ -444,7 +432,8 @@ export function CollectionPage() {
       title="Physical collection"
       subtitle={subtitle}
       alignActionsWithTitle
-      actions={hasCollection && canCare && (
+      // Scan is reading (catalog.read): a listener has it without the care actions around it
+      actions={hasCollection && (canCare ? (
         <CollectionActions>
           {source?.status === 'syncing' && <span className={styles.statusChip} role="status">Syncing…</span>}
           {source
@@ -458,15 +447,15 @@ export function CollectionPage() {
             ]} />
           )}
         </CollectionActions>
-      )}
+      ) : scanAction)}
     >
       {!hasCollection ? (
         <EmptyState
           title="No records yet"
-          action={(canCare || canConnect) ? (
+          action={(canCare || canScan || canConnect) ? (
             <div className={styles.emptyActions}>
               {canCare && <Button ref={addButton} onClick={() => openDrawer(null)}>Add a record</Button>}
-              {canCare && <ScanButton ref={scanButton} narrow={false} onClick={openScanner} />}
+              {canScan && <ScanButton ref={scanButton} narrow={false} onClick={openScanner} />}
               {canConnect && <LinkButton variant="secondary" to="/settings/$section" params={{ section: 'modules' }} hash="integrations">Connect Discogs</LinkButton>}
             </div>
           ) : undefined}
@@ -578,6 +567,45 @@ export function CollectionPage() {
     </PageShell>,
     copyDrawer,
     scanner,
+  );
+}
+
+/**
+ * The offline list's page: every record narrowed (and ranked) by the words,
+ * then the first `shown` of them, and whether there are more. The search
+ * covers the whole index; only the rows rendered are cut.
+ */
+export function pocketPage(records: PocketRow[], words: string, shown: number): { rows: PocketRow[]; more: boolean } {
+  const all = words.trim() ? rankPocketRows(filterPocketRows(records, words), words) : records;
+  return { rows: all.slice(0, shown), more: all.length > shown };
+}
+
+/**
+ * The records in the pocket index with the search box above them: 50 at a
+ * time with Show more, as the online list pages; typing searches them all
+ * and starts again from the first page.
+ */
+export function PocketRecords({ records }: { records: PocketRow[] }) {
+  const [words, setWords] = useState('');
+  const [shown, setShown] = useState(PAGE_SIZE);
+  const page = pocketPage(records, words, shown);
+  return (
+    <>
+      <input
+        type="search"
+        className={`${styles.formInput} ${styles.pocketSearch}`}
+        aria-label="Search records"
+        placeholder="Title or artist"
+        value={words}
+        onChange={(e) => { setWords(e.target.value); setShown(PAGE_SIZE); }}
+      />
+      {page.rows.length === 0 ? <p className={styles.empty}>Nothing here.</p> : <PocketCollectionList rows={page.rows} />}
+      {page.more && (
+        <div className={styles.more}>
+          <Button size="sm" variant="secondary" onClick={() => setShown((n) => n + PAGE_SIZE)}>Show more</Button>
+        </div>
+      )}
+    </>
   );
 }
 

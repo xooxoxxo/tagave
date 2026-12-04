@@ -2,7 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setCurrentRole } from '../lib/auth/usePermissions';
-import { CollectionRow, GetSelectedBar, PocketCollectionList, canGetViaLidarrNow, type CollectionItem } from '../features/collection/CollectionPage';
+import { CollectionRow, GetSelectedBar, PocketRecords, ScanButton, canGetViaLidarrNow, type CollectionItem } from '../features/collection/CollectionPage';
+import { EmptyState, PageShell } from '../ui/primitives';
 import { PocketStatusLine } from '../lib/offline/PocketStatusLine';
 import type { PocketRow } from '../lib/offline/pocketDb';
 import type { PocketStatus } from '../lib/offline/pocketSync';
@@ -154,6 +155,8 @@ const pocketRows: PocketRow[] = [
   pocketRow('p2', 'Kid A', 'Radiohead', 'CD', 'B3', false),
   pocketRow('p3', 'Purple', 'Baroness', '2×Vinyl', null, false),
   pocketRow('p4', 'Tago Mago', 'Can', null, 'Crate 7', true),
+  // a shelf larger than one page: 50 shown, then Show more
+  ...Array.from({ length: 60 }, (_, n) => pocketRow(`q${n}`, `Field Recording ${n + 1}`, 'Robin', n % 3 ? 'Vinyl' : 'CD', n % 4 ? `Crate ${n % 9}` : null, n % 5 === 0)),
 ];
 const offlineStatus: PocketStatus = {
   enabled: true, online: false, syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
@@ -164,8 +167,7 @@ function OfflineRecords() {
   return (
     <>
       <PocketStatusLine status={offlineStatus} />
-      <input type="search" className={`${styles.formInput} ${styles.pocketSearch}`} aria-label="Search records" placeholder="Title or artist" />
-      <PocketCollectionList rows={pocketRows} />
+      <PocketRecords records={pocketRows} />
     </>
   );
 }
@@ -174,3 +176,24 @@ export const OfflineDesktop: Story = { name: 'Offline, pocket index · Desktop',
 export const OfflineDesktopDark: Story = { name: 'Offline, pocket index · Desktop, dark', tags: ['shot-viewport', 'viewport-1280'], globals: { theme: 'dark' }, render: () => <OfflineRecords /> };
 export const OfflinePhone: Story = { name: 'Offline, pocket index · Phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <OfflineRecords /> };
 export const OfflinePhoneDark: Story = { name: 'Offline, pocket index · Phone, dark', tags: ['phone'], globals: { viewport: { value: 'phone' }, theme: 'dark' }, render: () => <OfflineRecords /> };
+
+/* ---------- A listener: Scan without the care actions ---------- */
+
+function ListenerPage({ narrow, empty }: { narrow: boolean; empty: boolean }) {
+  return (
+    <PageShell title="Physical collection" alignActionsWithTitle actions={empty ? undefined : <ScanButton narrow={narrow} onClick={() => undefined} />}>
+      {empty
+        ? <EmptyState title="No records yet" action={<div className={styles.emptyActions}><ScanButton narrow={false} onClick={() => undefined} /></div>} />
+        : <PocketRecords records={pocketRows.slice(0, 4)} />}
+    </PageShell>
+  );
+}
+
+export const ListenerDesktop: Story = { name: 'Listener, Scan · Desktop', tags: ['shot-viewport', 'viewport-1280'], render: () => <ListenerPage narrow={false} empty={false} /> };
+export const ListenerDesktopDark: Story = { name: 'Listener, Scan · Desktop, dark', tags: ['shot-viewport', 'viewport-1280'], globals: { theme: 'dark' }, render: () => <ListenerPage narrow={false} empty={false} /> };
+export const ListenerPhone: Story = { name: 'Listener, Scan · Phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <ListenerPage narrow empty={false} /> };
+export const ListenerPhoneDark: Story = { name: 'Listener, Scan · Phone, dark', tags: ['phone'], globals: { viewport: { value: 'phone' }, theme: 'dark' }, render: () => <ListenerPage narrow empty={false} /> };
+export const ListenerEmptyDesktop: Story = { name: 'Listener, no records · Desktop', tags: ['shot-viewport', 'viewport-1280'], render: () => <ListenerPage narrow={false} empty /> };
+export const ListenerEmptyDesktopDark: Story = { name: 'Listener, no records · Desktop, dark', tags: ['shot-viewport', 'viewport-1280'], globals: { theme: 'dark' }, render: () => <ListenerPage narrow={false} empty /> };
+export const ListenerEmptyPhone: Story = { name: 'Listener, no records · Phone', tags: ['phone'], globals: { viewport: { value: 'phone' } }, render: () => <ListenerPage narrow={false} empty /> };
+export const ListenerEmptyPhoneDark: Story = { name: 'Listener, no records · Phone, dark', tags: ['phone'], globals: { viewport: { value: 'phone' }, theme: 'dark' }, render: () => <ListenerPage narrow={false} empty /> };

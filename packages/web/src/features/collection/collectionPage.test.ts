@@ -11,7 +11,7 @@ import { flushRemovals, hiddenRemovals, isPendingRemoval, scheduleRemoval, undoR
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { PocketRow } from '../../lib/offline/pocketDb';
-import { PocketCollectionList, pocketRecordLine } from './CollectionPage';
+import { PocketCollectionList, PocketRecords, pocketPage, pocketRecordLine } from './CollectionPage';
 
 const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const copy = (id: string, discogsReleaseId: number, duplicateOf: string | null = null, pushState: string | null = 'synced') => ({ id, discogsReleaseId, duplicateOf, pushState });
@@ -205,3 +205,34 @@ describe('the scanner on the page', () => {
     expect(tsx).toMatch(/queryKey: \['pocket-collection'[^\n]*\n\s*networkMode: 'offlineFirst',/);
   });
 });
+
+describe('the offline list: pages of 50, the search over every record', () => {
+  const rec = (n: number, title = `Record ${n}`): PocketRow => ({
+    key: `l:${n}`, libraryId: 'l', id: `r${n}`, kind: 'physical', bucket: 0, title, artist: 'Robin', year: null, releaseGroupId: null,
+    quality: null, formatLabel: 'Vinyl', shelfLocation: null, barcode: null, lookup: [], hasLocal: false, search: `${title} robin`.toLowerCase(),
+  });
+  const many = [...Array.from({ length: 119 }, (_, n) => rec(n)), rec(119, 'Zebra Crossing')];
+
+  it('shows the first 50 and says there is more, as the online list does', () => {
+    const page = pocketPage(many, '', 50);
+    expect(page.rows).toHaveLength(50);
+    expect(page.more).toBe(true);
+    expect(pocketPage(many, '', 150)).toMatchObject({ more: false });
+    expect(pocketPage(many, '', 150).rows).toHaveLength(120);
+  });
+
+  it('a search reaches a record past the first page', () => {
+    const page = pocketPage(many, 'zebra', 50);
+    expect(page.rows.map((r) => r.id)).toEqual(['r119']);
+    expect(page.more).toBe(false);
+  });
+
+  it('renders 50 rows and Show more, not every record', () => {
+    const html = renderToStaticMarkup(createElement(PocketRecords, { records: many }));
+    expect(html.match(/<li /g)).toHaveLength(50);
+    expect(html).toContain('Show more');
+    expect(html).toContain('aria-label="Search records"');
+    expect(renderToStaticMarkup(createElement(PocketRecords, { records: many.slice(0, 3) }))).not.toContain('Show more');
+  });
+});
+
