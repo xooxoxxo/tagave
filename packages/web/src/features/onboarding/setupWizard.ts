@@ -204,3 +204,8 @@ export function folderAdvice(
       return { tone: 'success', title: 'Folder is ready', text: '' };
   }
 }
+
+/** The errors left after the owner edits one field: that field's own error goes. */
+export function clearFieldError(errors: AccountErrors, field: keyof AccountForm): AccountErrors {
+  return errors[field] ? { ...errors, [field]: undefined } : errors;
+}

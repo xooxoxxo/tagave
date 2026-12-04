@@ -15,6 +15,7 @@ import {
   infrastructureChecks,
   normalizeAccount,
   setupBlocked,
+  clearFieldError,
   setupCodeProblem,
   validateAccount,
   type AccountErrors,
@@ -44,7 +45,11 @@ export function SetupPage() {
         {screen === 'System check' ? (
           <SystemCheckScreen onContinue={() => setScreen('Owner account')} />
         ) : (
-          <AccountScreen setupCodeRequired={setupCodeRequired.data === true} onBack={() => setScreen('System check')} onDone={() => navigate({ to: '/onboarding' })} />
+          <AccountScreen
+            setupCodeRequired={setupCodeRequired.data === true}
+            onBack={() => setScreen('System check')}
+            onDone={() => navigate({ to: '/onboarding' })}
+          />
         )}
       </div>
     </div>
@@ -97,23 +102,24 @@ export function AccountScreen({
   onBack,
   onDone,
   setupCodeRequired = false,
-  setupCodeError,
 }: {
   onBack: () => void;
   onDone: () => void;
   setupCodeRequired?: boolean;
-  /** A code problem to show on the field, besides the server's own answer (for tests). */
-  setupCodeError?: string;
 }) {
   const setupMutation = useSetup();
   const [form, setForm] = useState<AccountForm>({ email: '', password: '', displayName: '', contactString: '' });
   const [errors, setErrors] = useState<AccountErrors>({});
   const [showPassword, setShowPassword] = useState(false);
 
+  const serverError = setupMutation.error as { status?: number; title?: string; detail?: string } | null;
+
   const change = (field: keyof AccountForm) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setForm((prev) => ({ ...prev, [field]: value }));
-    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: undefined }));
+    setErrors((prev) => clearFieldError(prev, field));
+    // the server's code rejection belongs to the code that was sent
+    if (field === 'setupCode' && setupCodeProblem(serverError)) setupMutation.reset();
   };
 
   const submit = (e: React.FormEvent) => {
@@ -123,12 +129,13 @@ export function AccountScreen({
     if (Object.keys(found).length > 0) return;
     const body = normalizeAccount(form);
     // a code typed before the server stopped asking is not sent
-    if (!setupCodeRequired) delete body.setupCode;
+    if (!showCodeField) delete body.setupCode;
     setupMutation.mutate(body, { onSuccess: onDone });
   };
 
-  const serverError = setupMutation.error as { status?: number; title?: string; detail?: string } | null;
-  const codeError = setupCodeError ?? errors.setupCode ?? setupCodeProblem(serverError);
+  const codeError = errors.setupCode ?? setupCodeProblem(serverError);
+  // also shown when the server asks although the status query has not said so
+  const showCodeField = setupCodeRequired || !!setupCodeProblem(serverError);
 
   return (
     <section aria-labelledby="account-heading" className={styles.section}>
@@ -172,7 +179,7 @@ export function AccountScreen({
             {showPassword ? 'Hide' : 'Show'}
           </Button>
         </div>
-        {setupCodeRequired && (
+        {showCodeField && (
           <TextField
             label="Setup code"
             autoComplete="one-time-code"

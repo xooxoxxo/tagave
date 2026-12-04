@@ -5,6 +5,7 @@ import {
   folderAdvice,
   folderCheckerLive,
   infrastructureChecks,
+  clearFieldError,
   normalizeAccount,
   setupCodeProblem,
   setupBlocked,
@@ -209,5 +210,13 @@ describe('setup code', () => {
     expect(setupCodeProblem({ status: 403, title: 'Forbidden' })).toBeUndefined();
     expect(setupCodeProblem({ status: 429, title: 'Too many requests', detail: 'Try again later' })).toBeUndefined();
     expect(setupCodeProblem(null)).toBeUndefined();
+  });
+});
+
+describe('clearFieldError', () => {
+  it('drops only the edited field\'s error', () => {
+    const errors = { email: 'bad', setupCode: 'Enter the setup code' };
+    expect(clearFieldError(errors, 'setupCode')).toEqual({ email: 'bad', setupCode: undefined });
+    expect(clearFieldError(errors, 'password')).toBe(errors);
   });
 });

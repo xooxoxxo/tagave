@@ -1,27 +1,40 @@
 /**
- * The Owner account step asks for the setup code only when the server does.
+ * The Owner account step asks for the setup code only when the server does,
+ * or once the server has answered that it needs one.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+const mutation: { error: unknown; reset: () => void } = { error: null, reset: () => undefined };
+vi.mock('../../lib/auth/useAuth', () => ({
+  useSetup: () => ({ mutate: () => undefined, isPending: false, error: mutation.error, reset: mutation.reset }),
+}));
+
 import { AccountScreen } from './SetupPage';
 
-const render = (props: { setupCodeRequired: boolean; setupCodeError?: string }) =>
+const codeRejected = { status: 403, title: 'Setup code required', detail: 'Enter the setup code' };
+
+const render = (setupCodeRequired: boolean) =>
   renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
-      <AccountScreen onBack={() => undefined} onDone={() => undefined} {...props} />
+      <AccountScreen onBack={() => undefined} onDone={() => undefined} setupCodeRequired={setupCodeRequired} />
     </QueryClientProvider>,
   );
 
+beforeEach(() => {
+  mutation.error = null;
+});
+
 describe('AccountScreen setup code', () => {
   it('has no code field when the server does not ask', () => {
-    const html = render({ setupCodeRequired: false });
+    const html = render(false);
     expect(html).not.toContain('Setup code');
     expect(html).not.toContain('one-time-code');
   });
 
   it('shows one Setup code field after the password when the server asks', () => {
-    const html = render({ setupCodeRequired: true });
+    const html = render(true);
     expect(html.match(/Setup code/g)).toHaveLength(1);
     expect(html).toContain('autoComplete="one-time-code"');
     expect(html).toContain('autoCapitalize="characters"');
@@ -30,8 +43,24 @@ describe('AccountScreen setup code', () => {
   });
 
   it('shows a rejected code on the field', () => {
-    const html = render({ setupCodeRequired: true, setupCodeError: 'Enter the setup code' });
+    mutation.error = codeRejected;
+    const html = render(true);
     expect(html).toContain('Enter the setup code');
     expect(html).toContain('aria-invalid="true"');
+  });
+
+  it('shows the field and the error when the 403 arrives while the status query has not said', () => {
+    mutation.error = codeRejected;
+    const html = render(false);
+    expect(html).toContain('Setup code');
+    expect(html).toContain('Enter the setup code');
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it('keeps other server errors in the banner', () => {
+    mutation.error = { status: 409 };
+    const html = render(false);
+    expect(html).not.toContain('Setup code');
+    expect(html).toContain('An owner account already exists');
   });
 });
