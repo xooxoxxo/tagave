@@ -6,6 +6,7 @@ import {
   folderCheckerLive,
   infrastructureChecks,
   normalizeAccount,
+  setupCodeProblem,
   setupBlocked,
   stepNumber,
   validateAccount,
@@ -181,5 +182,32 @@ describe('firstScanState', () => {
   it('is found as soon as one album exists', () => {
     expect(firstScanState({ ...base, albumsFound: 3, grouping: 5 })).toBe('found');
     expect(firstScanState({ ...base, scanStatus: 'running', albumsFound: 1 })).toBe('found');
+  });
+});
+
+describe('setup code', () => {
+  it('sends no setupCode key unless one was typed', () => {
+    expect('setupCode' in normalizeAccount(good)).toBe(false);
+    expect('setupCode' in normalizeAccount({ ...good, setupCode: '   ' })).toBe(false);
+  });
+
+  it('sends the typed code without surrounding spaces', () => {
+    expect(normalizeAccount({ ...good, setupCode: ' ab12-cd34 ' }).setupCode).toBe('ab12-cd34');
+  });
+
+  it('stays valid with a code, and rejects one the server would (over 64 characters)', () => {
+    expect(validateAccount({ ...good, setupCode: 'ab12' })).toEqual({});
+    expect(validateAccount({ ...good, setupCode: 'x'.repeat(65) }).setupCode).toBeTruthy();
+  });
+
+  it('reads the 403 "Setup code required" problem as a field error', () => {
+    expect(setupCodeProblem({ status: 403, title: 'Setup code required', detail: 'Enter the setup code' })).toBe('Enter the setup code');
+    expect(setupCodeProblem({ status: 403, title: 'Setup code required' })).toBe('Enter the setup code');
+  });
+
+  it('leaves every other failure to the banner', () => {
+    expect(setupCodeProblem({ status: 403, title: 'Forbidden' })).toBeUndefined();
+    expect(setupCodeProblem({ status: 429, title: 'Too many requests', detail: 'Try again later' })).toBeUndefined();
+    expect(setupCodeProblem(null)).toBeUndefined();
   });
 });

@@ -21,11 +21,28 @@ const MESSAGES: Record<keyof AccountForm, string> = {
   password: 'Use at least 12 characters.',
   displayName: 'Enter the name to show in the app.',
   contactString: 'Enter an email address, or a web address such as https://example.com.',
+  setupCode: 'Enter the setup code',
 };
 
-/** What is sent: surrounding spaces dropped from everything but the password. */
+/**
+ * What is sent: surrounding spaces dropped from everything but the password.
+ * The setup code is sent only when one was typed.
+ */
 export function normalizeAccount(form: AccountForm): AccountForm {
-  return { email: form.email.trim(), password: form.password, displayName: form.displayName.trim(), contactString: form.contactString.trim() };
+  const setupCode = form.setupCode?.trim();
+  return {
+    email: form.email.trim(),
+    password: form.password,
+    displayName: form.displayName.trim(),
+    contactString: form.contactString.trim(),
+    ...(setupCode ? { setupCode } : {}),
+  };
+}
+
+/** The server's 403 for a missing or wrong setup code, as the text for that field. */
+export function setupCodeProblem(err: { status?: number; title?: string; detail?: string } | null | undefined): string | undefined {
+  if (err?.status !== 403 || err.title !== 'Setup code required') return undefined;
+  return err.detail || MESSAGES.setupCode;
 }
 
 /**

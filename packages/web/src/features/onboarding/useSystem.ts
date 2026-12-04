@@ -6,17 +6,36 @@ import { api } from '../../lib/api/api';
 import { useCurrentLibrary } from '../../lib/hooks/useCurrentLibrary';
 import type { SystemCheck } from './setupWizard';
 
+const SETUP_REQUIRED_KEY = ['auth', 'setup-required'];
+
+/** One request feeds both hooks below. */
+function useSetupStatus<T>(select: (status: SetupStatus) => T) {
+  return useQuery({
+    queryKey: SETUP_REQUIRED_KEY,
+    queryFn: () => api.get<SetupStatus>('/auth/setup-required'),
+    select,
+    retry: false,
+    staleTime: 0,
+  });
+}
+
+interface SetupStatus {
+  setupRequired: boolean;
+  /** Older servers do not send it: no code. */
+  setupCodeRequired?: boolean;
+}
+
 /**
  * true: no owner account yet. false: set up. An error (the API answers 503
  * when it cannot read its database) means "unknown", never "set up".
  */
 export function useSetupRequired() {
-  return useQuery({
-    queryKey: ['auth', 'setup-required'],
-    queryFn: () => api.get<{ setupRequired: boolean }>('/auth/setup-required').then((r) => r.setupRequired),
-    retry: false,
-    staleTime: 0,
-  });
+  return useSetupStatus((s) => s.setupRequired);
+}
+
+/** true: the owner step must send the setup code from the server log. */
+export function useSetupCodeRequired() {
+  return useSetupStatus((s) => s.setupCodeRequired === true);
 }
 
 /**
