@@ -204,7 +204,7 @@ const LIBRARY: Library = {
 /** One bucket (a0) holds the record on the shelf and the album on disk, one barcode between them. */
 const POCKET_BUCKET = 0xa0;
 const POCKET_ALBUM: PocketAlbumRow = ['a0000000-0000-4000-8000-000000000001', 'Amnésiac', 'Radiohead', 2001, null, 'FLAC 24/96', '0724384960650'];
-const POCKET_COPY: PocketPhysicalRow = ['a0000000-0000-4000-8000-000000000002', 'Amnésiac', 'Radiohead', 2001, 'Vinyl', 'B3', '0724384960650', null, true];
+const POCKET_COPY: PocketPhysicalRow = ['a0000000-0000-4000-8000-000000000002', 'Amnésiac', 'Radiohead', 2001, 'Vinyl', 'B3', '0724384960650', null, true, ['0724384960650']];
 
 /** As the API hashes (api/src/lib/pocketIndex.ts): the first 16 hex of a sha1. */
 const hash16 = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16);
@@ -240,6 +240,50 @@ function pocketApi(net: { offline: boolean; asked: string[] }) {
 }
 
 test.describe('pocket index', () => {
+  test('an open tab that loses the network in place (no reload): Search and the scanner still answer', async ({ playwright }) => {
+    test.setTimeout(60_000);
+    const net = { offline: false, asked: [] as string[] };
+    const { context, done } = await profile(
+      (dir) => playwright.chromium.launchPersistentContext(dir, { ...chromeChannel, headless: true, viewport: { width: 390, height: 844 } }),
+      pocketApi(net),
+    );
+    try {
+      await context.addInitScript(() => {
+        if (!localStorage.getItem('tagave-display')) localStorage.setItem('tagave-display', JSON.stringify({ pocketIndex: 'on' }));
+      });
+      const page = context.pages()[0] ?? await context.newPage();
+      await page.goto(`${PREVIEW}/collection`);
+      await expect.poll(() => net.asked).toContain(`/api/v1/libraries/${LIBRARY.id}/pocket-index?buckets=a0`);
+      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('tagave-pocket-session') ?? 'null')?.id)).toBe(USER.id);
+      await expect(page.getByRole('heading', { name: 'Physical collection' })).toBeVisible({ timeout: 15_000 });
+
+      // the network goes: the browser fires `offline`, TanStack's online manager pauses online-only work
+      net.offline = true;
+      await context.setOffline(true);
+      await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+      // the page turns to the stored records in place
+      await expect(page.getByRole('button', { name: 'Scan a barcode' })).toBeVisible({ timeout: 15_000 });
+
+      await page.keyboard.press('ControlOrMeta+k');
+      const search = page.getByRole('dialog', { name: 'Search your library' });
+      await search.getByRole('combobox').fill('amnesiac');
+      await expect(search.getByText('In your pocket')).toBeVisible({ timeout: 10_000 });
+      await expect(search.getByText('Radiohead · Vinyl · Shelf B3')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(search).toBeHidden();
+
+      await page.getByRole('button', { name: 'Scan a barcode' }).click();
+      await page.getByPlaceholder('EAN or UPC').fill('724384960650');
+      await page.getByRole('button', { name: 'Look up' }).click();
+      await expect(page.getByText('Already owned on Vinyl (Shelf B3) · FLAC 24/96')).toBeVisible({ timeout: 10_000 });
+      // nothing can be saved offline: the add waits for the server
+      await expect(page.getByRole('button', { name: 'Add a copy' })).toBeDisabled();
+    } finally {
+      await context.setOffline(false);
+      await done();
+    }
+  });
+
   test('synced once, the app opens offline: Search and the scanner answer from the pocket', async ({ playwright }) => {
     test.setTimeout(60_000);
     const net = { offline: false, asked: [] as string[] };
