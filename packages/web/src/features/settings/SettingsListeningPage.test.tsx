@@ -27,7 +27,7 @@ const base: ListeningView = {
   pollError: null,
 };
 const props = (data: ListeningView): ListeningSettingsViewProps => ({
-  data, lastfmReturn: null,
+  data, history: { plays: [], listens: [] }, lastfmReturn: null,
   onConnectLastfm: noop, onConnectListenbrainz: noop, onDisconnect: noop, onSetPhonePassword: noop, onClearPhonePassword: noop, onSaveOwnAccount: noop, onRemoveOwnAccount: noop,
 });
 
@@ -97,20 +97,31 @@ const group = (html: string, title: string) => {
 };
 
 describe('Your settings › Listening on the settings layout', () => {
-  it('groups Player account, Scrobbling, History, in order', () => {
+  it('groups Player account, Scrobbling, History, Recently played, in order', () => {
     const html = renderToStaticMarkup(<ListeningSettingsView {...props(base)} />);
     const at = (title: string) => html.indexOf(`<section aria-label="${title}"`);
     expect(at('Player account')).toBeGreaterThan(-1);
     expect(at('Player account')).toBeLessThan(at('Scrobbling'));
     expect(at('Scrobbling')).toBeLessThan(at('History'));
+    expect(at('History')).toBeLessThan(at('Recently played'));
     expect(html).not.toMatch(/<h2/);
   });
 
-  it('History is one row, Listening ledger, that opens /listening; no list of plays here', () => {
+  it('History is one row, Listening ledger, that opens /listening', () => {
     const history = group(renderToStaticMarkup(<ListeningSettingsView {...props(base)} />), 'History');
     expect(history).toContain('data-setting-label="Listening ledger"');
     expect(history).toMatch(/<a[^>]*href="\/listening"[^>]*>[\s\S]*Open/);
-    expect(history).not.toContain('Recently played');
+  });
+
+  it('Recently played keeps each play with what was scrobbled and why not', () => {
+    const history = {
+      plays: [{ id: 'p1', title: 'All Blues', artist: 'Miles Davis', album: 'Kind of Blue', localAlbumId: 'a', startedAt: '2026-10-16T19:00:00Z', source: 'web' as const, scrobbles: true,
+        scrobbled: [{ service: 'lastfm' as const, status: 'ignored' as const, error: 'Timestamp too old' }] }],
+      listens: [],
+    };
+    const recent = group(renderToStaticMarkup(<ListeningSettingsView {...props(base)} history={history} />), 'Recently played');
+    expect(recent).toContain('All Blues');
+    expect(recent).toContain('Last.fm did not keep it (Timestamp too old)');
   });
 
   it('the phone password is its own action', () => {

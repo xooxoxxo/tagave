@@ -17,8 +17,8 @@
  * the page alone, driven by props (stories, tests); ListeningLedgerPage
  * connects it to the address and the API.
  */
-import { useMemo, useRef, type ReactNode } from 'react';
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import type { ListeningLedgerSummary, ListeningLedgerTimelineItem, ListeningLedgerTopArtist, ListeningLedgerTopLabel, ListeningLedgerView, ListeningLedgerYearBucket } from '@tagave/shared';
 import { Banner, Button, CoverArt, PageShell, SegmentedControl, Select, Table, Td, Th, type SegmentedOption } from '../../ui/primitives';
 import { Sheet } from '../../ui/primitives/Sheet';
@@ -56,7 +56,30 @@ export function summaryItems(s: ListeningLedgerSummary): Array<{ value: string; 
   ];
 }
 
-export const timelinePillLabel = (days: number) => `Timeline · ${days} ${days === 1 ? 'day' : 'days'}`;
+/**
+ * The pill: the days in the window's timeline once all of it is loaded;
+ * plain "Timeline" while more pages wait (the loaded days are not the total).
+ */
+export const timelinePillLabel = (days: number, complete = true) => (complete ? `Timeline · ${days} ${days === 1 ? 'day' : 'days'}` : 'Timeline');
+
+/** The years a picker offers: those with listening, and a bookmarked year without any (?window=2020), newest first. */
+export function pickerYears(available: readonly number[], window: string): number[] {
+  const asked = windowChoice(window).year;
+  const years = new Set(available);
+  if (asked) years.add(Number(asked));
+  return [...years].sort((a, b) => b - a);
+}
+
+/** One slot per year from the first to the last bucket; a year without plays is an empty slot. */
+export function yearSlots(buckets: readonly ListeningLedgerYearBucket[]): ListeningLedgerYearBucket[] {
+  if (buckets.length === 0) return [];
+  const byYear = new Map(buckets.map((b) => [b.year, b.count]));
+  const first = Math.min(...buckets.map((b) => b.year));
+  const last = Math.max(...buckets.map((b) => b.year));
+  const slots: ListeningLedgerYearBucket[] = [];
+  for (let year = first; year <= last; year++) slots.push({ year, count: byYear.get(year) ?? 0 });
+  return slots;
+}
 
 /** The window's name: This month, This year, All time, or the year. */
 export function windowLabel(window: string): string {
@@ -89,11 +112,11 @@ export function groupTimelineByDay(items: readonly ListeningLedgerTimelineItem[]
   return days;
 }
 
-/** "Thu 3 Dec", with the year when it is not this year. */
-function dayHeading(key: string): string {
+/** "Thu 3 Dec", with the year when it is not this year (`now`: the reference date, pinned in stories). */
+function dayHeading(key: string, now: Date): string {
   const [y, m, d] = key.split('-').map(Number) as [number, number, number];
   const date = new Date(y, m - 1, d);
-  const sameYear = y === new Date().getFullYear();
+  const sameYear = y === now.getFullYear();
   return date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace(',', '');
 }
 
@@ -132,14 +155,16 @@ export interface ListeningLedgerPageViewProps {
   busy?: boolean;
   /** the last Show more failed */
   moreError?: boolean;
+  /** today, for the day headings' year (stories pin it) */
+  now?: Date | undefined;
 }
 
 export function ListeningLedgerPageView(props: ListeningLedgerPageViewProps) {
-  const { data, window, onWindowChange, timelineOpen, onTimelineOpenChange, hasMore, loadingMore, onShowMore, sheetSide = 'right', error = null, busy = false, moreError = false } = props;
+  const { data, window, onWindowChange, timelineOpen, onTimelineOpenChange, hasMore, loadingMore, onShowMore, sheetSide = 'right', error = null, busy = false, moreError = false, now } = props;
   const pill = useRef<HTMLButtonElement>(null);
   const days = useMemo(() => groupTimelineByDay((data?.timeline ?? []).flatMap((d) => d.items)), [data]);
   const choice = windowChoice(window);
-  const years = data?.availableYears ?? [];
+  const years = data ? pickerYears(data.availableYears, window) : [];
   const picker = (
     <div className={styles.picker}>
       <SegmentedControl<LedgerSegment> label="Window" options={SEGMENTS} value={choice.segment ?? ('' as LedgerSegment)} onChange={onWindowChange} />
@@ -149,8 +174,8 @@ export function ListeningLedgerPageView(props: ListeningLedgerPageViewProps) {
           {years.map((y) => <option key={y} value={String(y)}>{y}</option>)}
         </Select>
       )}
-      <Button ref={pill} variant="secondary" aria-haspopup="dialog" aria-expanded={timelineOpen} onClick={() => onTimelineOpenChange(true)} disabled={!data}>
-        <span className={styles.num}>{timelinePillLabel(days.length)}</span>
+      <Button ref={pill} variant="secondary" aria-haspopup="dialog" aria-expanded={timelineOpen} onClick={() => onTimelineOpenChange(true)} disabled={!data || busy}>
+        <span className={styles.num}>{timelinePillLabel(days.length, !hasMore)}</span>
       </Button>
     </div>
   );
@@ -172,7 +197,7 @@ export function ListeningLedgerPageView(props: ListeningLedgerPageViewProps) {
         )}
       </div>
       <Sheet open={timelineOpen && !!data} onOpenChange={onTimelineOpenChange} title="Timeline" labelledBy={TIMELINE_TITLE_ID} srClose={false} side={sheetSide} returnFocus={pill} className={styles.sheet}>
-        <LedgerTimeline days={days} windowLabel={windowLabel(window)} hasMore={hasMore} loadingMore={loadingMore} moreError={moreError} onShowMore={onShowMore} onClose={() => onTimelineOpenChange(false)} />
+        <LedgerTimeline days={days} windowLabel={windowLabel(window)} hasMore={hasMore} loadingMore={loadingMore} moreError={moreError} loading={busy} now={now} onShowMore={onShowMore} onClose={() => onTimelineOpenChange(false)} />
       </Sheet>
     </PageShell>
   );
@@ -266,23 +291,35 @@ function RankTable<T extends Ranked>({ title, column, rows, link }: { title: str
 }
 
 function ReleaseYears({ buckets }: { buckets: readonly ListeningLedgerYearBucket[] }) {
-  const total = buckets.reduce((n, b) => n + b.count, 0);
-  const max = Math.max(1, ...buckets.map((b) => b.count));
-  const first = buckets[0];
-  const last = buckets[buckets.length - 1];
+  const slots = yearSlots(buckets);
+  const heard = slots.filter((b) => b.count > 0);
+  const total = heard.reduce((n, b) => n + b.count, 0);
+  const max = Math.max(1, ...slots.map((b) => b.count));
+  const first = slots[0];
+  const last = slots[slots.length - 1];
   return (
     <section aria-labelledby="ledger-years">
-      <SectionHead id="ledger-years" title="Release years" meta={total > 0 ? plural(total, 'album', 'albums') : null} />
+      <SectionHead id="ledger-years" title="Release years" meta={total > 0 ? plural(total, 'play', 'plays') : null} />
       {!first || !last ? <p className={styles.none}>None</p> : (
-        <div className={styles.strip}>
-          <span className={styles.stripEnd}>{first.year}</span>
-          <div className={styles.bars} role="img" aria-label={`Release years, ${first.year} to ${last.year}`}>
-            {buckets.map((b) => (
-              <i key={b.year} className={b.count / max >= 0.75 ? `${styles.bar} ${styles.barHigh}` : styles.bar} style={{ height: `${Math.max(4, Math.round((b.count / max) * 100))}%` }} title={`${b.year}: ${b.count}`} />
-            ))}
+        <>
+          <div className={styles.strip} aria-hidden="true">
+            <span className={styles.stripEnd}>{first.year}</span>
+            <div className={styles.bars} data-year-bars="">
+              {slots.map((b) => (
+                <i
+                  key={b.year}
+                  className={b.count === 0 ? `${styles.bar} ${styles.barEmpty}` : b.count / max >= 0.75 ? `${styles.bar} ${styles.barHigh}` : styles.bar}
+                  style={b.count === 0 ? undefined : { height: `${Math.max(4, Math.round((b.count / max) * 100))}%` }}
+                  title={`${b.year}: ${plural(b.count, 'play', 'plays')}`}
+                />
+              ))}
+            </div>
+            <span className={styles.stripEnd}>{last.year}</span>
           </div>
-          <span className={styles.stripEnd}>{last.year}</span>
-        </div>
+          <ul className={styles.srOnly} aria-label={`Release years, ${first.year} to ${last.year}`}>
+            {heard.map((b) => <li key={b.year}>{b.year}: {plural(b.count, 'play', 'plays')}</li>)}
+          </ul>
+        </>
       )}
     </section>
   );
@@ -297,6 +334,9 @@ export interface LedgerTimelineProps {
   loadingMore: boolean;
   /** the last Show more failed: Not loaded, and the button reads Try again */
   moreError?: boolean;
+  /** the rows belong to the previous window while the new one loads */
+  loading?: boolean;
+  now?: Date | undefined;
   onShowMore: () => void;
   onClose: () => void;
 }
@@ -304,21 +344,21 @@ export interface LedgerTimelineProps {
 /** The timeline's visible heading, which also names the sheet. */
 export const TIMELINE_TITLE_ID = 'ledger-timeline-title';
 
-export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore, moreError = false, onShowMore, onClose }: LedgerTimelineProps) {
+export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore, moreError = false, loading = false, now = new Date(), onShowMore, onClose }: LedgerTimelineProps) {
   return (
     <div className={styles.timeline}>
       <div className={styles.timelineHead}>
         <div className={styles.timelineTitleBlock}>
           <h2 id={TIMELINE_TITLE_ID} className={styles.sectionTitle}>Timeline</h2>
-          <span className={styles.sectionMeta}>{label} · {plural(days.length, 'day', 'days')}</span>
+          <span className={styles.sectionMeta}>{loading || hasMore ? label : `${label} · ${plural(days.length, 'day', 'days')}`}</span>
         </div>
         <Button variant="secondary" size="sm" onClick={onClose}>Close</Button>
       </div>
-      {days.length === 0 ? <p className={styles.none}>None</p> : days.map((day) => (
+      {loading ? <p className={styles.loading}>Loading…</p> : days.length === 0 ? <p className={styles.none}>None</p> : days.map((day) => (
         <section key={day.key} aria-labelledby={`ledger-day-${day.key}`} className={styles.day}>
           <h3 id={`ledger-day-${day.key}`} className={styles.dayHead}>
-            <span>{dayHeading(day.key)}</span>
-            <span className={styles.dayCount}>{plural(day.items.length, 'play', 'plays')}</span>
+            <span>{dayHeading(day.key, now)}</span>
+            <span className={styles.dayCount}>{plural(day.items.length, 'entry', 'entries')}</span>
           </h3>
           <ul className={styles.rows}>
             {day.items.map((item) => (
@@ -331,7 +371,7 @@ export function LedgerTimeline({ days, windowLabel: label, hasMore, loadingMore,
           </ul>
         </section>
       ))}
-      {hasMore && (
+      {hasMore && !loading && (
         <div className={styles.more}>
           {moreError && <span className={styles.moreError} role="alert">Not loaded</span>}
           <Button variant="secondary" loading={loadingMore} onClick={onShowMore}>{moreError ? 'Try again' : 'Show more'}</Button>
@@ -366,8 +406,12 @@ const problem = (err: unknown) => {
 export function ListeningLedgerPage() {
   const search = useSearch({ strict: false }) as ListeningSearch;
   const navigate = useNavigate();
+  const router = useRouter();
   const window = search.window ?? 'month';
   const open = search.view === 'timeline';
+  // the window the sheet was opened in from this page (its history entry is ours to take back), else null
+  const openedHere = useRef<string | null>(null);
+  useEffect(() => { if (!open) openedHere.current = null; }, [open]);
   const phone = useMediaQuery(PHONE_QUERY);
   const ledger = useListeningLedger(window);
   const data = useMemo(() => mergeLedgerPages(ledger.data?.pages), [ledger.data]);
@@ -378,7 +422,13 @@ export function ListeningLedgerPage() {
       window={window}
       onWindowChange={(w) => go(searchForWindow(w, search.view), true)}
       timelineOpen={open}
-      onTimelineOpenChange={(next) => { const nav = timelineNavigation(window, next); go(nav.search, nav.replace); }}
+      onTimelineOpenChange={(next) => {
+        // a window switched while the sheet was open replaced that entry: back would undo the switch
+        const nav = timelineNavigation(window, next, openedHere.current === window);
+        if (nav.action === 'push') { openedHere.current = window; go(nav.search, false); }
+        else if (nav.action === 'back') router.history.back();
+        else go(nav.search, true);
+      }}
       hasMore={!!ledger.hasNextPage}
       loadingMore={ledger.isFetchingNextPage}
       onShowMore={() => void ledger.fetchNextPage()}

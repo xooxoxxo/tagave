@@ -9,8 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import type { ListeningLedgerTimelineItem, ListeningLedgerView } from '@tagave/shared';
-import { formatHours, groupTimelineByDay, LedgerTimeline, ListeningLedgerPageView, summaryItems, timelinePillLabel, type ListeningLedgerPageViewProps } from './ListeningLedgerPage';
-import { ledgerPath, mergeLedgerPages, nextLedgerCursor } from './useListeningLedger';
+import { formatHours, groupTimelineByDay, LedgerTimeline, ListeningLedgerPageView, pickerYears, summaryItems, timelinePillLabel, yearSlots, type ListeningLedgerPageViewProps } from './ListeningLedgerPage';
+import { ledgerPath, ledgerPlaceholder, listeningLedgerKey, mergeLedgerPages, nextLedgerCursor } from './useListeningLedger';
 import { parseListeningSearch, searchForWindow, timelineNavigation, windowChoice } from './listeningSearch';
 
 const noop = () => undefined;
@@ -85,9 +85,11 @@ describe('the window and its address', () => {
   });
 
   it('opening the timeline adds a history entry; closing replaces it, so Back never reopens it', () => {
-    expect(timelineNavigation('month', true)).toEqual({ search: { view: 'timeline' }, replace: false });
-    expect(timelineNavigation('month', false)).toEqual({ search: {}, replace: true });
-    expect(timelineNavigation('2024', false)).toEqual({ search: { window: '2024' }, replace: true });
+    expect(timelineNavigation('month', true, false)).toEqual({ action: 'push', search: { view: 'timeline' } });
+    // closing a sheet this page opened takes its history entry back: Back then leaves the page
+    expect(timelineNavigation('month', false, true)).toEqual({ action: 'back' });
+    // a ?view=timeline link landed on: the address is replaced, no entry added
+    expect(timelineNavigation('2024', false, false)).toEqual({ action: 'replace', search: { window: '2024' } });
   });
 
   it('a segment for month, year and all; the select for a calendar year', () => {
@@ -99,6 +101,19 @@ describe('the window and its address', () => {
   it('asks the API for the window, the page size and the cursor', () => {
     expect(ledgerPath('month', undefined, null)).toBe('/me/listening/ledger?window=month&limit=30');
     expect(ledgerPath('2024', 'lib-1', 'c1')).toBe('/me/listening/ledger?window=2024&limit=30&libraryId=lib-1&cursor=c1');
+    expect(ledgerPath('year', undefined, null, 'Europe/Amsterdam')).toBe('/me/listening/ledger?window=year&limit=30&tz=Europe%2FAmsterdam');
+  });
+
+  it('caches per person: the key names the user, and another person’s ledger is never a placeholder', () => {
+    expect(listeningLedgerKey('u1', 'lib-1', 'month', 'UTC')).toEqual(['listening-ledger', 'u1', 'lib-1', 'month', 'UTC']);
+    expect(listeningLedgerKey('u1', 'lib-1', 'month', 'UTC')).not.toEqual(listeningLedgerKey('u2', 'lib-1', 'month', 'UTC'));
+    const previous = { pages: [FULL], pageParams: [null] };
+    const same = { queryKey: listeningLedgerKey('u1', 'lib-1', 'year', 'UTC') };
+    const other = { queryKey: listeningLedgerKey('u2', 'lib-1', 'month', 'UTC') };
+    expect(ledgerPlaceholder('u1')(previous, same)).toBe(previous);
+    expect(ledgerPlaceholder('u1')(previous, other)).toBeUndefined();
+    expect(ledgerPlaceholder(undefined)(previous, same)).toBeUndefined();
+    expect(ledgerPlaceholder('u1')(undefined, same)).toBeUndefined();
   });
 
   it('shows This month, This year, All time and a year select from the years with listening', async () => {
@@ -116,6 +131,16 @@ describe('the window and its address', () => {
     const html = await withRouter(<ListeningLedgerPageView {...props(FULL, { window: '2025' })} />);
     expect(html).toMatch(/<option value="2025" selected="">2025<\/option>/);
     expect(html).not.toMatch(/type="radio"[^>]*checked=""/);
+  });
+
+  it('a bookmarked year without listening is still the chosen year', async () => {
+    expect(pickerYears([2026, 2024], '2020')).toEqual([2026, 2024, 2020]);
+    expect(pickerYears([], '2020')).toEqual([2020]);
+    expect(pickerYears([2026], 'month')).toEqual([2026]);
+    const html = await withRouter(<ListeningLedgerPageView {...props({ ...ZERO, availableYears: [2026] }, { window: '2020' })} />);
+    expect(html).toMatch(/<option value="2020" selected="">2020<\/option>/);
+    const none = await withRouter(<ListeningLedgerPageView {...props(ZERO, { window: '2020' })} />);
+    expect(none).toMatch(/<option value="2020" selected="">2020<\/option>/);
   });
 
   it('no year select when there is no listening in any year', async () => {
@@ -174,12 +199,23 @@ describe('top albums, artists and labels', () => {
 });
 
 describe('release years', () => {
-  it('one bar per year, named for a screen reader, the first and last year labelled', async () => {
+  it('a slot for every year between the ends, empty where nothing was heard', () => {
+    expect(yearSlots([{ year: 1974, count: 2 }, { year: 1977, count: 1 }])).toEqual([
+      { year: 1974, count: 2 }, { year: 1975, count: 0 }, { year: 1976, count: 0 }, { year: 1977, count: 1 },
+    ]);
+    expect(yearSlots([])).toEqual([]);
+  });
+
+  it('bars for the eye, a list of years and plays for a screen reader, the total as plays', async () => {
     const html = await withRouter(<ListeningLedgerPageView {...props(FULL)} />);
-    const strip = /<div[^>]*role="img"[^>]*aria-label="([^"]+)"[^>]*>([\s\S]*?)<\/div>/.exec(html);
-    expect(strip?.[1]).toBe('Release years, 1975 to 2012');
-    expect(strip?.[2]?.match(/<i /g)).toHaveLength(FULL.releaseYearHistogram.length);
-    expect(text(html)).toMatch(/1975 .*2012/);
+    const bars = /<div[^>]*data-year-bars=""[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(bars.match(/<i /g)).toHaveLength(2012 - 1975 + 1);
+    expect(html).toMatch(/<div class="[^"]*" aria-hidden="true"><span[^>]*>1975<\/span>/);
+    const list = /<ul[^>]*aria-label="Release years, 1975 to 2012"[^>]*>([\s\S]*?)<\/ul>/.exec(html)?.[1] ?? '';
+    expect(text(list).trim()).toBe('1975: 4 plays 2012: 2 plays');
+    const head = /id="ledger-years"[\s\S]*?<\/div>/.exec(html)?.[0] ?? '';
+    expect(text(head)).toContain('6 plays');
+    expect(text(head)).not.toContain('albums');
   });
 });
 
@@ -189,6 +225,24 @@ describe('the timeline', () => {
     expect(text(html)).toContain('Timeline · 2 days');
     expect(html).toMatch(/aria-haspopup="dialog"/);
     expect(html).not.toContain('Song e1');
+  });
+
+  it('claims no day total while more of the timeline waits', async () => {
+    expect(timelinePillLabel(3, false)).toBe('Timeline');
+    const html = await withRouter(<ListeningLedgerPageView {...props(FULL, { hasMore: true })} />);
+    expect(text(html)).not.toMatch(/Timeline · /);
+  });
+
+  it('the pill waits for the chosen window: disabled while the previous window still shows', async () => {
+    const html = await withRouter(<ListeningLedgerPageView {...props(FULL, { window: 'all', busy: true })} />);
+    const pill = /<button[^>]*aria-haspopup="dialog"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(pill).toContain('disabled=""');
+    const idle = /<button[^>]*aria-haspopup="dialog"[^>]*>/.exec(await withRouter(<ListeningLedgerPageView {...props(FULL)} />))?.[0] ?? '';
+    expect(idle).not.toContain('disabled=""');
+    const sheet = await withRouter(<LedgerTimeline days={groupTimelineByDay(FULL.timeline[0]!.items)} windowLabel="All time" hasMore loadingMore={false} loading onShowMore={noop} onClose={noop} />);
+    expect(text(sheet)).toContain('Loading…');
+    expect(text(sheet)).not.toContain('Song e1');
+    expect(sheet).not.toContain('Show more');
   });
 
   it('counts days, one or many', () => {
@@ -205,9 +259,13 @@ describe('the timeline', () => {
 
   it('lists each day with its rows, and Show more while there is more', async () => {
     const days = groupTimelineByDay(FULL.timeline.flatMap((d) => d.items));
-    const html = await withRouter(<LedgerTimeline days={days} windowLabel="This month" hasMore loadingMore={false} onShowMore={noop} onClose={noop} />);
+    const html = await withRouter(<LedgerTimeline days={days} windowLabel="This month" hasMore loadingMore={false} now={new Date(2026, 11, 4)} onShowMore={noop} onClose={noop} />);
     expect(html).toMatch(/<h2[^>]*>Timeline<\/h2>/);
-    expect(text(html)).toContain('This month · 2 days');
+    expect(text(html)).toContain('This month');
+    expect(text(html)).not.toContain('This month · 2 days');
+    // each day counts its entries (an album listen is one entry, however many tracks)
+    expect(text(html)).toContain('Thu 3 Dec 2 entries');
+    expect(text(html)).toContain('Wed 2 Dec 1 entry');
     expect(html.match(/<section/g)).toHaveLength(2);
     expect(text(html)).toContain('Song e1');
     expect(text(html)).toContain('Vinyl');
@@ -262,6 +320,16 @@ describe('the timeline', () => {
     expect(groupTimelineByDay(merged.timeline.flatMap((d) => d.items)).map((d) => d.items.map((i) => i.id))).toEqual([['e1', 'e2'], ['e3', 'e4'], ['e5']]);
     expect(merged.nextCursor).toBeNull();
     expect(mergeLedgerPages([])).toBeNull();
+  });
+});
+
+describe('the day headings follow the reference date', () => {
+  it('a day of another year carries its year', async () => {
+    const days = groupTimelineByDay(FULL.timeline.flatMap((d) => d.items));
+    const later = await withRouter(<LedgerTimeline days={days} windowLabel="All time" hasMore={false} loadingMore={false} now={new Date(2027, 0, 5)} onShowMore={noop} onClose={noop} />);
+    expect(text(later)).toContain('Thu 3 Dec 2026');
+    const complete = await withRouter(<LedgerTimeline days={days} windowLabel="All time" hasMore={false} loadingMore={false} now={new Date(2026, 11, 4)} onShowMore={noop} onClose={noop} />);
+    expect(text(complete)).toContain('All time · 2 days');
   });
 });
 

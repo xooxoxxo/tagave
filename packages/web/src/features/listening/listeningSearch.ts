@@ -34,13 +34,21 @@ export function searchForWindow(window: string, view?: 'timeline'): ListeningSea
   return { ...(window !== 'month' ? { window } : {}), ...(view ? { view } : {}) };
 }
 
+export type TimelineNavigation =
+  | { action: 'push'; search: ListeningSearch }
+  | { action: 'back' }
+  | { action: 'replace'; search: ListeningSearch };
+
 /**
- * Opening or closing the timeline sheet: opening adds a history entry (Back
- * closes it), closing replaces the current one, so Back after a close leaves
- * the page instead of opening the sheet again.
+ * Opening or closing the timeline sheet. Opening adds a history entry, so
+ * Back closes it. Closing a sheet this page opened goes back one entry (the
+ * entry it added is gone: Back then leaves the page); closing one the person
+ * landed on (a ?view=timeline link) replaces the address without the sheet.
  */
-export function timelineNavigation(window: string, open: boolean): { search: ListeningSearch; replace: boolean } {
-  return { search: searchForWindow(window, open ? 'timeline' : undefined), replace: !open };
+export function timelineNavigation(window: string, open: boolean, openedHere: boolean): TimelineNavigation {
+  if (open) return { action: 'push', search: searchForWindow(window, 'timeline') };
+  if (openedHere) return { action: 'back' };
+  return { action: 'replace', search: searchForWindow(window) };
 }
 
 /** What the picker shows for a window: the segment, or the year in the select. */

@@ -71,6 +71,12 @@ const FULL: ListeningLedgerView = {
   nextCursor: 'more',
 };
 
+/** Today in every story: the day headings read the same next year (no year added to December 2026). */
+const STORY_NOW = new Date(2026, 11, 4, 12, 0);
+
+/** Three rows: the failed Show more and its Try again sit inside a phone's screen. */
+const SHORT: ListeningLedgerView = { ...FULL, timeline: [{ date: '2026-12-03', items: timelineItems.slice(0, 3) }] };
+
 const ZERO: ListeningLedgerView = {
   window: 'month', libraryId: null, availableYears: [],
   summary: { totalPlays: 0, totalMinutes: 0, uniqueAlbums: 0, uniqueArtists: 0, firstTimeAlbums: 0, rediscoveredAlbums: 0 },
@@ -102,6 +108,7 @@ function LedgerStory({ data, open: initialOpen = false, busy = false, moreError 
         sheetSide={phone ? 'bottom' : 'right'}
         busy={busy}
         moreError={moreError}
+        now={STORY_NOW}
       />
     </DesktopFrame>
   );
@@ -131,4 +138,4 @@ export const TimelinePhone: Story = { name: 'Timeline, phone 390', tags: ['phone
 export const EmptyDesktop: Story = { name: 'Empty window, desktop 1280', tags: ['viewport-1280', 'shot-full'], args: { data: ZERO } };
 export const EmptyPhone: Story = { name: 'Empty window, phone 390', tags: ['phone', 'shot-full'], globals: { viewport: { value: 'phone' } }, args: { data: ZERO } };
 export const SwitchingWindow: Story = { name: 'Switching the window, desktop 1280', tags: ['viewport-1280'], args: { busy: true } };
-export const ShowMoreFailed: Story = { name: 'Timeline, Show more failed, phone 390', tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { open: true, moreError: true } };
+export const ShowMoreFailed: Story = { name: 'Timeline, Show more failed, phone 390', tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { data: SHORT, open: true, moreError: true } };
