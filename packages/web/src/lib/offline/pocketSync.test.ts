@@ -25,6 +25,7 @@ function hex(n: number): string {
 
 function manifest(version: string, hashes: (n: number) => string): PocketManifest {
   return {
+    userId: USER, // PocketManifest contract field (r1): fixture value only, no behaviour yet
     version,
     generatedAt: '2026-12-03T10:00:00.000Z',
     counts: { albums: 3, physical: 2, wantlist: 1 },
@@ -49,7 +50,7 @@ function server(m: PocketManifest, opts: { failCall?: number } = {}) {
       if (init?.etag === m.version) return { status: 304 };
       return { status: 200, body: m as T, etag: m.version };
     }
-    const body: PocketBucketsResponse = { version: m.version, buckets: buckets.map((n) => bucket(n, m.buckets[n]!)) };
+    const body: PocketBucketsResponse = { userId: m.userId, version: m.version, buckets: buckets.map((n) => bucket(n, m.buckets[n]!)) };
     return { status: 200, body: body as T };
   };
   return { get, calls };

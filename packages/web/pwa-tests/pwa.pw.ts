@@ -211,10 +211,10 @@ const hash16 = (text: string) => createHash('sha1').update(text).digest('hex').s
 const BUCKET_HASH = hash16(JSON.stringify([[POCKET_ALBUM], [POCKET_COPY], []]));
 const HASHES = Array.from({ length: 256 }, (_, n) => (n === POCKET_BUCKET ? BUCKET_HASH : ''));
 const MANIFEST: PocketManifest = {
-  version: hash16(HASHES.join(',')), generatedAt: '2026-12-01T00:00:00.000Z', counts: { albums: 1, physical: 1, wantlist: 0 }, buckets: HASHES,
+  userId: USER.id, version: hash16(`${USER.id}|${HASHES.join(',')}`), generatedAt: '2026-12-01T00:00:00.000Z', counts: { albums: 1, physical: 1, wantlist: 0 }, buckets: HASHES,
 };
 const BUCKETS: PocketBucketsResponse = {
-  version: MANIFEST.version,
+  userId: USER.id, version: MANIFEST.version,
   buckets: [{ bucket: POCKET_BUCKET, hash: BUCKET_HASH, albums: [POCKET_ALBUM], physical: [POCKET_COPY], wantlist: [] }],
 };
 

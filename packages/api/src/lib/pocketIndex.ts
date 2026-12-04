@@ -6,8 +6,13 @@
  * 256, so a phone fetches only the buckets that changed.
  *
  * The rows answer what the barcode lookup and the album pages answer: albums
- * on disk (not ignored, not deleted), copies on the shelf (SHELF_COPY), and
- * the wantlist this person sees (WANT_VISIBLE).
+ * on disk (not ignored, not deleted), copies on the shelf (SHELF_COPY) listed
+ * as the collection lists them (collection_item_listed), and the wantlist
+ * this person sees (WANT_VISIBLE).
+ *
+ * A copy carries every barcode the online lookup finds it by: its own, its
+ * linked pressing's, and those of a linked app's mirror of it (shown but not
+ * listed), which is folded into the own record rather than sent as a row.
  */
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
@@ -53,6 +58,64 @@ const yearOf = (date: string | Date | null | undefined): number | null => {
 
 const barcodeOf = (code: string | null): string | null => (code ? canonicalBarcode(code) : null);
 
+export interface PhysicalSourceRow {
+  id: string; basic_info: Record<string, unknown> | null; formats: unknown; shelf_location: string | null; year: number | null;
+  own_barcode: string | null; release_barcode: string | null; release_group_id: string | null; has_local: boolean;
+  listed: boolean; relayed: boolean; discogs_release_id: number | null;
+}
+
+/**
+ * Shelf copies as rows: the listed ones only (as the collection counts
+ * them), each with every barcode that finds it. A copy shown but not listed
+ * is a linked app's mirror of an own record of the same Discogs release; its
+ * barcodes join that record's (each own copy of the release, when there are
+ * several).
+ */
+export function pocketPhysical(rows: PhysicalSourceRow[]): PocketPhysicalRow[] {
+  const codesOf = (r: PhysicalSourceRow) => [r.own_barcode, r.release_barcode].map(barcodeOf).filter((c): c is string => c !== null);
+  const mirrored = new Map<number, string[]>();
+  for (const r of rows) {
+    if (r.listed || r.discogs_release_id === null) continue;
+    mirrored.set(r.discogs_release_id, [...(mirrored.get(r.discogs_release_id) ?? []), ...codesOf(r)]);
+  }
+  return rows.filter((r) => r.listed).map((r): PocketPhysicalRow => {
+    const names = physicalNames(r.basic_info, r.formats);
+    const primary = barcodeOf(r.own_barcode ?? r.release_barcode);
+    const extra = [...codesOf(r), ...(!r.relayed && r.discogs_release_id !== null ? mirrored.get(r.discogs_release_id) ?? [] : [])];
+    const rest = [...new Set(extra)].filter((c) => c !== primary).sort();
+    return [
+      r.id, names.title, names.artist, r.year && r.year > 0 ? r.year : null, names.format, r.shelf_location,
+      primary, r.release_group_id, r.has_local === true, primary === null ? rest : [primary, ...rest],
+    ];
+  });
+}
+
+/**
+ * Whether gzip may be sent for this Accept-Encoding (RFC 9110 12.5.3): gzip
+ * (or x-gzip) named with a q above 0, or, when it is not named, `*` with a q
+ * above 0. `gzip;q=0` and `*;q=0` refuse it.
+ */
+export function acceptsGzip(header: string | string[] | undefined): boolean {
+  const text = Array.isArray(header) ? header.join(',') : header ?? '';
+  let named: number | null = null;
+  let star: number | null = null;
+  for (const part of text.split(',')) {
+    const [coding, ...params] = part.trim().split(';').map((x) => x.trim());
+    if (!coding) continue;
+    let q = 1;
+    for (const p of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/i.exec(p);
+      if (m) q = Number.parseFloat(m[1]!);
+    }
+    if (!Number.isFinite(q)) q = 0;
+    const name = coding.toLowerCase();
+    if (name === 'gzip' || name === 'x-gzip') named = Math.max(named ?? 0, q);
+    else if (name === '*') star = Math.max(star ?? 0, q);
+  }
+  if (named !== null) return named > 0;
+  return star !== null && star > 0;
+}
+
 export async function readPocketRows(db: Db, libraryId: string, userId: string): Promise<PocketRows> {
   const [albumRows, physicalRows, wantRows] = await Promise.all([
     db.execute(sql`
@@ -75,15 +138,15 @@ export async function readPocketRows(db: Db, libraryId: string, userId: string):
     db.execute(sql`
       select collection_items.id::text as id, collection_items.basic_info, collection_items.formats, collection_items.shelf_location,
              case when collection_items.basic_info->>'year' ~ '^[0-9]+$' then (collection_items.basic_info->>'year')::int end as year,
-             coalesce(collection_items.barcode, r.barcode) as barcode,
+             collection_items.barcode as own_barcode, r.barcode as release_barcode,
              collection_items.release_group_id::text as release_group_id,
-             ${HAS_LOCAL} as has_local
+             ${HAS_LOCAL} as has_local,
+             collection_item_listed(collection_items) as listed,
+             collection_source_relayed(collection_items.collection_source_id) as relayed,
+             collection_items.discogs_release_id
         from collection_items
         left join releases r on r.id = collection_items.release_id
-       where ${SHELF_COPY(libraryId, 'collection_items')}`) as unknown as Promise<Array<{
-        id: string; basic_info: Record<string, unknown> | null; formats: unknown; shelf_location: string | null; year: number | null;
-        barcode: string | null; release_group_id: string | null; has_local: boolean;
-      }>>,
+       where ${SHELF_COPY(libraryId, 'collection_items')}`) as unknown as Promise<PhysicalSourceRow[]>,
     db.execute(sql`
       select w.id::text as id,
              coalesce(rg.title, w.title) as title,
@@ -101,13 +164,7 @@ export async function readPocketRows(db: Db, libraryId: string, userId: string):
       r.id, r.title, r.artist, yearOf(r.first_release_date) ?? (r.year_guess && r.year_guess > 0 ? r.year_guess : null),
       r.release_group_id, qualityLine(r.formats, r.max_bit_depth, r.max_sample_rate), barcodeOf(r.barcode),
     ]),
-    physical: physicalRows.map((r): PocketPhysicalRow => {
-      const names = physicalNames(r.basic_info, r.formats);
-      return [
-        r.id, names.title, names.artist, r.year && r.year > 0 ? r.year : null, names.format, r.shelf_location,
-        barcodeOf(r.barcode), r.release_group_id, r.has_local === true,
-      ];
-    }),
+    physical: pocketPhysical(physicalRows),
     wantlist: wantRows.map((r): PocketWantRow => [r.id, r.title, r.artist, r.release_group_id]),
   };
 }
@@ -134,8 +191,11 @@ export function pocketBuckets(rows: PocketRows): PocketBucket[] {
   return buckets;
 }
 
-/** The manifest: the 256 hashes and a version that is a hash of them. */
-export function pocketManifest(buckets: PocketBucket[], counts: PocketManifest['counts']): PocketManifest {
+/**
+ * The manifest: the account it is for, the 256 hashes, and a version that is
+ * a hash of both, so an ETag never matches another account's copy.
+ */
+export function pocketManifest(buckets: PocketBucket[], counts: PocketManifest['counts'], userId: string): PocketManifest {
   const hashes = buckets.map((b) => b.hash);
-  return { version: hash16(hashes.join(',')), generatedAt: new Date().toISOString(), counts, buckets: hashes };
+  return { userId, version: hash16(`${userId}|${hashes.join(',')}`), generatedAt: new Date().toISOString(), counts, buckets: hashes };
 }

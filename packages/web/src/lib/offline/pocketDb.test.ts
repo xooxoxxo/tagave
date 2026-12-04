@@ -15,7 +15,8 @@ const B = bucketOf(PHYSICAL);
 
 function manifest(version: string, hashes: Record<number, string>): PocketManifest {
   const buckets = Array.from({ length: POCKET_BUCKET_COUNT }, (_, n) => hashes[n] ?? '');
-  return { version, generatedAt: '2026-12-03T10:00:00.000Z', counts: { albums: 1, physical: 1, wantlist: 1 }, buckets };
+  // userId (PocketManifest contract field, r1): fixture value only, no behaviour yet
+  return { userId: USER, version, generatedAt: '2026-12-03T10:00:00.000Z', counts: { albums: 1, physical: 1, wantlist: 1 }, buckets };
 }
 
 const bucketA: PocketBucket = {

@@ -14,6 +14,11 @@ export type PocketAlbumRow = [
   barcode: string | null,
 ];
 
+/**
+ * A copy on the shelf, listed as the online collection lists it
+ * (collection_item_listed): a linked app's mirror of an own record is not a
+ * row of its own; its barcodes join the own record's `barcodes`.
+ */
 export type PocketPhysicalRow = [
   id: string,
   title: string | null,
@@ -21,9 +26,18 @@ export type PocketPhysicalRow = [
   year: number | null,
   formatLabel: string | null,
   shelfLocation: string | null,
+  /** The copy's own barcode, else its pressing's: the one to show. Canonical. */
   barcode: string | null,
   releaseGroupId: string | null,
   hasLocal: boolean,
+  /**
+   * Every canonical barcode that finds this copy, as the online barcode
+   * lookup matches it: the copy's own, its linked pressing's, and those of a
+   * linked app's mirror folded into it. `barcode` first when set, the rest
+   * sorted, no repeats; [] when none. Always sent by the server; optional
+   * only for rows stored by an older client (read them as [barcode]).
+   */
+  barcodes?: string[],
 ];
 
 export type PocketWantRow = [
@@ -34,6 +48,13 @@ export type PocketWantRow = [
 ];
 
 export interface PocketManifest {
+  /**
+   * The account the server computed this for (the session user whose
+   * wantlist it chose). A client stores the copy under this id, not its own
+   * idea of who is signed in, and drops an answer for someone else.
+   */
+  userId: string;
+  /** Hash of the 256 bucket hashes and userId: never the same for two accounts. */
   version: string;
   generatedAt: string;
   counts: { albums: number; physical: number; wantlist: number };
@@ -50,6 +71,14 @@ export interface PocketBucket {
 }
 
 export interface PocketBucketsResponse {
+  /** The account these rows were computed for, as PocketManifest.userId. */
+  userId: string;
+  /**
+   * The manifest version the buckets were cut from. A client checks it
+   * against the manifest it asked from, and each bucket's `hash` against that
+   * manifest's `buckets[bucket]`; a mismatch means the library moved between
+   * the two requests.
+   */
   version: string;
   buckets: PocketBucket[];
 }

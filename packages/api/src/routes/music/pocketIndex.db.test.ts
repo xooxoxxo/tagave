@@ -10,7 +10,7 @@ import { gunzipSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { eq, sql } from 'drizzle-orm';
 import {
-  albumFilterCounts, artists, collectionItems, collectionSources, libraries, localAlbums, releaseGroupArtists, releaseGroups, releases, users, wantlistItems,
+  albumFilterCounts, artists, collectionItems, collectionSources, installedModules, libraries, localAlbums, releaseGroupArtists, releaseGroups, releases, users, wantlistItems,
 } from '@tagave/db';
 import { bucketOf, type PocketBucketsResponse, type PocketManifest } from '@tagave/shared';
 
@@ -44,6 +44,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
   let removedId = '';
   let wantId = '';
   let theirWantId = '';
+  let tagaveSourceId = '';
 
   beforeAll(async () => {
     const dbUrl = process.env.TEST_DATABASE_URL;
@@ -94,6 +95,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     removedId = await add({ source: 'tagave', title: 'Gone', artist: 'Robin' });
     await db.update(collectionItems).set({ removedAt: new Date() }).where(eq(collectionItems.id, removedId));
     const [src] = await db.select().from(collectionSources).where(sql`${collectionSources.libraryId} = ${lib} and ${collectionSources.provider} = 'tagave'`);
+    tagaveSourceId = src!.id;
     const wants = await db.insert(wantlistItems).values([
       { libraryId: lib, collectionSourceId: src!.id, releaseGroupMbid: randomUUID(), title: 'Wanted', artist: 'Robin' },
       { libraryId: lib, collectionSourceId: src!.id, releaseGroupMbid: randomUUID(), title: 'Theirs', artist: 'Robin', origin: `user:${otherUserId}` },
@@ -144,6 +146,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     expect(m.version).toMatch(/^[0-9a-f]{16}$/);
     expect(res.headers.etag).toBe(`"${m.version}"`);
     expect(res.headers['cache-control']).toBe('private, no-cache');
+    // the account whose wantlist the server chose
+    expect(m.userId).toBe(userId);
     const filled = new Set([albumId, copyId, wantId].map(bucketOf));
     m.buckets.forEach((h, i) => expect(h === '').toBe(!filled.has(i)));
   });
@@ -163,11 +167,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
     const res = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=${hex(bucketOf(albumId))},${hex(bucketOf(copyId))}`);
     expect(res.statusCode).toBe(200);
     const body = res.json() as PocketBucketsResponse;
-    expect(body.version).toBe((await manifest()).version);
+    const m = await manifest();
+    expect(body.version).toBe(m.version);
+    expect(body.userId).toBe(userId);
+    // each bucket carries the hash the manifest lists for it, so a client can check one against the other
+    for (const b of body.buckets) expect(b.hash).toBe(m.buckets[b.bucket]);
     expect(body.buckets.map((b) => b.bucket)).toEqual([...new Set([bucketOf(albumId), bucketOf(copyId)])].sort((a, b) => a - b));
     const rows = body.buckets.flatMap((b) => [...b.albums, ...b.physical]);
     expect(rows).toContainEqual([albumId, 'Kid A', 'Radiohead', 2000, rgId, 'FLAC 24/96', '0724384960650']);
-    expect(rows.find((r) => r[0] === copyId)).toMatchObject({ 1: 'Kid A', 2: 'Radiohead', 3: 2000, 4: 'Vinyl', 5: 'B3', 6: '5012394144777', 7: rgId, 8: true });
+    expect(rows.find((r) => r[0] === copyId)).toMatchObject({ 1: 'Kid A', 2: 'Radiohead', 3: 2000, 4: 'Vinyl', 5: 'B3', 6: '5012394144777', 7: rgId, 8: true, 9: ['5012394144777'] });
   });
 
   it('leaves out ignored albums, removed copies and another person\'s wantlist', async () => {
@@ -262,6 +270,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
       const plain = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=${all}`);
       expect(plain.headers['content-encoding']).toBeUndefined();
       expect((plain.json() as PocketBucketsResponse).version).toBe(body.version);
+      // an explicit refusal is honoured
+      for (const refusal of ['gzip;q=0', 'gzip;q=0, *', '*;q=0']) {
+        const refused = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=${all}`, { 'accept-encoding': refusal });
+        expect(refused.headers['content-encoding']).toBeUndefined();
+        expect((refused.json() as PocketBucketsResponse).version).toBe(body.version);
+      }
     } finally {
       await db.delete(localAlbums).where(sql`${localAlbums.id} in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
     }
@@ -273,7 +287,91 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('pocket index (db)', () => {
       expect(res.statusCode).toBe(400);
       expect(JSON.stringify(res.json())).toContain('Bad bucket list');
     }
+    // a repeated parameter (Fastify reads it as an array) is a client error, not a 500
+    const repeated = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=00&buckets=01`);
+    expect(repeated.statusCode).toBe(400);
+    expect(JSON.stringify(repeated.json())).toContain('Bad bucket list');
     expect((await get(`/api/v1/libraries/${randomUUID()}/pocket-index`)).statusCode).toBe(404);
     expect((await get('/api/v1/libraries/not-a-library/pocket-index')).statusCode).toBe(404);
+  });
+
+  it('does not keep a computation a write invalidated while it ran', async () => {
+    const lib_ = await import('../../lib/pocketIndex.js');
+    const real = (await vi.importActual<typeof import('../../lib/pocketIndex.js')>('../../lib/pocketIndex.js')).readPocketRows;
+    const reads = vi.mocked(lib_.readPocketRows);
+    reads.mockClear();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let started!: () => void;
+    const begun = new Promise<void>((r) => { started = r; });
+    reads.mockImplementationOnce(async (...args) => {
+      const rows = await real(...args);
+      started();
+      await gate;
+      return rows;
+    });
+    const shelfOf = (res: { json: () => unknown }) =>
+      (res.json() as PocketBucketsResponse).buckets[0]!.physical.find((r) => r[0] === copyId)![5];
+    const url = `/api/v1/libraries/${lib}/pocket-index?buckets=${hex(bucketOf(copyId))}`;
+    const slow = get(url);
+    await begun;
+    // a write lands (and clears the cache) after the read, before it is stored
+    const before = (await db.select().from(collectionItems).where(eq(collectionItems.id, copyId)))[0]!.shelfLocation;
+    const next = before === 'F1' ? 'F2' : 'F1';
+    const patch = await app.inject({ method: 'PATCH', url: `/api/v1/libraries/${lib}/collection/items/${copyId}`, payload: { shelfLocation: next } });
+    expect(patch.statusCode).toBe(200);
+    release();
+    expect(shelfOf(await slow)).toBe(before);
+    // the stale answer was not kept: the next request reads afresh
+    expect(shelfOf(await get(url))).toBe(next);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('indexes both barcodes of a copy: its own and its pressing\'s', async () => {
+    const [item] = await db.insert(collectionItems).values({
+      libraryId: lib, collectionSourceId: tagaveSourceId, releaseId: relId, releaseGroupId: rgId, barcode: '5099749442728',
+      basicInfo: { title: 'Kid A', artists: ['Radiohead'] }, formats: [],
+    }).returning({ id: collectionItems.id });
+    try {
+      const res = await get(`/api/v1/libraries/${lib}/pocket-index?buckets=${hex(bucketOf(item!.id))}`);
+      const row = (res.json() as PocketBucketsResponse).buckets[0]!.physical.find((r) => r[0] === item!.id)!;
+      expect(row[6]).toBe('5099749442728');
+      expect(row[9]).toEqual(['5099749442728', '0724384960650']);
+    } finally {
+      await db.delete(collectionItems).where(eq(collectionItems.id, item!.id));
+      clearPocketCache();
+    }
+  });
+
+  it('lists a linked app\'s mirror of an own record once, keeping its barcode for lookup', async () => {
+    const [mod] = await db.select().from(installedModules).where(eq(installedModules.id, 'mc'));
+    await db.insert(installedModules).values({ id: 'mc', enabled: true })
+      .onConflictDoUpdate({ target: installedModules.id, set: { enabled: true } });
+    const [mcSrc] = await db.insert(collectionSources).values({ libraryId: lib, provider: 'music-connections' }).returning({ id: collectionSources.id });
+    const discogs = 900000000 + Math.floor(Math.random() * 1000000);
+    const [own] = await db.insert(collectionItems).values({
+      libraryId: lib, collectionSourceId: tagaveSourceId, discogsReleaseId: discogs, barcode: '4006381333931',
+      basicInfo: { title: 'Mirrored', artists: ['Robin'] }, formats: [],
+    }).returning({ id: collectionItems.id });
+    const [mirror] = await db.insert(collectionItems).values({
+      libraryId: lib, collectionSourceId: mcSrc!.id, discogsReleaseId: discogs, barcode: '9780201379624',
+      basicInfo: { title: 'Mirrored', artists: ['Robin'] }, formats: [],
+    }).returning({ id: collectionItems.id });
+    try {
+      const m = await manifest();
+      // copyId and the own record: the mirror is not counted
+      expect(m.counts.physical).toBe(2);
+      const rows = await allRows();
+      expect(rows.map((r) => r[0])).not.toContain(mirror!.id);
+      const ownRow = rows.find((r) => r[0] === own!.id)!;
+      expect(ownRow[6]).toBe('4006381333931');
+      expect(ownRow[9]).toEqual(['4006381333931', '9780201379624']);
+    } finally {
+      await db.delete(collectionItems).where(sql`${collectionItems.id} in (${own!.id}, ${mirror!.id})`);
+      await db.delete(collectionSources).where(eq(collectionSources.id, mcSrc!.id));
+      if (mod) await db.update(installedModules).set({ enabled: mod.enabled }).where(eq(installedModules.id, 'mc'));
+      else await db.delete(installedModules).where(eq(installedModules.id, 'mc'));
+      clearPocketCache();
+    }
   });
 });

@@ -6,7 +6,12 @@
  *     its version; If-None-Match with that ETag answers 304.
  *   - `?buckets=00,1f,…` (hex, at most 64): those buckets' rows.
  *
- * Bodies over 1 KiB are gzipped for a client that accepts it.
+ * Both answers name the account they were computed for (`userId`, the
+ * session user); a bucket answer carries the manifest version it was cut from
+ * and each bucket's hash, so a client can tell the library moved in between.
+ *
+ * Bodies over 1 KiB are gzipped for a client that accepts it (a q of 0
+ * refuses it).
  *
  * A phone syncing asks for the manifest and then a few bucket lists seconds
  * apart: the computed buckets are kept per library and person for 30 s (at
@@ -18,7 +23,7 @@ import { sql } from 'drizzle-orm';
 import { parseBucketList, type PocketBucket, type PocketBucketsResponse, type PocketManifest } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getDb } from '../../db.js';
-import { pocketBuckets, pocketManifest, readPocketRows } from '../../lib/pocketIndex.js';
+import { acceptsGzip, pocketBuckets, pocketManifest, readPocketRows } from '../../lib/pocketIndex.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GZIP_MIN_BYTES = 1024;
@@ -28,17 +33,28 @@ let cacheTtlMs = 30_000;
 interface PocketComputed { at: number; buckets: PocketBucket[]; manifest: PocketManifest }
 /** Insertion-ordered: the first key is the oldest entry. */
 const cache = new Map<string, PocketComputed>();
+/**
+ * Invalidation generations: a read started before a clear of its library (or
+ * of all) must not be stored, or it would bring back what the write replaced.
+ */
+let allGeneration = 0;
+const libraryGeneration = new Map<string, number>();
+const generationOf = (libraryId: string): string => `${allGeneration}:${libraryGeneration.get(libraryId) ?? 0}`;
 
 /**
  * Forget the computed index of one library (every person's), or of all with
  * no library: a write that must show at once (the collection and wantlist
- * routes, see clearPocketCacheOnWrite), tests.
+ * routes, see clearPocketCacheOnWrite), tests. A read already running for it
+ * is answered but not kept.
  */
 export function clearPocketCache(libraryId?: string): void {
   if (libraryId === undefined) {
+    allGeneration += 1;
+    libraryGeneration.clear();
     cache.clear();
     return;
   }
+  libraryGeneration.set(libraryId, (libraryGeneration.get(libraryId) ?? 0) + 1);
   for (const key of [...cache.keys()]) if (key.startsWith(`${libraryId}:`)) cache.delete(key);
 }
 
@@ -69,11 +85,13 @@ async function computed(db: ReturnType<typeof getDb>, libraryId: string, userId:
   const hit = cache.get(key);
   if (hit && now - hit.at < cacheTtlMs) return hit;
   cache.delete(key);
+  const generation = generationOf(libraryId);
   const rows = await readPocketRows(db, libraryId, userId);
   const buckets = pocketBuckets(rows);
-  const manifest = pocketManifest(buckets, { albums: rows.albums.length, physical: rows.physical.length, wantlist: rows.wantlist.length });
+  const manifest = pocketManifest(buckets, { albums: rows.albums.length, physical: rows.physical.length, wantlist: rows.wantlist.length }, userId);
   const entry = { at: now, buckets, manifest };
-  if (cacheTtlMs > 0) {
+  // a clear while this read ran: answer with it, but do not keep it
+  if (cacheTtlMs > 0 && generation === generationOf(libraryId)) {
     cache.set(key, entry);
     while (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
   }
@@ -83,8 +101,7 @@ async function computed(db: ReturnType<typeof getDb>, libraryId: string, userId:
 function sendJson(request: FastifyRequest, reply: FastifyReply, payload: unknown) {
   const body = JSON.stringify(payload);
   reply.header('content-type', 'application/json; charset=utf-8').header('vary', 'Accept-Encoding');
-  const accepts = String(request.headers['accept-encoding'] ?? '');
-  if (Buffer.byteLength(body) > GZIP_MIN_BYTES && /\bgzip\b/i.test(accepts)) {
+  if (Buffer.byteLength(body) > GZIP_MIN_BYTES && acceptsGzip(request.headers['accept-encoding'])) {
     return reply.header('content-encoding', 'gzip').send(gzipSync(body));
   }
   return reply.send(body);
@@ -96,8 +113,9 @@ export async function createPocketIndexRoutes(fastify: FastifyInstance) {
     if (!user) throw new ApiError(401, 'Unauthorized', 'Authentication required');
     const { libraryId } = request.params as { libraryId: string };
     if (!UUID_RE.test(libraryId)) throw new ApiError(404, 'Not Found', 'Library not found');
-    const { buckets: rawBuckets } = request.query as { buckets?: string };
-    const wanted = rawBuckets === undefined ? null : parseBucketList(rawBuckets);
+    const { buckets: rawBuckets } = (request.query ?? {}) as { buckets?: unknown };
+    // a repeated parameter arrives as an array: a bad list, not a crash
+    const wanted = typeof rawBuckets === 'string' ? parseBucketList(rawBuckets) : null;
     if (rawBuckets !== undefined && wanted === null) throw new ApiError(400, 'Bad Request', 'Bad bucket list');
 
     const db = getDb();
@@ -109,7 +127,7 @@ export async function createPocketIndexRoutes(fastify: FastifyInstance) {
     reply.header('cache-control', 'private, no-cache').header('vary', 'Accept-Encoding');
 
     if (wanted) {
-      const body: PocketBucketsResponse = { version: manifest.version, buckets: wanted.map((n) => buckets[n]!) };
+      const body: PocketBucketsResponse = { userId: manifest.userId, version: manifest.version, buckets: wanted.map((n) => buckets[n]!) };
       return sendJson(request, reply, body);
     }
     const etag = `"${manifest.version}"`;
