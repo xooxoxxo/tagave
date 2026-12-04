@@ -51,6 +51,9 @@ services:
       TAGAVE_PLAYER_USER: admin
       TAGAVE_PLAYER_PASSWORD: ${TUNNEL_E2E_PLAYER_PASSWORD:?}
       TAGAVE_TUNNEL_URL: http://tunnel:2000
+      # No updater runs; set so the internal updater routes check signatures
+      # (a direct call gets 401) and the tunnel test sees the guard's 404.
+      TAGAVE_UPDATER_URL: http://updater.invalid:8090
     tmpfs: [/cache, /backups]
     init: true
     depends_on:

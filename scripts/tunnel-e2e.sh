@@ -19,10 +19,14 @@
 #   3. the Subsonic gateway: ping with the owner's phone password is ok, and
 #      stream with Range: bytes=0-1023 answers 206 with 1024 bytes;
 #   4. /api/v1/player/stream/<track> with the session and a range answers 206;
-#   5. /api/v1/internal/updater/versions answers 404.
+#   5. /api/v1/internal/updater/versions answers 404 through the tunnel, while
+#      a direct unsigned call inside the app container gets 401 (the app has
+#      TAGAVE_UPDATER_URL, so the 404 comes from the guard, not a missing updater).
 #
-# Nothing secret is printed: the setup code, passwords and cookies stay in
-# shell variables and a mode-600 temp folder that is removed at the end.
+# Nothing secret is printed or put in a command line: the setup code,
+# passwords, phone tokens and cookies stay in shell variables and in files in
+# a mode-700 temp folder (written by shell builtins, read by curl
+# --data-binary @FILE and jq --rawfile), which is removed at the end.
 #
 #   TUNNEL_E2E_TAG     optional: tag of the images to use or build (default:
 #                      the current commit); images that existed are kept
@@ -160,6 +164,11 @@ call() {
   tc -o "$work/body" -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" -H "origin: $url" "$@" "$url$path"
 }
 json() { call "$1" "$2" -H 'content-type: application/json' --data-binary "$3"; }
+# json_file METHOD PATH FILE: the same, the body read from FILE (for bodies with a secret in them)
+json_file() { call "$1" "$2" -H 'content-type: application/json' --data-binary "@$3"; }
+# secret NAME VALUE: VALUE, without a newline, into $work/NAME (mode 600). printf
+# is a shell builtin, so no process gets VALUE as an argument.
+secret() { ( umask 077; printf '%s' "$2" >"$work/$1" ); }
 
 for _ in $(seq 1 60); do
   [ "$(call GET /api/v1/health 2>/dev/null || true)" = "200" ] && break
@@ -181,17 +190,28 @@ check "setup-required: setupRequired true, setupCodeRequired true" \
   "$(jq -r 'if .setupRequired == true and .setupCodeRequired == true then 1 else 0 end' "$work/body" 2>/dev/null || echo 0)" "HTTP $code"
 
 email="owner-$(openssl rand -hex 3)@example.test"
-password="$(openssl rand -hex 12)-pw"
-setup_body() { jq -nc --arg e "$email" --arg p "$password" --arg c "${1:-}" \
-  '{email: $e, password: $p, displayName: "Tunnel Owner", contactString: $e} + (if $c == "" then {} else {setupCode: $c} end)'; }
-code="$(json POST /api/v1/auth/setup "$(setup_body)")"
+secret password "$(openssl rand -hex 12)-pw"
+# setup_body [code]: the setup request in $work/setup.json, with the code in
+# $work/setup-code when asked for; the password and code come from their files.
+setup_body() {
+  if [ "${1:-}" = code ]; then
+    ( umask 077; jq -nc --arg e "$email" --rawfile p "$work/password" --rawfile c "$work/setup-code" \
+      '{email: $e, password: $p, displayName: "Tunnel Owner", contactString: $e, setupCode: $c}' >"$work/setup.json" )
+  else
+    ( umask 077; jq -nc --arg e "$email" --rawfile p "$work/password" \
+      '{email: $e, password: $p, displayName: "Tunnel Owner", contactString: $e}' >"$work/setup.json" )
+  fi
+}
+setup_body
+code="$(json_file POST /api/v1/auth/setup "$work/setup.json")"
 check "setup without the code: 403 Setup code required" \
   "$( [ "$code" = 403 ] && jq -e '.title == "Setup code required"' "$work/body" >/dev/null 2>&1 && echo 1 || echo 0)" "HTTP $code"
 
-setup_code="$(compose exec -T app node packages/doctor/dist/cli.js setup-code | tr -d '\r' | tail -1)"
-check "tagave-doctor setup-code prints a code" "$(printf '%s' "$setup_code" | grep -Eq '^[A-Z0-9]{4}-[A-Z0-9]{4}$' && echo 1 || echo 0)"
-code="$(json POST /api/v1/auth/setup "$(setup_body "$setup_code")")"
-setup_code=""
+( umask 077; compose exec -T app node packages/doctor/dist/cli.js setup-code | tr -d '\r' | tail -1 | tr -d '\n' >"$work/setup-code" )
+check "tagave-doctor setup-code prints a code" "$(grep -Eqx '[A-Z0-9]{4}-[A-Z0-9]{4}' "$work/setup-code" && echo 1 || echo 0)"
+setup_body code
+code="$(json_file POST /api/v1/auth/setup "$work/setup.json")"
+rm -f "$work/setup-code" "$work/setup.json"
 check "setup with the code: 201, owner created" "$(is "$code" 201)" "HTTP $code"
 if [ "$code" != 201 ]; then exit 1; fi
 
@@ -244,14 +264,18 @@ check "the worker scanned the two tracks" "$( [ -n "$track" ] && echo 1 || echo 
 
 # ---- 3. the Subsonic gateway, as a phone app ---------------------------------
 phone="$(openssl rand -hex 10)-phone"
-code="$(json PUT /api/v1/me/listening/phone-password "$(jq -nc --arg p "$phone" '{password: $p}')")"
+secret phone "$phone"
+( umask 077; jq -nc --rawfile p "$work/phone" '{password: $p}' >"$work/phone.json" )
+code="$(json_file PUT /api/v1/me/listening/phone-password "$work/phone.json")"
+rm -f "$work/phone" "$work/phone.json"
 user="$(jq -r '.account.username // empty' "$work/body")"
 check "phone password set" "$( [ "$code" = 200 ] && [ -n "$user" ] && echo 1 || echo 0)" "HTTP $code"
 subsonic() {
   local method="$1"; shift
   local salt; salt="$(openssl rand -hex 6)"
-  local token; token="$(printf '%s%s' "$phone" "$salt" | openssl md5 -r | cut -d' ' -f1)"
-  tc -G "$@" --data-urlencode "u=$user" --data-urlencode "t=$token" --data-urlencode "s=$salt" \
+  # the token works with its salt as a password would: it goes to curl in a file
+  secret token "$(printf '%s%s' "$phone" "$salt" | openssl md5 -r | cut -d' ' -f1)"
+  tc -G "$@" --data-urlencode "u=$user" --data-urlencode "t@$work/token" --data-urlencode "s=$salt" \
     --data-urlencode v=1.16.1 --data-urlencode c=tunnel-e2e --data-urlencode f=json "$url/rest/$method"
 }
 ping="$(subsonic ping.view -o "$work/body" -w '%{http_code}' || true)"
@@ -280,6 +304,10 @@ bytes="$(wc -c <"$work/audio" | tr -d ' ')"
 check "/api/v1/player/stream with the session and a range: 206" "$(is "$code" 206)" "HTTP $code, $bytes bytes"
 
 # ---- 5. the updater's internal route is not public ----------------------------
+# The app has TAGAVE_UPDATER_URL, so a direct private call reaches the
+# signature check (401 unsigned); through the tunnel the guard answers 404.
+direct="$(compose exec -T app node -e "fetch('http://127.0.0.1:3000/api/v1/internal/updater/versions').then((r) => console.log(r.status), () => console.log('none'))" | tr -d '\r' | tail -1)"
+check "/api/v1/internal/updater/versions direct and unsigned, inside the app container: 401" "$(is "$direct" 401)" "HTTP $direct"
 code="$(call GET /api/v1/internal/updater/versions)"
 check "/api/v1/internal/updater/versions through the tunnel: 404" "$(is "$code" 404)" "HTTP $code"
 
