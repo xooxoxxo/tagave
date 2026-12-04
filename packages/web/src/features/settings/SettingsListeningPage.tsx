@@ -1,8 +1,9 @@
 /**
  * Your settings › Listening (each person's own): what the player knows as you. Your
  * own account on the player server (and a password for phone apps), your
- * Last.fm and ListenBrainz, and your recent plays with what was scrobbled.
- * Three groups (spec §6): Player account, Scrobbling, Recently played. The
+ * Last.fm and ListenBrainz, a way to your Listening ledger (/listening), and
+ * your recent plays with what was scrobbled. Four groups (spec §6): Player
+ * account, Scrobbling, History, Recently played. The
  * phone password is a secret with its own Set / Replace / Forget, never in
  * a Save; an own login's User name, Password and Server scrobbles save
  * together with one Save (a half-typed login is never sent); Loves save
@@ -13,7 +14,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { ListeningHistoryView, ListeningView, OwnPlayerAccount, PlayHistoryItem, ScrobbleAccountView, ScrobbleService } from '@tagave/shared';
 import {
-  Badge, Banner, Button, Input, SaveStatus, SegmentedControl, SettingsGroup, SettingsRow, SettingsSave, askFirst, confirmDialog, useSaveFlash, useSettingsDraft, type SaveState,
+  Badge, Banner, Button, Input, LinkButton, SaveStatus, SegmentedControl, SettingsGroup, SettingsRow, SettingsSave, askFirst, confirmDialog, useSaveFlash, useSettingsDraft, type SaveState,
 } from '../../ui/primitives';
 import {
   useClearPhonePassword, useConnectLastfm, useConnectListenbrainz, useDisconnectScrobbler, useListening, useListeningHistory, useSetLoves,
@@ -93,6 +94,7 @@ export function ListeningSettingsView(props: ListeningSettingsViewProps) {
       {back && <Banner tone={back.tone}>{back.text}</Banner>}
       <AccountGroup {...props} />
       <ScrobblingGroup {...props} />
+      <LedgerGroup />
       <HistoryGroup history={history} />
     </div>
   );
@@ -399,6 +401,17 @@ function playStatus(p: PlayHistoryItem): string {
       default: return `Not sent to ${name}${s.error ? ` (${s.error})` : ''}`;
     }
   }).join(' · ');
+}
+
+/** Every play, album listen and logged record, by window: the Listening ledger. */
+function LedgerGroup() {
+  return (
+    <SettingsGroup title="History">
+      <SettingsRow as="div" label="Listening ledger">
+        <LinkButton to="/listening" variant="secondary" size="sm">Open</LinkButton>
+      </SettingsRow>
+    </SettingsGroup>
+  );
 }
 
 function HistoryGroup({ history }: { history: ListeningHistoryView | null }) {

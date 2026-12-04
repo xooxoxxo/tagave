@@ -26,9 +26,17 @@ export interface SheetProps {
   initialFocus?: RefObject<HTMLElement | null> | undefined;
   children: ReactNode;
   className?: string | undefined;
+  /**
+   * The id of a visible heading inside the sheet that names it: the sheet
+   * then skips its own screen-reader-only title (`title` is not announced).
+   * Off by default.
+   */
+  labelledBy?: string | undefined;
+  /** false: the sheet shows its own visible Close, so the screen-reader-only one is left out. Default true. */
+  srClose?: boolean | undefined;
 }
 
-export function Sheet({ open, onOpenChange, title, side = 'bottom', returnFocus, initialFocus, children, className }: SheetProps) {
+export function Sheet({ open, onOpenChange, title, side = 'bottom', returnFocus, initialFocus, children, className, labelledBy, srClose = true }: SheetProps) {
   return (
     <Drawer.Root open={open} onOpenChange={(next) => onOpenChange(next)} swipeDirection={side === 'right' ? 'right' : 'down'}>
       <Drawer.Portal>
@@ -39,12 +47,13 @@ export function Sheet({ open, onOpenChange, title, side = 'bottom', returnFocus,
             data-sheet={side}
             {...(returnFocus ? { finalFocus: returnFocus } : {})}
             {...(initialFocus ? { initialFocus } : {})}
+            {...(labelledBy ? { 'aria-labelledby': labelledBy } : {})}
           >
             {side === 'bottom' && <div className={styles.grab} aria-hidden="true" />}
             <Drawer.Content className={styles.content}>
-              <Drawer.Title className={styles.srOnly}>{title}</Drawer.Title>
+              {!labelledBy && <Drawer.Title className={styles.srOnly}>{title}</Drawer.Title>}
               {children}
-              <Drawer.Close className={styles.srOnly}>Close</Drawer.Close>
+              {srClose && <Drawer.Close className={styles.srOnly}>Close</Drawer.Close>}
             </Drawer.Content>
           </Drawer.Popup>
         </Drawer.Viewport>

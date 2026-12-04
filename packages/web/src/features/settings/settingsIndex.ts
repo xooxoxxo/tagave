@@ -46,6 +46,7 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   ...entries('personal', 'listening', [
     'Player account', 'User name', 'Subsonic port', 'Server scrobbles',
     'Scrobbling', 'Last.fm', 'ListenBrainz', 'Loves',
+    'History', 'Listening ledger', 'Recently played',
   ]),
   // SettingsDjPage
   ...entries('personal', 'dj', [
