@@ -19,7 +19,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 import postgres from 'postgres';
 import { getTableColumns } from 'drizzle-orm';
-import { DJ_TABLES, djTrackAnalysis, syncInstalledModules } from '@tagave/db';
+import { DJ_TABLES, djTrackAnalysis, setDjEnabled, syncInstalledModules } from '@tagave/db';
 import { ledgerEntries } from '@tagave/core/facets';
 import type { AuthHandle } from '@tagave/auth';
 import type { DjMixesWellView, DjTrackInfo } from '@tagave/shared';
@@ -223,6 +223,8 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     };
 
     beforeAll(async () => {
+      // on, whichever tests ran before (a filtered run skips the one that turns it on)
+      await setDjEnabled(sql, true);
       for (const k of envKeys) savedEnv[k] = process.env[k];
       process.env['TAGAVE_PLAYER_URL'] = 'http://127.0.0.1:9';
       process.env['TAGAVE_PLAYER_USER'] = 'admin';
@@ -304,6 +306,11 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
         await sql`delete from player_track_map where local_track_id = ${T[`cap${i}`]!}`;
       }
       await add('capPlay', { ...plain, bpm: 157, key: '2A' });
+      // four matches on one album the server does not have: limit 1 walks them all, the album looked up once
+      const ghosts = { ...m, album: await album(m, 'Ghosts', ['ambient']) };
+      await add('sa', { ...src, bpm: 110, key: '1A' });
+      for (const [i, bpm] of [110.5, 111, 111.5, 112].entries()) await add(`ghost${i}`, { ...ghosts, bpm, key: '1A' });
+      await sql`delete from player_track_map where local_track_id = any(${[0, 1, 2, 3].map((i) => T[`ghost${i}`]!)}::uuid[])`;
       await sql`insert into player_queue_state (user_id, items, device_id) values
         (${anna.userId}, ${sql.json([{ id: T.queued, origin: 'queued' }])}, 'phone'),
         (${owner.userId}, ${sql.json([{ id: T.sameNear, origin: 'queued' }])}, 'laptop')`;
@@ -402,6 +409,22 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
         expect(res.statusCode).toBe(200);
         expect(ids(res.json())).toContain(T.scanMate);
         expect((await sql`select count(*)::int as n from player_scan_requests`)[0]!.n).toBe(before);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('each candidate album is resolved once per request, across batches and pages, unavailable tracks included', async () => {
+      const ok = () => new Response(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: {}, album: { song: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const fetchSpy = vi.fn(async (_url: string | URL | Request) => ok());
+      vi.stubGlobal('fetch', fetchSpy);
+      try {
+        const res = await mixesWell(anna, T.sa!, '?limit=1');
+        expect(res.statusCode).toBe(200);
+        expect(ids(res.json())).toEqual([]);
+        // the album search (albumCount=20) for 'Ghosts album': once, not once per candidate
+        const albumSearches = fetchSpy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('search3') && u.includes('albumCount=20'));
+        expect(albumSearches).toHaveLength(1);
       } finally {
         vi.unstubAllGlobals();
       }

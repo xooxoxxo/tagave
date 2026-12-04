@@ -32,7 +32,7 @@ import { djEnabled, moduleSettings, removeDjData, setDjEnabled, DJ_MODULE_ID } f
 import { peaksToUnit } from '@tagave/core/dj';
 import {
   DJ_TRACKS_MAX, MIXES_WELL_MAX, camelotCompatible, camelotNeighbours, djAnalyzeSchema, djModuleSchema,
-  type DjAnalyzeResult, type DjMixesWellItem, type DjMixesWellView, type DjModuleView, type DjPeaks, type DjTrackInfo, type QueueTrack,
+  type DjAnalyzeResult, type DjMixesWellItem, type DjMixesWellView, type DjModuleView, type DjPeaks, type DjTrackInfo, type PlayerQueueView, type QueueTrack,
 } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getAuthHandle } from '../../middleware/auth.js';
@@ -337,12 +337,14 @@ export async function createDjRoutes(fastify: FastifyInstance) {
     // way to the next. Never a scan request for a suggestion nobody chose.
     const rows: MixCandidate[] = [];
     const tracks: QueueTrack[] = [];
+    // each album resolved once for the whole request, its unavailable tracks too
+    const albums = new Map<string, PlayerQueueView | null>();
     try {
       for (let offset = 0, pages = 0; tracks.length < limit && pages < MIXES_WELL_PAGES; offset += pageSize, pages++) {
         const got = await page(offset);
         rows.push(...got);
         for (let i = 0; i < got.length && tracks.length < limit; i += limit) {
-          const batch = await queueTracks({ sql, boss: null }, got.slice(i, i + limit).map((r) => r.id), { requestScan: false });
+          const batch = await queueTracks({ sql, boss: null }, got.slice(i, i + limit).map((r) => r.id), { requestScan: false, albums });
           tracks.push(...batch.filter((t) => t.available));
         }
         if (got.length < pageSize) break;

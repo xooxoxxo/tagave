@@ -97,7 +97,9 @@ describe.skipIf(!adminUrl)('user prefs: the theme follows the person (integratio
 
   it('reads a DJ row stored before loudness matching as On', async () => {
     const dj = { crossfade: 'auto', lengthSec: 6, beatAligned: true, gaplessAlbums: true };
-    await sql`update user_prefs set dj = ${sql.json(dj)} where user_id = ${anna.userId}`;
+    // seeded here, so the test stands alone (a filtered run has no row from the test before)
+    await sql`insert into user_prefs (user_id, dj) values (${anna.userId}, ${sql.json(dj)})
+              on conflict (user_id) do update set dj = excluded.dj`;
     expect((await get(anna)).json().dj).toEqual({ ...dj, loudnessMatch: true });
     // and a PUT from an older build without it is taken as On
     expect((await put(anna, { dj })).json().dj).toEqual({ ...dj, loudnessMatch: true });
