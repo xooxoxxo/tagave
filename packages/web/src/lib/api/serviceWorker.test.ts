@@ -56,8 +56,11 @@ function boot({ version = 'v1', precache = ['/assets/index-a.js'], pocket = [] a
     open,
     keys: async () => [...stores.keys()],
     delete: async (name: string) => stores.delete(name),
-    match: async (r: FakeRequest | string, opts: { cacheName?: string } = {}) => {
+    match: async (r: FakeRequest | string, opts: { cacheName?: string; ignoreVary?: boolean } = {}) => {
       const res = opts.cacheName ? stores.get(opts.cacheName)?.get(keyOf(r)) : undefined;
+      // as the Cache API: a response that varies on a header the request carries (a kept one carried none) does not match
+      const varies = (res?.headers.get('vary') ?? '').split(',').map((h) => h.trim()).filter(Boolean);
+      if (res && !opts.ignoreVary && typeof r !== 'string' && varies.some((h) => r.headers.has(h))) return undefined;
       return res ? res.clone() : undefined;
     },
   };
@@ -166,6 +169,17 @@ describe('service worker', () => {
     expect((await sw.onFetch(req('/assets/Old-y.js')))!.status).toBe(404);
     expect((await sw.onFetch(req('/assets/Old-y.js')))!.status).toBe(404);
     expect(sw.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('serves a kept asset that varies on Origin to a module request carrying one (vite preview, ALLOWED_ORIGINS)', async () => {
+    const sw = boot();
+    const varied = js('entry');
+    varied.headers.set('vary', 'Origin');
+    sw.fetch.mockResolvedValueOnce(html('<!doctype html>')).mockResolvedValueOnce(varied);
+    await sw.lifecycle('install');
+    const res = await sw.onFetch(req('/assets/index-a.js', { headers: { origin: ORIGIN } }));
+    expect(await res!.text()).toBe('entry');
+    expect(sw.fetch).toHaveBeenCalledTimes(2); // the shell and the entry file at install, nothing since
   });
 
   it('install keeps the shell and the entry files, then takes over at once', async () => {

@@ -72,7 +72,11 @@ async function shell(event) {
 
 async function asset(event) {
   const request = event.request;
-  const cached = await caches.match(request, { cacheName: CACHE });
+  // ignoreVary: the files are content-hashed, one body per name. A server that
+  // sends Vary: Origin (vite preview, or ALLOWED_ORIGINS naming this origin)
+  // would otherwise never match a module request, which carries an Origin
+  // the kept copy's request did not, and offline nothing would load.
+  const cached = await caches.match(request, { cacheName: CACHE, ignoreVary: true });
   if (cached) return cached;
   const response = await fetch(request);
   if (response.status === 200 && response.type === 'basic') keep(event, request, response.clone());
