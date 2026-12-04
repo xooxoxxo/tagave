@@ -254,11 +254,11 @@ While the bundled player is on, tagave answers Subsonic apps at `/rest/*` on its
 
 ## Setup code
 
-Without an owner, whoever creates the first account owns the install. A fresh install answers setup without a code only when the request comes straight from a private or loopback address, carries no proxy header (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`), and `PUBLIC_URL` is not a public host. Any other setup request, including every one through a reverse proxy or a tunnel, needs the setup code. The check does not rely on a proxy passing the client's address on.
+Without an owner, whoever creates the first account owns the install. A fresh install answers setup without a code only when the request comes straight from a private or loopback address that is not the container's default gateway, carries no proxy header (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`), and `PUBLIC_URL` is not a public host. Any other setup request, including every one through a reverse proxy or a tunnel, needs the setup code. The check does not rely on a proxy passing the client's address on.
 
 The code is 8 characters (shown as `ABCD-EFGH`), random, and used once. The app creates it at start while no owner exists, keeps it in `CACHE_DIR` (mode 600) and writes it to its log once. `tagave-doctor setup-code` (run in the app container) and `install-tagave.sh status` print it. Wrong codes are limited to 10 per address in 15 minutes. The code is deleted once the owner exists.
 
-A client that reaches a published port over IPv6 arrives from Docker's gateway, a private address. With a private `PUBLIC_URL`, that request counts as local and needs no code: finish setup before you expose the port.
+Docker Desktop, rootless Docker and IPv6 port mappings hand every client to the app from Docker's gateway, so the app cannot tell who it is. Those setups ask for the code; `./install-tagave.sh status` shows it.
 
 `*.ts.net` counts as a private host, because Tailscale Serve reaches only your tailnet. Tailscale Funnel makes it public: finish setup before you turn Funnel on.
 

@@ -437,7 +437,9 @@ CREATED+=("compose project $PROJECT")
 timeout 300 "${COMPOSE[@]}" up -d
 check "the app answers /health" wait_until 300 app_healthy
 
-api POST /auth/setup "{\"email\":\"$OWNER_EMAIL\",\"password\":\"$OWNER_PASSWORD\",\"displayName\":\"Robin\",\"contactString\":\"$OWNER_EMAIL\"}" >/dev/null
+# From this host the request can arrive from Docker's gateway: send the setup code.
+SETUP_CODE=$(compose exec -T app node packages/doctor/dist/cli.js setup-code | tr -d '\r' | tail -1)
+api POST /auth/setup "{\"email\":\"$OWNER_EMAIL\",\"password\":\"$OWNER_PASSWORD\",\"displayName\":\"Robin\",\"contactString\":\"$OWNER_EMAIL\",\"setupCode\":\"$SETUP_CODE\"}" >/dev/null
 check "the owner account is made" test "$(api_status)" = "201" -o "$(api_status)" = "200"
 check "the owner signs in" login
 LIB_ID=$(api GET /libraries | jget data.0.id)

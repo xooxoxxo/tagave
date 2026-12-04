@@ -121,13 +121,17 @@ echo "✓ API is healthy"
 
 # First-run setup
 echo "Running first-run setup..."
+# A request to a published port on this host can arrive from Docker's gateway,
+# which needs the setup code (docs/security.md, Setup code).
+SETUP_CODE=$(compose exec -T app node packages/doctor/dist/cli.js setup-code | tr -d '\r' | tail -1)
 SETUP_RESPONSE=$(curl -s -X POST "$API_URL/auth/setup" \
   -H "Content-Type: application/json" \
   -d "{
     \"email\": \"$SMOKE_EMAIL\",
     \"password\": \"$SMOKE_PASSWORD\",
     \"displayName\": \"$SMOKE_DISPLAY_NAME\",
-    \"contactString\": \"$CONTACT_STRING\"
+    \"contactString\": \"$CONTACT_STRING\",
+    \"setupCode\": \"$SETUP_CODE\"
   }")
 
 if echo "$SETUP_RESPONSE" | grep -q '"email":"'$SMOKE_EMAIL'"'; then

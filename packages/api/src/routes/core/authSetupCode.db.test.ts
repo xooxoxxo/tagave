@@ -13,6 +13,10 @@ import type { FastifyInstance } from 'fastify';
 import type { AuthHandle } from '@tagave/auth';
 import { clearSetupCode, ensureSetupCode, readSetupCode } from '@tagave/core/setup-code';
 import { TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
+import { setGatewayLookup } from '../../lib/setupCode.js';
+
+/** Docker's default gateway in these tests (the real one is read from /proc). */
+const GATEWAY = '172.18.0.1';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -53,6 +57,7 @@ describe.skipIf(!url)('setup code (integration)', () => {
     cacheDir = await mkdtemp(join(tmpdir(), 'tagave-setup-code-db-'));
     process.env.CACHE_DIR = cacheDir;
     admin = postgres(url!, { max: 1, onnotice: () => undefined });
+    setGatewayLookup(() => [GATEWAY]);
   });
 
   afterAll(async () => {
@@ -60,6 +65,7 @@ describe.skipIf(!url)('setup code (integration)', () => {
     for (const h of handles) await h.close();
     for (const name of dbs) await admin.unsafe(`drop database if exists ${name} with (force)`).catch(() => undefined);
     await admin.end({ timeout: 2 });
+    setGatewayLookup();
     if (savedCacheDir === undefined) delete process.env.CACHE_DIR;
     else process.env.CACHE_DIR = savedCacheDir;
     await rm(cacheDir, { recursive: true, force: true });
@@ -113,6 +119,30 @@ describe.skipIf(!url)('setup code (integration)', () => {
     await ensureSetupCode(cacheDir);
     const res = await setup(app, '192.168.1.20', { origin: TEST_PUBLIC_URL });
     expect(res.statusCode).toBe(201);
+  });
+
+  it('asks a client arriving from Docker\'s gateway for the code (Docker Desktop, rootless, IPv6)', async () => {
+    const { app, sql } = await freshApp();
+    await ensureSetupCode(cacheDir);
+    const required = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required', remoteAddress: GATEWAY });
+    expect(required.json()).toEqual({ setupRequired: true, setupCodeRequired: true });
+    const res = await setup(app, GATEWAY, { origin: TEST_PUBLIC_URL });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ title: 'Setup code required' });
+    expect(await sql`select count(*)::int as n from users`).toEqual([{ n: 0 }]);
+  });
+
+  it('asks every non-loopback client for the code when the gateway cannot be read', async () => {
+    const { app } = await freshApp();
+    setGatewayLookup(() => null);
+    try {
+      const lan = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required', remoteAddress: '192.168.1.20' });
+      expect(lan.json()).toEqual({ setupRequired: true, setupCodeRequired: true });
+      const local = await app.inject({ method: 'GET', url: '/api/v1/auth/setup-required', remoteAddress: '127.0.0.1' });
+      expect(local.json()).toEqual({ setupRequired: true, setupCodeRequired: false });
+    } finally {
+      setGatewayLookup(() => [GATEWAY]);
+    }
   });
 
   it('answers the 11th wrong code within 15 minutes from one address with 429', async () => {
