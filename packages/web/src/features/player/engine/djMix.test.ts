@@ -388,3 +388,58 @@ describe('Mixes well › Load deck', () => {
     } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
 });
+
+describe('Mixes well › Load deck with Auto mix on', () => {
+  /** Deck A plays a, deck B holds b, Auto mix on; the decks' tick runs on fake time. */
+  async function mixing() {
+    infos = new Map(['a', 'b', 'c', 'x'].map((id) => [id, info(id)]));
+    const b = await boot();
+    const { a } = await playFirst(b, ['a', 'b', 'c']);
+    a.duration = 100;
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    expect(decks.openDecks()).toBe(true);
+    await flush();
+    decks.setAutoMix(true);
+    // deck B takes the next track by itself, then Auto mix plans its way into it
+    vi.advanceTimersByTime(1700);
+    await flush();
+    vi.advanceTimersByTime(40);
+    return { b, a, decks };
+  }
+  const ids = (b: Booted) => b.engine.usePlayerStore.getState().queue!.tracks.map((t) => t.localTrackId);
+
+  it('a transition still waiting: planned again with the loaded track', async () => {
+    const { b, decks } = await mixing();
+    try {
+      expect(decks.autoMixPhase()).toBe('wait');
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('b');
+      decks.loadFreeDeck(track('x'));
+      expect(ids(b)).toEqual(['a', 'x', 'b', 'c']);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+      vi.advanceTimersByTime(40);
+      expect(decks.autoMixPhase()).toBe('wait');
+      vi.advanceTimersByTime(1700);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('the fade under way: b plays on, the track goes in after it and loads into the deck the fade frees', async () => {
+    const { b, a, decks } = await mixing();
+    try {
+      // the outgoing track runs up to its fade
+      for (let t = 60; t < 100 && decks.autoMixPhase() !== 'fading'; t += 0.1) { a.currentTime = t; vi.advanceTimersByTime(20); }
+      expect(decks.autoMixPhase()).toBe('fading');
+      decks.loadFreeDeck(track('x'));
+      expect(ids(b)).toEqual(['a', 'b', 'x', 'c']);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('b');
+      // the fade ends: deck B is heard, deck A (freed) loads x
+      ctxs.forEach((c) => { c.currentTime += 60; });
+      vi.advanceTimersByTime(40);
+      expect(decks.autoMixPhase()).toBeNull();
+      expect(decks.useDecks.getState().heard).toBe(1);
+      vi.advanceTimersByTime(1700);
+      expect(decks.useDecks.getState().decks[0].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+});

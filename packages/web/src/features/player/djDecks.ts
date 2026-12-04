@@ -38,7 +38,7 @@ import { allRouted, deckEffects, elementGain, existingContext, routeElements, st
 import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from './deckFx';
 import { RAMP_BEATS, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
-import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
+import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, moveInQueue, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
 import { djModuleOn, getDjSettings, subscribeDj } from './djSettings';
 import { applyLevel } from './loudness';
 
@@ -760,20 +760,38 @@ function autoload(now: number) {
 
 /**
  * Mixes well › Load deck: the track goes in as next in the queue and the
- * free deck loads it now, over the next track it held. A free deck that is
- * playing (or mixing in) is left alone: it loads the track once it is free.
+ * free deck loads it now, over the next track it held, and keeps it (a Play
+ * next after it does not take its place). An Auto mix transition still
+ * waiting for its moment is dropped and planned again with the loaded
+ * track. Once the incoming deck has started (pre-roll or fade) it plays on:
+ * the track goes in right after it, and the deck freed by the fade loads it.
+ * A free deck playing by hand is left alone: it loads the track once free.
  */
 export function loadFreeDeck(track: QueueTrack): void {
   const had = queueTracks().length > 0 && usePlayerStore.getState().index >= 0;
   const before = new Set(queueTracks().map((t) => t.uid));
+  const started = isOpen && trans && trans.phase !== 'wait' ? decks[trans.inc].entry : null;
   enqueueResolvedTracks([track], 'next');
   if (!isOpen || !had) return;
+  const at = queueTracks().findIndex((t) => !before.has(t.uid));
+  if (at < 0) return;
+  if (started) {
+    // not behind what plays next: after the incoming track
+    const after = queueTracks().findIndex((t) => t.uid === started.uid);
+    if (after > at) moveInQueue(at, after);
+    return;
+  }
   const i = other(heard);
+  if (trans && trans.phase === 'wait' && trans.inc === i) cancelTransition();
   const d = decks[i];
   if (!d.el || !d.el.paused || trans) return;
-  const at = queueTracks().findIndex((t) => !before.has(t.uid));
   // by hand, as a queue row (playAt): it stays on the deck until it plays, whatever comes in as next after it
-  if (at >= 0) loadDeck(i, at, { byHand: true });
+  loadDeck(i, at, { byHand: true });
+}
+
+/** Auto mix's transition: waiting, pre-roll, fading, or none (tests). */
+export function autoMixPhase(): 'wait' | 'preroll' | 'fading' | null {
+  return trans?.phase ?? null;
 }
 
 let lastShown = 0;
