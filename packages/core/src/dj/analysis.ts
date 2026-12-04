@@ -537,7 +537,8 @@ const EBUR128_SILENT_LUFS = -70;
  *   True peak:
  *     Peak:       -0.6 dBFS
  *
- * Silence (-70 LUFS, a peak of -inf) and a missing summary are null.
+ * Each on its own: -70 LUFS (silence, or a clip shorter than one 400 ms
+ * block) is no loudness, a peak of -inf no peak; a missing summary is null.
  */
 export function parseFfmpegEbur128(stderr: string): { lufsIntegrated: number | null; truePeakDbtp: number | null } {
   const at = stderr.lastIndexOf('Summary:');
@@ -548,6 +549,7 @@ export function parseFfmpegEbur128(stderr: string): { lufsIntegrated: number | n
   const peak = p ? Number(p[1]) : NaN;
   return {
     lufsIntegrated: Number.isFinite(lufs) && lufs > EBUR128_SILENT_LUFS ? lufs : null,
-    truePeakDbtp: Number.isFinite(peak) && Number.isFinite(lufs) && lufs > EBUR128_SILENT_LUFS ? peak : null,
+    // independent of I: a clip under one 400 ms block has no integrated loudness, but its peak is real
+    truePeakDbtp: Number.isFinite(peak) ? peak : null,
   };
 }

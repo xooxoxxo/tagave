@@ -263,6 +263,11 @@ describe('dj analysis: key and loudness', () => {
     expect(parseFfmpegEbur128(summary)).toEqual({ lufsIntegrated: -20.7, truePeakDbtp: -0.6 });
   });
 
+  it('a clip under 400 ms has no integrated loudness but keeps its true peak', () => {
+    const short = '[Parsed_ebur128_0 @ 0x1] Summary:\n\n  Integrated loudness:\n    I:         -70.0 LUFS\n    Threshold:   0.0 LUFS\n\n  True peak:\n    Peak:       -0.9 dBFS\n';
+    expect(parseFfmpegEbur128(short)).toEqual({ lufsIntegrated: null, truePeakDbtp: -0.9 });
+  });
+
   it('an ebur128 summary of silence, or none at all, is no loudness', () => {
     const silent = '[Parsed_ebur128_0 @ 0x1] Summary:\n\n  Integrated loudness:\n    I:         -70.0 LUFS\n    Threshold:   0.0 LUFS\n\n  True peak:\n    Peak:       -inf dBFS\n';
     expect(parseFfmpegEbur128(silent)).toEqual({ lufsIntegrated: null, truePeakDbtp: null });
