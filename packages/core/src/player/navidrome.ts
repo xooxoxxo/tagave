@@ -144,6 +144,14 @@ export function playerUserName(person: { displayName?: string | null; email?: st
   return name;
 }
 
+/**
+ * Could playerUserName/freePlayerUserName have made this name (compared
+ * without case)? At most 25 characters: a 24-character base, or 21 plus -NNN.
+ */
+export function isPlayerUserName(name: string): boolean {
+  return /^[a-z0-9._-]{1,25}$/i.test(name);
+}
+
 /** The name with -2, -3, … until it is not taken (compared without case). */
 export function freePlayerUserName(base: string, taken: Iterable<string>): string {
   const used = new Set([...taken].map((t) => t.toLowerCase()));

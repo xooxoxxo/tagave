@@ -12,6 +12,19 @@ import { close, fakeNavidrome, listen } from '../../testkit/playerFakes.js';
 
 vi.mock('../../boss.js', () => ({ getBoss: async () => ({ send: async () => 'job' }) }));
 
+// lets a test make the gateway's database lookup fail (Postgres down)
+const dbFault = vi.hoisted(() => ({ fail: false }));
+vi.mock('../../db.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../db.js')>();
+  return {
+    ...real,
+    getSql: () => {
+      if (dbFault.fail) throw new Error('database is down');
+      return real.getSql();
+    },
+  };
+});
+
 const ADMIN_PASSWORD = 'nav-admin-pw';
 const PHONE = 'phone-pw-anna';
 
@@ -310,6 +323,40 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the Subsonic gateway', () => {
     const rows = await sql`select 1 from audit_log where action = 'phone_login_locked' and payload->>'username' = ${names.anna}`;
     expect(rows).toHaveLength(1);
     await sql`delete from audit_log where action = 'phone_login_locked' and payload->>'username' = ${names.anna}`;
+  });
+
+  it('a lookup that fails on the server hands both hits back (a phone retrying during an outage is not locked out)', async () => {
+    dbFault.fail = true;
+    try {
+      for (let i = 0; i < 12; i++) {
+        expect((await get(`/rest/ping?${tokenQuery(names.anna!, PHONE)}`, { ip: '10.7.0.1' })).statusCode).toBe(500);
+      }
+    } finally {
+      dbFault.fail = false;
+    }
+    expect((await get(`/rest/ping?${tokenQuery(names.anna!, PHONE)}`, { ip: '10.7.0.1' })).statusCode).toBe(200);
+    // a real mismatch still counts: 10 failures answer 40, the 11th locks
+    for (let i = 0; i < 10; i++) {
+      expect(errorCode((await get(`/rest/ping?${tokenQuery(names.anna!, 'wrong')}`, { ip: `10.7.1.${i + 1}` })).body)).toBe(40);
+    }
+    expect((await get(`/rest/ping?${tokenQuery(names.anna!, 'wrong')}`, { ip: '10.7.1.50' })).statusCode).toBe(429);
+    await sql`delete from audit_log where action = 'phone_login_locked' and payload->>'username' = ${names.anna}`;
+  });
+
+  it('answers 40 to a user name tagave never makes, without a lookup, and counts it against the address', async () => {
+    const huge = 'x'.repeat(20_000);
+    for (const u of [huge, 'ben smith', 'bén']) {
+      const res = await get(`/rest/ping?${tokenQuery(u, 'wrong')}`, { ip: '10.8.0.1' });
+      expect(res.statusCode).toBe(200);
+      expect(errorCode(res.body)).toBe(40);
+    }
+    for (let i = 3; i < 30; i++) expect(errorCode((await get(`/rest/ping?${tokenQuery(huge, 'wrong')}`, { ip: '10.8.0.1' })).body)).toBe(40);
+    const res = await get(`/rest/ping?${tokenQuery(huge, 'wrong')}`, { ip: '10.8.0.1' });
+    expect(res.statusCode).toBe(429);
+    expect(res.headers['retry-after']).toBeDefined();
+    // a refusal is not a failure: the address count stays at 30, and other addresses are untouched
+    expect((await get(`/rest/ping?${tokenQuery(names.anna!, PHONE)}`, { ip: '10.8.0.2' })).statusCode).toBe(200);
+    expect(nav.state.requests).toEqual(['/rest/ping']);
   });
 
   it('a success gives its hit back', async () => {

@@ -35,7 +35,7 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { openSecret } from '@tagave/core';
-import { baseUrl, type PlayerBackend } from '@tagave/core/player';
+import { baseUrl, isPlayerUserName, type PlayerBackend } from '@tagave/core/player';
 import { getSql } from '../../db.js';
 import { StreamLimiter, backendFor } from '../../lib/player.js';
 import { appSecret } from '../../lib/playerPeople.js';
@@ -228,6 +228,20 @@ async function handle(request: FastifyRequest, reply: FastifyReply) {
       : sendError(reply, 200, 10, 'Required parameter is missing', format);
   }
 
+  // a name tagave never makes (too long, other characters) is wrong without a
+  // lookup; it counts against the address but is never kept as a key or logged
+  if (!isPlayerUserName(cred.username)) {
+    const ipKey = `phone:ip:${request.ip}`;
+    const at = Date.now();
+    if (!ipTries.allow(ipKey, at)) {
+      ipTries.release(ipKey, at);
+      reply.header('retry-after', String(ipTries.retryAfterS(ipKey, at)));
+      return sendError(reply, 429, 0, 'Too many failed sign-ins; try again later', format);
+    }
+    request.log.info({ ip: request.ip }, 'phone app sign-in failed: not a phone user name');
+    return wrongLogin(reply, format);
+  }
+
   // proven right in the last minute: no count (a wrong credential is never in the cache)
   let userId = cachedGatewayUser(credentialCacheKey(cred));
   if (!userId) {
@@ -266,7 +280,14 @@ async function handle(request: FastifyRequest, reply: FastifyReply) {
     verifying.start(ipKey);
     verifying.start(userKey);
     try {
-      userId = await verify(cred, backend);
+      try {
+        userId = await verify(cred, backend);
+      } catch (err) {
+        // the server failed (database down), not the credential: hand both hits back
+        ipTries.release(ipKey, triedAt);
+        userTries.release(userKey, triedAt);
+        throw err;
+      }
       if (!userId) {
         request.log.info({ username: cred.username, ip: request.ip }, 'phone app sign-in failed');
         return wrongLogin(reply, format);

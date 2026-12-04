@@ -28,6 +28,16 @@ describe('redactUrl', () => {
     expect(redactUrl('/REST%2Fping?p=secret')).not.toContain('secret');
     expect(redactUrl('/api/v1/search?p=2&s=x')).toBe('/api/v1/search?p=2&s=x');
   });
+  it('hides the new password of Subsonic changePassword, createUser and updateUser', () => {
+    for (const method of ['changePassword', 'createUser', 'updateUser']) {
+      const out = redactUrl(`/rest/${method}.view?u=anna&t=tok&s=salt&username=bob&password=enc:6e6577&Password=plain99&v=1.16.1&c=x`);
+      expect(out).toContain('username=bob');
+      expect(out).not.toContain('6e6577');
+      expect(out).not.toContain('plain99');
+      expect(out).toContain('password=%5Bredacted%5D');
+    }
+    expect(redactUrl('/rest/createUser?username=bob&password=pw42&email=b%40x')).not.toContain('pw42');
+  });
   it('hides them on a rest path that misses the gateway (trailing slash, sub-path)', () => {
     expect(redactUrl('//rest/ping?u=a&p=x')).toBe('//rest/ping?u=a&p=%5Bredacted%5D');
     const sub = redactUrl('/x/rest/ping?u=a&t=tok123&s=salt99');
