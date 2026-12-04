@@ -305,6 +305,7 @@ export async function createDjRoutes(fastify: FastifyInstance) {
     // only what can be queued: no cue track (a window of a file), none without an album, none on a music folder that is
     // not online or marked for deletion; best first, a page at a time
     const pageSize = limit * 3;
+    const MIXES_WELL_PAGES = 5;
     const page = (offset: number) => sql<MixCandidate[]>`
       select c.id, c.bpm, c.camelot_key, c.tempo
         from (
@@ -332,12 +333,12 @@ export async function createDjRoutes(fastify: FastifyInstance) {
                 c.id
        limit ${pageSize} offset ${offset}`;
     // page by page, a limit's worth at a time within it (each album asked once per batch), until the limit is filled or
-    // the matches run out: a track the server cannot play yet gives way to the next. Never a scan request for a
-    // suggestion nobody chose.
+    // the matches run out (at most MIXES_WELL_PAGES pages, then what it has): a track the server cannot play yet gives
+    // way to the next. Never a scan request for a suggestion nobody chose.
     const rows: MixCandidate[] = [];
     const tracks: QueueTrack[] = [];
     try {
-      for (let offset = 0; tracks.length < limit; offset += pageSize) {
+      for (let offset = 0, pages = 0; tracks.length < limit && pages < MIXES_WELL_PAGES; offset += pageSize, pages++) {
         const got = await page(offset);
         rows.push(...got);
         for (let i = 0; i < got.length && tracks.length < limit; i += limit) {

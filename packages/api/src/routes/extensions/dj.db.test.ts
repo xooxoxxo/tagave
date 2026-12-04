@@ -296,6 +296,14 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
       await add('scanMate', { ...lonely, bpm: 101, key: '11B' });
       await add('unmapped', { ...lonely, analysed: false });
       await sql`delete from player_track_map where local_track_id = ${T.unmapped!}`;
+      // a source behind five pages of matches the server cannot play (not on it yet), then one it can
+      const unplayable = { ...m, album: await album(m, 'Unplayable', ['ambient']) };
+      await add('sCap', { ...src, bpm: 150, key: '2A' });
+      for (let i = 1; i <= 15; i++) {
+        await add(`cap${i}`, { ...unplayable, bpm: 150 + i / 10, key: '2A' });
+        await sql`delete from player_track_map where local_track_id = ${T[`cap${i}`]!}`;
+      }
+      await add('capPlay', { ...plain, bpm: 157, key: '2A' });
       await sql`insert into player_queue_state (user_id, items, device_id) values
         (${anna.userId}, ${sql.json([{ id: T.queued, origin: 'queued' }])}, 'phone'),
         (${owner.userId}, ${sql.json([{ id: T.sameNear, origin: 'queued' }])}, 'laptop')`;
@@ -370,6 +378,19 @@ describe.skipIf(!adminUrl)('dj: the engine’s contract, the asks, the module sw
     it('limit 1 behind three better matches that cannot play: the playable one, not none', async () => {
       const body = (await mixesWell(anna, T.sp!, '?limit=1')).json() as DjMixesWellView;
       expect(ids(body)).toEqual([T.pPlay]);
+    });
+
+    it('reads at most five pages: behind them, what it has (here none)', async () => {
+      const ok = () => new Response(JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: {}, album: { song: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      vi.stubGlobal('fetch', vi.fn(async () => ok()));
+      try {
+        // limit 1: pages of 3, the playable match is on the sixth
+        expect(ids((await mixesWell(anna, T.sCap!, '?limit=1')).json())).toEqual([]);
+        // limit 20: one page holds it
+        expect(ids((await mixesWell(anna, T.sCap!, '?limit=20')).json())).toEqual([T.capPlay]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('looking up suggestions never asks the server for a scan', async () => {
