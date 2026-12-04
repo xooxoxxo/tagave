@@ -17,6 +17,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { djEnabled, makeDb, setDjEnabled, syncInstalledModules } from '@tagave/db';
 import { ledgerEntries } from '@tagave/core/facets';
 import { gridError, synthTrack, type SynthSpec } from '@tagave/core/dj';
+import { analyzeEbuR128 } from '@tagave/core';
 import type { WorkerContext } from '../../lib/context.js';
 import { djAudioHash, djDecodeAndAnalyze, type DjWindow } from '../../lib/djDecode.js';
 import { DJ_PRIORITY, SWEEP_BATCH, djAnalyzeJob, djSweepCandidates, type DjDecoder } from './djAnalyze.js';
@@ -418,6 +419,62 @@ describe.skipIf(!process.env.TEST_DATABASE_URL || !ffmpegAvailable())('dj.analyz
     expect(await djAnalyzeJob(ctx, { localTrackId: t.id }, decoder)).toEqual({ outcome: 'gone' });
     expect(await djAnalyzeJob(ctx, { localTrackId: randomUUID() }, decoder)).toEqual({ outcome: 'gone' });
   });
+});
+
+describe.skipIf(!ffmpegAvailable())('dj decode: loudness at the file\'s own rate and channels', () => {
+  const sr = 44100;
+  /** A stereo FLAC with both channels `pcm` (16-bit), and the independent full-rate stereo measurement of it. */
+  async function stereoFile(dir: string, name: string, pcm: Float32Array) {
+    await writeFile(path.join(dir, `${name}.wav`), wavBytes(pcm, sr));
+    // pan, not -ac 2: ffmpeg's upmix puts a mono channel in each side 3 dB down
+    ff(['-i', path.join(dir, `${name}.wav`), '-af', 'pan=stereo|c0=c0|c1=c0', '-sample_fmt', 's16', path.join(dir, `${name}.flac`)]);
+    const both = new Float32Array(pcm.length * 2);
+    for (let i = 0; i < pcm.length; i++) both[2 * i] = both[2 * i + 1] = pcm[i]!;
+    return { file: path.join(dir, `${name}.flac`), ref: analyzeEbuR128(both, sr, 2) };
+  }
+
+  it('a stereo 440 Hz tone reads its stereo loudness (no mono offset counted twice)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tagave-djl-'));
+    try {
+      const pcm = new Float32Array(20 * sr);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / sr);
+      const { file, ref } = await stereoFile(dir, 'tone', pcm);
+      const a = await djDecodeAndAnalyze(file, {}, { rootId: 'root-djl' });
+      expect(Math.abs(a.lufsIntegrated! - ref.lufsIntegrated!)).toBeLessThan(0.3);
+      expect(Math.abs(a.truePeakDbtp! - ref.truePeakDbtp!)).toBeLessThan(0.3);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a short 8 kHz transient on a quiet track reads near its full-rate true peak', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tagave-djl-'));
+    try {
+      const pcm = new Float32Array(20 * sr);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin((2 * Math.PI * 440 * i) / sr);
+      const at = 10 * sr;
+      for (let i = 0; i < Math.round(0.01 * sr); i++) pcm[at + i] = pcm[at + i]! + 0.85 * Math.sin((2 * Math.PI * 8000 * i) / sr);
+      const { file, ref } = await stereoFile(dir, 'transient', pcm);
+      const a = await djDecodeAndAnalyze(file, {}, { rootId: 'root-djl' });
+      // the 11,025 Hz mono decode read this some 8 dB low; the full-rate peak is about -1 dBTP
+      expect(ref.truePeakDbtp!).toBeGreaterThan(-2);
+      expect(Math.abs(a.truePeakDbtp! - ref.truePeakDbtp!)).toBeLessThan(0.5);
+      expect(Math.abs(a.lufsIntegrated! - ref.lufsIntegrated!)).toBeLessThan(0.3);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a silent file has no loudness', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tagave-djl-'));
+    try {
+      const { file } = await stereoFile(dir, 'silent', new Float32Array(10 * sr));
+      const a = await djDecodeAndAnalyze(file, {}, { rootId: 'root-djl' });
+      expect([a.lufsIntegrated, a.truePeakDbtp]).toEqual([null, null]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe.skipIf(!ffmpegAvailable())('dj decode: the audio hash ignores tags', () => {

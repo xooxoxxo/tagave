@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { analyzeEbuR128 } from '../audio/ebur128.js';
-import { DJ_MONO_LUFS_OFFSET_DB, DJ_PEAK_BINS, DJ_TRUE_PEAK_MARGIN_DB, DjAnalyzer, analyzePcm, peaksToUnit } from './analysis.js';
+import { DJ_PEAK_BINS, DjAnalyzer, analyzePcm, parseFfmpegEbur128, peaksToUnit } from './analysis.js';
 import { gridError, synthChords, synthTrack, type SynthSpec } from './testSignals.js';
 
 interface Row { name: string; want: number; bpm: number | null; bpmErr: number; phaseMs: number; phaseMean: number; trimStartErr: number; trimEndErr: number; conf: number | null; msPerMin: number }
@@ -234,28 +233,40 @@ describe('dj analysis: the accuracy table', () => {
 });
 
 describe('dj analysis: key and loudness', () => {
-  it('a 1 kHz sine at 0.5 for 20 s: loudness is the mono value plus the stereo offset, peak −6 dBTP plus the margin', () => {
+  it('leaves loudness to the decoder (ffmpeg measures it at the file\'s own rate and channels)', () => {
     const sr = 11025;
     const pcm = new Float32Array(20 * sr);
     for (let i = 0; i < pcm.length; i++) pcm[i] = 0.5 * Math.sin((2 * Math.PI * 1000 * i) / sr);
     const a = analyzePcm(pcm, sr);
-    const mono = analyzeEbuR128(pcm, sr, 1);
-    expect(DJ_MONO_LUFS_OFFSET_DB).toBe(3.01);
-    expect(Math.abs(a.lufsIntegrated! - (mono.lufsIntegrated! + DJ_MONO_LUFS_OFFSET_DB))).toBeLessThan(0.5);
-    expect(DJ_TRUE_PEAK_MARGIN_DB).toBe(2);
-    expect(Math.abs(a.truePeakDbtp! - (-6.02 + DJ_TRUE_PEAK_MARGIN_DB))).toBeLessThan(0.3);
+    expect([a.lufsIntegrated, a.truePeakDbtp]).toEqual([null, null]);
   });
 
-  it('the true peak reads at least the margin above the mono decode it saw, so a boost never trusts a low reading', () => {
-    // a quiet track with one near-full-scale transient: the decode reads it at about -0.5 dBTP
-    const sr = 11025;
-    const pcm = new Float32Array(20 * sr);
-    for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin((2 * Math.PI * 440 * i) / sr);
-    for (let i = 0; i < 64; i++) pcm[10 * sr + i] = 0.94 * Math.sin((2 * Math.PI * 440 * i) / sr);
-    const a = analyzePcm(pcm, sr);
-    const seen = analyzeEbuR128(pcm, sr, 1).truePeakDbtp!;
-    expect(a.truePeakDbtp! - seen).toBeGreaterThanOrEqual(DJ_TRUE_PEAK_MARGIN_DB - 0.01);
-    expect(a.truePeakDbtp!).toBeGreaterThan(1);
+  it("reads ffmpeg's ebur128 summary: integrated loudness and true peak", () => {
+    const summary = [
+      '  Stream #0:0: Audio: pcm_f32le, 11025 Hz, mono, flt, 352 kb/s',
+      '[Parsed_ebur128_0 @ 0x600000de4160] Summary:',
+      '',
+      '  Integrated loudness:',
+      '    I:         -20.7 LUFS',
+      '    Threshold: -30.7 LUFS',
+      '',
+      '  Loudness range:',
+      '    LRA:         0.0 LU',
+      '    Threshold: -40.7 LUFS',
+      '    LRA low:   -20.7 LUFS',
+      '    LRA high:  -20.7 LUFS',
+      '',
+      '  True peak:',
+      '    Peak:       -0.6 dBFS',
+      '[out#0/f32le @ 0x600000fe0300] video:0KiB audio:861KiB',
+    ].join('\n');
+    expect(parseFfmpegEbur128(summary)).toEqual({ lufsIntegrated: -20.7, truePeakDbtp: -0.6 });
+  });
+
+  it('an ebur128 summary of silence, or none at all, is no loudness', () => {
+    const silent = '[Parsed_ebur128_0 @ 0x1] Summary:\n\n  Integrated loudness:\n    I:         -70.0 LUFS\n    Threshold:   0.0 LUFS\n\n  True peak:\n    Peak:       -inf dBFS\n';
+    expect(parseFfmpegEbur128(silent)).toEqual({ lufsIntegrated: null, truePeakDbtp: null });
+    expect(parseFfmpegEbur128('ffmpeg said nothing of the kind')).toEqual({ lufsIntegrated: null, truePeakDbtp: null });
   });
 
   it('an A minor progression has the Camelot key 8A', () => {

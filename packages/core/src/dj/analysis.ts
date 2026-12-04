@@ -17,15 +17,17 @@
  *   peaks           the largest sample per bin, ~900 bins, 0–255
  *   key             KeyEstimator (camelot.ts): chroma against the 24 key
  *                   profiles; null when unclear
- *   loudness        EbuR128Analyzer (audio/ebur128.ts) on the mono signal:
- *                   integrated LUFS and true peak, null for silence
+ *   loudness        not here: this signal is an 11,025 Hz mono downmix,
+ *                   which reads true peaks low and loudness off. The worker
+ *                   has ffmpeg's ebur128 filter measure the file at its own
+ *                   rate and channels in the same decode
+ *                   (parseFfmpegEbur128); the analyzer leaves both null
  *
  * Ported from the DJ Directions prototype's trimSilence, estimateBpm and
  * peaks, and hardened: streaming, an FFT in place of the O(n·lags) loop,
  * the tempo-octave choice, sub-hop phase, a confidence, nulls when there is
  * nothing to measure.
  */
-import { EbuR128Analyzer } from '../audio/ebur128.js';
 import { KeyEstimator } from './camelot.js';
 
 /** What the worker decodes to: mono, this rate, 32-bit float. */
@@ -41,26 +43,6 @@ export const DJ_MIN_SOUND_S = 6;
 /** The tempo is measured on at most this much of the sound, from where it starts. */
 export const DJ_TEMPO_WINDOW_S = 8 * 60;
 
-/**
- * Mono loudness plus this estimates the stereo programme loudness (one
- * channel carrying the same signal as two reads 3.01 dB lower). It is an
- * estimate at 11,025 Hz mono; Bet 3's full-rate value is preferred where
- * it exists.
- */
-export const DJ_MONO_LUFS_OFFSET_DB = 3.01;
-
-/**
- * Added to the true peak this analysis measures. It reads the peak of a
- * mono downmix at 11,025 Hz, and both steps read low: a downmix is never
- * louder than its louder channel (quieter when the channels differ) and the
- * resampling drops everything above 5.5 kHz, where a master's sharpest peaks
- * sit. Loudness matching boosts only up to a -1 dBTP ceiling, so a low
- * reading would let a quiet track clip; this margin keeps that boost on the
- * safe side (it only ever narrows a boost). Bet 3's full-rate stereo peak,
- * where the worker has one, is used as it is, with no margin.
- */
-export const DJ_TRUE_PEAK_MARGIN_DB = 2;
-
 export interface DjAnalysis {
   /** decoded length */
   durationMs: number;
@@ -75,9 +57,9 @@ export interface DjAnalysis {
   trimEndMs: number | null;
   /** waveform: the largest |sample| per bin, 0–255 (255 = full scale) */
   peaks: Uint8Array;
-  /** integrated loudness (mono downmix plus DJ_MONO_LUFS_OFFSET_DB), 2 decimals; null: silent */
+  /** integrated loudness of the file at its own rate and channels (ffmpeg's ebur128, the decoder fills it); null: silent or not measured */
   lufsIntegrated: number | null;
-  /** true peak of the mono downmix plus DJ_TRUE_PEAK_MARGIN_DB (an upper bound for the guard), dBTP, 2 decimals; null: silent */
+  /** true peak of the file at its own rate and channels, dBTP (as lufsIntegrated); null: silent or not measured */
   truePeakDbtp: number | null;
   /** 'A minor' and its Camelot code '8A'; null with confidence under 0.25 */
   musicalKey: string | null;
@@ -136,7 +118,6 @@ export class DjAnalyzer {
   private readonly maxAbs = new Series();
   private finished = false;
   private readonly key: KeyEstimator | null;
-  private readonly loudness: EbuR128Analyzer | null;
 
   constructor(sampleRate = DJ_SAMPLE_RATE) {
     if (!(sampleRate >= 2000)) throw new Error(`sample rate ${sampleRate} is too low`);
@@ -145,7 +126,6 @@ export class DjAnalyzer {
     this.window = Math.max(1, Math.round(sampleRate * 0.02));
     this.threshold = 10 ** (DJ_TRIM_DBFS / 20);
     this.key = tryCreate(() => new KeyEstimator(sampleRate));
-    this.loudness = tryCreate(() => new EbuR128Analyzer(sampleRate, 1));
   }
 
   push(chunk: Float32Array): void {
@@ -185,7 +165,6 @@ export class DjAnalyzer {
     // NaN counts as silence here too
     const clean = chunk.some((x) => x !== x) ? chunk.map((x) => (x !== x ? 0 : x)) : chunk;
     this.key?.push(clean);
-    this.loudness?.push(clean);
     Object.assign(this, { hopN, hopEnergy, hopMax, prev, winN, winSq });
   }
 
@@ -208,11 +187,10 @@ export class DjAnalyzer {
     const durationMs = (this.samples / sr) * 1000;
     const peaks = peakBins(this.maxAbs.view(), DJ_PEAK_BINS);
     const key = this.key?.finish();
-    const loud = this.loudness?.finish();
-    const lufs = loud?.lufsIntegrated;
     const measured = {
-      lufsIntegrated: lufs != null ? round2(lufs + DJ_MONO_LUFS_OFFSET_DB) : null,
-      truePeakDbtp: loud?.truePeakDbtp != null ? round2(loud.truePeakDbtp + DJ_TRUE_PEAK_MARGIN_DB) : null,
+      // the decoder's (parseFfmpegEbur128)
+      lufsIntegrated: null,
+      truePeakDbtp: null,
       musicalKey: key?.musicalKey ?? null,
       camelotKey: key?.camelotKey ?? null,
       keyConfidence: key?.keyConfidence ?? null,
@@ -241,10 +219,6 @@ export function analyzePcm(pcm: Float32Array, sampleRate = DJ_SAMPLE_RATE): DjAn
   const a = new DjAnalyzer(sampleRate);
   a.push(pcm);
   return a.finish();
-}
-
-function round2(x: number): number {
-  return Math.round(x * 100) / 100;
 }
 
 function round(ms: number): number {
@@ -548,4 +522,32 @@ function fft(re: Float64Array, im: Float64Array, inverse: boolean): void {
     re[i] = re[i]! / n;
     im[i] = im[i]! / n;
   }
+}
+
+/** ffmpeg's ebur128 reports silence as this integrated loudness (its gate's floor). */
+const EBUR128_SILENT_LUFS = -70;
+
+/**
+ * Integrated loudness and true peak from the summary ffmpeg's ebur128 filter
+ * (peak=true) writes at the end of a decode, at log level info:
+ *
+ *   Integrated loudness:
+ *     I:         -20.7 LUFS
+ *   ...
+ *   True peak:
+ *     Peak:       -0.6 dBFS
+ *
+ * Silence (-70 LUFS, a peak of -inf) and a missing summary are null.
+ */
+export function parseFfmpegEbur128(stderr: string): { lufsIntegrated: number | null; truePeakDbtp: number | null } {
+  const at = stderr.lastIndexOf('Summary:');
+  const summary = at < 0 ? '' : stderr.slice(at);
+  const i = /Integrated loudness:\s*\n\s*I:\s*(-?[\d.]+)\s*LUFS/.exec(summary);
+  const p = /True peak:\s*\n\s*Peak:\s*(-?[\d.]+)\s*dBFS/.exec(summary);
+  const lufs = i ? Number(i[1]) : NaN;
+  const peak = p ? Number(p[1]) : NaN;
+  return {
+    lufsIntegrated: Number.isFinite(lufs) && lufs > EBUR128_SILENT_LUFS ? lufs : null,
+    truePeakDbtp: Number.isFinite(peak) && Number.isFinite(lufs) && lufs > EBUR128_SILENT_LUFS ? peak : null,
+  };
 }

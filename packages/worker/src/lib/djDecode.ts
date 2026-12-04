@@ -1,6 +1,9 @@
 /**
  * ffmpeg for the dj module's analysis (jobs/djAnalyze.ts): the audio's own
  * hash, and the audio decoded to mono float PCM streamed into the analyser.
+ * The same decode measures the loudness: ffmpeg's ebur128 filter (with
+ * true peak) sees the audio at the file's own rate and channels before the
+ * downmix, and its summary is read off stderr (core › parseFfmpegEbur128).
  *
  * Nothing is held whole: ffmpeg resamples to 11025 Hz mono as it decodes
  * and the analyser keeps per-4 ms summaries, so a 24/192 album costs what a
@@ -8,7 +11,7 @@
  * a low CPU priority (nice 15), one at a time.
  */
 import { createHash } from 'node:crypto';
-import { DJ_SAMPLE_RATE, DjAnalyzer, type DjAnalysis } from '@tagave/core/dj';
+import { DJ_SAMPLE_RATE, DjAnalyzer, parseFfmpegEbur128, type DjAnalysis } from '@tagave/core/dj';
 import { FolderOfflineError } from './folderOffline.js';
 import { spawnGuarded, type GuardedOptions, type GuardedResult } from './spawnGuarded.js';
 
@@ -75,16 +78,20 @@ export async function djAudioHash(path: string, window: DjWindow, opts: DjRunOpt
 }
 
 /**
- * Decode one track to 11025 Hz mono float and analyse it as it streams.
- * Rejects with ffmpeg's words when the file does not decode.
+ * Decode one track to 11025 Hz mono float and analyse it as it streams;
+ * its loudness from ebur128 on the way (the filter passes the audio on
+ * unchanged, then -ac and -ar downmix it exactly as before). Log level
+ * info, for the summary; the banner and progress stay off. Rejects with
+ * ffmpeg's words when the file does not decode.
  */
 export async function djDecodeAndAnalyze(path: string, window: DjWindow, opts: DjRunOptions): Promise<DjAnalysis> {
   const ffmpeg = ffmpegBin(opts.env);
-  const args = ['-nostdin', '-v', 'error', '-threads', '1'];
+  const args = ['-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-threads', '1'];
   if (window.startMs != null) args.push('-ss', (window.startMs / 1000).toFixed(3));
   args.push('-i', path);
   if (window.startMs != null && window.durationMs != null) args.push('-t', (window.durationMs / 1000).toFixed(3));
-  args.push('-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '1', '-ar', String(DJ_SAMPLE_RATE), '-f', 'f32le', '-');
+  args.push('-map', '0:a:0', '-vn', '-sn', '-dn', '-af', 'ebur128=peak=true:framelog=quiet',
+    '-ac', '1', '-ar', String(DJ_SAMPLE_RATE), '-f', 'f32le', '-');
   const analyzer = new DjAnalyzer(DJ_SAMPLE_RATE);
   let carry: Buffer | null = null;
   // A throw from the analyser kills ffmpeg and rejects with it (spawnGuarded's onStdout).
@@ -104,5 +111,5 @@ export async function djDecodeAndAnalyze(path: string, window: DjWindow, opts: D
     },
   });
   if (r.code !== 0) throw new Error(`ffmpeg could not decode the audio: ${ending(r)}`);
-  return analyzer.finish();
+  return { ...analyzer.finish(), ...parseFfmpegEbur128(r.stderr) };
 }
