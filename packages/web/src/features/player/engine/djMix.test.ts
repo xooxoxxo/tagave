@@ -442,6 +442,89 @@ describe('Mixes well › Load deck with Auto mix on', () => {
       expect(decks.useDecks.getState().decks[0].trackId).toBe('x');
     } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
+
+  const puts = () => (fetchMock.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(([u, init]) => String(u).includes('/me/player/queue') && init?.method === 'PUT').length;
+
+  it('Load deck during the fade is one queue edit', async () => {
+    const { decks, a } = await mixing();
+    try {
+      for (let t = 60; t < 100 && decks.autoMixPhase() !== 'fading'; t += 0.1) { a.currentTime = t; vi.advanceTimersByTime(20); }
+      const before = puts();
+      decks.loadFreeDeck(track('x'));
+      await flush();
+      expect(puts()).toBe(before + 1);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('Play next while the transition waits: planned again for the new next track', async () => {
+    const { b, decks } = await mixing();
+    try {
+      expect(decks.autoMixPhase()).toBe('wait');
+      b.engine.enqueueResolvedTracks([track('x')], 'next');
+      expect(ids(b)).toEqual(['a', 'x', 'b', 'c']);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+      vi.advanceTimersByTime(40);
+      expect(decks.autoMixPhase()).toBe('wait');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('Mixes well › Play next during the fade: after the incoming track, which plays on', async () => {
+    const { b, a, decks } = await mixing();
+    try {
+      for (let t = 60; t < 100 && decks.autoMixPhase() !== 'fading'; t += 0.1) { a.currentTime = t; vi.advanceTimersByTime(20); }
+      decks.playNextInDecks(track('x'));
+      expect(ids(b)).toEqual(['a', 'b', 'x', 'c']);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('b');
+      expect(decks.autoMixPhase()).toBe('fading');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+});
+
+describe('Mixes well during a mix by hand', () => {
+  const ids = (b: Booted) => b.engine.usePlayerStore.getState().queue!.tracks.map((t) => t.localTrackId);
+
+  it('Load deck while the free deck plays: after it; the deck freed by the crossfader loads it', async () => {
+    infos = new Map(['a', 'b', 'c', 'x'].map((id) => [id, info(id)]));
+    const b = await boot();
+    await playFirst(b, ['a', 'b', 'c']);
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    try {
+      expect(decks.openDecks()).toBe(true);
+      await flush();
+      vi.advanceTimersByTime(1700);
+      await flush();
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('b');
+      decks.toggleDeck(1);
+      await flush();
+      decks.loadFreeDeck(track('x'));
+      expect(ids(b)).toEqual(['a', 'b', 'x', 'c']);
+      expect(decks.useDecks.getState().decks.map((d) => d.trackId)).toEqual(['a', 'b']);
+      decks.setCrossfader(1);
+      vi.advanceTimersByTime(40);
+      expect(decks.useDecks.getState().heard).toBe(1);
+      // A stops: it is free
+      decks.toggleDeck(0);
+      vi.advanceTimersByTime(1700);
+      expect(decks.useDecks.getState().decks[0].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+
+  it('Play next after Load deck: after the loaded track', async () => {
+    const b = await boot();
+    await playFirst(b, ['a', 'b', 'c']);
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    try {
+      expect(decks.openDecks()).toBe(true);
+      await flush();
+      decks.loadFreeDeck(track('x'));
+      decks.playNextInDecks(track('y'));
+      expect(ids(b)).toEqual(['a', 'x', 'y', 'b', 'c']);
+      vi.advanceTimersByTime(1700);
+      expect(decks.useDecks.getState().decks[1].trackId).toBe('x');
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
 });
 
 describe('a row whose analysis is pending (0105: its tempo served, key and loudness to come)', () => {
@@ -518,6 +601,47 @@ describe('a row whose analysis is pending (0105: its tempo served, key and loudn
       vi.advanceTimersByTime(40);
       await flush();
       expect(asked('a')).toBe(done);
+    } finally { decks.closeDecks(); vi.useRealTimers(); }
+  });
+});
+
+describe('the ask budget starts again on a later playback or deck load', () => {
+  const asked = (id: string) => fetchMock.mock.calls.filter(([u]) => String(u).includes('/me/dj/tracks') && decodeURIComponent(String(u).split('ids=')[1] ?? '').split(',').includes(id)).length;
+
+  it('Simple mode: played again, asked again', async () => {
+    infos = new Map([['a', info('a', { bpm: 120, analysisPending: true })], ['b', info('b')]]);
+    const b = await boot();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { a } = await playFirst(b, ['a', 'b']);
+      for (let k = 0; k < 40; k++) { vi.setSystemTime(Date.now() + 21_000); at(a, 10 + k / 10); await flush(); }
+      const n = asked('a');
+      // b, then a again
+      b.engine.playAt(1);
+      await flush();
+      b.engine.playAt(0);
+      await flush();
+      expect(asked('a')).toBe(n + 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('the decks: loaded again, asked again', async () => {
+    infos = new Map([['a', info('a')], ['b', info('b', { bpm: 120, analysisPending: true })]]);
+    const b = await boot();
+    await playFirst(b, ['a', 'b']);
+    const decks = await import('../djDecks');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance', 'Date'] });
+    try {
+      expect(decks.openDecks()).toBe(true);
+      await flush();
+      b.engine.playAt(1);
+      await flush();
+      for (let k = 0; k < 40; k++) { vi.setSystemTime(Date.now() + 21_000); vi.advanceTimersByTime(40); await flush(); }
+      const n = asked('b');
+      vi.setSystemTime(Date.now() + 21_000);
+      b.engine.playAt(1);
+      await flush();
+      expect(asked('b')).toBe(n + 1);
     } finally { decks.closeDecks(); vi.useRealTimers(); }
   });
 });

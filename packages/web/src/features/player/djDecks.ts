@@ -38,7 +38,7 @@ import { allRouted, deckEffects, elementGain, existingContext, routeElements, st
 import { EQ_BANDS, FX_DEFAULTS, cloneFx, type DeckFxSettings, type EqBand } from './deckFx';
 import { DJ_MAX_ASKS, RAMP_BEATS, analysisDone, beatGrid, clamp, expectedIncoming, lockRate, planTransition, rampRate, snapToBeat, trackFacts, type DjTrackFacts } from './djPlan';
 import { alignedPosition, clampRate, crossfadeGains, cuePoint, heardDeck, phaseError, releaseEvent, syncRate, PITCH_RANGE } from './deckMath';
-import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, moveInQueue, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
+import { deckClaim, deckEvent, enqueueResolvedTracks, enterDecks, leaveDecks, showDeck, usePlayerStore, type DeckEventType, type DeckOwner, type PlayerStatus, type QueueEntry } from './engine';
 import { djModuleOn, getDjSettings, subscribeDj } from './djSettings';
 import { applyLevel } from './loudness';
 
@@ -333,6 +333,9 @@ function loadDeck(i: DeckIndex, index: number, opts: { offset?: number; autoplay
   a.playbackRate = 1;
   deckLevel(i);
   const next = queueTracks()[nextPlayable(queueTracks(), index)];
+  // a track loaded again: a new budget of asks
+  infoAsks.delete(entry.localTrackId);
+  infoAsked.delete(entry.localTrackId);
   askInfo([entry.localTrackId, ...(next ? [next.localTrackId] : [])]);
   askPeaks(entry.localTrackId);
   if (opts.autoplay) void playDeck(i);
@@ -761,34 +764,74 @@ function autoload(now: number) {
 }
 
 /**
- * Mixes well › Load deck: the track goes in as next in the queue and the
- * free deck loads it now, over the next track it held, and keeps it (a Play
- * next after it does not take its place). An Auto mix transition still
- * waiting for its moment is dropped and planned again with the loaded
- * track. Once the incoming deck has started (pre-roll or fade) it plays on:
- * the track goes in right after it, and the deck freed by the fade loads it.
- * A free deck playing by hand is left alone: it loads the track once free.
+ * The deck that plays after the heard one, decided: the incoming deck of an
+ * Auto mix transition that has started, the free deck playing by hand, or
+ * the free deck holding a track loaded by hand (Load deck, a queue row).
  */
-export function loadFreeDeck(track: QueueTrack): void {
-  const had = queueTracks().length > 0 && usePlayerStore.getState().index >= 0;
+function committedNext(): { uid: string; playing: boolean } | null {
+  if (trans && trans.phase !== 'wait') {
+    const e = decks[trans.inc].entry;
+    return e ? { uid: e.uid, playing: true } : null;
+  }
+  const d = decks[other(heard)];
+  if (!d.entry || indexOf(d) < 0) return null;
+  if (d.el && !d.el.paused) return { uid: d.entry.uid, playing: true };
+  if (d.byHand && !d.started) return { uid: d.entry.uid, playing: false };
+  return null;
+}
+
+/**
+ * Mixes well's Load deck and Play next. The track goes in as next (one
+ * queue edit), after the deck that plays next when that one is decided, so
+ * it never lands behind what plays.
+ *
+ *   Load deck   the free deck loads it now, by hand (it stays there until it
+ *               plays), over a track it held; a transition still waiting is
+ *               planned again with it. While the free deck plays (a
+ *               transition under way, a mix by hand), it goes after that
+ *               deck's track and the deck freed by the mix loads it.
+ *   Play next   after the decided next track; otherwise right after the
+ *               heard one, and a waiting transition is planned again for it
+ *               (queueChanged).
+ */
+function placeTrack(track: QueueTrack, mode: 'load' | 'next'): void {
+  const had = isOpen && queueTracks().length > 0 && usePlayerStore.getState().index >= 0;
   const before = new Set(queueTracks().map((t) => t.uid));
-  const started = isOpen && trans && trans.phase !== 'wait' ? decks[trans.inc].entry : null;
-  enqueueResolvedTracks([track], 'next');
-  if (!isOpen || !had) return;
+  const c = had ? committedNext() : null;
+  const after = c && (c.playing || mode === 'next') ? c.uid : undefined;
+  enqueueResolvedTracks([track], 'next', after);
+  if (!had || mode === 'next' || c?.playing) return;
   const at = queueTracks().findIndex((t) => !before.has(t.uid));
   if (at < 0) return;
-  if (started) {
-    // not behind what plays next: after the incoming track
-    const after = queueTracks().findIndex((t) => t.uid === started.uid);
-    if (after > at) moveInQueue(at, after);
-    return;
-  }
   const i = other(heard);
   if (trans && trans.phase === 'wait' && trans.inc === i) cancelTransition();
   const d = decks[i];
   if (!d.el || !d.el.paused || trans) return;
-  // by hand, as a queue row (playAt): it stays on the deck until it plays, whatever comes in as next after it
+  // already loaded as the new next track (queueChanged): only made the person's
+  if (d.entry?.uid === queueTracks()[at]!.uid) { d.byHand = true; return; }
   loadDeck(i, at, { byHand: true });
+}
+
+export function loadFreeDeck(track: QueueTrack): void { placeTrack(track, 'load'); }
+export function playNextInDecks(track: QueueTrack): void { placeTrack(track, 'next'); }
+
+/**
+ * The queue changed (Play next, a reorder): an Auto mix transition still
+ * waiting into a track that is no longer next lets it go; the free deck
+ * loads the new next track now and the transition is planned again.
+ */
+function queueChangedDecks() {
+  const t = trans;
+  if (!isOpen || !t || t.phase !== 'wait') return;
+  const d = decks[t.inc];
+  const h = decks[heard];
+  if (d.byHand || t.out !== heard) return;
+  const tracks = queueTracks();
+  const hi = h.entry ? indexOf(h) : usePlayerStore.getState().index;
+  const n = hi >= 0 ? nextPlayable(tracks, hi) : -1;
+  if (n < 0 || tracks[n]!.uid === d.entry?.uid) return;
+  cancelTransition();
+  if (d.el?.paused) loadDeck(t.inc, n);
 }
 
 /** Auto mix's transition: waiting, pre-roll, fading, or none (tests). */
@@ -921,7 +964,7 @@ const owner: DeckOwner = {
   load(index: number, opts: { offset?: number; autoplay?: boolean }) {
     loadDeck(heard, index, { ...(opts.offset != null ? { offset: opts.offset } : {}), autoplay: opts.autoplay !== false });
   },
-  queueChanged() { refresh(); },
+  queueChanged() { queueChangedDecks(); refresh(); },
   trouble() {
     setTimeout(() => {
       const c = existingContext();

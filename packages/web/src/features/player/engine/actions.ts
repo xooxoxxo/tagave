@@ -145,8 +145,12 @@ export function playResolvedTracks(tracks: readonly QueueTrack[], context: Queue
   begin(fresh, start, context, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: fresh, scanRequested: false }));
 }
 
-/** Enqueue already-resolved QueueTracks right after the playing track or at the end of the queue. */
-export function enqueueResolvedTracks(tracks: readonly QueueTrack[], where: 'next' | 'end'): number {
+/**
+ * Enqueue already-resolved QueueTracks right after the playing track or at
+ * the end of the queue; with `after` (an upcoming entry's uid, the DJ
+ * view's deck that plays next), right after that entry. One queue edit.
+ */
+export function enqueueResolvedTracks(tracks: readonly QueueTrack[], where: 'next' | 'end', after?: string): number {
   const added = tracks.map((t) => entry(t, 'queued'));
   if (added.length === 0) return 0;
   const s = get();
@@ -156,7 +160,10 @@ export function enqueueResolvedTracks(tracks: readonly QueueTrack[], where: 'nex
     begin(added, startIndex(added, null), null, { scanRequested: false, scan: null }, () => nothingPlayableMessage({ tracks: added, scanRequested: false }));
     return added.length;
   }
-  editQueue((current, index) => insertQueued(current, index, added, where));
+  editQueue((current, index) => {
+    const at = after ? current.findIndex((t) => t.uid === after) : -1;
+    return at > index ? [...current.slice(0, at + 1), ...added, ...current.slice(at + 1)] : insertQueued(current, index, added, where);
+  });
   return added.length;
 }
 

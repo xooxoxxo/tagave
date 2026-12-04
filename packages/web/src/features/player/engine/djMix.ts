@@ -91,10 +91,17 @@ function levelsToZero() {
   for (const e of rt.elements ?? []) applyLevel(e, null);
 }
 
-/** Asks for the analysis of this track and the next two (never waited for; again later, a few times, while one is pending). */
-export function djPrepare(index: number) {
+/**
+ * Asks for the analysis of this track and the next two (never waited for;
+ * again later, a few times, while one is pending). `fresh`: the track starts
+ * playing now, its budget of asks starts again.
+ */
+export function djPrepare(index: number, fresh = false) {
   if (!djWanted() || rt.djServerOff) return;
   const tracks = get().queue?.tracks ?? [];
+  // a later playback of the track: a new budget of asks (the cap is for the asks while it plays)
+  const now0 = tracks[index];
+  if (fresh && now0) { djAsks.delete(now0.localTrackId); rt.djAskedAt.delete(now0.localTrackId); }
   const ids: string[] = [];
   const now = Date.now();
   for (let i = index, k = 0; i >= 0 && k < 3; i = nextPlayable(tracks, i), k++) {
@@ -301,7 +308,7 @@ export function swapToIncoming() {
   markPlaying();
   persistSoon();
   djLevels();
-  djPrepare(m.nextIndex);
+  djPrepare(m.nextIndex, true);
 }
 
 /** The fade is over (or cut short): the outgoing element goes, the incoming one at full gain; a tempo-matched one eases back. */

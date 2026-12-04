@@ -135,7 +135,7 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
   endRamp();
   const nextIdx = nextPlayable(s.queue!.tracks, index);
   if (rt.preloaded && rt.preloaded.trackId !== s.queue!.tracks[nextIdx]?.localTrackId) { release(standby()); rt.preloaded = null; }
-  djPrepare(index);
+  djPrepare(index, true);
   set({ index, status: 'loading', message: null, retry: null, needsTap: false, position: offset, duration: shownDuration(format, track.durationMs, Number.NaN) });
   updateMetadata(track);
   persistSoon();
@@ -304,7 +304,7 @@ export function advance(early: boolean) {
     updateMetadata(track);
     persistSoon();
     djLevels();
-    djPrepare(next);
+    djPrepare(next, true);
     startPlayback(b, () => {
       // The preloaded element may not start without a tap (iOS allows play()
       // only on an element a tap started once; with the screen locked there
