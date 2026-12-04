@@ -4,7 +4,7 @@
  * hands on (one spelling per barcode; a misread check digit never locks).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SCAN_FORMATS, acceptScan, cameraProblem, createDetector, scannedCode, upcEToUpcA } from './barcodeDetect';
+import { SCAN_FORMATS, acceptScan, cameraProblem, cameraRefusal, createDetector, scannedCode, upcEToUpcA } from './barcodeDetect';
 
 describe('cameraProblem', () => {
   it('needs https, then a camera', () => {
@@ -12,6 +12,17 @@ describe('cameraProblem', () => {
     expect(cameraProblem({ isSecureContext: false, hasMediaDevices: false })).toBe('insecure');
     expect(cameraProblem({ isSecureContext: true, hasMediaDevices: false })).toBe('unsupported');
     expect(cameraProblem({ isSecureContext: true, hasMediaDevices: true })).toBeNull();
+  });
+});
+
+describe('cameraRefusal', () => {
+  it('a camera the person or the page refused is denied; anything else is no camera', () => {
+    expect(cameraRefusal(new DOMException('denied', 'NotAllowedError'))).toBe('denied');
+    expect(cameraRefusal(new DOMException('policy', 'SecurityError'))).toBe('denied');
+    expect(cameraRefusal(new DOMException('none', 'NotFoundError'))).toBe('unsupported');
+    expect(cameraRefusal(new DOMException('busy', 'NotReadableError'))).toBe('unsupported');
+    expect(cameraRefusal(new Error('no detector'))).toBe('unsupported');
+    expect(cameraRefusal(undefined)).toBe('unsupported');
   });
 });
 

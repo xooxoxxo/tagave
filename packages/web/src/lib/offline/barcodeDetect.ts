@@ -26,6 +26,16 @@ export function cameraProblem(env: { isSecureContext: boolean; hasMediaDevices: 
   return null;
 }
 
+/**
+ * Why getUserMedia (or the detector) gave up: 'denied' when the person or the
+ * page's permissions refused the camera (NotAllowedError, SecurityError),
+ * else 'unsupported' (no camera, one in use, no detector).
+ */
+export function cameraRefusal(err: unknown): 'denied' | 'unsupported' {
+  const name = (err as { name?: unknown } | null | undefined)?.name;
+  return name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'unsupported';
+}
+
 /** The same code on two frames in a row locks it. */
 export function acceptScan(prev: { code: string; hits: number } | null, code: string): { code: string; hits: number; locked: boolean } {
   const hits = prev?.code === code ? prev.hits + 1 : 1;

@@ -117,5 +117,7 @@ describe('startScannerCamera', () => {
     const h = harness([], { refuse: true });
     await settle();
     expect(h.deps.onProblem).toHaveBeenCalled();
+    // with the error, so the sheet can tell a refusal from no camera
+    expect(vi.mocked(h.deps.onProblem).mock.calls[0]![0]).toMatchObject({ name: 'NotAllowedError' });
   });
 });

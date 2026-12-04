@@ -40,7 +40,7 @@ const BASE: ScannerPanelProps = {
 
 const OFFLINE: PocketStatus = {
   enabled: true, online: false, syncedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
-  counts: { albums: 1, physical: 1, wantlist: 0 }, syncing: false, libraryId: 'lib',
+  counts: { albums: 1, physical: 1, wantlist: 0 }, syncing: false, libraryId: 'lib', userId: 'u1',
 };
 
 const render = (props: Partial<ScannerPanelProps>) => renderToStaticMarkup(<ScannerPanel {...BASE} {...props} />);
@@ -58,6 +58,13 @@ describe('ScannerPanel', () => {
 
   it('without a camera: says so', () => {
     expect(render({ camera: 'unsupported' })).toContain('No camera. Type the barcode.');
+  });
+
+  it('a refused camera: says so, the field stays', () => {
+    const html = render({ camera: 'denied' });
+    expect(html).toContain('Camera not allowed. Type the barcode.');
+    expect(html).toContain('placeholder="EAN or UPC"');
+    expect(html).not.toContain('<video');
   });
 
   it('scanning: the video, the field, the hint line', () => {
@@ -100,7 +107,7 @@ describe('ScannerPanel', () => {
 
   it('no em dash in any state', () => {
     const states: Partial<ScannerPanelProps>[] = [
-      { camera: 'insecure' }, { camera: 'unsupported' }, {}, { answer: { state: 'looking', code: OWNED.code } },
+      { camera: 'insecure' }, { camera: 'unsupported' }, { camera: 'denied' }, {}, { answer: { state: 'looking', code: OWNED.code } },
       { answer: { state: 'answer', view: OWNED, wanted: false, remotePending: true } },
       { answer: { state: 'answer', view: NOT_OWNED, wanted: true, remotePending: false } },
       { answer: { state: 'error', message: 'The lookup did not answer. Try again.' } }, { status: OFFLINE },

@@ -21,8 +21,8 @@ export interface ScannerCameraDeps {
   visible: () => boolean;
   /** the camera plays: its track (for the torch) */
   onLive: (track: MediaStreamTrack | undefined) => void;
-  /** refused, no camera, or no detector */
-  onProblem: () => void;
+  /** refused, no camera, or no detector: with getUserMedia's error (none for the detector) */
+  onProblem: (err?: unknown) => void;
   onLock: (code: string) => void;
   /** the video's current frame kept as its poster, so the strip shows it with the camera off */
   freeze?: (video: HTMLVideoElement) => void;
@@ -113,8 +113,8 @@ export function startScannerCamera(deps: ScannerCameraDeps): { stop: (opts?: { f
     let got: MediaStream;
     try {
       got = await deps.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-    } catch {
-      if (mine === run) deps.onProblem();
+    } catch (err) {
+      if (mine === run) deps.onProblem(err);
       return;
     }
     if (mine !== run) {

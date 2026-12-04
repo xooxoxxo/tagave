@@ -14,16 +14,16 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { barcodeOwnedLine, canonicalBarcode, type BarcodeLookupView } from '@tagave/shared';
 import { Badge, Button, CloseIcon, IconButton, Input, SegmentedControl } from '../../ui/primitives';
 import { Sheet } from '../../ui/primitives/Sheet';
-import { cameraProblem } from '../../lib/offline/barcodeDetect';
+import { cameraProblem, cameraRefusal } from '../../lib/offline/barcodeDetect';
 import { defaultCameraDeps, startScannerCamera } from './scannerCamera';
 import { openPocket } from '../../lib/offline/pocketDb';
 import { pocketBarcodeView, pocketHasRows, pocketLibraryFor, withPocketFallback } from '../../lib/offline/pocketAnswer';
-import { usePocketStatus, type PocketStatus } from '../../lib/offline/pocketSync';
+import { usePocketReaderId, usePocketStatus, type PocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
 import { useBarcodeLookup } from './usePhysicalCopies';
 import styles from './BarcodeScannerSheet.module.css';
 
-export type ScannerCamera = 'starting' | 'live' | 'insecure' | 'unsupported';
+export type ScannerCamera = 'starting' | 'live' | 'insecure' | 'unsupported' | 'denied';
 
 export type ScannerAnswer =
   | { state: 'scanning' }
@@ -55,9 +55,10 @@ export interface ScannerPanelProps {
   onClose: () => void;
 }
 
-const CAMERA_LINE: Record<'insecure' | 'unsupported', string> = {
+const CAMERA_LINE: Record<'insecure' | 'unsupported' | 'denied', string> = {
   insecure: 'Camera needs https. Type the barcode.',
   unsupported: 'No camera. Type the barcode.',
+  denied: 'Camera not allowed. Type the barcode.',
 };
 
 const TORCH_OPTIONS = [{ value: 'off' as const, label: 'Off' }, { value: 'on' as const, label: 'On' }];
@@ -90,7 +91,7 @@ export function ScannerPanel({
   camera, videoRef, stage, locked, field, onFieldChange, onLookUp, torch, onTorch, answer, status, now, onScanAgain, onAdd, onClose,
 }: ScannerPanelProps) {
   const code = canonicalBarcode(field);
-  const noCamera = camera === 'insecure' || camera === 'unsupported';
+  const noCamera = camera === 'insecure' || camera === 'unsupported' || camera === 'denied';
 
   return (
     <div className={styles.panel}>
@@ -243,6 +244,7 @@ export interface BarcodeScannerSheetProps {
 
 export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd, returnFocus }: BarcodeScannerSheetProps) {
   const status = usePocketStatus();
+  const readerId = usePocketReaderId();
   const localLookup = useBarcodeLookup(libraryId, { remote: false });
   const fullLookup = useBarcodeLookup(libraryId);
 
@@ -274,7 +276,7 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
     const seq = ++lookupSeq.current;
     const current = () => seq === lookupSeq.current;
     setAnswer({ state: 'looking', code });
-    const pocketLib = pocketLibraryFor(status, libraryId);
+    const pocketLib = pocketLibraryFor(status, libraryId, readerId);
     let wanted = false;
     try {
       const first = await withPocketFallback<BarcodeLookupView>(
@@ -334,7 +336,7 @@ export function BarcodeScannerSheet({ libraryId, open, onOpenChange, side, onAdd
         setTorch(hasTorch(track) ? false : null);
         setCamera('live');
       },
-      onProblem: () => setCamera('unsupported'),
+      onProblem: (err) => setCamera(cameraRefusal(err)),
       onLock: (code) => lockRef.current(code, true),
     });
     return () => {

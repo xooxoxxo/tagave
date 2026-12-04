@@ -11,7 +11,7 @@ const CODE = '0724384960650';
 const NOW = new Date('2026-12-03T12:00:00.000Z');
 const OFFLINE: PocketStatus = {
   enabled: true, online: false, syncedAt: '2026-12-03T10:00:00.000Z',
-  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'lib-1',
+  counts: { albums: 27412, physical: 1830, wantlist: 212 }, syncing: false, libraryId: 'lib-1', userId: 'u1',
 };
 
 const OWNED: BarcodeLookupView = {
@@ -90,6 +90,7 @@ const STATES: Record<string, Partial<ScannerPanelProps>> = {
   offlineOwned: { torch: null, locked: CODE, field: CODE, status: OFFLINE, answer: { state: 'answer', view: OWNED, wanted: false, remotePending: false } },
   notOwned: { torch: null, locked: CODE, field: CODE, answer: { state: 'answer', view: NOT_OWNED, wanted: true, remotePending: false } },
   insecure: { camera: 'insecure', stage: undefined, torch: null },
+  denied: { camera: 'denied', stage: undefined, torch: null },
 };
 
 /** The sheet, open, as the Physical collection page shows it. */
