@@ -1,5 +1,6 @@
 import {
   POCKET_BUCKET_COUNT,
+  barcodeLookupKeys,
   canonicalBarcode,
   pocketSearchText,
   type PocketBucket,
@@ -8,8 +9,11 @@ import {
 
 /** The pocket index on the phone: one IndexedDB database, rows and per-library sync state. */
 const DB_NAME = 'tagave-pocket-v1';
-/** 2: rows carry every lookup barcode (byLookup, multiEntry). An older copy is dropped and fetched again. */
-const DB_VERSION = 2;
+/**
+ * 2: rows carry every lookup barcode (byLookup, multiEntry). 3: a UPC-E's
+ * other form among them. An older copy is dropped and fetched again.
+ */
+const DB_VERSION = 3;
 const ROWS = 'rows';
 const META = 'meta';
 /** Another tab's PocketDb wrote or cleared: this tab's rows in memory are stale. */
@@ -56,13 +60,20 @@ export interface PocketMeta {
   counts: PocketManifest['counts'];
 }
 
+/**
+ * The readers take the person the copy is expected to belong to (`owner`):
+ * the copy's meta is read in the same transaction as its rows, and a copy of
+ * someone else's (another tab synced another account) answers no rows.
+ */
 export interface PocketDb {
   meta(libraryId: string): Promise<PocketMeta | null>;
   applyBuckets(libraryId: string, userId: string, buckets: PocketBucket[], manifest: PocketManifest): Promise<void>;
-  findByBarcode(libraryId: string, code: string): Promise<PocketRow[]>;
-  search(libraryId: string, words: string, limit?: number): Promise<PocketRow[]>;
+  /** Stores a known-stale copy's state: the hashes the manifest no longer matches are known, its rows stay. */
+  markIncomplete(libraryId: string, userId: string): Promise<void>;
+  findByBarcode(libraryId: string, owner: string, code: string): Promise<PocketRow[]>;
+  search(libraryId: string, owner: string, words: string, limit?: number): Promise<PocketRow[]>;
   /** Every row of one kind for a library (the offline Physical collection), in key order. */
-  list(libraryId: string, kind: PocketRowKind): Promise<PocketRow[]>;
+  list(libraryId: string, owner: string, kind: PocketRowKind): Promise<PocketRow[]>;
   clear(libraryId?: string): Promise<void>;
   /** Closes this connection (tests; a tab keeps its own open). */
   close(): void;
@@ -142,12 +153,11 @@ async function deleteRows(rows: IDBObjectStore, range: IDBKeyRange): Promise<voi
   for (const key of keys) rows.delete(key);
 }
 
-/** The byLookup keys of a row: each canonical barcode once, in the row's library. */
+/** The byLookup keys of a row: each canonical barcode once (and a UPC-E's other form), in the row's library. */
 function lookupKeys(libraryId: string, codes: Array<string | null | undefined>): string[] {
   const out = new Set<string>();
   for (const code of codes) {
-    const canonical = code ? canonicalBarcode(code) : null;
-    if (canonical) out.add(`${libraryId}\n${canonical}`);
+    for (const key of code ? barcodeLookupKeys(code) : []) out.add(`${libraryId}\n${key}`);
   }
   return [...out];
 }
@@ -271,8 +281,11 @@ function channel(onNote: (note: PocketNote) => void): { post: (note: PocketNote)
   };
 }
 
+/** Rows of one copy kept in memory, with the meta they were read under. */
+interface Cached { userId: string; syncedAt: string; rows: PocketRow[] }
+
 function pocket(idb: IDBDatabase): PocketDb {
-  const cache = new Map<string, PocketRow[]>();
+  const cache = new Map<string, Cached>();
   const forget = (libraryId?: string) => {
     if (libraryId === undefined) cache.clear();
     else cache.delete(libraryId);
@@ -280,15 +293,19 @@ function pocket(idb: IDBDatabase): PocketDb {
   // another tab's sync or sign-out: read the rows again next time
   const tabs = channel((note) => forget(note.libraryId));
 
-  /** Every row of a library, read once and kept until its buckets change. */
-  async function allRows(libraryId: string): Promise<PocketRow[]> {
-    let rows = cache.get(libraryId);
-    if (!rows) {
-      const tx = idb.transaction(ROWS, 'readonly');
-      const index = tx.objectStore(ROWS).index('byBucket');
-      rows = await request(index.getAll(libraryBuckets(libraryId)) as IDBRequest<PocketRow[]>);
-      cache.set(libraryId, rows);
-    }
+  /**
+   * Every row of a library, while the copy is `owner`'s: its meta is read in
+   * the same transaction, so a copy another tab replaced is never answered
+   * from. Kept in memory while that meta (owner, write time) stays.
+   */
+  async function allRows(libraryId: string, owner: string): Promise<PocketRow[]> {
+    const tx = idb.transaction([ROWS, META], 'readonly');
+    const meta = await request(tx.objectStore(META).get(libraryId) as IDBRequest<PocketMeta | undefined>);
+    if (!meta || meta.userId !== owner) return [];
+    const kept = cache.get(libraryId);
+    if (kept && kept.userId === meta.userId && kept.syncedAt === meta.syncedAt) return kept.rows;
+    const rows = await request(tx.objectStore(ROWS).index('byBucket').getAll(libraryBuckets(libraryId)) as IDBRequest<PocketRow[]>);
+    cache.set(libraryId, { userId: meta.userId, syncedAt: meta.syncedAt, rows });
     return rows;
   }
 
@@ -343,18 +360,33 @@ function pocket(idb: IDBDatabase): PocketDb {
       tabs.post({ type: 'changed', libraryId });
     },
 
-    async findByBarcode(libraryId, code) {
-      const canonical = canonicalBarcode(code);
-      if (canonical === null) return [];
-      const tx = idb.transaction(ROWS, 'readonly');
-      const index = tx.objectStore(ROWS).index('byLookup');
-      return request(index.getAll(`${libraryId}\n${canonical}`) as IDBRequest<PocketRow[]>);
+    async markIncomplete(libraryId, userId) {
+      await inTransaction(idb, [META], async (tx) => {
+        const store = tx.objectStore(META);
+        const meta = await request(store.get(libraryId) as IDBRequest<PocketMeta | undefined>);
+        if (!meta || meta.userId !== userId || (!meta.complete && meta.version === '')) return;
+        store.put({ ...meta, complete: false, version: '' });
+      });
+      tabs.post({ type: 'changed', libraryId });
     },
 
-    async search(libraryId, words, limit = 30) {
+    async findByBarcode(libraryId, owner, code) {
+      const keys = barcodeLookupKeys(code);
+      if (keys.length === 0) return [];
+      const tx = idb.transaction([ROWS, META], 'readonly');
+      const meta = await request(tx.objectStore(META).get(libraryId) as IDBRequest<PocketMeta | undefined>);
+      if (!meta || meta.userId !== owner) return [];
+      const index = tx.objectStore(ROWS).index('byLookup');
+      const found = await Promise.all(keys.map((k) => request(index.getAll(`${libraryId}\n${k}`) as IDBRequest<PocketRow[]>)));
+      const byKey = new Map<string, PocketRow>();
+      for (const r of found.flat()) byKey.set(r.key, r);
+      return [...byKey.values()];
+    },
+
+    async search(libraryId, owner, words, limit = 30) {
       const terms = pocketSearchText(words).split(/\s+/).filter(Boolean);
       if (terms.length === 0) return [];
-      const rows = await allRows(libraryId);
+      const rows = await allRows(libraryId, owner);
       const out: PocketRow[] = [];
       for (const r of rows) {
         if (terms.every((t) => r.search.includes(t))) {
@@ -365,8 +397,8 @@ function pocket(idb: IDBDatabase): PocketDb {
       return out;
     },
 
-    async list(libraryId, kind) {
-      return (await allRows(libraryId)).filter((r) => r.kind === kind);
+    async list(libraryId, owner, kind) {
+      return (await allRows(libraryId, owner)).filter((r) => r.kind === kind);
     },
 
     async clear(libraryId) {
@@ -390,6 +422,16 @@ function pocket(idb: IDBDatabase): PocketDb {
   };
   connections.set(db, idb);
   return db;
+}
+
+/**
+ * Calls back when another PocketDb (another tab, or another connection in
+ * this one) committed a write or a clear: with its library, or undefined for
+ * all of them. Returns the stop.
+ */
+export function onPocketTabChange(cb: (libraryId: string | undefined) => void): () => void {
+  const ch = channel((note) => cb(note.libraryId));
+  return ch.close;
 }
 
 /** Deletes the whole pocket database (sign-out). Closes this tab's connection first; the next openPocket reopens. */

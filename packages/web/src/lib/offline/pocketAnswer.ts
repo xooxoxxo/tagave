@@ -31,9 +31,11 @@ export function isUnavailable(err: unknown): boolean {
 /**
  * The network's answer, or the pocket's when the network is not there: at
  * once while offline, and after `timeoutMs` (or a network TypeError, or a
- * gateway 502/503/504) while online. A null pocket answer means "nothing stored": then the network's
- * own result (or error) stands. A network answer that comes after the pocket
- * answered is not used for this call.
+ * gateway 502/503/504) while online. Past the timeout the two still race: a
+ * network answer that comes while the pocket is reading wins. A null pocket
+ * answer means "nothing stored": then the network's own result (or error)
+ * stands. A network answer that comes after the pocket answered is not used
+ * for this call.
  */
 export async function withPocketFallback<T>(
   online: () => Promise<T>,
@@ -58,26 +60,37 @@ export async function withPocketFallback<T>(
   const network = online();
   // observed here so a late rejection after the pocket answered is never unhandled
   network.catch(() => undefined);
+  const settled = network.then((value) => ({ value }), (error: unknown) => ({ error }));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => {
     timer = setTimeout(() => resolve('timeout'), opts.timeoutMs ?? POCKET_FALLBACK_MS);
   });
   try {
-    const first = await Promise.race([
-      network.then((value) => ({ value }), (error: unknown) => ({ error })),
-      timedOut,
-    ]);
+    const first = await Promise.race([settled, timedOut]);
     if (first !== 'timeout') {
       if ('value' in first) return { value: first.value, from: 'network' };
       if (!isUnavailable(first.error)) throw first.error;
+      // the network failed: only the pocket is left
+      const value = await pocket();
+      if (value !== null) return { value, from: 'pocket' };
+      throw first.error;
     }
   } finally {
     clearTimeout(timer);
   }
 
-  const value = await pocket();
-  if (value !== null) return { value, from: 'pocket' };
+  // past the timeout: the pocket read races the network still on its way
+  const reading = pocket().then((value) => ({ pocket: value }));
+  const next = await Promise.race([settled, reading]);
+  if ('value' in next) return { value: next.value, from: 'network' };
+  if ('error' in next) {
+    if (!isUnavailable(next.error)) throw next.error;
+    const value = (await reading).pocket;
+    if (value !== null) return { value, from: 'pocket' };
+    throw next.error;
+  }
+  if (next.pocket !== null) return { value: next.pocket, from: 'pocket' };
   return { value: await network, from: 'network' };
 }
 
@@ -131,6 +144,14 @@ export function pocketLibraryFor(
   return status.libraryId;
 }
 
+/**
+ * The person a pocket read expects the copy to belong to: the signed-in
+ * person when known, else (offline, before /auth/me) the copy's owner.
+ */
+export function pocketOwnerFor(status: { userId?: string | null }, currentUserId?: string | null): string | null {
+  return currentUserId || status.userId || null;
+}
+
 /** A barcode lookup answered from the pocket: no candidates, no remote source asked. */
 export function pocketBarcodeView(code: string, rows: PocketRow[]): BarcodeLookupView {
   return {
@@ -157,13 +178,13 @@ export async function pocketBarcodeAnswer(
   db: Pick<PocketDb, 'findByBarcode' | 'list'>,
   libraryId: string,
   code: string,
-  opts: { complete: boolean },
+  opts: { complete: boolean; owner: string },
 ): Promise<{ view: BarcodeLookupView; wanted: boolean; incomplete: boolean }> {
-  const rows = await db.findByBarcode(libraryId, code);
+  const rows = await db.findByBarcode(libraryId, opts.owner, code);
   const groups = new Set(rows.map((r) => r.releaseGroupId).filter((g): g is string => !!g));
   let wanted = rows.some((r) => r.kind === 'want');
   if (!wanted && groups.size > 0) {
-    wanted = (await db.list(libraryId, 'want')).some((w) => !!w.releaseGroupId && groups.has(w.releaseGroupId));
+    wanted = (await db.list(libraryId, opts.owner, 'want')).some((w) => !!w.releaseGroupId && groups.has(w.releaseGroupId));
   }
   const owned = rows.some((r) => r.kind === 'physical' || r.kind === 'album');
   return { view: pocketBarcodeView(code, rows), wanted, incomplete: !opts.complete && !owned };
@@ -224,10 +245,11 @@ export const POCKET_SEARCH_SHOWN = 30;
 export async function pocketSearch(
   db: Pick<PocketDb, 'search'>,
   libraryId: string,
+  owner: string,
   words: string,
   shown = POCKET_SEARCH_SHOWN,
 ): Promise<PocketRow[]> {
-  return rankPocketRows(await db.search(libraryId, words, Number.POSITIVE_INFINITY), words).slice(0, shown);
+  return rankPocketRows(await db.search(libraryId, owner, words, Number.POSITIVE_INFINITY), words).slice(0, shown);
 }
 
 /** The rows holding every word typed (all of them when nothing is typed). */

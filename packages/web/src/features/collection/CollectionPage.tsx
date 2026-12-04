@@ -49,7 +49,7 @@ import { scheduleRemoval, undoRemoval, useHiddenRemovals, UNDO_MS } from './coll
 import { openPocket, type PocketRow } from '../../lib/offline/pocketDb';
 import { usePocketReaderId, usePocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
-import { answerWithPocket, filterPocketRows, pocketHasRows, pocketLibraryFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
+import { answerWithPocket, filterPocketRows, pocketHasRows, pocketLibraryFor, pocketOwnerFor, pocketRecordLine, rankPocketRows } from '../../lib/offline/pocketAnswer';
 import { useAppDown } from '../../lib/api/appDown';
 import { collectionQuery, librariesQuery } from '../../lib/hooks/useLibrary';
 import { musicLibraryId } from '../../lib/hooks/useCurrentLibrary';
@@ -364,16 +364,18 @@ export function CollectionPage() {
 
   // offline (or the server out of reach): the records stored in the pocket index
   const pocketStatus = usePocketStatus();
-  const pocketLib = pocketLibraryFor(pocketStatus, libraryId, usePocketReaderId());
+  const readerId = usePocketReaderId();
+  const pocketLib = pocketLibraryFor(pocketStatus, libraryId, readerId);
+  const pocketOwner = pocketOwnerFor(pocketStatus, readerId);
   // With records in it, the server has 2 s (none offline or while the app is
   // down) to answer the list before the pocket does; a later server answer
   // then takes its place on the next render (answerWithPocket).
   const queryClient = useQueryClient();
   const { down } = useAppDown();
-  const hasIndex = !!pocketLib && pocketHasRows(pocketStatus) && (pocketStatus.counts?.physical ?? 0) > 0;
+  const hasIndex = !!pocketLib && !!pocketOwner && pocketHasRows(pocketStatus) && (pocketStatus.counts?.physical ?? 0) > 0;
   const reachable = pocketStatus.online && !down;
   const pocketAnswer = useQuery({
-    queryKey: ['pocket-collection', pocketLib, view, pageSize, pocketStatus.snapshot, pocketStatus.syncedAt, reachable],
+    queryKey: ['pocket-collection', pocketLib, pocketOwner, view, pageSize, pocketStatus.snapshot, pocketStatus.syncedAt, reachable],
     networkMode: 'offlineFirst',
     queryFn: async ({ queryKey }) => (await answerWithPocket<PocketRow[] | 'network'>(
       async () => {
@@ -383,7 +385,8 @@ export function CollectionPage() {
         return 'network';
       },
       async () => {
-        const rows = await (await openPocket()).list(pocketLib!, 'physical');
+        // only while the copy is still this owner's (pocketDb checks it with the rows)
+        const rows = await (await openPocket()).list(pocketLib!, pocketOwner!, 'physical');
         return rows.length > 0 ? rows : null;
       },
       () => queryClient.setQueryData(queryKey, 'network'),

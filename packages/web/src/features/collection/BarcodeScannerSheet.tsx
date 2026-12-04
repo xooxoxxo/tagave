@@ -17,7 +17,7 @@ import { Sheet } from '../../ui/primitives/Sheet';
 import { cameraProblem, cameraRefusal } from '../../lib/offline/barcodeDetect';
 import { defaultCameraDeps, startScannerCamera } from './scannerCamera';
 import { openPocket } from '../../lib/offline/pocketDb';
-import { pocketBarcodeAnswer, pocketHasRows, pocketLibraryFor, withPocketFallback } from '../../lib/offline/pocketAnswer';
+import { pocketBarcodeAnswer, pocketHasRows, pocketLibraryFor, pocketOwnerFor, withPocketFallback } from '../../lib/offline/pocketAnswer';
 import { useAppDown } from '../../lib/api/appDown';
 import { usePocketReaderId, usePocketStatus, type PocketStatus } from '../../lib/offline/pocketSync';
 import { PocketStatusLine } from '../../lib/offline/PocketStatusLine';
@@ -33,6 +33,8 @@ export type ScannerAnswer =
     state: 'answer'; view: BarcodeLookupView; wanted: boolean; remotePending: boolean;
     /** answered by a pocket index a sync cut off, which found nothing: no "Not in your library" */
     incomplete?: boolean;
+    /** read from the pocket copy: whose it was (PocketStatus.userId) */
+    pocket?: string | null;
   }
   | { state: 'error'; message: string };
 
@@ -85,6 +87,15 @@ const CAMERA_LINE: Record<'insecure' | 'unsupported' | 'denied', string> = {
 const TORCH_OPTIONS = [{ value: 'off' as const, label: 'Off' }, { value: 'on' as const, label: 'On' }];
 
 /** The pocket status line's status: only with the pocket index on and the device offline. */
+/**
+ * A shown answer read from the pocket copy that has since changed hands
+ * (another tab synced another account): it goes. A resync of the same
+ * person's copy keeps it.
+ */
+export function scannerAnswerStale(answer: ScannerAnswer, owner: string | null): boolean {
+  return answer.state === 'answer' && answer.pocket !== undefined && answer.pocket !== owner;
+}
+
 export function scannerStatus(status: PocketStatus): PocketStatus | null {
   return status.enabled && !status.online ? status : null;
 }
@@ -326,11 +337,21 @@ export function BarcodeScannerSheet({ libraryId, canEdit, open, onOpenChange, si
     lookupSeq.current += 1;
   }, [open]);
 
+  // the copy an answer was read from changed hands: that answer goes
+  useEffect(() => {
+    if (!scannerAnswerStale(answer, status.userId)) return;
+    lookupSeq.current += 1;
+    lockedRef.current = null;
+    setLocked(null);
+    setAnswer({ state: 'scanning' });
+  }, [answer, status.userId]);
+
   const lookUp = async (code: string) => {
     const seq = ++lookupSeq.current;
     const current = () => seq === lookupSeq.current;
     setAnswer({ state: 'looking', code });
     const pocketLib = pocketLibraryFor(status, libraryId, readerId);
+    const owner = pocketOwnerFor(status, readerId);
     let wanted = false;
     let incomplete = false;
     try {
@@ -341,8 +362,8 @@ export function BarcodeScannerSheet({ libraryId, canEdit, open, onOpenChange, si
           return localLookup.mutateAsync(code);
         },
         async () => {
-          if (!pocketLib || !pocketHasRows(status)) return null;
-          const pocket = await pocketBarcodeAnswer(await openPocket(), pocketLib, code, { complete: status.complete });
+          if (!pocketLib || !owner || !pocketHasRows(status)) return null;
+          const pocket = await pocketBarcodeAnswer(await openPocket(), pocketLib, code, { complete: status.complete, owner });
           wanted = pocket.wanted;
           // a whole pocket that holds nothing with this code is an answer too: not owned;
           // one a sync cut off says it is incomplete instead
@@ -355,13 +376,14 @@ export function BarcodeScannerSheet({ libraryId, canEdit, open, onOpenChange, si
       const fromPocket = first.from === 'pocket';
       const isWanted = (v: BarcodeLookupView) => (fromPocket && wanted) || v.candidates.some((c) => c.inWantlist);
       const askRemote = !!libraryId && (globalThis.navigator?.onLine ?? true);
-      setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: askRemote, incomplete: fromPocket && incomplete });
+      const pocket = fromPocket ? { pocket: status.userId } : {};
+      setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: askRemote, incomplete: fromPocket && incomplete, ...pocket });
       if (!askRemote) return;
       try {
         const full = await fullLookup.mutateAsync(code);
         if (current()) setAnswer({ state: 'answer', view: full, wanted: isWanted(full), remotePending: false });
       } catch {
-        if (current()) setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: false, incomplete: fromPocket && incomplete });
+        if (current()) setAnswer({ state: 'answer', view, wanted: isWanted(view), remotePending: false, incomplete: fromPocket && incomplete, ...pocket });
       }
     } catch {
       if (current()) setAnswer({ state: 'error', message: 'The lookup did not answer. Try again.' });

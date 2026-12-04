@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BarcodeLookupView } from '@tagave/shared';
-import { ScannerPanel, scannerAddState, scannerStatus, scannerTitleLine, type ScannerPanelProps } from './BarcodeScannerSheet';
+import { ScannerPanel, scannerAddState, scannerAnswerStale, scannerStatus, scannerTitleLine, type ScannerPanelProps } from './BarcodeScannerSheet';
 import type { PocketStatus } from '../../lib/offline/pocketSync';
 
 const noop = () => undefined;
@@ -177,6 +177,19 @@ describe('adding from the scanner', () => {
     expect(scannerAddState({ canEdit: true, libraryId: undefined, online: true })).toBe('waiting');
     expect(scannerAddState({ canEdit: true, libraryId: 'lib', online: false })).toBe('waiting');
     expect(scannerAddState({ canEdit: true, libraryId: 'lib', online: true })).toBe('ready');
+  });
+});
+
+describe('scannerAnswerStale: a pocket answer follows its copy', () => {
+  const fromPocket = { state: 'answer' as const, view: OWNED, wanted: false, remotePending: false, pocket: 'u1' };
+  it("an answer read from a copy that is now another person's goes; a resync of the same person's stays", () => {
+    expect(scannerAnswerStale(fromPocket, 'u1')).toBe(false);
+    expect(scannerAnswerStale(fromPocket, 'u2')).toBe(true);
+    expect(scannerAnswerStale(fromPocket, null)).toBe(true);
+  });
+  it("the server's answer, or no answer, stays", () => {
+    expect(scannerAnswerStale({ state: 'answer', view: OWNED, wanted: false, remotePending: false }, 'u2')).toBe(false);
+    expect(scannerAnswerStale({ state: 'scanning' }, 'u2')).toBe(false);
   });
 });
 

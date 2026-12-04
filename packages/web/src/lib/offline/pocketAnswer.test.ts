@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { barcodeOwnedLine } from '@tagave/shared';
 import type { PocketRow } from './pocketDb';
 import {
-  answerWithPocket, pocketBarcodeAnswer, pocketCover, pocketSearch, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketSearchRows, rankPocketRows, withPocketFallback,
+  answerWithPocket, pocketBarcodeAnswer, pocketCover, pocketSearch, pocketHasRows, filterPocketRows, pocketBarcodeView, pocketLibraryFor, pocketOwnerFor, pocketSearchRows, rankPocketRows, withPocketFallback,
 } from './pocketAnswer';
 
 const LIB = 'lib-1';
@@ -148,6 +148,12 @@ describe('pocket answers', () => {
     expect(pocketLibraryFor({ enabled: true, libraryId: null }, LIB)).toBeNull();
   });
 
+  it('the owner a read expects: the signed-in person, else the copy\'s', () => {
+    expect(pocketOwnerFor({ userId: 'user-a' }, 'user-b')).toBe('user-b');
+    expect(pocketOwnerFor({ userId: 'user-a' }, undefined)).toBe('user-a');
+    expect(pocketOwnerFor({ userId: null }, undefined)).toBeNull();
+  });
+
   it('reads no pocket index of another person', () => {
     const status = { enabled: true, libraryId: LIB, userId: 'user-a' };
     expect(pocketLibraryFor(status, LIB, 'user-a')).toBe(LIB);
@@ -192,6 +198,36 @@ describe('answerWithPocket', () => {
     expect(late).not.toHaveBeenCalled();
   });
 
+  it('a network answer that comes while the pocket is still reading wins, and nothing is late', async () => {
+    vi.useFakeTimers();
+    const late = vi.fn();
+    const pending = answerWithPocket(
+      () => new Promise<string>((resolve) => setTimeout(() => resolve('network'), 2500)),
+      () => new Promise<string>((resolve) => setTimeout(() => resolve('pocket'), 1500)), // starts at 2 s, done at 3.5 s
+      late,
+      { isOnline: () => true },
+    );
+    await vi.advanceTimersByTimeAsync(2500);
+    await expect(pending).resolves.toEqual({ value: 'network', from: 'network' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it('the pocket answering first keeps the late network answer for onLate', async () => {
+    vi.useFakeTimers();
+    const late = vi.fn();
+    const pending = answerWithPocket(
+      () => new Promise<string>((resolve) => setTimeout(() => resolve('network'), 3000)),
+      () => new Promise<string>((resolve) => setTimeout(() => resolve('pocket'), 500)),
+      late,
+      { isOnline: () => true },
+    );
+    await vi.advanceTimersByTimeAsync(2500);
+    await expect(pending).resolves.toEqual({ value: 'pocket', from: 'pocket' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(late).toHaveBeenCalledWith('network');
+  });
+
   it('offline at the start asks no network and has nothing late', async () => {
     const online = vi.fn(async () => 'network');
     const late = vi.fn();
@@ -226,8 +262,9 @@ describe('pocketSearch: ranked before the display cap', () => {
     const rows = Array.from({ length: 40 }, (_, n) => pocketRow({ id: `r${String(n).padStart(2, '0')}`, kind: 'album', title: `Blue ${n}` }));
     rows.push(pocketRow({ id: 'zz', kind: 'album', title: 'Blue' }));
     // honours its limit like pocketDb.search: rows in key order, cut at `limit`
-    const db = { search: vi.fn(async (_lib: string, _words: string, limit = 30) => rows.slice(0, limit)) };
-    const shown = await pocketSearch(db, LIB, 'blue');
+    const db = { search: vi.fn(async (_lib: string, _owner: string, _words: string, limit = 30) => rows.slice(0, limit)) };
+    const shown = await pocketSearch(db, LIB, 'user-a', 'blue');
+    expect(db.search).toHaveBeenCalledWith(LIB, 'user-a', 'blue', Number.POSITIVE_INFINITY);
     expect(shown[0]!.id).toBe('zz');
     expect(shown).toHaveLength(30);
   });
@@ -243,26 +280,30 @@ describe('pocketBarcodeAnswer', () => {
   });
 
   it('says "On your wantlist" offline when a copy found has a wanted release group', async () => {
-    const answer = await pocketBarcodeAnswer(fakeDb([copyRg], [wantOther, wantRg]), LIB, '0724384960650', { complete: true });
+    const db = fakeDb([copyRg], [wantOther, wantRg]);
+    const answer = await pocketBarcodeAnswer(db, LIB, '0724384960650', { complete: true, owner: 'user-a' });
+    // both reads name the owner they expect (pocketDb answers nothing of another person's copy)
+    expect(db.findByBarcode).toHaveBeenCalledWith(LIB, 'user-a', '0724384960650');
+    expect(db.list).toHaveBeenCalledWith(LIB, 'user-a', 'want');
     expect(answer.wanted).toBe(true);
     expect(answer.view.physical.map((p) => p.itemId)).toEqual(['p1']);
     expect(answer.incomplete).toBe(false);
   });
 
   it('is not wanted when no wanted release group matches', async () => {
-    const answer = await pocketBarcodeAnswer(fakeDb([copyRg], [wantOther]), LIB, '0724384960650', { complete: true });
+    const answer = await pocketBarcodeAnswer(fakeDb([copyRg], [wantOther]), LIB, '0724384960650', { complete: true, owner: 'user-a' });
     expect(answer.wanted).toBe(false);
   });
 
   it('a barcode that finds nothing changes nothing: not wanted, not owned', async () => {
-    const answer = await pocketBarcodeAnswer(fakeDb([], [wantRg]), LIB, '0000000000000', { complete: true });
+    const answer = await pocketBarcodeAnswer(fakeDb([], [wantRg]), LIB, '0000000000000', { complete: true, owner: 'user-a' });
     expect(answer).toMatchObject({ wanted: false, incomplete: false });
     expect(barcodeOwnedLine(answer.view)).toBeNull();
   });
 
   it('an incomplete copy that finds nothing does not say "not owned"', async () => {
-    expect((await pocketBarcodeAnswer(fakeDb([], []), LIB, '0000000000000', { complete: false })).incomplete).toBe(true);
+    expect((await pocketBarcodeAnswer(fakeDb([], []), LIB, '0000000000000', { complete: false, owner: 'user-a' })).incomplete).toBe(true);
     // a positive match stands even in an incomplete copy
-    expect((await pocketBarcodeAnswer(fakeDb([copyRg], []), LIB, '0724384960650', { complete: false })).incomplete).toBe(false);
+    expect((await pocketBarcodeAnswer(fakeDb([copyRg], []), LIB, '0724384960650', { complete: false, owner: 'user-a' })).incomplete).toBe(false);
   });
 });

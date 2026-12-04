@@ -21,7 +21,7 @@ import {
   type PocketManifest,
   type SessionUser,
 } from '@tagave/shared';
-import { clearPocket, openPocket, type PocketDb } from './pocketDb';
+import { clearPocket, onPocketTabChange, openPocket, type PocketDb } from './pocketDb';
 import { forgetPocketSession, rememberPocketSession } from './pocketSession';
 import { onPocketChanged } from './pocketChanged';
 import { nativeReadsEan13 } from './barcodeSupport';
@@ -80,7 +80,14 @@ export const POCKET_MANIFEST_RETRIES = 2;
  * cut from another snapshot than the manifest asked from (a write landed
  * between the two requests) are not applied: a fresh manifest is asked, at
  * most POCKET_MANIFEST_RETRIES times, before the run says 'partial'.
- * `current` false (the session moved on) stops it before the next write.
+ * `current` false (the session moved on, or the index was turned off) stops
+ * it before the next write.
+ *
+ * A stored copy of someone else's is replaced only once a manifest has
+ * confirmed this account (`replaceOther` runs then, before the first write):
+ * a failed request leaves it as it is. A stored copy of this person's that
+ * the manifest no longer matches is marked incomplete before any bucket is
+ * asked, so a request that fails does not leave it claiming to be whole.
  */
 export async function syncPocket(deps: {
   libraryId: string;
@@ -88,6 +95,7 @@ export async function syncPocket(deps: {
   get: PocketGet;
   db: PocketDb;
   current?: () => boolean;
+  replaceOther?: () => Promise<void>;
 }): Promise<PocketSyncResult> {
   const { libraryId, userId, get, db } = deps;
   const current = deps.current ?? (() => true);
@@ -113,6 +121,13 @@ export async function syncPocket(deps: {
   if (first === 'unchanged') return 'unchanged';
   let manifest = first;
 
+  // the server confirmed who this is: another person's copy may go now
+  const before = await db.meta(libraryId);
+  if (before && before.userId !== userId) {
+    if (!current()) return 'partial';
+    await deps.replaceOther?.();
+  }
+
   for (let attempt = 0; ; attempt += 1) {
     if (!current()) return 'partial';
     const hashes = (await stored())?.hashes ?? [];
@@ -123,9 +138,14 @@ export async function syncPocket(deps: {
 
     // nothing to fetch (an empty library, or only the version moved): record the manifest
     if (changed.length === 0) {
+      if (!current()) return 'partial';
       await db.applyBuckets(libraryId, manifest.userId, [], manifest);
       return 'synced';
     }
+
+    // known out of date: no longer whole (its rows still answer what they hold)
+    if (!current()) return 'partial';
+    await db.markIncomplete(libraryId, userId);
 
     let moved = false;
     for (let i = 0; i < changed.length && !moved; i += POCKET_MAX_BUCKETS_PER_REQUEST) {
@@ -306,8 +326,16 @@ async function refreshStatus(db: PocketDb, libraryId: string, stillWanted: () =>
   });
 }
 
+/**
+ * Bumped when the copy is cleared on purpose (turned off, sign-out): a sync
+ * that began before checks it before every write and stops, so no row comes
+ * back after the clear.
+ */
+let clearedGeneration = 0;
+
 /** Settings › Appearance turned the pocket index Off: the copy goes from this device. */
 export async function turnPocketOff(): Promise<void> {
+  clearedGeneration += 1;
   forgetPocketSession();
   setStatus({ enabled: false, ...NO_COPY });
   const db = await openPocket();
@@ -319,6 +347,7 @@ export async function turnPocketOff(): Promise<void> {
  * and the last-library note go first (they cannot fail), then the database.
  */
 export async function forgetPocket(): Promise<void> {
+  clearedGeneration += 1;
   try {
     globalThis.localStorage?.removeItem(LAST_KEY);
   } catch { /* storage blocked */ }
@@ -355,6 +384,8 @@ export interface PocketSyncDeps {
   warmScanner: () => void;
   /** The server answered for someone else (another tab signed in): ask who is signed in again. */
   onAccountMismatch?: () => void;
+  /** Another tab wrote or cleared the copy (pocketDb's BroadcastChannel): its library, undefined for all. */
+  onTabChange?: (cb: (libraryId: string | undefined) => void) => () => void;
 }
 
 /** Without the browser's own BarcodeDetector the scanner needs ZXing's wasm: fetched now, cached for offline. */
@@ -391,6 +422,7 @@ function defaultDeps(): PocketSyncDeps {
     doc: (globalThis.document ?? new EventTarget()) as EventTarget,
     warmScanner,
     onAccountMismatch: () => { void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY }); },
+    onTabChange: onPocketTabChange,
   };
 }
 
@@ -427,6 +459,13 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
   let lastKey: string | null = null;
   let lastAt = 0;
   let retryOnOnline = false;
+  /** Status writes from a run or another tab's note: the startup reading is dropped once one is newer. */
+  let statusWrites = 0;
+  /** The status for one library, read from its meta now (a newer reading than the startup one). */
+  const readStatus = async (db: PocketDb, libraryId: string, stillWanted?: () => boolean) => {
+    statusWrites += 1;
+    await refreshStatus(db, libraryId, stillWanted);
+  };
 
   const keyOf = (s: { userId: string; libraryId: string } | null) => (s ? `${s.userId}\n${s.libraryId}` : null);
 
@@ -445,6 +484,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     setStatus({ enabled });
     if (stopped || running || !session || !enabled || !deps.online()) return;
     const key = keyOf(session);
+    const generation = clearedGeneration;
     const recent = key === lastKey && deps.now() - lastAt < POCKET_SYNC_INTERVAL_MS;
     if (recent && !(trigger === 'online' && retryOnOnline)) return;
 
@@ -453,25 +493,36 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     lastKey = key;
     lastAt = deps.now();
     retryOnOnline = false;
-    /** still the session this run is for (a sign-in as someone else, or another library, supersedes it) */
-    const current = () => !stopped && keyOf(deps.session()) === key;
+    /**
+     * still the session this run is for (a sign-in as someone else, or another
+     * library, supersedes it), and the copy not cleared on purpose since
+     * (turned off, signed out): checked before every write
+     */
+    const superseded = () => stopped || generation !== clearedGeneration || keyOf(deps.session()) !== key;
+    const current = () => !superseded() && deps.enabled();
     setStatus({ syncing: true, libraryId: session.libraryId });
     try {
       const db = await deps.db();
-      // another person's copy (they were not signed out here): it goes before anything is asked,
-      // so a slow or failed sync never leaves their rows for this person to read
+      // another person's copy (they were not signed out here): not read from now on, so a slow
+      // or failed sync never shows their rows to this person; it is replaced only once the
+      // server confirms who is signed in (another tab may have signed them in: theirs stays)
       const stored = await db.meta(session.libraryId);
       if (stored && stored.userId !== session.userId) {
-        await db.clear();
-        forgetPocketSession();
-        writeLast({ libraryId: session.libraryId, checkedAt: null });
+        statusWrites += 1;
         setStatus(NO_COPY);
       }
-      const result = await syncPocket({ ...session, get: deps.get, db, current });
-      // superseded: the next run (queued by onSession) reads and reports for the new session
-      if (!current()) return;
+      const result = await syncPocket({
+        ...session, get: deps.get, db, current,
+        replaceOther: async () => {
+          await db.clear();
+          forgetPocketSession();
+          writeLast({ libraryId: session.libraryId, checkedAt: null });
+        },
+      });
+      // superseded, or turned off / signed out (that cleared the copy): the next run, if any, reports
+      if (superseded()) return;
       if (!deps.enabled()) {
-        // turned Off while this ran: what it wrote goes too
+        // the setting went off another way (Auto on a desktop): what this wrote goes too
         await db.clear();
         forgetPocketSession();
         setStatus(NO_COPY);
@@ -485,7 +536,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
         libraryId: session.libraryId,
         checkedAt: result === 'unchanged' ? now : last?.libraryId === session.libraryId ? last.checkedAt : null,
       });
-      await refreshStatus(db, session.libraryId);
+      await readStatus(db, session.libraryId);
       if (result !== 'partial' && !scannerWarmed && !stopped) {
         scannerWarmed = true;
         deps.warmScanner();
@@ -550,18 +601,28 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     void run('session');
   };
 
+  // another tab wrote or cleared the copy (it may be another person's now): read its status again,
+  // so the owner and snapshot every pocket answer is keyed by follow it
+  const onTab = (libraryId: string | undefined) => {
+    const lib = status.libraryId;
+    if (stopped || !lib || (libraryId !== undefined && libraryId !== lib)) return;
+    void deps.db().then((db) => readStatus(db, lib, () => !stopped)).catch(() => undefined);
+  };
+
   const offSession = deps.onSessionChange(onSession);
   const offChanged = deps.onChanged(onChange);
+  const offTab = deps.onTabChange?.(onTab) ?? (() => undefined);
   deps.win.addEventListener('online', onOnline);
   deps.doc.addEventListener('visibilitychange', onVisible);
   deps.workerEvents?.addEventListener('controllerchange', onController);
 
-  // offline at start (the shop): show what is stored for the last library
+  // offline at start (the shop): show what is stored for the last library; a sync that has
+  // started does not drop it (its manifest may never answer), only a newer reading does
   const last = readLast();
-  // (dropped if a sync started meanwhile: its own reading is the newer one)
   if (last) {
+    const at = statusWrites;
     void deps.db()
-      .then((db) => refreshStatus(db, last.libraryId, () => lastKey === null && !stopped))
+      .then((db) => refreshStatus(db, last.libraryId, () => statusWrites === at && !stopped))
       .catch(() => undefined);
   }
   onSession();
@@ -570,6 +631,7 @@ export function startPocketSync(overrides: Partial<PocketSyncDeps> = {}): () => 
     stopped = true;
     offSession();
     offChanged();
+    offTab();
     deps.win.removeEventListener('online', onOnline);
     deps.doc.removeEventListener('visibilitychange', onVisible);
     deps.workerEvents?.removeEventListener('controllerchange', onController);

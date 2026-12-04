@@ -35,7 +35,7 @@ export interface SearchQueryArgs {
 
 export interface SearchQueryDeps {
   get?: (path: string) => Promise<SearchResult>;
-  pocket?: (libraryId: string, words: string) => Promise<PocketRow[]>;
+  pocket?: (libraryId: string, owner: string, words: string) => Promise<PocketRow[]>;
 }
 
 /** Where a pocket answer's owner and snapshot sit in the query key. */
@@ -45,7 +45,7 @@ const SNAPSHOT_AT = 8;
 export function searchQuery(queryClient: QueryClient, args: SearchQueryArgs, deps: SearchQueryDeps = {}) {
   const { libraryId, pocketLib, words, kind, hasIndex, reachable } = args;
   const get = deps.get ?? ((path: string) => api.get<SearchResult>(path));
-  const pocket = deps.pocket ?? (async (lib: string, w: string) => pocketSearch(await openPocket(), lib, w));
+  const pocket = deps.pocket ?? (async (lib: string, owner: string, w: string) => pocketSearch(await openPocket(), lib, owner, w));
   const queryKey = [
     'search', libraryId ?? pocketLib,
     // !!libraryId: a pocket answer taken while the library was loading is not reused once it is known
@@ -61,10 +61,12 @@ export function searchQuery(queryClient: QueryClient, args: SearchQueryArgs, dep
         if (!libraryId) throw new TypeError('library not known');
         return { network: await get(`/libraries/${libraryId}/search?q=${encodeURIComponent(words)}${kind ? `&kind=${kind}` : ''}`) };
       };
-      if (!hasIndex || !pocketLib) return online();
+      const owner = args.owner;
+      if (!hasIndex || !pocketLib || !owner) return online();
       const { value } = await answerWithPocket<SearchAnswer>(
         online,
-        async () => ({ pocket: await pocket(pocketLib, words) }),
+        // read only while the copy is still this owner's (pocketDb checks it with the rows)
+        async () => ({ pocket: await pocket(pocketLib, owner, words) }),
         (late) => queryClient.setQueryData(queryKey, late),
         { isOnline: () => reachable },
       );

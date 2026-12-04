@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { POCKET_BUCKET_COUNT, bucketOf, type PocketBucket, type PocketManifest } from '@tagave/shared';
-import { clearPocket, connectPocket, openPocket, type PocketDb } from './pocketDb';
+import { clearPocket, connectPocket, onPocketTabChange, openPocket, type PocketDb } from './pocketDb';
 
 const LIB = 'lib-1';
 const USER = 'user-1';
@@ -60,7 +60,7 @@ afterEach(async () => {
 
 /** Everything stored for LIB, for before/after comparisons. */
 async function snapshot() {
-  const rows = [...(await db.search(LIB, 'a', 1000)), ...(await db.search(LIB, 'o', 1000))];
+  const rows = [...(await db.search(LIB, USER, 'a', 1000)), ...(await db.search(LIB, USER, 'o', 1000))];
   const byKey = new Map(rows.map((r) => [r.key, r]));
   return { meta: await db.meta(LIB), rows: [...byKey.values()].sort((x, y) => x.key.localeCompare(y.key)) };
 }
@@ -68,22 +68,22 @@ async function snapshot() {
 describe('pocketDb', () => {
   it('stores two buckets and finds a record by either barcode spelling', async () => {
     await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
-    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
-    expect((await db.findByBarcode(LIB, '0724384960650'))[0]).toMatchObject({ kind: 'album', quality: 'FLAC 24/96' });
-    expect((await db.findByBarcode(LIB, '5012093001126'))[0]).toMatchObject({
+    expect((await db.findByBarcode(LIB, USER, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+    expect((await db.findByBarcode(LIB, USER, '0724384960650'))[0]).toMatchObject({ kind: 'album', quality: 'FLAC 24/96' });
+    expect((await db.findByBarcode(LIB, USER, '5012093001126'))[0]).toMatchObject({
       kind: 'physical', formatLabel: 'LP', shelfLocation: 'Shelf 3', hasLocal: true,
     });
-    expect(await db.findByBarcode('other-lib', '724384960650')).toEqual([]);
-    expect(await db.findByBarcode(LIB, 'nope')).toEqual([]);
+    expect(await db.findByBarcode('other-lib', USER, '724384960650')).toEqual([]);
+    expect(await db.findByBarcode(LIB, USER, 'nope')).toEqual([]);
   });
 
   it('replaces a bucket whole: a row gone from it is gone', async () => {
     await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
     const emptied: PocketBucket = { ...bucketB, hash: 'bbbb000000000002', physical: [] };
     await db.applyBuckets(LIB, USER, [emptied], manifest('v-3', { [A]: bucketA.hash, [B]: emptied.hash }));
-    expect(await db.findByBarcode(LIB, '5012093001126')).toEqual([]);
-    expect((await db.search(LIB, 'massive')).map((r) => r.id)).toEqual([WANT]);
-    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+    expect(await db.findByBarcode(LIB, USER, '5012093001126')).toEqual([]);
+    expect((await db.search(LIB, USER, 'massive')).map((r) => r.id)).toEqual([WANT]);
+    expect((await db.findByBarcode(LIB, USER, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
   });
 
   it('sends no snapshot version after a partial sync, keeps the bucket hashes, and the new one once every hash matches', async () => {
@@ -111,7 +111,7 @@ describe('pocketDb', () => {
   it('marks a first sync cut off after one chunk as incomplete', async () => {
     await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
     expect((await db.meta(LIB))!).toMatchObject({ complete: false, version: '' });
-    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+    expect((await db.findByBarcode(LIB, USER, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
   });
 
   it('finds a copy by every barcode it carries: its own and its pressing\'s', async () => {
@@ -123,28 +123,83 @@ describe('pocketDb', () => {
       wantlist: [],
     };
     await db.applyBuckets(LIB, USER, [copy], manifest('v-b', { [B]: copy.hash }));
-    expect((await db.findByBarcode(LIB, OWN)).map((r) => r.id)).toEqual([PHYSICAL]);
-    expect((await db.findByBarcode(LIB, RELEASE)).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect((await db.findByBarcode(LIB, USER, OWN)).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect((await db.findByBarcode(LIB, USER, RELEASE)).map((r) => r.id)).toEqual([PHYSICAL]);
     // the release's UPC-A spelling too
-    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([PHYSICAL]);
-    expect(await db.findByBarcode('other-lib', RELEASE)).toEqual([]);
+    expect((await db.findByBarcode(LIB, USER, '724384960650')).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect(await db.findByBarcode('other-lib', USER, RELEASE)).toEqual([]);
   });
 
   it('reads a row without barcodes (an older server) by its one barcode', async () => {
     await db.applyBuckets(LIB, USER, [bucketB], manifest('v-b', { [B]: bucketB.hash }));
-    expect((await db.findByBarcode(LIB, '5012093001126')).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect((await db.findByBarcode(LIB, USER, '5012093001126')).map((r) => r.id)).toEqual([PHYSICAL]);
   });
 
   it("drops its rows in memory when another tab's PocketDb writes or clears", async () => {
     const other = await connectPocket(factory);
     await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
-    expect(await db.search(LIB, 'massive')).toEqual([]); // tab A reads and keeps its rows
+    expect(await db.search(LIB, USER, 'massive')).toEqual([]); // tab A reads and keeps its rows
     await other.applyBuckets(LIB, USER, [bucketB], manifestAB); // tab B syncs
-    await vi.waitFor(async () => expect(await db.search(LIB, 'massive')).toHaveLength(2));
-    expect(await db.list(LIB, 'physical')).toHaveLength(1);
+    await vi.waitFor(async () => expect(await db.search(LIB, USER, 'massive')).toHaveLength(2));
+    expect(await db.list(LIB, USER, 'physical')).toHaveLength(1);
     await other.clear(LIB);
-    await vi.waitFor(async () => expect(await db.list(LIB, 'physical')).toEqual([]));
+    await vi.waitFor(async () => expect(await db.list(LIB, USER, 'physical')).toEqual([]));
     other.close();
+  });
+
+  it("reads nothing of a copy that is not the expected owner's", async () => {
+    await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
+    expect(await db.findByBarcode(LIB, 'user-2', '724384960650')).toEqual([]);
+    expect(await db.search(LIB, 'user-2', 'massive')).toEqual([]);
+    expect(await db.list(LIB, 'user-2', 'physical')).toEqual([]);
+    expect(await db.list(LIB, USER, 'physical')).toHaveLength(1);
+  });
+
+  it("checks the owner with the rows: another tab's copy for someone else is never read from memory", async () => {
+    const other = await connectPocket(factory);
+    await db.applyBuckets(LIB, USER, [bucketB], manifestAB);
+    expect(await db.list(LIB, USER, 'physical')).toHaveLength(1); // kept in memory
+    await other.applyBuckets(LIB, 'user-2', [bucketB], manifestAB); // another tab, another person
+    // at once, before any tab-to-tab note could arrive
+    expect(await db.list(LIB, USER, 'physical')).toEqual([]);
+    expect(await db.search(LIB, USER, 'massive')).toEqual([]);
+    expect(await db.findByBarcode(LIB, USER, '5012093001126')).toEqual([]);
+    expect(await db.list(LIB, 'user-2', 'physical')).toHaveLength(1);
+    other.close();
+  });
+
+  it('tells this tab when another tab wrote or cleared (onPocketTabChange)', async () => {
+    const other = await connectPocket(factory);
+    const seen: Array<string | undefined> = [];
+    const off = onPocketTabChange((libraryId) => seen.push(libraryId));
+    await other.applyBuckets(LIB, USER, [bucketA], manifestAB);
+    await other.clear();
+    await vi.waitFor(() => expect(seen).toEqual([LIB, undefined]));
+    off();
+    other.close();
+  });
+
+  it('a UPC-E entered by hand and its expanded scan find each other; an EAN-8 stays itself', async () => {
+    const COMPACT = 'c3000000-0000-4000-8000-000000000004';
+    const EXPANDED = 'c3000000-0000-4000-8000-000000000005';
+    const EAN8 = 'c3000000-0000-4000-8000-000000000006';
+    const C = bucketOf(COMPACT);
+    const bucket: PocketBucket = {
+      bucket: C, hash: 'cccc000000000001', albums: [], wantlist: [],
+      physical: [
+        [COMPACT, 'Compact', 'Hand', null, 'LP', null, '04252614', null, false, ['04252614']],
+        [EXPANDED, 'Expanded', 'Scan', null, 'LP', null, '0012345000065', null, false, ['0012345000065']],
+        [EAN8, 'Short', 'Euro', null, 'LP', null, '96385074', null, false, ['96385074']],
+      ],
+    };
+    await db.applyBuckets(LIB, USER, [bucket], manifest('v-c', { [C]: bucket.hash }));
+    const ids = async (code: string) => (await db.findByBarcode(LIB, USER, code)).map((r) => r.id);
+    expect(await ids('0042100005264')).toEqual([COMPACT]); // the camera's EAN-13
+    expect(await ids('042100005264')).toEqual([COMPACT]);
+    expect(await ids('04252614')).toEqual([COMPACT]);
+    expect(await ids('01234565')).toEqual([EXPANDED]); // typed compact finds the expanded copy
+    expect(await ids('96385074')).toEqual([EAN8]);
+    expect(await ids('0096385074')).toEqual([]);
   });
 
   it('has no meta before the first sync', async () => {
@@ -153,33 +208,33 @@ describe('pocketDb', () => {
 
   it('searches folded words across title and artist', async () => {
     await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
-    expect((await db.search(LIB, 'bjork homo')).map((r) => r.title)).toEqual(['Homogénic']);
-    expect((await db.search(LIB, 'BJÖRK')).map((r) => r.id)).toEqual([ALBUM]);
-    expect((await db.search(LIB, 'massive')).map((r) => r.id).sort()).toEqual([PHYSICAL, WANT].sort());
-    expect(await db.search(LIB, 'massive', 1)).toHaveLength(1);
-    expect(await db.search(LIB, 'bjork nothing')).toEqual([]);
+    expect((await db.search(LIB, USER, 'bjork homo')).map((r) => r.title)).toEqual(['Homogénic']);
+    expect((await db.search(LIB, USER, 'BJÖRK')).map((r) => r.id)).toEqual([ALBUM]);
+    expect((await db.search(LIB, USER, 'massive')).map((r) => r.id).sort()).toEqual([PHYSICAL, WANT].sort());
+    expect(await db.search(LIB, USER, 'massive', 1)).toHaveLength(1);
+    expect(await db.search(LIB, USER, 'bjork nothing')).toEqual([]);
   });
 
   it('lists every row of one kind (the offline Physical collection)', async () => {
     await db.applyBuckets(LIB, USER, [bucketA, bucketB], manifestAB);
-    expect((await db.list(LIB, 'physical')).map((r) => r.id)).toEqual([PHYSICAL]);
-    expect((await db.list(LIB, 'album')).map((r) => r.id)).toEqual([ALBUM]);
-    expect(await db.list('other-lib', 'physical')).toEqual([]);
+    expect((await db.list(LIB, USER, 'physical')).map((r) => r.id)).toEqual([PHYSICAL]);
+    expect((await db.list(LIB, USER, 'album')).map((r) => r.id)).toEqual([ALBUM]);
+    expect(await db.list('other-lib', USER, 'physical')).toEqual([]);
   });
 
   it('drops the search cache when buckets change', async () => {
     await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
-    expect(await db.search(LIB, 'massive')).toEqual([]);
+    expect(await db.search(LIB, USER, 'massive')).toEqual([]);
     await db.applyBuckets(LIB, USER, [bucketB], manifestAB);
-    expect(await db.search(LIB, 'massive')).toHaveLength(2);
+    expect(await db.search(LIB, USER, 'massive')).toHaveLength(2);
     await db.clear(LIB);
-    expect(await db.search(LIB, 'massive')).toEqual([]);
+    expect(await db.search(LIB, USER, 'massive')).toEqual([]);
   });
 
   it("forgets another person's index when the user changes", async () => {
     await db.applyBuckets(LIB, USER, [bucketA], manifestAB);
     await db.applyBuckets(LIB, 'user-2', [bucketB], manifestAB);
-    expect(await db.findByBarcode(LIB, '724384960650')).toEqual([]); // user-1 rows wiped first
+    expect(await db.findByBarcode(LIB, 'user-2', '724384960650')).toEqual([]); // user-1 rows wiped first
     const meta = (await db.meta(LIB))!;
     expect(meta.userId).toBe('user-2');
     expect(meta.hashes[A]).toBe('');
@@ -191,11 +246,11 @@ describe('pocketDb', () => {
     await db.applyBuckets('lib-2', USER, [bucketA], manifestAB);
     await db.clear(LIB);
     expect(await db.meta(LIB)).toBeNull();
-    expect(await db.findByBarcode(LIB, '724384960650')).toEqual([]);
-    expect(await db.findByBarcode('lib-2', '724384960650')).toHaveLength(1);
+    expect(await db.findByBarcode(LIB, USER, '724384960650')).toEqual([]);
+    expect(await db.findByBarcode('lib-2', USER, '724384960650')).toHaveLength(1);
     await db.clear();
     expect(await db.meta('lib-2')).toBeNull();
-    expect(await db.findByBarcode('lib-2', '724384960650')).toEqual([]);
+    expect(await db.findByBarcode('lib-2', USER, '724384960650')).toEqual([]);
   });
 
   it('clearPocket deletes everything', async () => {
@@ -204,7 +259,7 @@ describe('pocketDb', () => {
     expect((await factory.databases()).map((d) => d.name)).not.toContain('tagave-pocket-v1');
     const fresh = await openPocket(factory);
     expect(await fresh.meta(LIB)).toBeNull();
-    expect(await fresh.findByBarcode(LIB, '724384960650')).toEqual([]);
+    expect(await fresh.findByBarcode(LIB, USER, '724384960650')).toEqual([]);
   });
   it('shares one instance per factory, and a fresh one after clearPocket', async () => {
     expect(await openPocket(factory)).toBe(db);
@@ -233,7 +288,7 @@ describe('pocketDb', () => {
     const malformed = { bucket: B, hash: 'bbbb000000000009' } as unknown as PocketBucket;
     await expect(db.applyBuckets(LIB, USER, [changedA, malformed], manifestAB)).rejects.toThrow();
     expect(await snapshot()).toEqual(before);
-    expect((await db.findByBarcode(LIB, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
+    expect((await db.findByBarcode(LIB, USER, '724384960650')).map((r) => r.id)).toEqual([ALBUM]);
   });
 
   it('aborts the transaction when something throws after the deletes are queued', async () => {

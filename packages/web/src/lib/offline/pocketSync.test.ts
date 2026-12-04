@@ -7,9 +7,9 @@ import {
   type PocketBucketsResponse,
   type PocketManifest,
 } from '@tagave/shared';
-import { openPocket, type PocketDb } from './pocketDb';
-import { pocketSession } from './pocketSession';
-import { forgetPocket, getPocketStatus, pocketEnabled, pocketFetch, startPocketSync, syncPocket, type PocketGet } from './pocketSync';
+import { connectPocket, openPocket, type PocketDb } from './pocketDb';
+import { pocketSession, rememberPocketSession } from './pocketSession';
+import { forgetPocket, getPocketStatus, pocketEnabled, pocketFetch, startPocketSync, syncPocket, turnPocketOff, type PocketGet } from './pocketSync';
 import { pocketChanged } from './pocketChanged';
 import { pocketHasRows } from './pocketAnswer';
 
@@ -71,11 +71,25 @@ function server(
 }
 
 let db: PocketDb;
+let factory: IDBFactory;
 beforeEach(async () => {
   // again each test: unstubAllGlobals (pocketFetch, forgetPocket) takes it away
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
-  db = await openPocket(new IDBFactory());
+  factory = new IDBFactory();
+  db = await openPocket(factory);
 });
+
+/** localStorage for the module's notes (the last library, the remembered person), and the tab's IndexedDB. */
+function browserStorage(): Map<string, string> {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+  });
+  vi.stubGlobal('indexedDB', factory);
+  return store;
+}
 
 describe('syncPocket', () => {
   it('asks nothing more when the manifest is unchanged (304)', async () => {
@@ -103,8 +117,8 @@ describe('syncPocket', () => {
     await expect(syncPocket({ libraryId: LIB, userId: USER, get: s2.get, db })).resolves.toBe('synced');
     expect(s2.calls.map((c) => c.buckets)).toEqual([undefined, [5, 7]]);
     expect(s2.calls[1]!.path).toBe(`${BASE}?buckets=05,07`);
-    expect((await db.search(LIB, 'album 7', 1000)).filter((r) => r.title === 'Album 7')).toEqual([]);
-    expect((await db.search(LIB, 'album 5', 1000)).filter((r) => r.title === 'Album 5')).toHaveLength(1);
+    expect((await db.search(LIB, USER, 'album 7', 1000)).filter((r) => r.title === 'Album 7')).toEqual([]);
+    expect((await db.search(LIB, USER, 'album 5', 1000)).filter((r) => r.title === 'Album 5')).toHaveLength(1);
     expect((await db.meta(LIB))!.version).toBe('v2');
   });
 
@@ -113,7 +127,7 @@ describe('syncPocket', () => {
     const failing = server(m, { failCall: 3 }); // manifest, chunk 1, chunk 2 throws
     await expect(syncPocket({ libraryId: LIB, userId: USER, get: failing.get, db })).resolves.toBe('partial');
     expect(failing.calls).toHaveLength(3);
-    expect((await db.search(LIB, 'album 10')).length).toBe(1);
+    expect((await db.search(LIB, USER, 'album 10')).length).toBe(1);
     expect((await db.meta(LIB))!.version).toBe('');
 
     const s = server(m);
@@ -140,7 +154,7 @@ describe('syncPocket', () => {
     const s = server(manifest('v1', (n) => (n < 2 ? `h${n}` : '')), { bucketUserId: 'user-2' });
     await expect(syncPocket({ libraryId: LIB, userId: USER, get: s.get, db })).rejects.toThrow(/another account/);
     expect(await db.meta(LIB)).toBeNull();
-    expect(await db.list(LIB, 'album')).toEqual([]);
+    expect(await db.list(LIB, USER, 'album')).toEqual([]);
   });
 
   it('stores the copy under the account the server names', async () => {
@@ -186,6 +200,19 @@ describe('syncPocket', () => {
     expect((await db.meta(LIB))!).toMatchObject({ version: 'v1', complete: true });
   });
 
+  it('marks a complete copy incomplete as soon as the manifest differs, before any bucket comes, keeping its rows', async () => {
+    const v1 = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
+    await syncPocket({ libraryId: LIB, userId: USER, get: server(v1).get, db });
+    expect((await db.meta(LIB))!).toMatchObject({ complete: true, version: 'v1' });
+    const v2 = manifest('v2', (n) => (n === 0 ? 'h0b' : n < 2 ? `h${n}` : ''));
+    // the first bucket request fails: no bucket is applied
+    await expect(syncPocket({ libraryId: LIB, userId: USER, get: server(v2, { failCall: 2 }).get, db })).resolves.toBe('partial');
+    expect((await db.meta(LIB))!).toMatchObject({ complete: false, version: '' });
+    // what is stored still answers a positive match
+    expect(await db.search(LIB, USER, 'album 0')).toHaveLength(1);
+    expect(await db.search(LIB, USER, 'album 1')).toHaveLength(1);
+  });
+
   it('starts over for another user: their hashes are not trusted', async () => {
     const m = manifest('v1', (n) => (n < 2 ? `h${n}` : ''));
     await syncPocket({ libraryId: LIB, userId: USER, get: server(m).get, db });
@@ -216,6 +243,7 @@ describe('startPocketSync', () => {
       worker?: () => { postMessage: (message: unknown) => void } | null;
       workerEvents?: EventTarget;
       onAccountMismatch?: () => void;
+      onTabChange?: (cb: (libraryId: string | undefined) => void) => () => void;
     } = {},
   ) {
     const target = new EventTarget();
@@ -242,6 +270,7 @@ describe('startPocketSync', () => {
       doc: target,
       warmScanner: () => { warmed.push(1); },
       ...(opts.onAccountMismatch ? { onAccountMismatch: opts.onAccountMismatch } : {}),
+      onTabChange: opts.onTabChange ?? (() => () => undefined),
     });
     return {
       s, posted, warmed, target, stop,
@@ -443,23 +472,123 @@ describe('startPocketSync', () => {
     h.stop();
   });
 
-  it('another person signed in: the previous person\'s copy goes before anything else, even when the sync fails', async () => {
-    const coded = (n: number): PocketBucket => ({
-      bucket: n, hash: `h${n}`, physical: [], wantlist: [],
-      albums: [[`${hex(n)}000000-0000-4000-8000-000000000000`, 'Kid A', 'Radiohead', 2000, null, 'FLAC', '0724384960650']],
-    });
+  const coded = (n: number): PocketBucket => ({
+    bucket: n, hash: `h${n}`, physical: [], wantlist: [],
+    albums: [[`${hex(n)}000000-0000-4000-8000-000000000000`, 'Kid A', 'Radiohead', 2000, null, 'FLAC', '0724384960650']],
+  });
+
+  it("another person signed in: the previous person's copy is not read at once, but stays while the server has not confirmed who it is", async () => {
+    browserStorage();
     const m = manifest('v1', (n) => (n === 0 ? 'h0' : ''));
     await db.applyBuckets(LIB, USER, [coded(0)], m);
-    expect(await db.findByBarcode(LIB, '0724384960650')).toHaveLength(1);
-    const refusing: PocketGet = async () => { throw Object.assign(new Error('pocket index: 503'), { status: 503 }); };
-    const h = harness({ userId: 'user-2', libraryId: LIB }, { get: refusing });
+    rememberPocketSession({ id: USER, role: 'owner', displayName: 'A' }, LIB);
+    let fail: (err: unknown) => void = () => undefined;
+    const hanging: PocketGet = () => new Promise((_, reject) => { fail = reject; });
+    const h = harness({ userId: 'user-2', libraryId: LIB }, { get: hanging });
     await settle();
-    expect(await db.meta(LIB)).toBeNull();
-    expect(await db.search(LIB, 'kid a')).toEqual([]);
-    expect(await db.list(LIB, 'album')).toEqual([]);
-    expect(await db.findByBarcode(LIB, '0724384960650')).toEqual([]);
+    // reads are blocked at once
     expect(getPocketStatus()).toMatchObject({ syncedAt: null, counts: null, userId: null });
     expect(pocketHasRows(getPocketStatus())).toBe(false);
+    // the manifest fails: the copy and its remembered person are still there
+    fail(Object.assign(new Error('pocket index: 503'), { status: 503 }));
+    await settle();
+    expect((await db.meta(LIB))!.userId).toBe(USER);
+    expect(await db.findByBarcode(LIB, USER, '0724384960650')).toHaveLength(1);
+    expect(pocketSession()?.id).toBe(USER);
+    expect(pocketHasRows(getPocketStatus())).toBe(false);
+    h.stop();
+    vi.unstubAllGlobals();
+  });
+
+  it("a stale session (the server says the copy's own person is signed in): the copy stays", async () => {
+    browserStorage();
+    const m = manifest('v1', (n) => (n === 0 ? 'h0' : ''));
+    await db.applyBuckets(LIB, USER, [coded(0)], m);
+    const mismatches: number[] = [];
+    // this tab still thinks user-2; the cookie is USER's
+    const h = harness({ userId: 'user-2', libraryId: LIB }, { get: server(m).get, onAccountMismatch: () => mismatches.push(1) });
+    await settle();
+    expect(mismatches).toEqual([1]);
+    expect((await db.meta(LIB))!.userId).toBe(USER);
+    expect(await db.findByBarcode(LIB, USER, '0724384960650')).toHaveLength(1);
+    h.stop();
+    vi.unstubAllGlobals();
+  });
+
+  it("the server confirms the new person: the previous person's copy and remembered session go, then theirs is stored", async () => {
+    browserStorage();
+    await db.applyBuckets(LIB, USER, [coded(0)], manifest('v1', (n) => (n === 0 ? 'h0' : '')));
+    await db.applyBuckets('lib-2', USER, [coded(0)], manifest('v1', (n) => (n === 0 ? 'h0' : '')));
+    rememberPocketSession({ id: USER, role: 'owner', displayName: 'A' }, LIB);
+    const theirs = server({ ...manifest('v9', (n) => (n < 2 ? `h${n}` : '')), userId: 'user-2' });
+    const h = harness({ userId: 'user-2', libraryId: LIB }, { get: theirs.get });
+    await settle();
+    expect((await db.meta(LIB))!).toMatchObject({ userId: 'user-2', complete: true });
+    expect(await db.meta('lib-2')).toBeNull();
+    expect(await db.findByBarcode(LIB, 'user-2', '0724384960650')).toEqual([]);
+    expect(pocketSession()).toBeNull();
+    expect(getPocketStatus().userId).toBe('user-2');
+    h.stop();
+    vi.unstubAllGlobals();
+  });
+
+  it('turned off during a download: nothing more is written after the copy is cleared', async () => {
+    browserStorage();
+    const m = manifest('v1', (n) => (n < 130 ? `h${n}` : ''));
+    const base = server(m);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    let bucketCalls = 0;
+    const get: PocketGet = async (path, init) => {
+      if (path.includes('?buckets=') && ++bucketCalls === 2) await gate;
+      return base.get(path, init);
+    };
+    const writes: string[] = [];
+    let off = false;
+    const apply = db.applyBuckets.bind(db);
+    db.applyBuckets = async (...args) => { writes.push(off ? 'after' : 'before'); return apply(...args); };
+    const h = harness({ userId: USER, libraryId: LIB }, { get });
+    await settle();
+    expect(writes).toEqual(['before']);
+    off = true;
+    await turnPocketOff();
+    release();
+    await settle();
+    expect(writes).toEqual(['before']);
+    expect(await db.meta(LIB)).toBeNull();
+    expect(await db.list(LIB, USER, 'album')).toEqual([]);
+    h.stop();
+    vi.unstubAllGlobals();
+  });
+
+  it("loads the saved status at start even when a sync has already begun and never answers", async () => {
+    const store = browserStorage();
+    await forgetPocket(); // a clean status (it closes the tab's connection: open it again)
+    db = await openPocket(factory);
+    await db.applyBuckets(LIB, USER, [coded(0)], manifest('v1', (n) => (n === 0 ? 'h0' : '')));
+    store.set('tagave-pocket', JSON.stringify({ libraryId: LIB, checkedAt: null }));
+    const never: PocketGet = () => new Promise(() => undefined);
+    const h = harness({ userId: USER, libraryId: LIB }, { get: never });
+    await settle();
+    expect(getPocketStatus()).toMatchObject({ libraryId: LIB, userId: USER, complete: true });
+    expect(getPocketStatus().syncedAt).not.toBeNull();
+    h.stop();
+    vi.unstubAllGlobals();
+  });
+
+  it("another tab replaced the copy: this tab's status follows its owner and snapshot", async () => {
+    let tabChanged: (libraryId: string | undefined) => void = () => undefined;
+    const h = harness({ userId: USER, libraryId: LIB }, { onTabChange: (cb) => { tabChanged = cb; return () => undefined; } });
+    await settle();
+    expect(getPocketStatus().userId).toBe(USER);
+    const before = getPocketStatus().snapshot;
+    const other = await connectPocket(factory);
+    await other.applyBuckets(LIB, 'user-2', [coded(0)], { ...manifest('v7', (n) => (n === 0 ? 'h0' : '')), userId: 'user-2' });
+    tabChanged(LIB);
+    await settle();
+    expect(getPocketStatus().userId).toBe('user-2');
+    expect(getPocketStatus().snapshot).not.toBe(before);
+    other.close();
     h.stop();
   });
 
