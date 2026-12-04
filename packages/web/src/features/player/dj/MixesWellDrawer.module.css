@@ -1,0 +1,37 @@
+/* Mixes well (MixesWellDrawer.tsx): one row across on a desktop, the actions stacked on a phone. Tokens only. */
+
+.field { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); max-width: 34rem; min-height: 2.5rem; padding: 0 4px; }
+.label { font: var(--type-label); color: var(--ink-2); white-space: nowrap; }
+.value { color: var(--ink-2); font-size: var(--font-size-sm); }
+
+.list { list-style: none; margin: 0; padding: 0; }
+
+/* the pill, the names, the key relation, the actions */
+.row {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr) auto auto;
+  grid-template-areas: "pill names relation actions";
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.row:last-child { border-bottom: 0; }
+
+.pill { grid-area: pill; min-width: 0; }
+.relation { grid-area: relation; font: var(--type-label); color: var(--ink-3); white-space: nowrap; }
+.names { grid-area: names; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.title { font: 500 var(--font-size-sm) / 1.3 var(--font-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artist { font: 400 var(--font-size-sm) / 1.3 var(--font-body); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.actions { grid-area: actions; display: flex; gap: 6px; }
+
+/* a phone: the pill and the relation over the names, Load deck over Play next */
+@media (max-width: 720px) {
+  .row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "pill relation actions"
+      "names names actions";
+  }
+  .actions { flex-direction: column; align-items: stretch; }
+}

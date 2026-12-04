@@ -79,7 +79,7 @@ describe.skipIf(!adminUrl)('user prefs: the theme follows the person (integratio
   });
 
   it('keeps the DJ Simple mode per person, beside the theme (0087)', async () => {
-    const dj = { crossfade: 'auto', lengthSec: 8, beatAligned: true, gaplessAlbums: true };
+    const dj = { crossfade: 'auto', lengthSec: 8, beatAligned: true, gaplessAlbums: true, loudnessMatch: false };
     const before = (await get(anna)).json();
     const res = await put(anna, { dj });
     expect(res.statusCode).toBe(200);
@@ -93,6 +93,16 @@ describe.skipIf(!adminUrl)('user prefs: the theme follows the person (integratio
     expect((await put(anna, { dj: { ...dj, lengthSec: 30 } })).statusCode).toBe(400);
     expect((await put(anna, { dj: { ...dj, crossfade: 'loud' } })).statusCode).toBe(400);
     expect((await put(anna, {})).statusCode).toBe(400);
+  });
+
+  it('reads a DJ row stored before loudness matching as On', async () => {
+    const dj = { crossfade: 'auto', lengthSec: 6, beatAligned: true, gaplessAlbums: true };
+    // seeded here, so the test stands alone (a filtered run has no row from the test before)
+    await sql`insert into user_prefs (user_id, dj) values (${anna.userId}, ${sql.json(dj)})
+              on conflict (user_id) do update set dj = excluded.dj`;
+    expect((await get(anna)).json().dj).toEqual({ ...dj, loudnessMatch: true });
+    // and a PUT from an older build without it is taken as On
+    expect((await put(anna, { dj })).json().dj).toEqual({ ...dj, loudnessMatch: true });
   });
 
   it('refuses a bad shape and a call from another site', async () => {

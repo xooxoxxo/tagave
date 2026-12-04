@@ -66,6 +66,9 @@ export function SettingsDjView({ availableHere, settings: s, onChange: update, s
       <SettingsRow as="div" label="Gapless albums">
         <SegmentedControl size="sm" label="Gapless albums" value={s.gaplessAlbums ? 'on' : 'off'} onChange={(v) => update({ gaplessAlbums: v === 'on' })} options={ON_OFF} />
       </SettingsRow>
+      <SettingsRow as="div" label="Loudness matching">
+        <SegmentedControl size="sm" label="Loudness matching" value={s.loudnessMatch ? 'on' : 'off'} onChange={(v) => update({ loudnessMatch: v === 'on' })} options={ON_OFF} />
+      </SettingsRow>
     </SettingsGroup>
   );
 }

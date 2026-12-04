@@ -178,6 +178,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/me/dj/tracks': 'player.use',
   'GET /api/v1/me/dj/peaks/:localTrackId': 'player.use',
   'POST /api/v1/me/dj/analyze': 'player.use',
+  'GET /api/v1/me/dj/mixes-well/:localTrackId': 'player.use',
   // library.edit: Editor and up: library care, tag changes, identify and matching, scans, jobs, gaps, collection upkeep, follows.
   'POST /api/v1/albums/:albumId/as-is': 'library.edit',
   'POST /api/v1/albums/:albumId/editions': 'library.edit',

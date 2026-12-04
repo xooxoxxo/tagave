@@ -90,7 +90,9 @@ export {
 export {
   persistOnHide,
   persistOnLeave,
+  queueSaved,
   restoreQueue,
+  subscribeQueueSaved,
   syncQueue,
 } from './queueSync';
 

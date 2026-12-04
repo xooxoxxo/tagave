@@ -15,6 +15,23 @@ import { clearHandoff } from './transport';
 
 export type QueueEdit = (tracks: readonly QueueEntry[], index: number) => readonly QueueEntry[];
 
+/**
+ * How many queue changes were saved (an edit's PUT answered) or taken from
+ * the server (a sync): what reads the saved queue (Mixes well leaves it out)
+ * asks again. A saved place (persistNow) is not a change.
+ */
+let savedSeq = 0;
+const savedListeners = new Set<() => void>();
+export function queueSaved(): number { return savedSeq; }
+export function subscribeQueueSaved(fn: () => void): () => void {
+  savedListeners.add(fn);
+  return () => { savedListeners.delete(fn); };
+}
+function announceSaved() {
+  savedSeq++;
+  for (const fn of savedListeners) fn();
+}
+
 /** Puts these tracks in the queue here, the playing one at `index`; what waits preloaded is dropped when it is no longer next. */
 export function replaceTracks(tracks: readonly QueueEntry[], index = get().index) {
   const s = get();
@@ -53,6 +70,7 @@ async function sendEdit(edit: QueueEdit, retries: number): Promise<void> {
   try {
     const r = await api.put<{ updatedAt: string; revision: number }>('/me/player/queue', { ...body, mode: rt.claimed ? 'save' : 'edit', revision: rt.revision });
     if (r?.revision) rt.revision = r.revision;
+    announceSaved();
   } catch (err) {
     if ((err as ApiError)?.status !== 409 || retries <= 0) return;
     // the queue changed elsewhere (or another device plays now): follow it, then make the change again
@@ -229,23 +247,28 @@ export async function syncQueue(): Promise<'none' | 'taken' | 'merged' | 'adopte
     rt.claimed = false;
     unload();
     adopt(view);
+    announceSaved();
     return 'taken';
   }
   if (rt.claimed) {
     merge(view);
+    announceSaved();
     return 'merged';
   }
   if (rt.remoteCtl) {
     adopt(view);
+    announceSaved();
     return 'adopted';
   }
   const s = get().status;
   if (s === 'playing' || s === 'buffering' || s === 'loading') {
     // playing here without having said so yet: the change joins what plays
     merge(view);
+    announceSaved();
     return 'merged';
   }
   unload();
   adopt(view);
+  announceSaved();
   return 'adopted';
 }

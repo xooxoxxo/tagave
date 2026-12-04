@@ -14,10 +14,13 @@
  * then the rest album by album.
  *
  * A track needs it when it has no row, or its file's size or mtime changed
- * since (a failed one after a week too). A changed file is hashed first
+ * since (a failed one after a week too; migration 0105 marks the tracks
+ * analysed before key and loudness that way). A changed file is hashed first
  * (its audio packets, no decode): the same audio keeps its row (a re-tag),
  * another track with that audio lends its row (a copy), only new audio is
- * decoded. Skips when the module is off (Settings › Modules).
+ * decoded. The loudness is the integrity lab's (file_audio_analysis) when
+ * it is current for the file, else the analyzer's (a re-tag looks again). Skips when the module is
+ * off (Settings › Modules).
  */
 import path from 'node:path';
 import { djEnabled, recordDjError, saveDjAnalysis } from '@tagave/db';
@@ -45,6 +48,7 @@ type Result = { skipped: string } | { outcome: Outcome } | { queued: number; mor
 
 interface TrackRow {
   id: string;
+  file_id: string;
   rel_path: string;
   root_path: string;
   root_id: string;
@@ -82,7 +86,7 @@ export async function djAnalyzeJob(ctx: WorkerContext, data: DjAnalyzeJobData = 
 
 async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boolean, decoder: DjDecoder): Promise<Outcome> {
   const [t] = await ctx.sql<TrackRow[]>`
-    select lt.id::text as id, f.rel_path, sr.path as root_path, f.scan_root_id::text as root_id, f.status, f.size_bytes::float8 as size_bytes, f.mtime::float8 as mtime,
+    select lt.id::text as id, f.id::text as file_id, f.rel_path, sr.path as root_path, f.scan_root_id::text as root_id, f.status, f.size_bytes::float8 as size_bytes, f.mtime::float8 as mtime,
            lt.origin, lt.cue_start_ms, lt.duration_ms,
            d.audio_hash as a_hash, d.file_size_bytes::float8 as a_size, d.file_mtime::float8 as a_mtime, d.error as a_error,
            d.local_track_id is not null as has_row
@@ -103,8 +107,14 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
     const audioHash = await decoder.hash(full, window, t.root_id);
     if (!force) {
       // a re-tag: the same audio, a new size and mtime
+      // (the lab may have measured the file as it is now: its loudness replaces the row's)
       if (t.a_hash === audioHash && !t.a_error) {
-        await ctx.sql`update dj_track_analysis set file_size_bytes = ${file.size}, file_mtime = ${file.mtime} where local_track_id = ${localTrackId}`;
+        const lab = await labLoudness(ctx, t, file);
+        await ctx.sql`
+          update dj_track_analysis set file_size_bytes = ${file.size}, file_mtime = ${file.mtime},
+                 lufs_integrated = coalesce(${lab?.lufs ?? null}::real, lufs_integrated),
+                 true_peak_dbtp = coalesce(${lab?.peak ?? null}::real, true_peak_dbtp)
+           where local_track_id = ${localTrackId}`;
         return 'rehashed';
       }
       // a copy of audio already measured
@@ -112,22 +122,34 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
         select local_track_id::text as id from dj_track_analysis
          where audio_hash = ${audioHash} and error is null and local_track_id <> ${localTrackId} limit 1`;
       if (twin) {
+        // this file's own lab measurement, when current, over the twin's loudness
+        const lab = await labLoudness(ctx, t, file);
         await ctx.sql`
           insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence,
-                                         first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error)
+                                         first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error,
+                                         lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence)
           select ${localTrackId}, audio_hash, ${file.size}, ${file.mtime}, duration_ms, bpm, bpm_confidence,
-                 first_beat_ms, trim_start_ms, trim_end_ms, peaks, now(), null
+                 first_beat_ms, trim_start_ms, trim_end_ms, peaks, now(), null,
+                 coalesce(${lab?.lufs ?? null}::real, lufs_integrated), coalesce(${lab?.peak ?? null}::real, true_peak_dbtp),
+                 camelot_key, musical_key, key_confidence
             from dj_track_analysis where local_track_id = ${twin.id}
           on conflict (local_track_id) do update set
             audio_hash = excluded.audio_hash, file_size_bytes = excluded.file_size_bytes, file_mtime = excluded.file_mtime,
             duration_ms = excluded.duration_ms, bpm = excluded.bpm, bpm_confidence = excluded.bpm_confidence,
             first_beat_ms = excluded.first_beat_ms, trim_start_ms = excluded.trim_start_ms, trim_end_ms = excluded.trim_end_ms,
-            peaks = excluded.peaks, analyzed_at = now(), error = null`;
+            peaks = excluded.peaks, analyzed_at = now(), error = null,
+            lufs_integrated = excluded.lufs_integrated, true_peak_dbtp = excluded.true_peak_dbtp, camelot_key = excluded.camelot_key,
+            musical_key = excluded.musical_key, key_confidence = excluded.key_confidence`;
         return 'copied';
       }
     }
     const started = Date.now();
     const a = await decoder.analyze(full, window, t.root_id);
+    const lab = await labLoudness(ctx, t, file);
+    if (lab) {
+      a.lufsIntegrated = lab.lufs;
+      a.truePeakDbtp = lab.peak ?? a.truePeakDbtp;
+    }
     await saveDjAnalysis(ctx.sql, localTrackId, { audioHash, fileSizeBytes: file.size, fileMtime: file.mtime, ...a });
     log.debug({ ms: Date.now() - started, bpm: a.bpm, durationMs: a.durationMs }, 'dj analysis done');
     return 'analyzed';
@@ -139,6 +161,20 @@ async function analyzeTrack(ctx: WorkerContext, localTrackId: string, force: boo
     await recordDjError(ctx.sql, localTrackId, message, file);
     return 'failed';
   }
+}
+
+/**
+ * The integrity lab's loudness for this very file, when it measured the file
+ * as it is now; it is the one shown. Never for a cue track (a window of the
+ * file). Its true peak may be missing: the caller keeps its own then.
+ */
+async function labLoudness(ctx: WorkerContext, t: TrackRow, file: { size: number | null; mtime: number | null }): Promise<{ lufs: number; peak: number | null } | null> {
+  if (t.origin === 'cue') return null;
+  const [lab] = await ctx.sql<Array<{ lufs: number; peak: number | null }>>`
+    select lufs_integrated::float8 as lufs, true_peak_dbtp::float8 as peak from file_audio_analysis
+     where file_id = ${t.file_id} and file_size_bytes is not distinct from ${file.size} and file_mtime is not distinct from ${file.mtime}
+       and lufs_integrated is not null`;
+  return lab ?? null;
 }
 
 /** The next tracks that need analysing, in the sweep's order (one library's only, for a test); none in a music folder that is not online. */

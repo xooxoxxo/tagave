@@ -67,6 +67,13 @@ describe.skipIf(!adminUrl)('quiet listener home: GET /api/v1/libraries/:libraryI
     await admin?.end({ timeout: 2 });
   });
 
+  it('hasListening is false for a person with no plays, album listens or logged records', async () => {
+    const carol = await createTestUser(handle, { role: 'listener' });
+    const res = await getHome(carol);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().hasListening).toBe(false);
+  });
+
   it('returns 404 for unknown or malformed libraryId', async () => {
     expect((await getHome(alice, 'not-a-uuid')).statusCode).toBe(404);
     expect((await getHome(alice, randomUUID())).statusCode).toBe(404);
@@ -131,6 +138,9 @@ describe.skipIf(!adminUrl)('quiet listener home: GET /api/v1/libraries/:libraryI
     expect(bobRes.statusCode).toBe(200);
     const bobHome = bobRes.json();
     expect(bobHome.jumpBackIn.map((a: { id: string }) => a.id)).toEqual([albumBob1]);
+    // both have listening history: Home links their ledgers
+    expect(aliceHome.hasListening).toBe(true);
+    expect(bobHome.hasListening).toBe(true);
     // Bob's vault includes albumAlice1 & albumAlice2 (unplayed by Bob!) and NOT albumBob1
     const bobVaultIds = bobHome.fromTheVault.map((a: { id: string }) => a.id);
     expect(bobVaultIds).toContain(albumAlice1);

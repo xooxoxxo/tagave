@@ -31,6 +31,7 @@ const BooksPage = lazyRouteComponent(() => import('../features/books/BooksPage')
 const PlaylistPage = lazyRouteComponent(() => import('../features/playlists/PlaylistPage'), 'PlaylistPage');
 const LikedSongsPage = lazyRouteComponent(() => import('../features/playlists/LikedSongsPage'), 'LikedSongsPage');
 const DjPage = lazyRouteComponent(() => import('../features/player/DjPage'), 'DjPage');
+const ListeningLedgerPage = lazyRouteComponent(() => import('../features/listening/ListeningLedgerPage'), 'ListeningLedgerPage');
 import { signOut } from '../lib/auth/useAuth';
 import { guarded } from './access/RequirePermission';
 import { parseAlbumsSearch } from '../features/albums/albumsSearch';
@@ -38,6 +39,7 @@ import { parseArtistsSearch } from '../features/artists/artistsView';
 import { albumSearchRedirect, parseAlbumSearch } from '../features/albums/albumAttention';
 import { redirectFor, WORK_OTHERWISE } from './routing/redirects';
 import { parseWorkSearch } from '../features/care/workTabs';
+import { parseListeningSearch } from '../features/listening/listeningSearch';
 
 /**
  * A moved settings address (routing/redirects.ts, spec §8) goes to its new
@@ -344,6 +346,15 @@ const notFoundRoute = new Route({
   component: () => <NotFoundPage />,
 });
 
+// The Listening ledger: each person's own listening; ?window= (month, year,
+// all or a year) and ?view=timeline (the timeline sheet) in the URL
+const listeningRoute = new Route({
+  getParentRoute: () => layoutRoute,
+  path: '/listening',
+  component: ListeningLedgerPage,
+  validateSearch: (search: Record<string, unknown>) => parseListeningSearch(search),
+});
+
 // Build route tree
 const routeTree = rootRoute.addChildren([
   setupRoute,
@@ -384,6 +395,7 @@ const routeTree = rootRoute.addChildren([
     collectionRoute,
     jobsOldRoute,
     settingsUpdatesRoute,
+    listeningRoute,
     logoutRoute,
     notFoundRoute,
   ]),

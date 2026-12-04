@@ -49,19 +49,28 @@ export interface DjStoredAnalysis {
   trimStartMs: number | null;
   trimEndMs: number | null;
   peaks: Uint8Array;
+  lufsIntegrated: number | null;
+  truePeakDbtp: number | null;
+  camelotKey: string | null;
+  musicalKey: string | null;
+  keyConfidence: number | null;
 }
 
 export async function saveDjAnalysis(sql: Sql | Tx, localTrackId: string, a: DjStoredAnalysis): Promise<void> {
   await sql`
     insert into dj_track_analysis (local_track_id, audio_hash, file_size_bytes, file_mtime, duration_ms, bpm, bpm_confidence,
-                                   first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error)
+                                   first_beat_ms, trim_start_ms, trim_end_ms, peaks, analyzed_at, error,
+                                   lufs_integrated, true_peak_dbtp, camelot_key, musical_key, key_confidence)
     values (${localTrackId}, ${a.audioHash}, ${a.fileSizeBytes}, ${a.fileMtime}, ${a.durationMs}, ${a.bpm}, ${a.bpmConfidence},
-            ${a.firstBeatMs}, ${a.trimStartMs}, ${a.trimEndMs}, ${Buffer.from(a.peaks)}, now(), null)
+            ${a.firstBeatMs}, ${a.trimStartMs}, ${a.trimEndMs}, ${Buffer.from(a.peaks)}, now(), null,
+            ${a.lufsIntegrated}, ${a.truePeakDbtp}, ${a.camelotKey}, ${a.musicalKey}, ${a.keyConfidence})
     on conflict (local_track_id) do update set
       audio_hash = excluded.audio_hash, file_size_bytes = excluded.file_size_bytes, file_mtime = excluded.file_mtime,
       duration_ms = excluded.duration_ms, bpm = excluded.bpm, bpm_confidence = excluded.bpm_confidence,
       first_beat_ms = excluded.first_beat_ms, trim_start_ms = excluded.trim_start_ms, trim_end_ms = excluded.trim_end_ms,
-      peaks = excluded.peaks, analyzed_at = now(), error = null`;
+      peaks = excluded.peaks, analyzed_at = now(), error = null,
+      lufs_integrated = excluded.lufs_integrated, true_peak_dbtp = excluded.true_peak_dbtp, camelot_key = excluded.camelot_key,
+      musical_key = excluded.musical_key, key_confidence = excluded.key_confidence`;
 }
 
 /** A failed analysis: the error, and the file as it was, so the sweep waits a week or for a change. */

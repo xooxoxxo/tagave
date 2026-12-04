@@ -8,6 +8,7 @@ import type {
   Clipping, CreateClipping, CreateListen, Listen, OwnReview, PutOwnReview, ReviewRevision, ReviewsBundle,
 } from '@tagave/shared';
 import { api } from '../../lib/api/api';
+import { LEDGER_KEY_ROOT } from '../listening/useListeningLedger';
 
 const reviewsKey = (rgId: string | null | undefined) => ['reviews', rgId ?? ''] as const;
 const base = (libraryId: string | undefined, rgId: string | null | undefined) =>
@@ -60,19 +61,27 @@ export function useReviewRevisions(libraryId: string | undefined, rgId: string |
   });
 }
 
+/** A listen added or removed changes every Listening ledger window. */
+function useInvalidateLedger() {
+  const client = useQueryClient();
+  return () => client.invalidateQueries({ queryKey: [LEDGER_KEY_ROOT] });
+}
+
 export function useAddListen(libraryId: string | undefined, rgId: string | null | undefined) {
   const invalidate = useInvalidateReviews(rgId);
+  const invalidateLedger = useInvalidateLedger();
   return useMutation({
     mutationFn: (body: CreateListen) => api.post<Listen>(`${base(libraryId, rgId)}/listens`, body),
-    onSuccess: invalidate,
+    onSuccess: () => { invalidate(); void invalidateLedger(); },
   });
 }
 
 export function useDeleteListen(rgId: string | null | undefined) {
   const invalidate = useInvalidateReviews(rgId);
+  const invalidateLedger = useInvalidateLedger();
   return useMutation({
     mutationFn: (listenId: string) => api.delete<{ ok: boolean }>(`/listens/${listenId}`),
-    onSuccess: invalidate,
+    onSuccess: () => { invalidate(); void invalidateLedger(); },
   });
 }
 
