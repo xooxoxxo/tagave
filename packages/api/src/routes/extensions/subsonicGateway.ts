@@ -224,6 +224,12 @@ async function handle(request: FastifyRequest, reply: FastifyReply) {
     upstreamAbort.abort();
     release();
   });
+  // it may have left already, during the lookup: 'close' will not fire again
+  if (reply.raw.destroyed) {
+    upstreamAbort.abort();
+    release();
+    return reply;
+  }
 
   const root = baseUrl(backend.server);
   const target = `${root}${rawPath}${rawQuery ? `?${rawQuery}` : ''}`;

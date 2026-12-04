@@ -340,6 +340,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the Subsonic gateway', () => {
     expect(rest()).toHaveLength(1);
     await people.setPhonePassword(sql, backend, dan, 'phone-pw-dan');
   });
+
+  it('a disabled tagave account drops the cached credential', async () => {
+    const users = await import('../../lib/users.js');
+    // the same query twice: the second would be a cache hit
+    const q = tokenQuery(names.cleo!, 'phone-pw-cleo');
+    const warm = await get(`/rest/ping?${q}`);
+    expect(JSON.parse(warm.body)['subsonic-response'].status).toBe('ok');
+    await users.changeUser(sql, anna, cleo, { disabled: true });
+    try {
+      const res = await get(`/rest/ping?${q}`);
+      expect(errorCode(res.body)).toBe(40);
+      expect(nav.state.requests.filter((p) => p.startsWith('/rest/'))).toHaveLength(1);
+    } finally {
+      await sql`update users set disabled_at = null where id = ${cleo}`;
+    }
+  });
 });
 
 /** One HTTP/1.1 request over a plain socket, the path sent exactly as given. */

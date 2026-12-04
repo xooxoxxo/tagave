@@ -28,6 +28,13 @@ describe('redactUrl', () => {
     expect(redactUrl('/REST%2Fping?p=secret')).not.toContain('secret');
     expect(redactUrl('/api/v1/search?p=2&s=x')).toBe('/api/v1/search?p=2&s=x');
   });
+  it('hides them on a rest path that misses the gateway (trailing slash, sub-path)', () => {
+    expect(redactUrl('//rest/ping?u=a&p=x')).toBe('//rest/ping?u=a&p=%5Bredacted%5D');
+    const sub = redactUrl('/x/rest/ping?u=a&t=tok123&s=salt99');
+    expect(sub).not.toContain('tok123');
+    expect(sub).not.toContain('salt99');
+    expect(redactUrl('/elsewhere?u=a&p=pw42')).not.toContain('pw42');
+  });
   it('leaves other URLs alone', () => {
     expect(redactUrl('/api/v1/libraries/abc/albums?limit=50')).toBe('/api/v1/libraries/abc/albums?limit=50');
     expect(redactUrl('/api/v1/users/invites')).toBe('/api/v1/users/invites');
