@@ -8,7 +8,9 @@
  *   gain = -14 - LUFS, kept within -12 … +6 dB, and never so loud that the
  *          true peak passes -1 dBTP
  *
- * A track not measured yet plays as it is (0 dB).
+ * A track not measured yet plays as it is (0 dB). The analyzer's true peak
+ * already carries a safety margin (core › dj/analysis.ts
+ * DJ_TRUE_PEAK_MARGIN_DB); the integrity lab's is exact.
  */
 import type { DjTrackInfo } from '@tagave/shared';
 import { setElementLevel } from './audioGraph';

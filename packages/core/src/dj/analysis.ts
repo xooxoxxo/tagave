@@ -49,6 +49,18 @@ export const DJ_TEMPO_WINDOW_S = 8 * 60;
  */
 export const DJ_MONO_LUFS_OFFSET_DB = 3.01;
 
+/**
+ * Added to the true peak this analysis measures. It reads the peak of a
+ * mono downmix at 11,025 Hz, and both steps read low: a downmix is never
+ * louder than its louder channel (quieter when the channels differ) and the
+ * resampling drops everything above 5.5 kHz, where a master's sharpest peaks
+ * sit. Loudness matching boosts only up to a -1 dBTP ceiling, so a low
+ * reading would let a quiet track clip; this margin keeps that boost on the
+ * safe side (it only ever narrows a boost). Bet 3's full-rate stereo peak,
+ * where the worker has one, is used as it is, with no margin.
+ */
+export const DJ_TRUE_PEAK_MARGIN_DB = 2;
+
 export interface DjAnalysis {
   /** decoded length */
   durationMs: number;
@@ -65,7 +77,7 @@ export interface DjAnalysis {
   peaks: Uint8Array;
   /** integrated loudness (mono downmix plus DJ_MONO_LUFS_OFFSET_DB), 2 decimals; null: silent */
   lufsIntegrated: number | null;
-  /** true peak of the mono downmix, dBTP, 2 decimals; null: silent */
+  /** true peak of the mono downmix plus DJ_TRUE_PEAK_MARGIN_DB (an upper bound for the guard), dBTP, 2 decimals; null: silent */
   truePeakDbtp: number | null;
   /** 'A minor' and its Camelot code '8A'; null with confidence under 0.25 */
   musicalKey: string | null;
@@ -200,7 +212,7 @@ export class DjAnalyzer {
     const lufs = loud?.lufsIntegrated;
     const measured = {
       lufsIntegrated: lufs != null ? round2(lufs + DJ_MONO_LUFS_OFFSET_DB) : null,
-      truePeakDbtp: loud?.truePeakDbtp != null ? round2(loud.truePeakDbtp) : null,
+      truePeakDbtp: loud?.truePeakDbtp != null ? round2(loud.truePeakDbtp + DJ_TRUE_PEAK_MARGIN_DB) : null,
       musicalKey: key?.musicalKey ?? null,
       camelotKey: key?.camelotKey ?? null,
       keyConfidence: key?.keyConfidence ?? null,

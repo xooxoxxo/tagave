@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { analyzeEbuR128 } from '../audio/ebur128.js';
-import { DJ_MONO_LUFS_OFFSET_DB, DJ_PEAK_BINS, DjAnalyzer, analyzePcm, peaksToUnit } from './analysis.js';
+import { DJ_MONO_LUFS_OFFSET_DB, DJ_PEAK_BINS, DJ_TRUE_PEAK_MARGIN_DB, DjAnalyzer, analyzePcm, peaksToUnit } from './analysis.js';
 import { gridError, synthChords, synthTrack, type SynthSpec } from './testSignals.js';
 
 interface Row { name: string; want: number; bpm: number | null; bpmErr: number; phaseMs: number; phaseMean: number; trimStartErr: number; trimEndErr: number; conf: number | null; msPerMin: number }
@@ -234,7 +234,7 @@ describe('dj analysis: the accuracy table', () => {
 });
 
 describe('dj analysis: key and loudness', () => {
-  it('a 1 kHz sine at 0.5 for 20 s: loudness is the mono value plus the stereo offset, peak −6 dBTP', () => {
+  it('a 1 kHz sine at 0.5 for 20 s: loudness is the mono value plus the stereo offset, peak −6 dBTP plus the margin', () => {
     const sr = 11025;
     const pcm = new Float32Array(20 * sr);
     for (let i = 0; i < pcm.length; i++) pcm[i] = 0.5 * Math.sin((2 * Math.PI * 1000 * i) / sr);
@@ -242,7 +242,20 @@ describe('dj analysis: key and loudness', () => {
     const mono = analyzeEbuR128(pcm, sr, 1);
     expect(DJ_MONO_LUFS_OFFSET_DB).toBe(3.01);
     expect(Math.abs(a.lufsIntegrated! - (mono.lufsIntegrated! + DJ_MONO_LUFS_OFFSET_DB))).toBeLessThan(0.5);
-    expect(Math.abs(a.truePeakDbtp! - -6.02)).toBeLessThan(0.3);
+    expect(DJ_TRUE_PEAK_MARGIN_DB).toBe(2);
+    expect(Math.abs(a.truePeakDbtp! - (-6.02 + DJ_TRUE_PEAK_MARGIN_DB))).toBeLessThan(0.3);
+  });
+
+  it('the true peak reads at least the margin above the mono decode it saw, so a boost never trusts a low reading', () => {
+    // a quiet track with one near-full-scale transient: the decode reads it at about -0.5 dBTP
+    const sr = 11025;
+    const pcm = new Float32Array(20 * sr);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = 0.05 * Math.sin((2 * Math.PI * 440 * i) / sr);
+    for (let i = 0; i < 64; i++) pcm[10 * sr + i] = 0.94 * Math.sin((2 * Math.PI * 440 * i) / sr);
+    const a = analyzePcm(pcm, sr);
+    const seen = analyzeEbuR128(pcm, sr, 1).truePeakDbtp!;
+    expect(a.truePeakDbtp! - seen).toBeGreaterThanOrEqual(DJ_TRUE_PEAK_MARGIN_DB - 0.01);
+    expect(a.truePeakDbtp!).toBeGreaterThan(1);
   });
 
   it('an A minor progression has the Camelot key 8A', () => {
