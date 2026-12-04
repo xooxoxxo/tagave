@@ -9,14 +9,21 @@ const source = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf
 
 describe('offline wiring', () => {
   it('Search and the Collection list wait 2 s for the server, then the pocket answers (answerWithPocket)', () => {
-    for (const file of ['../../app/shell/SearchModal.tsx', '../../features/collection/CollectionPage.tsx']) {
-      const tsx = source(file);
+    // Search's query lives in searchPocket.ts; the page computes `reachable` and hands it in
+    const search = source('../../app/shell/searchPocket.ts');
+    const collection = source('../../features/collection/CollectionPage.tsx');
+    for (const tsx of [search, collection]) {
       expect(tsx).toMatch(/answerWithPocket</);
       // offline or while the app is down, at once; a late server answer replaces the pocket's
       expect(tsx).toMatch(/isOnline: \(\) => reachable/);
-      expect(tsx).toMatch(/const reachable = pocketStatus\.online && !down;/);
       expect(tsx).toMatch(/queryClient\.setQueryData\(queryKey, /);
+      // an open tab gone offline in place still runs it (TanStack would pause an online-only query)
+      expect(tsx).toMatch(/networkMode: 'offlineFirst'/);
     }
+    for (const tsx of [source('../../app/shell/SearchModal.tsx'), collection]) {
+      expect(tsx).toMatch(/const reachable = pocketStatus\.online && !down;/);
+    }
+    expect(source('../../app/shell/SearchModal.tsx')).toMatch(/\.\.\.searchQuery\(queryClient, \{/);
   });
 
   it('a copy or a wantlist entry changed here syncs the pocket at once (pocketChanged)', () => {
@@ -28,7 +35,9 @@ describe('offline wiring', () => {
   });
 
   it('/auth/me falls back to the pocket index\'s person, never to an invented one', () => {
-    expect(source('../auth/useAuth.ts')).toMatch(/queryFn: meQueryFn\(queryClient\),/);
+    const auth = source('../auth/useAuth.ts');
+    expect(auth).toMatch(/queryFn: meQueryFn\(queryClient, deps\),/);
+    expect(auth).toMatch(/return useQuery\(meQuery\(queryClient\)\);/);
   });
 
   it('the down screen gives way to the offline line when the pocket index has rows', () => {

@@ -253,8 +253,17 @@ test.describe('pocket index', () => {
       });
       const page = context.pages()[0] ?? await context.newPage();
       await page.goto(`${PREVIEW}/collection`);
+      await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+      await page.reload();
+      await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
       await expect.poll(() => net.asked).toContain(`/api/v1/libraries/${LIBRARY.id}/pocket-index?buckets=a0`);
       await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('tagave-pocket-session') ?? 'null')?.id)).toBe(USER.id);
+      // the screens Search and the scanner open, kept by the worker (as an installed app has them)
+      await expect.poll(() => page.evaluate(async () => {
+        const urls: string[] = [];
+        for (const name of await caches.keys()) for (const req of await (await caches.open(name)).keys()) urls.push(new URL(req.url).pathname);
+        return ['SearchModal-', 'BarcodeScannerSheet-'].every((c) => urls.some((u) => u.startsWith(`/assets/${c}`)));
+      }), { timeout: 15_000 }).toBe(true);
       await expect(page.getByRole('heading', { name: 'Physical collection' })).toBeVisible({ timeout: 15_000 });
 
       // the network goes: the browser fires `offline`, TanStack's online manager pauses online-only work
