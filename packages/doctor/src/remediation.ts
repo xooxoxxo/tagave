@@ -72,7 +72,7 @@ export function remediationFor(check: Pick<Check, 'id' | 'status' | 'detail'>): 
     case 'publicHttps':
       return 'Put tagave behind https (your tunnel or reverse proxy) and set PUBLIC_URL to the https address.';
     case 'secondFactor':
-      return 'Ask each owner and editor to add a passkey or an authenticator app under Settings › Security.';
+      return 'Ask each owner and editor to turn on an authenticator app under Settings › Security. A passkey does not guard sign-in with a password.';
     case 'playerBind':
       return 'Set TAGAVE_PLAYER_BIND=127.0.0.1 in .env and run `docker compose up -d`.';
     case 'tunnel':

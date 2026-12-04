@@ -36,9 +36,12 @@ export async function checkSecondFactor(sql: postgres.Sql, env: NodeJS.ProcessEn
   const done = result('secondFactor', 'Second sign-in step', Date.now());
   const url = publicUrl(env);
   if (!url) return done('skip', 'PUBLIC_URL is not a public address');
-  // A passkey works only on the RP ID it was made for (checkPublicUrl warns
-  // about the others): one made for an earlier host is no second step here.
-  // A passkey with no recorded RP ID is counted, as checkPublicUrl does.
+  // An authenticator app guards every sign-in. A passkey guards only its own:
+  // Better Auth still signs a password in without a second step, so it counts
+  // only on an account with no password. It works only on the RP ID it was
+  // made for (checkPublicUrl warns about the others): one made for an earlier
+  // host is no second step here. A passkey with no recorded RP ID is counted,
+  // as checkPublicUrl does.
   const rpId = url.hostname;
   try {
     const rows = await sql<Array<{ n: number }>>`
@@ -46,10 +49,11 @@ export async function checkSecondFactor(sql: postgres.Sql, env: NodeJS.ProcessEn
         from users u
        where u.role in ('owner', 'editor') and u.disabled_at is null and u.removed_at is null
          and not (u.two_factor_enabled and exists (select 1 from auth_two_factors t where t.user_id = u.id and t.verified is not false))
-         and not exists (select 1 from auth_passkeys p where p.user_id = u.id and (p.rp_id is null or p.rp_id = ${rpId}))`;
+         and (exists (select 1 from auth_accounts a where a.user_id = u.id and a.provider_id = 'credential' and a.password is not null)
+              or not exists (select 1 from auth_passkeys p where p.user_id = u.id and (p.rp_id is null or p.rp_id = ${rpId})))`;
     const n = rows[0]?.n ?? 0;
     if (n === 0) return done('pass', 'Every owner and editor has one');
-    return done('warn', `${n} ${n === 1 ? 'owner or editor' : 'owners or editors'} without a second step`);
+    return done('warn', `${n} ${n === 1 ? 'owner or editor' : 'owners or editors'} can sign in without a second step`);
   } catch (err) {
     return done('warn', `Could not read accounts: ${err instanceof Error ? err.message : String(err)}`);
   }
