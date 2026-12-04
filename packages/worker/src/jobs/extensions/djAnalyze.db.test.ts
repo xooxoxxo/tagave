@@ -478,6 +478,25 @@ describe.skipIf(!ffmpegAvailable())('dj decode: loudness at the file\'s own rate
     }
   }, 60_000);
 
+  it('a cue track measures only its own window: a quiet cue before a loud one reads quiet', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tagave-djl-'));
+    try {
+      const pcm = new Float32Array(10 * sr);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = (i < 5 * sr ? 0.01 : 0.7) * Math.sin((2 * Math.PI * 440 * i) / sr);
+      const { file } = await stereoFile(dir, 'cues', pcm);
+      const quiet = new Float32Array(10 * sr);
+      for (let i = 0; i < 5 * sr; i++) quiet[2 * i] = quiet[2 * i + 1] = pcm[i]!;
+      const ref = analyzeEbuR128(quiet.subarray(0, 10 * sr), sr, 2);
+      const a = await djDecodeAndAnalyze(file, { startMs: 0, durationMs: 5000 }, { rootId: 'root-djl' });
+      expect(Math.abs(a.lufsIntegrated! - ref.lufsIntegrated!)).toBeLessThan(0.5);
+      expect(Math.abs(a.truePeakDbtp! - ref.truePeakDbtp!)).toBeLessThan(0.5);
+      const loud = await djDecodeAndAnalyze(file, { startMs: 5000, durationMs: null }, { rootId: 'root-djl' });
+      expect(loud.lufsIntegrated!).toBeGreaterThan(-10);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('a silent file has no loudness', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'tagave-djl-'));
     try {

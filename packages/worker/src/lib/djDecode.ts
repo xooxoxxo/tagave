@@ -87,10 +87,12 @@ export async function djAudioHash(path: string, window: DjWindow, opts: DjRunOpt
 export async function djDecodeAndAnalyze(path: string, window: DjWindow, opts: DjRunOptions): Promise<DjAnalysis> {
   const ffmpeg = ffmpegBin(opts.env);
   const args = ['-nostdin', '-hide_banner', '-nostats', '-v', 'info', '-threads', '1'];
+  // a cue track's window as input options: ebur128 sees only the track, never the start of the next
   if (window.startMs != null) args.push('-ss', (window.startMs / 1000).toFixed(3));
-  args.push('-i', path);
   if (window.startMs != null && window.durationMs != null) args.push('-t', (window.durationMs / 1000).toFixed(3));
-  args.push('-map', '0:a:0', '-vn', '-sn', '-dn', '-af', 'ebur128=peak=true:framelog=quiet',
+  args.push('-i', path);
+  // framelog=verbose: per-frame lines only at -v verbose, so none here (5.1 has no 'quiet')
+  args.push('-map', '0:a:0', '-vn', '-sn', '-dn', '-af', 'ebur128=peak=true:framelog=verbose',
     '-ac', '1', '-ar', String(DJ_SAMPLE_RATE), '-f', 'f32le', '-');
   const analyzer = new DjAnalyzer(DJ_SAMPLE_RATE);
   let carry: Buffer | null = null;
