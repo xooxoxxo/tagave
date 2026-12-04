@@ -104,3 +104,6 @@
   .grab { background: CanvasText; }
   .peek { border-color: ButtonText; }
 }
+
+/* a deck's echo, on: the key that turns it off, under its EQ */
+.echoOff { margin-top: var(--space-sm); }

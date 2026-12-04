@@ -25,10 +25,10 @@ import { MixesWellDrawer } from './dj/MixesWellDrawer';
 import { mixesWellSource, mixesWellStale, mixesWellTitle, useMixesWell, withoutQueued } from './useMixesWell';
 import type { ApiError } from '../../lib/api/api';
 import {
-  closeDecks, cueDeck, deckPosition, loadFreeDeck, nudgeCrossfader, openDecks, seekDeck, setAutoMix, setCrossfader, setFx, setPitch, toggleDeck, toggleHeardKill, toggleKill, toggleSync,
+  closeDecks, cueDeck, deckPosition, loadFreeDeck, playNextInDecks, nudgeCrossfader, openDecks, seekDeck, setAutoMix, setCrossfader, setFx, setPitch, toggleDeck, toggleHeardKill, toggleKill, toggleSync,
   useDecks, type DeckIndex,
 } from './djDecks';
-import { clearQueue, enqueueResolvedTracks, moveInQueue, playAt, removeFromQueue, usePlayerStore } from './engine';
+import { clearQueue, moveInQueue, playAt, removeFromQueue, usePlayerStore } from './engine';
 import type { EqBand } from './deckFx';
 
 const KILL_KEYS: Record<string, EqBand> = { 1: 'low', 2: 'mid', 3: 'high' };
@@ -132,7 +132,7 @@ function ConnectedDjView({ onClose }: { onClose: () => void }) {
           error={mixes.isError}
           stale={mixesWellStale(mixes.data, source)}
           onLoad={loadFreeDeck}
-          onPlayNext={(track) => { enqueueResolvedTracks([track], 'next'); }}
+          onPlayNext={playNextInDecks}
         />
       ) : null}
       mixesWellInfo={source && !off ? { count: listed?.items.length, camelotKey: listed?.source.camelotKey ?? null, bpm: listed?.source.bpm ?? null, title: mixesWellTitle(listed, source, heardTitle, seen.current) } : undefined}

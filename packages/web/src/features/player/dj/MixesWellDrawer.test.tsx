@@ -13,6 +13,7 @@ import { Button } from '../../../ui/primitives';
 import { MixesWellDrawer, keyRelation, pillText } from './MixesWellDrawer';
 import { mixesWellQuery, mixesWellSource, mixesWellStale, mixesWellTitle, withoutQueued } from '../useMixesWell';
 import { DjView } from './DjView';
+import { EchoOff } from './DjPhoneSheet';
 import { FX_DEFAULTS, cloneFx } from '../deckFx';
 import type { DeckView } from '../djDecks';
 
@@ -127,10 +128,15 @@ describe('the Mixes well query', () => {
   });
 
   it('asks again every 15 s while the source is being measured, a bounded number of times', () => {
-    const every = (pending: boolean, count: number) => (mixesWellQuery('t1', pending).refetchInterval as (q: { state: { dataUpdateCount: number } }) => number | false)({ state: { dataUpdateCount: count } });
-    expect(every(true, 1)).toBe(15_000);
-    expect(every(false, 1)).toBe(false);
-    expect(every(true, 20)).toBe(false);
+    type State = { dataUpdateCount: number; errorUpdateCount: number; error: unknown };
+    const every = (pending: boolean, state: Partial<State>) => (mixesWellQuery('t1', pending).refetchInterval as (q: { state: State }) => number | false)({ state: { dataUpdateCount: 0, errorUpdateCount: 0, error: null, ...state } });
+    expect(every(true, { dataUpdateCount: 1 })).toBe(15_000);
+    expect(every(false, { dataUpdateCount: 1 })).toBe(false);
+    expect(every(true, { dataUpdateCount: 20 })).toBe(false);
+    // failed polls count too, and a 404 (the module off) stops them
+    expect(every(true, { dataUpdateCount: 5, errorUpdateCount: 15 })).toBe(false);
+    expect(every(true, { dataUpdateCount: 1, errorUpdateCount: 1, error: { status: 404 } })).toBe(false);
+    expect(every(true, { dataUpdateCount: 1, errorUpdateCount: 1, error: { status: 503 } })).toBe(15_000);
   });
 
   it('the list is stale while it is for another track than the heard one', () => {
@@ -178,5 +184,19 @@ describe('the DJ view with Mixes well', () => {
     const mixes = renderToStaticMarkup(<DjView {...props} queue={<ol data-q="" />} mixesWell={<ul data-mw="" />} defaultPanel="mixes" />);
     expect(mixes).toContain('data-mw=""');
     expect(mixes).not.toContain('data-q=""');
+  });
+});
+
+describe('the phone EQ sheet: Echo', () => {
+  it('shows only while the deck\'s echo is on, and turns it off', () => {
+    expect(renderToStaticMarkup(<EchoOff letter="B" mix={0} onEcho={() => undefined} />)).toBe('');
+    const html = renderToStaticMarkup(<EchoOff letter="B" mix={0.3} onEcho={() => undefined} />);
+    expect(html).toContain('>Echo<');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-label="Deck B echo"');
+    const onEcho = vi.fn();
+    const el = EchoOff({ letter: 'B', mix: 0.3, onEcho }) as ReactElement<{ onClick: () => void }>;
+    el.props.onClick();
+    expect(onEcho).toHaveBeenCalledWith({ mix: 0 });
   });
 });

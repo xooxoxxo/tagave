@@ -17,7 +17,7 @@ const PENDING_MAX_ANSWERS = 20;
  * The query's options: by the track, kept a minute, off without a track.
  * When the heard track changes the last list stays until the new one comes
  * (mixesWellStale says so). While the source's analysis is pending it is
- * asked again every 15 s (a bounded number of times).
+ * asked again every 15 s (at most 20 answers or failures; never after a 404).
  */
 export function mixesWellQuery(localTrackId: string | null, pending = false) {
   return {
@@ -25,7 +25,12 @@ export function mixesWellQuery(localTrackId: string | null, pending = false) {
     queryFn: () => api.get<DjMixesWellView>(`/me/dj/mixes-well/${encodeURIComponent(localTrackId ?? '')}`),
     staleTime: 60_000,
     placeholderData: keepPreviousData,
-    refetchInterval: (query: { state: { dataUpdateCount: number } }) => (pending && query.state.dataUpdateCount < PENDING_MAX_ANSWERS ? PENDING_EVERY_MS : false),
+    refetchInterval: (query: { state: { dataUpdateCount: number; errorUpdateCount: number; error: Error | null } }) => {
+      const { dataUpdateCount, errorUpdateCount, error } = query.state;
+      // answers and failures alike count; the module off (404) ends it
+      if (!pending || (error as { status?: number } | null)?.status === 404) return false;
+      return dataUpdateCount + errorUpdateCount < PENDING_MAX_ANSWERS ? PENDING_EVERY_MS : false;
+    },
     enabled: localTrackId != null,
     retry: false,
   };

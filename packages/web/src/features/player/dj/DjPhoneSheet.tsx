@@ -1,6 +1,7 @@
 /**
  * The phone DJ view's sheet, opened: tabs EQ | Mixes well N. EQ is both
- * decks' Filter, Low, Mid and High with their kills, the heard deck first;
+ * decks' Filter, Low, Mid and High with their kills (and Echo, to turn it
+ * off, while a deck's echo is on), the heard deck first;
  * Mixes well is headed by the heard track ("With Undertow · 8A · 122 BPM")
  * and lists the suggestions (MixesWellDrawer, its actions stacked). Loaded
  * lazily by DjPortraitLayout the first time the sheet opens.
@@ -24,6 +25,17 @@ export interface DjPhoneSheetProps {
   deck: (i: DeckIndex) => DeckHandlers;
   mixesWell?: ReactNode;
   mixesWellInfo?: MixesWellInfo | undefined;
+}
+
+/**
+ * A deck's echo, on: one pressed key that turns it off (the echo's knobs are
+ * on the wide layout only). Nothing while it is off.
+ */
+export function EchoOff({ letter, mix, onEcho }: { letter: 'A' | 'B'; mix: number; onEcho: DeckHandlers['onEcho'] }) {
+  if (mix < 0.005) return null;
+  return (
+    <button type="button" className={[deckStyles.toggle, styles.echoOff].join(' ')} aria-pressed="true" aria-label={`Deck ${letter} echo`} onClick={() => onEcho({ mix: 0 })}>Echo</button>
+  );
 }
 
 export default function DjPhoneSheet({ open, onOpenChange, tab, onTab, returnFocus, state, deck, mixesWell, mixesWellInfo }: DjPhoneSheetProps) {
@@ -58,6 +70,7 @@ export default function DjPhoneSheet({ open, onOpenChange, tab, onTab, returnFoc
                 <span className={styles.eqTitle} dir="auto">{d.title || 'Empty'}</span>
               </div>
               <DeckEq letter={letter} deck={d} onFilter={h.onFilter} onBand={h.onBand} onKill={h.onKill} />
+              <EchoOff letter={letter} mix={d.fx.echo.mix} onEcho={h.onEcho} />
             </div>
           );
         })}
