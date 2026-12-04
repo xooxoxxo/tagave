@@ -75,8 +75,6 @@ function Drawer({ view, loading, error, freeDeck = 'B' }: DrawerArgs) {
 const meta = {
   title: 'Components/DJ Mixes well',
   component: Drawer,
-  // Baselines are rendered in the Linux Playwright image (Docker); until they are, these are axe-checked only.
-  tags: ['no-shot'],
   parameters: { docs: { description: { component: 'Mixes well: tracks that mix with the heard deck\'s track. Each row: Camelot · BPM, the key relation, title, artist, Load deck <free deck>, Play next. A tab beside Queue on a desktop; the list in the phone\'s sheet.' } } },
 } satisfies Meta<typeof Drawer>;
 export default meta;
