@@ -24,6 +24,7 @@ const PLAYER_ENV = {
   TAGAVE_PLAYER_USER: 'admin',
   TAGAVE_PLAYER_PASSWORD: 'nav-admin-pw',
   APP_SECRET: 'test-app-secret-'.padEnd(48, 'g'),
+  ALLOW_INSECURE_HTTP: 'true',
 } as const;
 
 describe.skipIf(!url)('bearer sessions (integration)', () => {
@@ -43,7 +44,6 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization } });
 
   beforeAll(async () => {
-    process.env.ALLOW_INSECURE_HTTP = 'true';
     for (const [k, v] of Object.entries(PLAYER_ENV)) {
       savedEnv[k] = process.env[k];
       process.env[k] = v;
@@ -88,6 +88,19 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     expect(probe.statusCode).toBe(200);
     const [session] = await sql<{ id: string }[]>`select id from auth_sessions where token = ${rawToken}`;
     expect(probe.json().sessionId).toBe(session!.id);
+  });
+
+  it('a cookie sign-in never hands the session token to page scripts', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-in/email',
+      headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json' },
+      payload: { email: owner.email, password: owner.password },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(cookieJar(res.headers['set-cookie'])).not.toEqual({});
+    expect(res.headers['set-auth-token']).toBeUndefined();
+    expect(String(res.headers['access-control-expose-headers'] ?? '')).not.toMatch(/set-auth-token/i);
   });
 
   it('bad bearer is 401', async () => {

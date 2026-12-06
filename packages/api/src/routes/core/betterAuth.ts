@@ -177,6 +177,14 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       const isCallback = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '') === OIDC_CALLBACK;
       response.headers.forEach((value: string, key: string) => {
         if (key === 'set-cookie' || key === 'content-length') return;
+        // The bearer plugin copies the session token into a header page
+        // scripts could read; in a browser it stays in the httpOnly cookie.
+        if (key === 'set-auth-token') return;
+        if (key === 'access-control-expose-headers') {
+          const kept = value.split(',').map((h) => h.trim()).filter((h) => h && h.toLowerCase() !== 'set-auth-token');
+          if (kept.length > 0) reply.header(key, kept.join(', '));
+          return;
+        }
         if (isCallback && key === 'location') {
           const origin = getAuthHandle().env.publicUrl.origin;
           const out = genericCallbackLocation(value, origin);
