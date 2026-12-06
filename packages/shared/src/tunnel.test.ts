@@ -11,7 +11,7 @@ import {
 describe('tunnel shapes', () => {
   it('lists the steps in order', () => {
     expect(TUNNEL_ENABLE_STEPS).toEqual(['preflight', 'token', 'connect', 'reach', 'switch', 'verify', 'rollback']);
-    expect(TUNNEL_DISABLE_STEPS).toEqual(['preflight', 'stop', 'config', 'verify', 'rollback']);
+    expect(TUNNEL_DISABLE_STEPS).toEqual(['preflight', 'switch', 'confirm', 'stop', 'rollback']);
   });
 
   it('takes the token from a pasted dashboard command', () => {

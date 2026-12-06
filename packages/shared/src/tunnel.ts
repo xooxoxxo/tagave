@@ -8,8 +8,12 @@ import type { UpdateLogLine, UpdateRunStatus, UpdateStepStatus } from './updater
 
 /** The steps of turning the tunnel on, in order. `rollback` only runs after a failure. */
 export const TUNNEL_ENABLE_STEPS = ['preflight', 'token', 'connect', 'reach', 'switch', 'verify', 'rollback'] as const;
-/** The steps of turning the tunnel off, in order. `rollback` only runs after a failure. */
-export const TUNNEL_DISABLE_STEPS = ['preflight', 'stop', 'config', 'verify', 'rollback'] as const;
+/**
+ * The steps of turning the tunnel off, in order: the app moves to the return
+ * address with cloudflared still running, then waits for a sign-in there
+ * before cloudflared stops. `rollback` only runs after a failure or a timeout.
+ */
+export const TUNNEL_DISABLE_STEPS = ['preflight', 'switch', 'confirm', 'stop', 'rollback'] as const;
 export type TunnelStepId = (typeof TUNNEL_ENABLE_STEPS)[number] | (typeof TUNNEL_DISABLE_STEPS)[number];
 
 /** One step of a tunnel run. */
@@ -35,6 +39,8 @@ export interface TunnelRun {
   log: UpdateLogLine[];
   /** Why the run failed or rolled back, in one sentence. */
   reason: string | null;
+  /** While a turn-off run waits at `confirm`: when it gives up and puts the tunnel back. Otherwise null. */
+  confirmBy: string | null;
 }
 
 /** The tunnel as the updater knows it. */

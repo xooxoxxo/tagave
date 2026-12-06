@@ -3,32 +3,42 @@
  * the updater tells about the tunnel (GET /v1/tunnel). Turning it on is
  * tunnel.ts; tunnelBase.ts holds what both share.
  *
+ * On the tunnel the session cookie is https-only, so a browser signs in only
+ * through the tunnel. Stopping cloudflared first could strand an owner who is
+ * away, so the run switches the address first and stops cloudflared only once
+ * the owner has signed in at the return address.
+ *
  *   preflight  role all or app, the tunnel profile on, the address to go
- *              back to http or https with no path (not the tunnel's own),
- *              compose reads its configuration. Nothing has changed yet.
+ *              back to given (no fallback), http or https with no path, not
+ *              the tunnel's own; compose reads its configuration. Nothing has
+ *              changed yet.
+ *   switch     .env with PUBLIC_URL the return address and the tunnel's
+ *              address out of ALLOWED_ORIGINS (tunnelSwitchBackEnv); the
+ *              profile and TAGAVE_TUNNEL_URL stay, so cloudflared keeps
+ *              running. The app (and the player) restarted, the app healthy.
+ *   confirm    confirmBy = now + 10 minutes, saved; waits for confirm() (the
+ *              owner signed in at the return address) on the injected clock.
+ *              No sign-in in time rolls back: "Nobody signed in at <address>
+ *              within 10 minutes".
  *   stop       cloudflared stopped and removed, then no container of this
  *              install's tunnel service left (remove_tunnel_container in
- *              install-tagave.sh). A failure here starts cloudflared again
- *              (compose up -d, harmless when it still runs) and ends the run
- *              `failed`: .env and the token are untouched. With no container
- *              to begin with, nothing is removed or started again later; a
- *              container compose does not declare is removed but cannot be
- *              started again, and the reason says so.
- *   config     .env as disable-tunnel writes it, with PUBLIC_URL the address
- *              the owner picked (tunnelOffEnv); secrets/tunnel-token deleted
- *              when asked, now that no cloudflared uses it
- *   verify     the app (and the player) restarted, the app healthy
+ *              install-tagave.sh); then the profile out and TAGAVE_TUNNEL_URL
+ *              cleared (tunnelStopEnv), and secrets/tunnel-token deleted when
+ *              asked. With no container to begin with, nothing is removed or
+ *              started again later; a container compose does not declare is
+ *              removed but cannot be started again, and the reason says so.
  *
- * A failure after the stop rolls back: .env as it was (from memory), the
- * deleted token written back, cloudflared started, the app restarted when
- * this run restarted it. The token is read only when it is to be deleted,
- * kept in memory for the roll back, and masked in everything the run writes.
+ * A failure (or the timeout) after the switch rolls back: .env as it was
+ * (from memory), the deleted token written back, cloudflared started again
+ * when this run asked compose to stop it, the app restarted. The token is
+ * read only when it is to be deleted, kept in memory for the roll back, and
+ * masked in everything the run writes.
  */
 import * as nodeFs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
-import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelOffEnv } from './tunnelEnv.js';
+import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
 import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
 
 export interface TunnelOffInput {
@@ -39,8 +49,13 @@ export interface TunnelOffInput {
 /** The compose project when .env names none (modules.ts reads it the same way). */
 const DEFAULT_PROJECT = 'tagave';
 
+/** How long the run waits at confirm for a sign-in at the return address. */
+export const CONFIRM_TIMEOUT_MS = 10 * 60_000;
+
 export class TunnelOffOperation extends TunnelRunBase {
   private originalEnv: string | null = null;
+  /** .env as the switch wrote it; the stop builds on it. */
+  private switchedEnv: string | null = null;
   private tunnelService = true;
   /** The token file and its owner and mode, read only when it is to be deleted. */
   private savedToken: { text: string; uid: number; gid: number; mode: number } | null = null;
@@ -51,6 +66,8 @@ export class TunnelOffOperation extends TunnelRunBase {
   private removedUndeclared = false;
   private envWritten = false;
   private tokenDeleted = false;
+  /** Set by confirm() while the run waits at confirm; the wait reads it. */
+  private confirmed = false;
 
   constructor(base: TunnelBaseDeps, run: TunnelRun, private readonly input: TunnelOffInput) {
     super(base, run);
@@ -60,10 +77,20 @@ export class TunnelOffOperation extends TunnelRunBase {
   async execute(): Promise<TunnelRun> {
     return this.drive([
       ['preflight', () => this.preflight()],
+      ['switch', () => this.switchBack()],
+      ['confirm', () => this.waitForSignIn()],
       ['stop', () => this.stop()],
-      ['config', () => this.config()],
-      ['verify', () => this.verify()],
     ]);
+  }
+
+  /**
+   * The owner signed in at the return address. True only while the run waits
+   * at confirm (the stop then follows); false before, after, or once it ended.
+   */
+  confirm(): boolean {
+    if (this.run.status !== 'running' || this.step('confirm').status !== 'running') return false;
+    this.confirmed = true;
+    return true;
   }
 
   // -- steps ---------------------------------------------------------------------------
@@ -76,6 +103,7 @@ export class TunnelOffOperation extends TunnelRunBase {
     if (role !== 'all' && role !== 'app') this.fail('this computer runs only the file worker; turn the tunnel off on the app computer');
     if (!hasProfile(env, 'tunnel')) this.fail('the tunnel is already off');
     const back = this.run.publicUrl;
+    if (back === '') this.fail('the address to go back to is required, like http://192.168.1.10:3100');
     if (!TUNNEL_BACK_ADDRESS_RE.test(back)) this.fail('the address to go back to must be http or https with no path, like http://192.168.1.10:3100');
     if (back === normalizeTunnelAddress(envGet(env, 'PUBLIC_URL') ?? '')) {
       this.fail(`${back} is the tunnel's address: pick the one tagave answers at without it, like http://192.168.1.10:3100`);
@@ -107,7 +135,54 @@ export class TunnelOffOperation extends TunnelRunBase {
     return res.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
   }
 
+  private async switchBack(): Promise<void> {
+    const next = tunnelSwitchBackEnv(this.originalEnv!, this.run.publicUrl);
+    this.switchedEnv = next;
+    this.envWritten = true;
+    await writeFileAtomic(this.envPath, next);
+    this.log('info', `PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')} in .env (old file kept as .env.bak); cloudflared keeps running`);
+    await this.restartApp(next);
+    this.log('info', `tagave answers healthy at ${this.run.publicUrl}`);
+  }
+
+  private async waitForSignIn(): Promise<void> {
+    const deadline = this.now().getTime() + CONFIRM_TIMEOUT_MS;
+    this.run.confirmBy = new Date(deadline).toISOString();
+    this.log('info', `waiting for a sign-in at ${this.run.publicUrl} until ${this.run.confirmBy}`);
+    await this.persist();
+    try {
+      while (!this.confirmed) {
+        if (this.now().getTime() >= deadline) this.fail(`Nobody signed in at ${this.run.publicUrl} within 10 minutes`);
+        await this.sleep(this.base.config.pollMs);
+      }
+    } finally {
+      this.run.confirmBy = null;
+    }
+    this.log('info', `signed in at ${this.run.publicUrl}`);
+  }
+
   private async stop(): Promise<void> {
+    await this.removeCloudflared();
+    const next = tunnelStopEnv(this.switchedEnv!);
+    await writeFileAtomic(this.envPath, next);
+    this.log('info', `COMPOSE_PROFILES=${envGet(next, 'COMPOSE_PROFILES')}, TAGAVE_TUNNEL_URL cleared in .env`);
+    if (!this.input.deleteToken) {
+      if (await nodeFs.stat(this.tokenPath).catch(() => null)) {
+        this.log('info', `the token stays in ${TOKEN_FILE}, so turning the tunnel on again can reuse it`);
+      }
+      return;
+    }
+    if (this.savedToken) {
+      this.tokenDeleted = true;
+      await nodeFs.unlink(this.tokenPath);
+      this.log('info', `deleted ${TOKEN_FILE}`);
+    }
+    await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err;
+    });
+  }
+
+  private async removeCloudflared(): Promise<void> {
     let ids = await this.tunnelContainers();
     if (!ids.length) {
       this.log('info', 'no cloudflared container to remove');
@@ -132,32 +207,6 @@ export class TunnelOffOperation extends TunnelRunBase {
     this.log('info', 'cloudflared is stopped and removed');
   }
 
-  private async config(): Promise<void> {
-    const next = tunnelOffEnv(this.originalEnv!, this.run.publicUrl);
-    this.envWritten = true;
-    await writeFileAtomic(this.envPath, next);
-    this.log('info', `COMPOSE_PROFILES=${envGet(next, 'COMPOSE_PROFILES')}, TAGAVE_TUNNEL_URL cleared, PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')} in .env (old file kept as .env.bak)`);
-    if (!this.input.deleteToken) {
-      if (await nodeFs.stat(this.tokenPath).catch(() => null)) {
-        this.log('info', `the token stays in ${TOKEN_FILE}, so turning the tunnel on again can reuse it`);
-      }
-      return;
-    }
-    if (this.savedToken) {
-      this.tokenDeleted = true;
-      await nodeFs.unlink(this.tokenPath);
-      this.log('info', `deleted ${TOKEN_FILE}`);
-    }
-    await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== 'ENOENT') throw err;
-    });
-  }
-
-  private async verify(): Promise<void> {
-    await this.restartApp((await readText(this.envPath)) ?? '');
-    this.log('info', `tagave answers healthy; its address is ${this.run.publicUrl}`);
-  }
-
   // -- endings -------------------------------------------------------------------------
 
   protected changed(): boolean {
@@ -167,15 +216,6 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** Why cloudflared stays down after a failure, when this install's compose files do not declare it. */
   private get cannotRestart(): string {
     return "cloudflared was removed, and this release's compose files cannot start it again. Update tagave, then in the install folder run ./install-tagave.sh enable-tunnel";
-  }
-
-  /** A failure up to the stop: cloudflared started again, so nothing has changed. */
-  protected override async unchanged(reason: string): Promise<string> {
-    if (this.removedUndeclared) return `${reason}. .env and the token are as they were, but ${this.cannotRestart}`;
-    if (!this.tunnelStopped) return super.unchanged(reason);
-    const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
-    if (up.code === 0) return super.unchanged(reason);
-    return `${reason}. cloudflared could not be started again (${tail(up.stderr, 3)}); .env and the token are as they were. In the install folder, run ./install-tagave.sh enable-tunnel`;
   }
 
   protected async rollback(reason: string): Promise<void> {

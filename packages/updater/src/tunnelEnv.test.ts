@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as shared from '@tagave/shared/tunnel';
-import { envGet } from './envFile.js';
+import { envGet, envSet } from './envFile.js';
 import {
   TUNNEL_ADDRESS_RE,
   TUNNEL_BACK_ADDRESS_RE,
@@ -11,6 +11,8 @@ import {
   normalizeTunnelAddress,
   tunnelConnectEnv,
   tunnelOffEnv,
+  tunnelStopEnv,
+  tunnelSwitchBackEnv,
   tunnelOnEnv,
   tunnelTokenFrom,
 } from './tunnelEnv.js';
@@ -129,25 +131,64 @@ describe('tunnelConnectEnv', () => {
 });
 
 describe('tunnelOffEnv', () => {
-  it('takes the profile out, goes back to the given address and keeps the tunnel address as an origin', () => {
-    const on = tunnelOnEnv(envOf({ COMPOSE_PROFILES: 'app,player', PUBLIC_URL: 'http://192.168.1.10:3100' }), {
+  const on = () =>
+    tunnelOnEnv(envOf({ COMPOSE_PROFILES: 'app,player', PUBLIC_URL: 'http://192.168.1.10:3100', ALLOWED_ORIGINS: 'http://nas.local:3100' }), {
       publicUrl: 'https://music.example.com',
       tunnelUser: '',
       playerLocalOnly: true,
     });
-    const out = tunnelOffEnv(on, 'HTTP://192.168.1.10:3100/');
+
+  it('takes the profile out, goes back to the given address and drops the tunnel address from the origins', () => {
+    const before = envSet(on(), 'ALLOWED_ORIGINS', 'http://nas.local:3100,https://music.example.com');
+    const out = tunnelOffEnv(before, 'HTTP://192.168.1.10:3100/');
     expect(envGet(out, 'COMPOSE_PROFILES')).toBe('app,player');
     expect(envGet(out, 'PUBLIC_URL')).toBe('http://192.168.1.10:3100');
-    expect(envGet(out, 'ALLOWED_ORIGINS')).toBe('https://music.example.com');
+    expect(envGet(out, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
     // as disable-tunnel: the app must not look for a tunnel that is gone
     expect(envGet(out, 'TAGAVE_TUNNEL_URL')).toBe('');
     for (const k of ['TAGAVE_TUNNEL_USER', 'TAGAVE_PLAYER_BIND', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PRE_TUNNEL_URL']) {
-      expect(envGet(out, k)).toBe(envGet(on, k));
+      expect(envGet(out, k)).toBe(envGet(before, k));
     }
+  });
+
+  it('does not add the tunnel address as an origin', () => {
+    expect(envGet(tunnelOffEnv(on(), 'http://192.168.1.10:3100'), 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+  });
+
+  it('is the switch and then the stop', () => {
+    const e = on();
+    expect(tunnelOffEnv(e, 'http://192.168.1.10:3100')).toBe(tunnelStopEnv(tunnelSwitchBackEnv(e, 'http://192.168.1.10:3100')));
   });
 
   it('refuses an address with a path', () => {
     expect(() => tunnelOffEnv('COMPOSE_PROFILES=app,tunnel\n', 'http://h:3100/x')).toThrow();
+  });
+});
+
+describe('tunnelSwitchBackEnv', () => {
+  it('moves the address back and drops the tunnel origin, with the profile and the tunnel URL kept', () => {
+    const e = envOf({
+      COMPOSE_PROFILES: 'app,player,tunnel',
+      PUBLIC_URL: 'https://music.example.com',
+      ALLOWED_ORIGINS: 'https://music.example.com,http://nas.local:3100,https://old.example.com',
+      TAGAVE_TUNNEL_URL: 'http://tunnel:2000',
+    });
+    const out = tunnelSwitchBackEnv(e, 'http://192.168.1.10:3100/');
+    expect(envGet(out, 'COMPOSE_PROFILES')).toBe('app,player,tunnel');
+    expect(envGet(out, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(envGet(out, 'PUBLIC_URL')).toBe('http://192.168.1.10:3100');
+    expect(envGet(out, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100,https://old.example.com');
+  });
+
+  it('refuses an address with a path', () => {
+    expect(() => tunnelSwitchBackEnv('PUBLIC_URL=https://a.com\n', 'http://h:3100/x')).toThrow();
+  });
+});
+
+describe('tunnelStopEnv', () => {
+  it('takes only the profile out and clears the tunnel URL', () => {
+    const e = envOf({ COMPOSE_PROFILES: 'app,tunnel,player', PUBLIC_URL: 'http://h:3100', TAGAVE_TUNNEL_URL: 'http://tunnel:2000', ALLOWED_ORIGINS: 'http://x' });
+    expect(tunnelStopEnv(e)).toBe(envOf({ COMPOSE_PROFILES: 'app,player', PUBLIC_URL: 'http://h:3100', TAGAVE_TUNNEL_URL: '', ALLOWED_ORIGINS: 'http://x' }));
   });
 });
 

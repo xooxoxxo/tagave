@@ -42,7 +42,7 @@ export interface TunnelBaseDeps {
 
 // Copies of @tagave/shared's lists (the image has no runtime packages); the types keep them equal.
 const ENABLE: typeof TUNNEL_ENABLE_STEPS = ['preflight', 'token', 'connect', 'reach', 'switch', 'verify', 'rollback'];
-const DISABLE: typeof TUNNEL_DISABLE_STEPS = ['preflight', 'stop', 'config', 'verify', 'rollback'];
+const DISABLE: typeof TUNNEL_DISABLE_STEPS = ['preflight', 'switch', 'confirm', 'stop', 'rollback'];
 
 /** cloudflared's own user in its image: the token file's owner on rootful Docker. */
 export const CLOUDFLARED_UID = 65532;
@@ -65,9 +65,9 @@ function labels(action: 'enable' | 'disable', publicUrl: string): Partial<Record
       }
     : {
         preflight: 'Check the tunnel is on',
+        switch: "Switch tagave's address and restart",
+        confirm: `Sign in at ${publicUrl}`,
         stop: 'Stop cloudflared',
-        config: 'Take it out of the configuration',
-        verify: 'Restart the app and check it',
         rollback: 'Roll back',
       };
 }
@@ -86,6 +86,7 @@ export function newTunnelRun(id: string, action: 'enable' | 'disable', publicUrl
     steps: (action === 'enable' ? ENABLE : DISABLE).map((s): TunnelStep => ({ id: s, label: names[s]!, status: 'pending', startedAt: null, finishedAt: null })),
     log: [],
     reason: null,
+    confirmBy: null,
   };
 }
 

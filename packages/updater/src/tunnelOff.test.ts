@@ -89,11 +89,6 @@ function fakeDocker(o: FakeOptions = {}) {
   return { docker, calls, lines, running: () => up };
 }
 
-function clock() {
-  let t = Date.parse('2026-12-06T10:00:00Z');
-  return { now: () => new Date(t), sleep: async (ms: number) => { t += ms; } };
-}
-
 async function filesUnder(dir: string): Promise<string[]> {
   const out: string[] = [];
   for (const e of await readdir(dir, { withFileTypes: true })) {
@@ -122,58 +117,154 @@ describe('tunnel turn off', () => {
 
   const env = () => readFile(join(dir, '.env'), 'utf8');
   const tokenPath = () => join(dir, 'secrets', 'tunnel-token');
-  const turnOff = (
+  const confirmRunning = (op: TunnelOffOperation) => op.run.steps.find((s) => s.id === 'confirm')!.status === 'running';
+
+  /**
+   * A turn-off run. `confirmAfterMs`: the owner signs in that long after the
+   * wait starts (null: never). Every sleep advances the fake clock.
+   */
+  const start = (
     fake: ReturnType<typeof fakeDocker>,
-    input: { deleteToken: boolean; publicUrl?: string },
+    input: { deleteToken: boolean; publicUrl?: string; confirmAfterMs?: number | null },
     health: TunnelBaseDeps['app']['health'] = async () => ({ ok: true, detail: 'ok' }),
   ) => {
-    const c = clock();
+    let t = Date.parse('2026-12-06T10:00:00Z');
+    const now = () => new Date(t);
+    const confirmAfter = input.confirmAfterMs === undefined ? 0 : input.confirmAfterMs;
+    let waitingSince: number | null = null;
+    const confirms: boolean[] = [];
+    const holder: { op?: TunnelOffOperation } = {};
+    const sleep = async (ms: number) => {
+      t += ms;
+      const op = holder.op!;
+      if (!confirmRunning(op)) return;
+      waitingSince ??= t - ms;
+      if (confirmAfter !== null && t - waitingSince >= confirmAfter) confirms.push(op.confirm());
+    };
     const deps: TunnelBaseDeps = {
       installDir: dir,
       docker: fake.docker,
       app: { health, versions: async () => null },
       config: { healthTimeoutMs: 600_000, readyTimeoutMs: 60_000, reachTimeoutMs: 60_000, pollMs: 2_000, commandTimeoutMs: 1000 },
       save: async (r) => { saved.push(r); },
-      now: c.now,
-      sleep: c.sleep,
+      now,
+      sleep,
       chown: async (p, uid, gid) => { chowns.push([relative(dir, p), uid, gid]); },
     };
-    const run = newTunnelRun('off1', 'disable', input.publicUrl ?? BACK, c.now());
-    return new TunnelOffOperation(deps, run, { deleteToken: input.deleteToken }).execute();
+    const run = newTunnelRun('off1', 'disable', input.publicUrl ?? BACK, now());
+    const op = new TunnelOffOperation(deps, run, { deleteToken: input.deleteToken });
+    holder.op = op;
+    return { op, confirms, now };
   };
+  const turnOff = (...args: Parameters<typeof start>) => start(...args).op.execute();
+  const failSwitch = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
+  const statuses = (run: TunnelRun) => run.steps.map((s) => `${s.id}:${s.status}`);
 
   it('disable: step labels', () => {
     const run = newTunnelRun('x', 'disable', `${BACK}/`, new Date());
     expect(run.publicUrl).toBe(BACK);
+    expect(run.confirmBy).toBeNull();
     expect(run.steps.map((s) => [s.id, s.label])).toEqual([
       ['preflight', 'Check the tunnel is on'],
+      ['switch', "Switch tagave's address and restart"],
+      ['confirm', `Sign in at ${BACK}`],
       ['stop', 'Stop cloudflared'],
-      ['config', 'Take it out of the configuration'],
-      ['verify', 'Restart the app and check it'],
       ['rollback', 'Roll back'],
     ]);
+    expect(newTunnelRun('y', 'enable', ADDRESS, new Date()).confirmBy).toBeNull();
   });
 
-  it('disable: removes tunnel, profile off, PUBLIC_URL set, token kept', async () => {
+  it('disable: switches the address with cloudflared running, waits for the sign-in, then stops cloudflared', async () => {
     const fake = fakeDocker();
-    const run = await turnOff(fake, { deleteToken: false });
+    const runningAtSwitch: boolean[] = [];
+    const envAtSwitch: string[] = [];
+    const health = async () => {
+      runningAtSwitch.push(fake.running());
+      envAtSwitch.push(await env());
+      return { ok: true, detail: 'ok' };
+    };
+    const { op, confirms } = start(fake, { deleteToken: false, confirmAfterMs: 60_000 }, health);
+    const run = await op.execute();
     expect(run.status).toBe('succeeded');
-    expect(run.steps.map((s) => `${s.id}:${s.status}`)).toEqual(['preflight:done', 'stop:done', 'config:done', 'verify:done', 'rollback:skipped']);
+    expect(statuses(run)).toEqual(['preflight:done', 'switch:done', 'confirm:done', 'stop:done', 'rollback:skipped']);
+    expect(confirms).toEqual([true]);
+    // the switch: the new address, the tunnel address no longer an origin, cloudflared still running
+    expect(runningAtSwitch.length).toBeGreaterThan(0);
+    expect(runningAtSwitch.every(Boolean)).toBe(true);
+    const sw = envAtSwitch[0]!;
+    expect(envGet(sw, 'PUBLIC_URL')).toBe(BACK);
+    expect(envGet(sw, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+    expect(envGet(sw, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
+    expect(envGet(sw, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    // the app restarts once, before cloudflared is stopped
     const l = fake.lines();
+    const upAt = l.indexOf('compose up -d app player');
     const rmAt = l.indexOf('compose --profile tunnel rm --stop --force tunnel');
     const psAt = l.lastIndexOf('ps -a -q --filter label=com.docker.compose.project=t1 --filter label=com.docker.compose.service=tunnel');
-    const upAt = l.indexOf('compose up -d app player');
-    expect(rmAt).toBeGreaterThan(-1);
+    expect(l.filter((x) => x === 'compose up -d app player')).toHaveLength(1);
+    expect(rmAt).toBeGreaterThan(upAt);
     expect(psAt).toBeGreaterThan(rmAt);
-    expect(upAt).toBeGreaterThan(psAt);
     expect(fake.running()).toBe(false);
     const e = await env();
     expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player');
     expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('');
     expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
-    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe(`http://nas.local:3100,${ADDRESS}`);
+    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
     expect(saved.at(-1)!.status).toBe('succeeded');
+    expect(saved.at(-1)!.confirmBy).toBeNull();
+  });
+
+  it('disable: the deadline is saved while the run waits at confirm', async () => {
+    const { op, now } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: 4_000 });
+    const startedAt = now().getTime();
+    await op.execute();
+    const waiting = saved.find((r) => r.steps.find((s) => s.id === 'confirm')!.status === 'running' && r.confirmBy !== null);
+    expect(waiting).toBeDefined();
+    // the switch's health check answers at once on this fake clock
+    expect(Date.parse(waiting!.confirmBy!)).toBe(startedAt + 10 * 60_000);
+  });
+
+  it('disable: nobody signs in within 10 minutes → .env back, the app restarted, cloudflared never stopped', async () => {
+    const fake = fakeDocker();
+    const { op, confirms } = start(fake, { deleteToken: true, confirmAfterMs: null });
+    const run = await op.execute();
+    expect(run.status).toBe('rolled_back');
+    expect(run.reason).toBe(`Nobody signed in at ${BACK} within 10 minutes`);
+    expect(statuses(run)).toEqual(['preflight:done', 'switch:done', 'confirm:failed', 'stop:skipped', 'rollback:done']);
+    expect(confirms).toEqual([]);
+    expect(await env()).toBe(ENV_ON);
+    expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+    expect(fake.running()).toBe(true);
+    const l = fake.lines();
+    expect(l.some((x) => x.includes(' rm ') || x.startsWith('rm '))).toBe(false);
+    expect(l.filter((x) => x === 'compose up -d app player')).toHaveLength(2);
+    expect(run.confirmBy).toBeNull();
+    expect(op.confirm()).toBe(false);
+  });
+
+  it('disable: a sign-in just before the deadline still stops cloudflared', async () => {
+    const fake = fakeDocker();
+    const run = await turnOff(fake, { deleteToken: false, confirmAfterMs: 10 * 60_000 - 2_000 });
+    expect(run.status).toBe('succeeded');
+    expect(fake.running()).toBe(false);
+  });
+
+  it('disable: confirm() is false before the run, during the switch and after it', async () => {
+    const fake = fakeDocker();
+    let duringSwitch: boolean | null = null;
+    const holder: { op?: TunnelOffOperation } = {};
+    const health = async () => {
+      duringSwitch ??= holder.op!.confirm();
+      return { ok: true, detail: 'ok' };
+    };
+    const { op } = start(fake, { deleteToken: false }, health);
+    holder.op = op;
+    expect(op.confirm()).toBe(false);
+    const run = await op.execute();
+    expect(run.status).toBe('succeeded');
+    expect(duringSwitch).toBe(false);
+    expect(op.confirm()).toBe(false);
   });
 
   it('disable: a cloudflared an older compose file left is removed by id', async () => {
@@ -192,19 +283,20 @@ describe('tunnel turn off', () => {
     await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
   });
 
-  it('disable: tunnel still listed after rm → failed, nothing changed', async () => {
+  it('disable: tunnel still listed after rm → rolled back: cloudflared started again, .env back', async () => {
     const fake = fakeDocker({ stuck: true });
     const run = await turnOff(fake, { deleteToken: true });
-    expect(run.status).toBe('failed');
+    expect(run.status).toBe('rolled_back');
     expect(run.steps.find((s) => s.id === 'stop')!.status).toBe('failed');
-    expect(run.reason).toMatch(/^cloudflared is still there after removing it.*docker rm --force c0ffee000001.*Nothing was changed\.$/);
+    expect(run.reason).toMatch(/^cloudflared is still there after removing it.*docker rm --force c0ffee000001/);
     expect(await env()).toBe(ENV_ON);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
-    await expect(stat(join(dir, '.env.bak'))).rejects.toThrow();
-    expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
-    // cloudflared is started again, as it was
-    expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
     expect(fake.running()).toBe(true);
+    const l = fake.lines();
+    const tunnelUp = l.lastIndexOf('compose --profile tunnel up -d --no-deps tunnel');
+    expect(tunnelUp).toBeGreaterThan(l.indexOf('compose --profile tunnel rm --stop --force tunnel'));
+    expect(l.filter((x) => x === 'compose up -d app player')).toHaveLength(2);
+    expect(l.lastIndexOf('compose up -d app player')).toBeGreaterThan(tunnelUp);
   });
 
   it('disable: the tunnel is off → failed in preflight, nothing sent', async () => {
@@ -216,6 +308,15 @@ describe('tunnel turn off', () => {
     expect(fake.lines().some((l) => l.includes(' rm ') || l.includes(' up '))).toBe(false);
   });
 
+  it('disable: no address to go back to → failed in preflight, no fallback', async () => {
+    const fake = fakeDocker();
+    const run = await turnOff(fake, { deleteToken: false, publicUrl: '' });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toBe('the address to go back to is required, like http://192.168.1.10:3100. Nothing was changed.');
+    expect(await env()).toBe(ENV_ON);
+    expect(fake.lines().some((l) => l.includes(' rm ') || l.includes(' up '))).toBe(false);
+  });
+
   it('disable: going back to the tunnel address itself is refused', async () => {
     const run = await turnOff(fakeDocker(), { deleteToken: false, publicUrl: `${ADDRESS}/` });
     expect(run.status).toBe('failed');
@@ -223,25 +324,19 @@ describe('tunnel turn off', () => {
     expect(await env()).toBe(ENV_ON);
   });
 
-  it('disable: app never healthy → rolled_back: .env, the deleted token and the tunnel back, app restarted', async () => {
+  it('disable: app never healthy after the switch → rolled_back: .env back, app restarted, cloudflared untouched', async () => {
     const fake = fakeDocker();
-    const owner = await stat(tokenPath());
-    const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
-    const run = await turnOff(fake, { deleteToken: true }, health);
+    const run = await turnOff(fake, { deleteToken: true }, failSwitch);
     expect(run.status).toBe('rolled_back');
-    expect(run.steps.find((s) => s.id === 'verify')!.status).toBe('failed');
-    expect(run.steps.find((s) => s.id === 'rollback')!.status).toBe('done');
+    expect(statuses(run)).toEqual(['preflight:done', 'switch:failed', 'confirm:skipped', 'stop:skipped', 'rollback:done']);
     expect(run.reason).toMatch(/^the app did not answer healthy after the restart: health answered 503/);
     expect(await env()).toBe(ENV_ON);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
-    expect((await stat(tokenPath())).mode & 0o777).toBe(0o600);
-    expect(chowns).toEqual([['secrets/tunnel-token', owner.uid, owner.gid]]);
+    expect(chowns).toEqual([]);
     expect(fake.running()).toBe(true);
     const l = fake.lines();
-    const tunnelUp = l.lastIndexOf('compose --profile tunnel up -d --no-deps tunnel');
-    expect(tunnelUp).toBeGreaterThan(l.indexOf('compose --profile tunnel rm --stop --force tunnel'));
+    expect(l.some((x) => x.includes('tunnel rm') || x.includes('--no-deps tunnel'))).toBe(false);
     expect(l.filter((x) => x === 'compose up -d app player')).toHaveLength(2);
-    expect(l.lastIndexOf('compose up -d app player')).toBeGreaterThan(tunnelUp);
   });
 
   it('disable: roll back that cannot restart the app → rollback_failed naming disable-tunnel', async () => {
@@ -259,27 +354,32 @@ describe('tunnel turn off', () => {
     const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: `boom ${TOKEN}` } : { ok: true, detail: 'ok' });
     const rolled = await turnOff(fake2, { deleteToken: true }, health);
     expect(rolled.status).toBe('rolled_back');
+    await writeFile(join(dir, '.env'), ENV_ON);
+    const fake3 = fakeDocker();
+    const done = await turnOff(fake3, { deleteToken: true });
+    expect(done.status).toBe('succeeded');
     const seen = [
-      ...[...fake.calls, ...fake2.calls].map((c) => JSON.stringify(c)),
+      ...[...fake.calls, ...fake2.calls, ...fake3.calls].map((c) => JSON.stringify(c)),
       JSON.stringify(saved),
       JSON.stringify(failed),
       JSON.stringify(rolled),
+      JSON.stringify(done),
     ];
     for (const f of await filesUnder(dir)) if (f !== tokenPath()) seen.push(await readFile(f, 'utf8'));
     for (const text of seen) expect(text).not.toContain(TOKEN);
     expect(rolled.reason).toContain('boom ***');
   });
-  it('disable: no cloudflared container to begin with → a later failure does not start one', async () => {
+
+  it('disable: no cloudflared container to begin with → nothing removed or started', async () => {
     const fake = fakeDocker({ absent: true });
-    const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
-    const run = await turnOff(fake, { deleteToken: false }, health);
-    expect(run.status).toBe('rolled_back');
-    expect(await env()).toBe(ENV_ON);
+    const run = await turnOff(fake, { deleteToken: false });
+    expect(run.status).toBe('succeeded');
+    expect(fake.lines().some((l) => l.includes(' rm ') || l.startsWith('rm '))).toBe(false);
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
     expect(fake.running()).toBe(false);
   });
 
-  it('disable: no tunnel service and no container → nothing removed, the roll back starts none', async () => {
+  it('disable: no tunnel service and no container → a failure starts none', async () => {
     const fake = fakeDocker({ absent: true, noTunnelService: true });
     const run = await turnOff(fake, { deleteToken: false }, async () => ({ ok: false, detail: 'no answer' }));
     expect(run.status).toBe('rollback_failed');
@@ -288,20 +388,18 @@ describe('tunnel turn off', () => {
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
   });
 
-  it('disable: compose rm stops cloudflared, then fails → started again, failed, nothing changed', async () => {
+  it('disable: compose rm stops cloudflared, then fails → started again, rolled back', async () => {
     const fake = fakeDocker({ rmFails: true });
     const run = await turnOff(fake, { deleteToken: false });
-    expect(run.status).toBe('failed');
-    expect(run.reason).toMatch(/^docker compose could not stop and remove cloudflared.*Nothing was changed\.$/);
+    expect(run.status).toBe('rolled_back');
+    expect(run.reason).toMatch(/^docker compose could not stop and remove cloudflared/);
     expect(await env()).toBe(ENV_ON);
-    expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
     expect(fake.running()).toBe(true);
   });
 
-  it('disable: no tunnel service but a leftover container → removed; a later failure starts none and says so', async () => {
-    const fake = fakeDocker({ absent: true, leftover: true, noTunnelService: true });
-    const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
-    const run = await turnOff(fake, { deleteToken: false }, health);
+  it('disable: no tunnel service but a leftover container that cannot be removed → rolled back, says it cannot start one', async () => {
+    const fake = fakeDocker({ absent: true, leftover: true, noTunnelService: true, dockerRmFails: true });
+    const run = await turnOff(fake, { deleteToken: false });
     expect(fake.lines()).toContain('rm --force c0ffee000002');
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
     expect(run.status).toBe('rolled_back');
@@ -310,13 +408,13 @@ describe('tunnel turn off', () => {
     expect(run.reason).toContain('./install-tagave.sh enable-tunnel');
   });
 
-  it('disable: docker rm of a leftover fails partway → started again with compose, failed', async () => {
+  it('disable: docker rm of a leftover fails partway → started again with compose, rolled back', async () => {
     const fake = fakeDocker({ leftover: true, dockerRmFails: true });
     const run = await turnOff(fake, { deleteToken: false });
-    expect(run.status).toBe('failed');
-    expect(run.reason).toMatch(/^docker could not remove cloudflared.*Nothing was changed\.$/);
-    expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
+    expect(run.status).toBe('rolled_back');
+    expect(run.reason).toMatch(/^docker could not remove cloudflared/);
     expect(fake.running()).toBe(true);
+    expect(await env()).toBe(ENV_ON);
   });
 });
 

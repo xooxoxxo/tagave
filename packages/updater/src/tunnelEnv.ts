@@ -127,20 +127,37 @@ export function tunnelConnectEnv(env: string, tunnelUser: string): string {
 }
 
 /**
- * The tunnel off, as disable-tunnel writes it (profile out, TAGAVE_TUNNEL_URL
- * cleared so the app stops checking a tunnel that is gone), and the app back
- * at `publicUrl`. The tunnel's https address stays in ALLOWED_ORIGINS for
- * password sign-in, as enable-tunnel keeps an old https one. Every other
- * setting (player bind, tunnel user, ALLOW_INSECURE_HTTP) stays.
+ * Turn off's first stage: the app back at `publicUrl` while cloudflared keeps
+ * running (the profile and TAGAVE_TUNNEL_URL stay). The tunnel's address
+ * (PUBLIC_URL until now) leaves ALLOWED_ORIGINS, so a retired address is no
+ * longer trusted; other origins stay.
  */
-export function tunnelOffEnv(env: string, publicUrl: string): string {
+export function tunnelSwitchBackEnv(env: string, publicUrl: string): string {
   const back = normalizeTunnelAddress(publicUrl);
   if (!TUNNEL_BACK_ADDRESS_RE.test(back)) throw new Error('the address to go back to must be http or https with no path');
-  const oldUrl = currentUrl(env);
-  const keepOld = oldUrl.startsWith('https://') ? oldUrl : '';
+  const tunnelUrl = currentUrl(env);
+  const out = envSet(env, 'PUBLIC_URL', back);
+  return envSet(out, 'ALLOWED_ORIGINS', mergeOrigins(back, mergeOrigins(tunnelUrl, envGet(env, 'ALLOWED_ORIGINS') ?? '')));
+}
+
+/**
+ * Turn off's second stage, once cloudflared is gone: the profile out and
+ * TAGAVE_TUNNEL_URL cleared (as disable-tunnel does), so the app stops
+ * checking a tunnel that is gone. Nothing else changes.
+ */
+export function tunnelStopEnv(env: string): string {
   const profiles = (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').filter((p) => p !== 'tunnel').join(',');
-  let out = envSet(env, 'COMPOSE_PROFILES', profiles);
-  out = envSet(out, 'TAGAVE_TUNNEL_URL', '');
-  out = envSet(out, 'PUBLIC_URL', back);
-  return envSet(out, 'ALLOWED_ORIGINS', mergeOrigins(back, envGet(env, 'ALLOWED_ORIGINS') ?? '', keepOld));
+  return envSet(envSet(env, 'COMPOSE_PROFILES', profiles), 'TAGAVE_TUNNEL_URL', '');
+}
+
+/**
+ * The tunnel off in one go: the app back at `publicUrl` with the tunnel's
+ * address dropped from ALLOWED_ORIGINS (tunnelSwitchBackEnv), then the
+ * profile out and TAGAVE_TUNNEL_URL cleared (tunnelStopEnv). Every other
+ * setting (player bind, tunnel user, ALLOW_INSECURE_HTTP) stays.
+ * disable-tunnel in install-tagave.sh leaves PUBLIC_URL and ALLOWED_ORIGINS as
+ * they are.
+ */
+export function tunnelOffEnv(env: string, publicUrl: string): string {
+  return tunnelStopEnv(tunnelSwitchBackEnv(env, publicUrl));
 }
