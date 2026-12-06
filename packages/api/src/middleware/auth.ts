@@ -150,14 +150,12 @@ export const MALFORMED_AUTHORIZATION = 'Send exactly one Authorization header: B
 
 /**
  * Root onRequest hook: a header that starts like a bearer but is not exactly
- * `Bearer <token>` is 400 on every route; on /api/auth/* any scheme other
- * than a bearer is 400 too.
+ * `Bearer <token>` is 400 on every route. Another scheme passes: a proxy's
+ * HTTP Basic sign-in (nginx auth_basic, Caddy basicauth) sends one on every
+ * request, and Better Auth never sees it (canonicalAuthorization drops it).
  */
 export async function refuseMalformedAuthorization(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> {
-  const p = parseAuthorization(request);
-  if (p.kind === 'none' || p.kind === 'bearer') return;
-  const onAuth = rawPath(request.url).toLowerCase().startsWith('/api/auth');
-  if (p.kind === 'malformed' || onAuth) {
+  if (parseAuthorization(request).kind === 'malformed') {
     await reply.status(400).send({ status: 400, title: 'Bad Request', detail: MALFORMED_AUTHORIZATION });
     return reply;
   }
@@ -180,6 +178,11 @@ export function rawPath(url: string): string {
   return q < 0 ? url : url.slice(0, q);
 }
 
+/** `/api/auth` itself or anything under `/api/auth/` (not `/api/authx`). */
+export function isAuthPath(path: string): boolean {
+  return path === '/api/auth' || path.startsWith('/api/auth/');
+}
+
 export function isCanonicalPath(path: string): boolean {
   if (path.includes('//')) return false;
   try {
@@ -200,7 +203,7 @@ export async function refuseUncanonicalAuthPath(request: FastifyRequest, reply: 
     // unparseable: refused below when it claims to be an auth path
   }
   const lower = (p: string) => p.toLowerCase().replace(/\/+/g, '/');
-  if (lower(path).startsWith('/api/auth') || lower(resolved).startsWith('/api/auth')) {
+  if (isAuthPath(lower(path)) || isAuthPath(lower(resolved))) {
     await reply.status(400).send({ status: 400, title: 'Bad Request', detail: 'Use the canonical path.' });
     return reply;
   }

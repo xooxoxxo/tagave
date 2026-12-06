@@ -7,6 +7,7 @@ import {
   forwardSetCookies,
   getAuthHandle,
   hasBearer,
+  isAuthPath,
   rawPath,
   refuseCookieAndBearer,
 } from '../../middleware/auth.js';
@@ -82,7 +83,7 @@ export function genericCallbackLocation(location: string, origin: string): { loc
 }
 
 export function betterAuthAllowed(method: string, pathname: string): boolean {
-  const path = pathname.startsWith('/api/auth') ? pathname.slice('/api/auth'.length) : pathname;
+  const path = isAuthPath(pathname) ? pathname.slice('/api/auth'.length) : pathname;
   return BETTER_AUTH_ALLOWED.has(`${method} ${path.replace(/\/+$/, '') || '/'}`);
 }
 

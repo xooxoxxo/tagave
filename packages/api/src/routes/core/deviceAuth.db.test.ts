@@ -409,6 +409,8 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     it('a dot-segment, doubled-slash or encoded-dot path is 400 and approves nothing', async () => {
       const code = await c.newCode();
       expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
+      // a path that only looks like /api/auth is not one (404 from routing, not the auth guard)
+      expect((await post('/api/authx/./device/approve', { cookie: owner.cookie }, code.user_code)).status).toBe(404);
       for (const path of [
         '/api/auth/./device/approve',
         '/api/auth/x/../device/approve',
@@ -485,9 +487,16 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
       expect((await rawBytes(port, '/api/auth/passkey/generate-register-options', leadingTab)).status).toBe(403);
       expect((await rawBytes(port, '/api/v1/auth/me', leadingTab)).status).toBe(200);
 
-      // another scheme: 400 on /api/auth, left to the route elsewhere
-      expect((await rawBytes(port, '/api/auth/get-session', [line('Basic dXNlcjpwdw==')])).status).toBe(400);
-      expect((await rawBytes(port, '/api/v1/auth/me', [line('Basic dXNlcjpwdw==')])).status).toBe(401);
+      // another scheme (a proxy's HTTP Basic sign-in) passes everywhere; Better Auth never sees it
+      const basic = line('Basic dXNlcjpwdw==');
+      const anon = await raw(port, 'GET', '/api/auth/get-session', { authorization: 'Basic dXNlcjpwdw==' });
+      expect(anon.status).toBe(200);
+      expect(JSON.parse(anon.body)).toBeNull();
+      const withCookie = await raw(port, 'GET', '/api/auth/get-session', { authorization: 'Basic dXNlcjpwdw==', cookie: owner.cookie });
+      expect(withCookie.status).toBe(200);
+      expect(JSON.parse(withCookie.body).user).toMatchObject({ id: owner.userId });
+      expect((await rawBytes(port, '/api/v1/auth/me', [basic])).status).toBe(401);
+      expect((await rawBytes(port, '/api/v1/auth/me', [basic, Buffer.from(`Cookie: ${owner.cookie}`)])).status).toBe(200);
 
       // the exact form still works
       expect((await rawBytes(port, '/api/auth/get-session', [line(`Bearer ${token}`)])).status).toBe(200);
