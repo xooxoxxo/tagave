@@ -26,6 +26,9 @@
  * the token file as they were, cloudflared removed (it was off) or
  * recreated on the old token, the app restarted when the switch did.
  *
+ * Turn off is tunnelOff.ts: TunnelOperation hands a disable run to it.
+ * TunnelRunBase holds what both share (log, steps, saving, docker, waits).
+ *
  * The token goes nowhere but its file: not in argv, a log line, the saved
  * run, .env or an error. Every line of this run's log has it masked.
  */
@@ -53,6 +56,9 @@ export interface TunnelConfig {
   commandTimeoutMs: number;
 }
 
+/** What a turn-off run needs: everything but the release (it pulls nothing). */
+export type TunnelBaseDeps = Omit<TunnelDeps, 'release' | 'platform'>;
+
 export interface TunnelDeps {
   installDir: string;
   docker: Runner;
@@ -75,14 +81,20 @@ export interface TunnelInput {
   playerLocalOnly: boolean;
 }
 
+/** Turning the tunnel off (tunnelOff.ts). */
+export interface TunnelOffInput {
+  /** Delete secrets/tunnel-token too, once cloudflared is gone. */
+  deleteToken: boolean;
+}
+
 // Copies of @tagave/shared's lists (the image has no runtime packages); the types keep them equal.
 const ENABLE: typeof TUNNEL_ENABLE_STEPS = ['preflight', 'token', 'connect', 'reach', 'switch', 'verify', 'rollback'];
 const DISABLE: typeof TUNNEL_DISABLE_STEPS = ['preflight', 'stop', 'config', 'verify', 'rollback'];
 
 /** cloudflared's own user in its image: the token file's owner on rootful Docker. */
 const CLOUDFLARED_UID = 65532;
-const TOKEN_FILE = 'secrets/tunnel-token';
-const TOKEN_BAK = 'secrets/.tunnel-token.bak';
+export const TOKEN_FILE = 'secrets/tunnel-token';
+export const TOKEN_BAK = 'secrets/.tunnel-token.bak';
 const MAX_LOG_LINES = 400;
 /** The script the app container runs to ask an address (its image has node, not curl). */
 const PROBE_SCRIPT = 'fetch(process.env.TAGAVE_PROBE_URL,{signal:AbortSignal.timeout(5000)}).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))';
@@ -99,10 +111,10 @@ function labels(action: 'enable' | 'disable', publicUrl: string): Partial<Record
         rollback: 'Roll back',
       }
     : {
-        preflight: 'Check the install',
+        preflight: 'Check the tunnel is on',
         stop: 'Stop cloudflared',
-        config: "Switch tagave's address and restart",
-        verify: 'Check the app',
+        config: 'Take it out of the configuration',
+        verify: 'Restart the app and check it',
         rollback: 'Roll back',
       };
 }
@@ -124,15 +136,15 @@ export function newTunnelRun(id: string, action: 'enable' | 'disable', publicUrl
   };
 }
 
-class StepFailed extends Error {}
+export class StepFailed extends Error {}
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function tail(text: string, lines = 6): string {
+export function tail(text: string, lines = 6): string {
   return text.trim().split('\n').slice(-lines).join(' | ');
 }
 
-function hasProfile(env: string, profile: string): boolean {
+export function hasProfile(env: string, profile: string): boolean {
   return (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').map((p) => p.trim()).includes(profile);
 }
 
@@ -140,7 +152,7 @@ function hasProfile(env: string, profile: string): boolean {
 const APP_KEYS = ['PUBLIC_URL', 'ALLOWED_ORIGINS', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PLAYER_BIND', 'TAGAVE_TUNNEL_URL'] as const;
 
 /** Writes `content` through a temp file in the same folder, mode 600, then renames it over `path`. */
-async function writePrivate(path: string, content: string): Promise<void> {
+export async function writePrivate(path: string, content: string): Promise<void> {
   const tmp = join(dirname(path), `.tunnel-token.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
   const fh = await nodeFs.open(tmp, 'wx', 0o600);
   try {
@@ -158,111 +170,105 @@ async function writePrivate(path: string, content: string): Promise<void> {
   }
 }
 
-export class TunnelOperation {
+/** The step plan of a run: each step's work, 'skipped' when it had nothing to do. */
+export type TunnelPlan = Array<[TunnelStepId, () => Promise<'done' | 'skipped' | void>]>;
+
+/**
+ * What a tunnel run (on or off) does the same way: the log with the run's
+ * tokens masked, steps, saving, docker and compose calls, probes from the
+ * app container, waits, the app restart, and the step driver.
+ */
+export abstract class TunnelRunBase {
   readonly run: TunnelRun;
-  private readonly now: () => Date;
-  private readonly sleep: (ms: number) => Promise<void>;
-  private readonly chown: (path: string, uid: number, gid: number) => Promise<void>;
-  private readonly envPath: string;
-  private readonly tokenPath: string;
-  /** The token, extracted from what was pasted; null keeps the saved file. */
-  private readonly token: string | null;
-  /** Tokens masked in everything this run writes down: the new one and the saved one. */
+  protected readonly now: () => Date;
+  protected readonly sleep: (ms: number) => Promise<void>;
+  protected readonly chown: (path: string, uid: number, gid: number) => Promise<void>;
+  protected readonly envPath: string;
+  protected readonly tokenPath: string;
+  /** Tokens masked in everything this run writes down. */
   private readonly secrets: string[] = [];
-  private originalEnv: string | null = null;
-  private rootless = false;
-  private wasOn = false;
-  /** The token file before this run: its owner and mode, or null when there was none. */
-  private oldToken: { uid: number; gid: number; mode: number } | null = null;
-  // what this run changed, for the roll back
-  private changed = false;
-  private tokenWritten = false;
-  private tokenChowned = false;
-  private envWritten = false;
-  private tunnelStarted = false;
-  private appRestarted: string[] = [];
+  /** The services this run restarted, for the roll back. */
+  protected appRestarted: string[] = [];
   private saving: Promise<void> = Promise.resolve();
 
-  constructor(private readonly deps: TunnelDeps, run: TunnelRun, private readonly input: TunnelInput) {
+  constructor(protected readonly base: TunnelBaseDeps, run: TunnelRun) {
     this.run = run;
-    this.now = deps.now ?? (() => new Date());
-    this.sleep = deps.sleep ?? realSleep;
-    this.chown = deps.chown ?? nodeFs.chown;
-    this.envPath = join(deps.installDir, '.env');
-    this.tokenPath = join(deps.installDir, TOKEN_FILE);
-    this.token = input.token === null ? null : tunnelTokenFrom(input.token);
-    this.mask(this.token);
+    this.now = base.now ?? (() => new Date());
+    this.sleep = base.sleep ?? realSleep;
+    this.chown = base.chown ?? nodeFs.chown;
+    this.envPath = join(base.installDir, '.env');
+    this.tokenPath = join(base.installDir, TOKEN_FILE);
   }
 
   // -- bookkeeping ---------------------------------------------------------------
 
   /** Masks `value` from now on, when it looks like a token (a short wrong paste would garble every message). */
-  private mask(value: string | null): void {
+  protected mask(value: string | null): void {
     if (value && TUNNEL_TOKEN_RE.test(value) && !this.secrets.includes(value)) this.secrets.push(value);
   }
 
   /** redact(), plus this run's tokens wherever they show up literally. */
-  private scrub(text: string): string {
+  protected scrub(text: string): string {
     let masked = text;
     for (const t of this.secrets) masked = masked.split(t).join('***');
     return redact(masked);
   }
 
-  private persist(): Promise<void> {
+  protected persist(): Promise<void> {
     const snapshot = structuredClone(this.run);
-    this.saving = this.saving.then(() => this.deps.save(snapshot)).catch(() => undefined);
+    this.saving = this.saving.then(() => this.base.save(snapshot)).catch(() => undefined);
     return this.saving;
   }
 
-  private log(level: UpdateLogLine['level'], message: string): void {
+  protected log(level: UpdateLogLine['level'], message: string): void {
     this.run.log.push({ at: this.now().toISOString(), level, message: this.scrub(message) });
     if (this.run.log.length > MAX_LOG_LINES) this.run.log.splice(0, this.run.log.length - MAX_LOG_LINES);
     void this.persist();
   }
 
-  private step(id: TunnelStepId): TunnelStep {
+  protected step(id: TunnelStepId): TunnelStep {
     return this.run.steps.find((s) => s.id === id)!;
   }
 
-  private begin(id: TunnelStepId): void {
+  protected begin(id: TunnelStepId): void {
     const s = this.step(id);
     s.status = 'running';
     s.startedAt = this.now().toISOString();
     this.log('info', s.label);
   }
 
-  private end(id: TunnelStepId, status: 'done' | 'failed' | 'skipped'): void {
+  protected end(id: TunnelStepId, status: 'done' | 'failed' | 'skipped'): void {
     const s = this.step(id);
     s.status = status;
     s.finishedAt = this.now().toISOString();
     void this.persist();
   }
 
-  private fail(message: string): never {
+  protected fail(message: string): never {
     throw new StepFailed(message);
   }
 
-  private async docker(args: string[], opts: { timeoutMs?: number; quiet?: boolean } = {}): Promise<CommandResult> {
+  protected async docker(args: string[], opts: { timeoutMs?: number; quiet?: boolean } = {}): Promise<CommandResult> {
     if (!opts.quiet) this.log('info', `$ docker ${args.join(' ')}`);
-    const res = await this.deps.docker(args, { timeoutMs: opts.timeoutMs ?? this.deps.config.commandTimeoutMs });
+    const res = await this.base.docker(args, { timeoutMs: opts.timeoutMs ?? this.base.config.commandTimeoutMs });
     if (res.code !== 0 && !opts.quiet) this.log('warn', `exit ${res.code}: ${tail(res.stderr || res.stdout)}`);
     return res;
   }
 
   /** docker compose with the tunnel profile on, so the tunnel service is known whatever .env says. */
-  private compose(args: string[], opts: { timeoutMs?: number; quiet?: boolean } = {}): Promise<CommandResult> {
+  protected compose(args: string[], opts: { timeoutMs?: number; quiet?: boolean } = {}): Promise<CommandResult> {
     return this.docker(['compose', '--profile', 'tunnel', ...args], opts);
   }
 
   // -- probes and waiting ----------------------------------------------------------
 
   /** null when `url` answers 2xx, asked from the app container (tunnel_probe in install-tagave.sh). */
-  private async probe(url: string): Promise<string | null> {
+  protected async probe(url: string): Promise<string | null> {
     const res = await this.docker(['compose', 'exec', '-T', '-e', `TAGAVE_PROBE_URL=${url}`, 'app', 'node', '-e', PROBE_SCRIPT], { quiet: true, timeoutMs: 30_000 });
     return res.code === 0 ? null : `${url} does not answer yet`;
   }
 
-  private async waitFor(check: () => Promise<string | null>, timeoutMs: number): Promise<string | null> {
+  protected async waitFor(check: () => Promise<string | null>, timeoutMs: number): Promise<string | null> {
     const deadline = this.now().getTime() + timeoutMs;
     let lastLogged = '';
     for (;;) {
@@ -273,23 +279,106 @@ export class TunnelOperation {
         lastLogged = last;
       }
       if (this.now().getTime() >= deadline) return last;
-      await this.sleep(this.deps.config.pollMs);
+      await this.sleep(this.base.config.pollMs);
     }
   }
 
-  private async appHealthy(): Promise<string | null> {
-    const h = await this.deps.app.health();
+  protected async appHealthy(): Promise<string | null> {
+    const h = await this.base.app.health();
     return h.ok ? null : h.detail;
   }
 
   /** `docker compose up -d` for the app (and the player when it is on), then the app healthy. */
-  private async restartApp(env: string): Promise<void> {
+  protected async restartApp(env: string): Promise<void> {
     const services = hasProfile(env, 'player') ? ['app', 'player'] : ['app'];
     this.appRestarted = services;
     const up = await this.docker(['compose', 'up', '-d', ...services]);
     if (up.code !== 0) throw new StepFailed(`docker compose could not restart ${services.join(', ')}: ${tail(up.stderr, 3)}`);
-    const issue = await this.waitFor(() => this.appHealthy(), this.deps.config.healthTimeoutMs);
+    const issue = await this.waitFor(() => this.appHealthy(), this.base.config.healthTimeoutMs);
     if (issue) throw new StepFailed(`the app did not answer healthy after the restart: ${issue}`);
+  }
+
+  /** The roll back's restart: the services this run restarted, on the .env put back, then the app healthy. */
+  protected async restartAppAgain(): Promise<void> {
+    if (!this.appRestarted.length) return;
+    const up = await this.docker(['compose', 'up', '-d', ...this.appRestarted]);
+    if (up.code !== 0) throw new Error(`docker compose could not restart ${this.appRestarted.join(', ')}: ${tail(up.stderr, 3)}`);
+    const issue = await this.waitFor(() => this.appHealthy(), this.base.config.healthTimeoutMs);
+    if (issue) throw new Error(`the app did not answer healthy: ${issue}`);
+  }
+
+  // -- driver -----------------------------------------------------------------------
+
+  /** Something in the install changed: a failure from here on rolls back. */
+  protected abstract changed(): boolean;
+  protected abstract rollback(reason: string): Promise<void>;
+  /** The run's last words once every step is done. */
+  protected abstract succeeded(): Promise<void>;
+
+  /** A failure before anything changed: the reason as the run ends `failed`. */
+  protected async unchanged(reason: string): Promise<string> {
+    return `${reason}. Nothing was changed.`;
+  }
+
+  /** Runs `plan` in order; on a failure, rolls back or ends `failed` when nothing changed. */
+  protected async drive(plan: TunnelPlan): Promise<TunnelRun> {
+    let current: TunnelStepId = plan[0]![0];
+    try {
+      for (const [id, fn] of plan) {
+        current = id;
+        this.begin(id);
+        this.end(id, (await fn()) ?? 'done');
+      }
+      this.end('rollback', 'skipped');
+      this.run.status = 'succeeded';
+      await this.succeeded();
+    } catch (err) {
+      const reason = err instanceof StepFailed || err instanceof ReleaseRefused ? err.message : `unexpected error: ${(err as Error).message}`;
+      this.end(current, 'failed');
+      this.log('error', reason);
+      for (const s of this.run.steps) if (s.status === 'pending' && s.id !== 'rollback') s.status = 'skipped';
+      if (this.changed()) {
+        await this.rollback(reason);
+      } else {
+        this.end('rollback', 'skipped');
+        this.run.status = 'failed';
+        this.run.reason = this.scrub(await this.unchanged(reason));
+      }
+    }
+    this.run.finishedAt = this.now().toISOString();
+    await this.persist();
+    return this.run;
+  }
+}
+
+/**
+ * A tunnel run: turn on (also replace the token, change the address) when
+ * `run.action` is 'enable', turn off (tunnelOff.ts) when it is 'disable'.
+ */
+export class TunnelOperation extends TunnelRunBase {
+  /** The token, extracted from what was pasted; null keeps the saved file. */
+  private readonly token: string | null;
+  private originalEnv: string | null = null;
+  private rootless = false;
+  private wasOn = false;
+  /** The token file before this run: its owner and mode, or null when there was none. */
+  private oldToken: { uid: number; gid: number; mode: number } | null = null;
+  // what this run changed, for the roll back
+  private changedAny = false;
+  private tokenWritten = false;
+  private tokenChowned = false;
+  private envWritten = false;
+  private tunnelStarted = false;
+
+  constructor(private readonly deps: TunnelDeps, run: TunnelRun, private readonly input: TunnelInput | TunnelOffInput) {
+    super(deps, run);
+    if ((run.action === 'enable') !== ('token' in input)) throw new Error(`a ${run.action} run was given the input of the other action`);
+    this.token = 'token' in input && input.token !== null ? tunnelTokenFrom(input.token) : null;
+    this.mask(this.token);
+  }
+
+  private get playerLocalOnly(): boolean {
+    return 'playerLocalOnly' in this.input && this.input.playerLocalOnly;
   }
 
   private tunnelUser(): string {
@@ -339,7 +428,7 @@ export class TunnelOperation {
 
   /** 'skipped' when the saved token is kept as it is. */
   private async saveToken(): Promise<'done' | 'skipped'> {
-    this.changed = true;
+    this.changedAny = true;
     if (this.token === null) {
       // Kept, but on rootful Docker it must be cloudflared's (enable-tunnel as root chowns it too).
       if (this.rootless || (this.oldToken!.uid === CLOUDFLARED_UID && this.oldToken!.gid === CLOUDFLARED_UID)) {
@@ -366,7 +455,7 @@ export class TunnelOperation {
   }
 
   private async connect(): Promise<void> {
-    this.changed = true;
+    this.changedAny = true;
     // The only .env write that keeps a backup: .env.bak is .env as it was before this run.
     this.envWritten = true;
     await writeFileAtomic(this.envPath, this.pinned(tunnelConnectEnv(this.originalEnv!, this.tunnelUser())));
@@ -393,7 +482,7 @@ export class TunnelOperation {
   private async switchAddress(): Promise<void> {
     const before = this.originalEnv!;
     // From the .env before this run, so it reads exactly as enable-tunnel's (tunnelEnv.ts).
-    const next = this.pinned(tunnelOnEnv(before, { publicUrl: this.run.publicUrl, tunnelUser: this.tunnelUser(), playerLocalOnly: this.input.playerLocalOnly }));
+    const next = this.pinned(tunnelOnEnv(before, { publicUrl: this.run.publicUrl, tunnelUser: this.tunnelUser(), playerLocalOnly: this.playerLocalOnly }));
     await writeFileAtomic(this.envPath, next, false);
     this.log('info', `PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')}, TAGAVE_PLAYER_BIND=${envGet(next, 'TAGAVE_PLAYER_BIND')}, ALLOW_INSECURE_HTTP=false in .env`);
     if (APP_KEYS.every((k) => envGet(before, k) === envGet(next, k))) {
@@ -441,7 +530,11 @@ export class TunnelOperation {
     }
   }
 
-  private async rollback(reason: string): Promise<void> {
+  protected changed(): boolean {
+    return this.changedAny;
+  }
+
+  protected async rollback(reason: string): Promise<void> {
     this.begin('rollback');
     try {
       if (this.envWritten) {
@@ -456,12 +549,7 @@ export class TunnelOperation {
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
         if (res.code !== 0) throw new Error(`docker compose could not ${this.wasOn ? 'recreate cloudflared on the old token' : 'remove cloudflared'} (${tail(res.stderr, 3)})`);
       }
-      if (this.appRestarted.length) {
-        const up = await this.docker(['compose', 'up', '-d', ...this.appRestarted]);
-        if (up.code !== 0) throw new Error(`docker compose could not restart ${this.appRestarted.join(', ')}: ${tail(up.stderr, 3)}`);
-        const issue = await this.waitFor(() => this.appHealthy(), this.deps.config.healthTimeoutMs);
-        if (issue) throw new Error(`the app did not answer healthy: ${issue}`);
-      }
+      await this.restartAppAgain();
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
       this.run.reason = this.scrub(reason);
@@ -477,42 +565,24 @@ export class TunnelOperation {
 
   // -- driver -----------------------------------------------------------------------
 
+  protected async succeeded(): Promise<void> {
+    await this.dropTokenBackup();
+    this.log('info', `the tunnel is on: tagave answers at ${this.run.publicUrl}`);
+  }
+
   async execute(): Promise<TunnelRun> {
-    if (this.run.action !== 'enable') throw new Error('turning the tunnel off is not part of this run');
-    const plan: Array<[TunnelStepId, () => Promise<'done' | 'skipped' | void>]> = [
+    if (this.run.action === 'disable') {
+      // Loaded here: tunnelOff.ts builds on this file, so a static import would be a cycle.
+      const { TunnelOffOperation } = await import('./tunnelOff.js');
+      return new TunnelOffOperation(this.deps, this.run, this.input as TunnelOffInput).execute();
+    }
+    return this.drive([
       ['preflight', () => this.preflight()],
       ['token', () => this.saveToken()],
       ['connect', () => this.connect()],
       ['reach', () => this.reach()],
       ['switch', () => this.switchAddress()],
       ['verify', () => this.verify()],
-    ];
-    let current: TunnelStepId = 'preflight';
-    try {
-      for (const [id, fn] of plan) {
-        current = id;
-        this.begin(id);
-        this.end(id, (await fn()) ?? 'done');
-      }
-      this.end('rollback', 'skipped');
-      await this.dropTokenBackup();
-      this.run.status = 'succeeded';
-      this.log('info', `the tunnel is on: tagave answers at ${this.run.publicUrl}`);
-    } catch (err) {
-      const reason = err instanceof StepFailed || err instanceof ReleaseRefused ? err.message : `unexpected error: ${(err as Error).message}`;
-      this.end(current, 'failed');
-      this.log('error', reason);
-      for (const s of this.run.steps) if (s.status === 'pending' && s.id !== 'rollback') s.status = 'skipped';
-      if (this.changed) {
-        await this.rollback(reason);
-      } else {
-        this.end('rollback', 'skipped');
-        this.run.status = 'failed';
-        this.run.reason = this.scrub(`${reason}. Nothing was changed.`);
-      }
-    }
-    this.run.finishedAt = this.now().toISOString();
-    await this.persist();
-    return this.run;
+    ]);
   }
 }

@@ -1,0 +1,218 @@
+/**
+ * Turning the Cloudflare Tunnel off from Settings › Remote access, and what
+ * the updater tells about the tunnel (GET /v1/tunnel). TunnelOperation
+ * (tunnel.ts) hands a disable run here.
+ *
+ *   preflight  role all or app, the tunnel profile on, the address to go
+ *              back to http or https with no path (not the tunnel's own),
+ *              compose reads its configuration. Nothing has changed yet.
+ *   stop       cloudflared stopped and removed, then no container of this
+ *              install's tunnel service left (remove_tunnel_container in
+ *              install-tagave.sh). A failure here starts cloudflared again
+ *              and ends the run `failed`: .env and the token are untouched.
+ *   config     .env as disable-tunnel writes it, with PUBLIC_URL the address
+ *              the owner picked (tunnelOffEnv); secrets/tunnel-token deleted
+ *              when asked, now that no cloudflared uses it
+ *   verify     the app (and the player) restarted, the app healthy
+ *
+ * A failure after the stop rolls back: .env as it was (from memory), the
+ * deleted token written back, cloudflared started, the app restarted when
+ * this run restarted it. The token is read only when it is to be deleted,
+ * kept in memory for the roll back, and masked in everything the run writes.
+ */
+import * as nodeFs from 'node:fs/promises';
+import { join } from 'node:path';
+import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
+import { envGet, readText, writeFileAtomic } from './envFile.js';
+import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelOffEnv } from './tunnelEnv.js';
+import {
+  TOKEN_BAK,
+  TOKEN_FILE,
+  TunnelRunBase,
+  hasProfile,
+  tail,
+  writePrivate,
+  type TunnelBaseDeps,
+  type TunnelOffInput,
+} from './tunnel.js';
+
+/** The compose project when .env names none (modules.ts reads it the same way). */
+const DEFAULT_PROJECT = 'tagave';
+
+export class TunnelOffOperation extends TunnelRunBase {
+  private originalEnv: string | null = null;
+  private tunnelService = true;
+  /** The token file and its owner and mode, read only when it is to be deleted. */
+  private savedToken: { text: string; uid: number; gid: number; mode: number } | null = null;
+  // what this run changed, for the roll back
+  private tunnelStopped = false;
+  private envWritten = false;
+  private tokenDeleted = false;
+
+  constructor(base: TunnelBaseDeps, run: TunnelRun, private readonly input: TunnelOffInput) {
+    super(base, run);
+    if (run.action !== 'disable') throw new Error('this run turns the tunnel on');
+  }
+
+  async execute(): Promise<TunnelRun> {
+    return this.drive([
+      ['preflight', () => this.preflight()],
+      ['stop', () => this.stop()],
+      ['config', () => this.config()],
+      ['verify', () => this.verify()],
+    ]);
+  }
+
+  // -- steps ---------------------------------------------------------------------------
+
+  private async preflight(): Promise<void> {
+    const env = await readText(this.envPath);
+    if (env === null) this.fail(`there is no .env in ${this.base.installDir}`);
+    this.originalEnv = env;
+    const role = envGet(env, 'TAGAVE_ROLE') || 'all';
+    if (role !== 'all' && role !== 'app') this.fail('this computer runs only the file worker; turn the tunnel off on the app computer');
+    if (!hasProfile(env, 'tunnel')) this.fail('the tunnel is already off');
+    const back = this.run.publicUrl;
+    if (!TUNNEL_BACK_ADDRESS_RE.test(back)) this.fail('the address to go back to must be http or https with no path, like http://192.168.1.10:3100');
+    if (back === normalizeTunnelAddress(envGet(env, 'PUBLIC_URL') ?? '')) {
+      this.fail(`${back} is the tunnel's address: pick the one tagave answers at without it, like http://192.168.1.10:3100`);
+    }
+
+    const svc = await this.compose(['config', '--services'], { quiet: true, timeoutMs: 60_000 });
+    if (svc.code !== 0) this.fail(`docker compose cannot read the configuration: ${tail(svc.stderr)}`);
+    this.tunnelService = svc.stdout.split('\n').map((s) => s.trim()).includes('tunnel');
+
+    if (this.input.deleteToken) {
+      const st = await nodeFs.stat(this.tokenPath).catch(() => null);
+      if (st) {
+        // Kept in memory only, so a roll back can write it back; masked from here on.
+        const text = await nodeFs.readFile(this.tokenPath, 'utf8');
+        this.mask(text.trim());
+        this.savedToken = { text, uid: st.uid, gid: st.gid, mode: st.mode & 0o7777 };
+      }
+    }
+  }
+
+  /** Ids of this install's cloudflared containers, by compose's labels (tunnel_containers in install-tagave.sh). */
+  private async tunnelContainers(): Promise<string[]> {
+    const project = envGet(this.originalEnv!, 'COMPOSE_PROJECT_NAME') || DEFAULT_PROJECT;
+    const res = await this.docker(
+      ['ps', '-a', '-q', '--filter', `label=com.docker.compose.project=${project}`, '--filter', 'label=com.docker.compose.service=tunnel'],
+      { quiet: true, timeoutMs: 30_000 },
+    );
+    if (res.code !== 0) this.fail(`could not check that cloudflared is gone: ${tail(res.stderr, 3)}`);
+    return res.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+  }
+
+  private async stop(): Promise<void> {
+    this.tunnelStopped = true;
+    if (this.tunnelService) {
+      const rm = await this.compose(['rm', '--stop', '--force', 'tunnel']);
+      if (rm.code !== 0) this.fail(`docker compose could not stop and remove cloudflared: ${tail(rm.stderr, 3)}`);
+    }
+    let ids = await this.tunnelContainers();
+    if (ids.length) {
+      // one the compose files no longer declare
+      const rm = await this.docker(['rm', '--force', ...ids]);
+      if (rm.code !== 0) this.fail(`docker could not remove cloudflared: ${tail(rm.stderr, 3)}`);
+      ids = await this.tunnelContainers();
+    }
+    if (ids.length) this.fail(`cloudflared is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
+    this.log('info', 'cloudflared is stopped and removed');
+  }
+
+  private async config(): Promise<void> {
+    const next = tunnelOffEnv(this.originalEnv!, this.run.publicUrl);
+    this.envWritten = true;
+    await writeFileAtomic(this.envPath, next);
+    this.log('info', `COMPOSE_PROFILES=${envGet(next, 'COMPOSE_PROFILES')}, TAGAVE_TUNNEL_URL cleared, PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')} in .env (old file kept as .env.bak)`);
+    if (!this.input.deleteToken) {
+      if (await nodeFs.stat(this.tokenPath).catch(() => null)) {
+        this.log('info', `the token stays in ${TOKEN_FILE}, so turning the tunnel on again can reuse it`);
+      }
+      return;
+    }
+    if (this.savedToken) {
+      this.tokenDeleted = true;
+      await nodeFs.unlink(this.tokenPath);
+      this.log('info', `deleted ${TOKEN_FILE}`);
+    }
+    await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err;
+    });
+  }
+
+  private async verify(): Promise<void> {
+    await this.restartApp((await readText(this.envPath)) ?? '');
+    this.log('info', `tagave answers healthy; its address is ${this.run.publicUrl}`);
+  }
+
+  // -- endings -------------------------------------------------------------------------
+
+  protected changed(): boolean {
+    return this.envWritten || this.tokenDeleted;
+  }
+
+  /** A failure up to the stop: cloudflared started again, so nothing has changed. */
+  protected override async unchanged(reason: string): Promise<string> {
+    if (!this.tunnelStopped) return super.unchanged(reason);
+    const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
+    if (up.code === 0) return super.unchanged(reason);
+    return `${reason}. cloudflared could not be started again (${tail(up.stderr, 3)}); .env and the token are as they were. In the install folder, run ./install-tagave.sh enable-tunnel`;
+  }
+
+  protected async rollback(reason: string): Promise<void> {
+    this.begin('rollback');
+    try {
+      if (this.envWritten) {
+        // From memory, not .env.bak: a failed backup write can leave an older .env.bak there.
+        await writeFileAtomic(this.envPath, this.originalEnv!, false);
+        this.log('info', 'put back .env as it was');
+      }
+      if (this.tokenDeleted) {
+        const t = this.savedToken!;
+        await writePrivate(this.tokenPath, t.text);
+        await nodeFs.chmod(this.tokenPath, t.mode);
+        await this.chown(this.tokenPath, t.uid, t.gid);
+        this.log('info', `put back ${TOKEN_FILE}`);
+      }
+      if (this.tunnelStopped) {
+        const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
+        if (up.code !== 0) throw new Error(`docker compose could not start cloudflared (${tail(up.stderr, 3)})`);
+      }
+      await this.restartAppAgain();
+      this.end('rollback', 'done');
+      this.run.status = 'rolled_back';
+      this.run.reason = this.scrub(reason);
+      this.log('warn', 'rolled back: the tunnel is on as before');
+    } catch (err) {
+      const message = (err as Error).message;
+      this.end('rollback', 'failed');
+      this.run.status = 'rollback_failed';
+      this.run.reason = this.scrub(`${reason}. The roll back did not finish: ${message}. In the install folder, run ./install-tagave.sh disable-tunnel`);
+      this.log('error', `roll back failed: ${message}`);
+    }
+  }
+
+  protected async succeeded(): Promise<void> {
+    this.log('info', `the tunnel is off: tagave answers at ${this.run.publicUrl}`);
+  }
+}
+
+/**
+ * The tunnel as .env and the token file show it, with `run` (the last or
+ * running tunnel run). The token file is only stat()ed: its content is never read.
+ */
+export async function tunnelState(installDir: string, run: TunnelRun | null): Promise<UpdaterTunnel> {
+  const env = (await readText(join(installDir, '.env'))) ?? '';
+  const token = await nodeFs.stat(join(installDir, TOKEN_FILE)).catch(() => null);
+  return {
+    on: hasProfile(env, 'tunnel'),
+    publicUrl: envGet(env, 'PUBLIC_URL') || null,
+    preTunnelUrl: envGet(env, 'TAGAVE_PRE_TUNNEL_URL') || null,
+    tokenSavedAt: token?.isFile() ? token.mtime.toISOString() : null,
+    playerBind: envGet(env, 'TAGAVE_PLAYER_BIND') || null,
+    playerOn: hasProfile(env, 'player'),
+    run,
+  };
+}
