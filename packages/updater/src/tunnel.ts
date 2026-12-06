@@ -137,7 +137,7 @@ function hasProfile(env: string, profile: string): boolean {
 }
 
 /** The settings the app (and player) read that the switch may change: a restart only when one did. */
-const APP_KEYS = ['PUBLIC_URL', 'ALLOWED_ORIGINS', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PLAYER_BIND'] as const;
+const APP_KEYS = ['PUBLIC_URL', 'ALLOWED_ORIGINS', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PLAYER_BIND', 'TAGAVE_TUNNEL_URL'] as const;
 
 /** Writes `content` through a temp file in the same folder, mode 600, then renames it over `path`. */
 async function writePrivate(path: string, content: string): Promise<void> {
@@ -167,6 +167,8 @@ export class TunnelOperation {
   private readonly tokenPath: string;
   /** The token, extracted from what was pasted; null keeps the saved file. */
   private readonly token: string | null;
+  /** Tokens masked in everything this run writes down: the new one and the saved one. */
+  private readonly secrets: string[] = [];
   private originalEnv: string | null = null;
   private rootless = false;
   private wasOn = false;
@@ -189,13 +191,20 @@ export class TunnelOperation {
     this.envPath = join(deps.installDir, '.env');
     this.tokenPath = join(deps.installDir, TOKEN_FILE);
     this.token = input.token === null ? null : tunnelTokenFrom(input.token);
+    this.mask(this.token);
   }
 
   // -- bookkeeping ---------------------------------------------------------------
 
-  /** redact(), plus this run's token wherever it shows up literally. */
+  /** Masks `value` from now on, when it looks like a token (a short wrong paste would garble every message). */
+  private mask(value: string | null): void {
+    if (value && TUNNEL_TOKEN_RE.test(value) && !this.secrets.includes(value)) this.secrets.push(value);
+  }
+
+  /** redact(), plus this run's tokens wherever they show up literally. */
   private scrub(text: string): string {
-    const masked = this.token ? text.split(this.token).join('***') : text;
+    let masked = text;
+    for (const t of this.secrets) masked = masked.split(t).join('***');
     return redact(masked);
   }
 
@@ -316,12 +325,13 @@ export class TunnelOperation {
 
     const saved = await nodeFs.stat(this.tokenPath).catch(() => null);
     this.oldToken = saved ? { uid: saved.uid, gid: saved.gid, mode: saved.mode & 0o7777 } : null;
+    if (saved) this.mask((await nodeFs.readFile(this.tokenPath, 'utf8').catch(() => '')).trim());
     if (this.token === null) {
       if (!saved || saved.size === 0) this.fail('No token saved: paste the token');
       const me = typeof process.getuid === 'function' ? process.getuid() : 0;
       if (this.rootless && saved.uid !== me) this.fail(`Docker runs rootless, and ${TOKEN_FILE} belongs to another user, so cloudflared could not read it: paste the token again`);
     } else if (!TUNNEL_TOKEN_RE.test(this.token)) {
-      this.fail('that does not look like a tunnel token: copy it again from the Cloudflare dashboard');
+      this.fail('that does not look like a tunnel token. Copy it again from the Cloudflare dashboard');
     }
 
     await pullVerified(this.deps.docker, this.deps.release.manifest, 'tunnel', this.deps.platform, (l, m) => this.log(l, m), this.deps.config.commandTimeoutMs);
@@ -367,7 +377,7 @@ export class TunnelOperation {
     const issue = await this.waitFor(() => this.probe(`${TUNNEL_URL}/ready`), this.deps.config.readyTimeoutMs);
     if (issue) {
       const logs = await this.compose(['logs', '--no-color', '--tail', '20', 'tunnel'], { quiet: true, timeoutMs: 30_000 });
-      const text = tail(`${logs.stdout}\n${logs.stderr}`, 20);
+      const text = this.scrub(tail(`${logs.stdout}\n${logs.stderr}`, 20));
       this.fail(`cloudflared did not connect to Cloudflare: a wrong token, or outbound connections blocked${text ? `. Its log: ${text}` : ''}`);
     }
     this.log('info', 'cloudflared is connected to Cloudflare');
@@ -412,6 +422,7 @@ export class TunnelOperation {
         await nodeFs.chmod(this.tokenPath, old.mode);
         await this.chown(this.tokenPath, old.uid, old.gid);
         this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
+        await this.dropTokenBackup();
       } else {
         await nodeFs.unlink(this.tokenPath).catch(() => undefined);
         this.log('info', `removed the new ${TOKEN_FILE}`);
@@ -421,20 +432,29 @@ export class TunnelOperation {
     }
   }
 
+  /** The old token lives on only in secrets/tunnel-token: its backup goes once the run is settled. */
+  private async dropTokenBackup(): Promise<void> {
+    try {
+      await nodeFs.unlink(join(this.deps.installDir, TOKEN_BAK));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.log('warn', `could not delete ${TOKEN_BAK}; delete it by hand: ${(err as Error).message}`);
+    }
+  }
+
   private async rollback(reason: string): Promise<void> {
     this.begin('rollback');
     try {
       if (this.envWritten) {
-        const bak = (await readText(`${this.envPath}.bak`)) ?? this.originalEnv!;
-        await writeFileAtomic(this.envPath, bak, false);
-        this.log('info', 'put back .env from .env.bak');
+        // From memory, not .env.bak: a failed backup write can leave an older .env.bak there.
+        await writeFileAtomic(this.envPath, this.originalEnv!, false);
+        this.log('info', 'put back .env as it was');
       }
       await this.restoreToken();
       if (this.tunnelStarted) {
         const res = this.wasOn
           ? await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel'])
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
-        if (res.code !== 0) throw new Error(`docker compose could not ${this.wasOn ? 'recreate cloudflared on the old token' : 'remove cloudflared'}: ${tail(res.stderr, 3)}`);
+        if (res.code !== 0) throw new Error(`docker compose could not ${this.wasOn ? 'recreate cloudflared on the old token' : 'remove cloudflared'} (${tail(res.stderr, 3)})`);
       }
       if (this.appRestarted.length) {
         const up = await this.docker(['compose', 'up', '-d', ...this.appRestarted]);
@@ -475,6 +495,7 @@ export class TunnelOperation {
         this.end(id, (await fn()) ?? 'done');
       }
       this.end('rollback', 'skipped');
+      await this.dropTokenBackup();
       this.run.status = 'succeeded';
       this.log('info', `the tunnel is on: tagave answers at ${this.run.publicUrl}`);
     } catch (err) {

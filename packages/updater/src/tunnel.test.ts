@@ -14,7 +14,7 @@ const KEY = testKey();
 const PLATFORM = 'linux/arm64';
 // No upper case and a slash: redact()'s general rules miss it, only the run's own mask catches it.
 const TOKEN = 'abcd1234efgh5678ijkl9012mnop3456/qrst+uvwx=';
-const OLD_TOKEN = 'eyJhIjoiOLDtoken9876543210zyxwvutsrqponmlkjihgfedcbaZYXWVU';
+const OLD_TOKEN = 'zyxw9876vuts5432rqpo1098nmlk7654/jihg+fedc=';
 const ADDRESS = 'https://music.example.com';
 const ENV_OFF = [
   'COMPOSE_PROJECT_NAME=t1',
@@ -55,6 +55,8 @@ interface FakeOptions {
   ready?: boolean;
   /** The public address answers (default true). */
   reaches?: boolean;
+  /** The token cloudflared's log shows (default the new one). */
+  logToken?: string;
 }
 
 interface Call {
@@ -81,7 +83,7 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === '--profile') a = a.slice(2);
     if (a[0] === 'config' && a[1] === '--services') return ok(`postgres\napp\nupdater\nplayer\n${o.noTunnelService ? '' : 'tunnel\n'}`);
     if (a[0] === 'up' || a[0] === 'rm') return ok();
-    if (a[0] === 'logs') return ok(`ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${TOKEN}\nINF retrying\n`);
+    if (a[0] === 'logs') return ok(`ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\nINF retrying\n`);
     if (a[0] === 'exec') {
       const url = a.find((x) => x.startsWith('TAGAVE_PROBE_URL='))?.slice('TAGAVE_PROBE_URL='.length) ?? '';
       if (url === 'http://tunnel:2000/ready') return o.ready === false ? no('') : ok();
@@ -233,6 +235,8 @@ describe('tunnel turn on', () => {
     await expect(stat(tokenPath())).rejects.toThrow();
     expect(fake.lines()).toContain('compose --profile tunnel rm --stop --force tunnel');
     expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
+    // asked every pollMs until readyTimeoutMs: 60 s / 2 s
+    expect(fake.lines().filter((l) => l.includes('TAGAVE_PROBE_URL=http://tunnel:2000/ready')).length).toBeGreaterThanOrEqual(30);
   });
 
   it('enable: public address never answers → rolled_back with the route reason, app never restarted', async () => {
@@ -243,6 +247,36 @@ describe('tunnel turn on', () => {
     expect(await env()).toBe(ENV_OFF);
     expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
     expect(fake.lines()).toContain('compose --profile tunnel rm --stop --force tunnel');
+    expect(fake.lines().filter((l) => l.includes(`TAGAVE_PROBE_URL=${ADDRESS}/api/v1/health`)).length).toBeGreaterThanOrEqual(30);
+  });
+
+  it('enable: .env.bak cannot be written → rolled_back, .env as this run found it', async () => {
+    // A folder where .env.bak goes: the backup write fails before .env changes.
+    await mkdir(join(dir, '.env.bak'));
+    const fake = fakeDocker();
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('rolled_back');
+    expect(run.steps.find((s) => s.id === 'connect')!.status).toBe('failed');
+    expect(await env()).toBe(ENV_OFF);
+    await expect(stat(tokenPath())).rejects.toThrow();
+  });
+
+  it('enable: a pasted value that is not a token is refused without garbling the reason', async () => {
+    const run = await turnOn(fakeDocker(), { token: 'e' });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toBe('that does not look like a tunnel token. Copy it again from the Cloudflare dashboard. Nothing was changed.');
+  });
+
+  it('enable: after disable-tunnel, the same address again restarts the app (TAGAVE_TUNNEL_URL)', async () => {
+    // What install-tagave.sh disable-tunnel leaves: profile out, TAGAVE_TUNNEL_URL cleared, the rest kept.
+    await writeFile(join(dir, '.env'), ENV_ON.replace(',tunnel', '').replace('TAGAVE_TUNNEL_URL=http://tunnel:2000', 'TAGAVE_TUNNEL_URL='));
+    await mkdir(join(dir, 'secrets'), { mode: 0o700 });
+    await writeFile(tokenPath(), `${OLD_TOKEN}\n`, { mode: 0o600 });
+    const fake = fakeDocker();
+    const run = await turnOn(fake, { token: null });
+    expect(run.status).toBe('succeeded');
+    expect(envGet(await env(), 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(fake.lines()).toContain('compose up -d app player');
   });
 
   it('enable: app unhealthy after switch → rolled_back, app restarted on old .env', async () => {
@@ -276,7 +310,8 @@ describe('tunnel turn on', () => {
       const run = await turnOn(fake, { token: TOKEN });
       expect(run.status).toBe('succeeded');
       expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
-      expect(await readFile(join(dir, 'secrets', '.tunnel-token.bak'), 'utf8')).toBe(`${OLD_TOKEN}\n`);
+      // the old token does not linger once the run succeeded
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
       expect(fake.lines()).toContain('compose --profile tunnel up -d --no-deps --force-recreate tunnel');
       expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
       expect(envGet(await env(), 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.10:3100');
@@ -290,6 +325,16 @@ describe('tunnel turn on', () => {
       expect(await env()).toBe(ENV_ON);
       expect(fake.lines().filter((l) => l === 'compose --profile tunnel up -d --no-deps --force-recreate tunnel')).toHaveLength(2);
       expect(fake.lines()).not.toContain('compose --profile tunnel rm --stop --force tunnel');
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
+    });
+
+    it('kept token, cloudflared not ready: the saved token is masked too', async () => {
+      const fake = fakeDocker({ ready: false, logToken: OLD_TOKEN });
+      const run = await turnOn(fake, { token: null });
+      expect(run.status).toBe('rolled_back');
+      expect(run.reason).toContain('Invalid tunnel secret" ***');
+      for (const text of [JSON.stringify(run), JSON.stringify(saved), ...fake.calls.map((c) => JSON.stringify(c))]) expect(text).not.toContain(OLD_TOKEN);
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
     });
 
     it('change address, no token: token file untouched, old https address kept in ALLOWED_ORIGINS', async () => {
