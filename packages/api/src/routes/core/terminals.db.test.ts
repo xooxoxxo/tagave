@@ -225,6 +225,8 @@ describe.skipIf(!url)('terminals (integration)', () => {
     expect(out.headers['set-cookie']).toBeUndefined();
     const logout = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { origin: TEST_PUBLIC_URL, ...bearer(viaV1) } });
     expect(logout.statusCode, logout.body).toBe(200);
+    // a bearer request gets no cookie headers at all, not even the legacy cookie cleared
+    expect(logout.headers['set-cookie']).toBeUndefined();
     expect(await sessionId(viaAuth)).toBeUndefined();
     expect(await sessionId(viaV1)).toBeUndefined();
 

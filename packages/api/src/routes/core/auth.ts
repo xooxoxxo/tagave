@@ -206,7 +206,9 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     } catch (err) {
       request.log.debug({ err }, 'logout: no Better Auth session to end');
     }
-    reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' }).status(200).send({ success: true });
+    // a bearer request gets no cookie headers at all
+    if (!hasBearer(request)) reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
+    reply.status(200).send({ success: true });
   });
 
   // Get current user endpoint

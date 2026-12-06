@@ -15,7 +15,7 @@ This page describes credential encryption, session security, backup handling, an
 - A session lasts 30 days and is extended once a day while you use it.
 - Sign-in requests are accepted only from `PUBLIC_URL` and the origins listed in `ALLOWED_ORIGINS` (Better Auth's origin and Fetch-Metadata checks). Open tagave at the address in `PUBLIC_URL`, or list the other addresses you use in `ALLOWED_ORIGINS`.
 - Repeated sign-in attempts are rate limited (Better Auth's limiter, stored in the database). Wrong passwords are also limited per account (10 in 15 minutes), from any address. Behind a reverse proxy on a private network the limit applies per client with no setting (see [Reverse proxy and client addresses](#reverse-proxy-and-client-addresses)).
-- Passwords are hashed with argon2id. New passwords need at least 12 characters. Change yours in Your settings › Account › Password; ticking **Sign out my other devices** ends every other session.
+- Passwords are hashed with argon2id. New passwords need at least 12 characters. Change yours in Personal › Account & security › Password; ticking **Sign out other devices** ends every other session, terminals included.
 - **Upgrading from 0.6:** you stay signed in. The first request with the old `sessionId` cookie swaps it for the new cookie, and your password is unchanged.
 
 ### Generate your secret
@@ -85,46 +85,47 @@ An install can have several accounts. Everyone signed in sees the same libraries
 
 ## Passkeys and security keys
 
-Your settings › Account › **Passkeys and security keys** adds a passkey (iCloud Keychain, Google Password Manager, Windows Hello, 1Password, a phone) or a hardware security key such as a **YubiKey**. The sign-in page then offers **Sign in with a passkey**, and browsers that support it list your passkeys in the email field's autofill.
+Personal › Account & security › **Passkeys and security keys** adds a passkey (iCloud Keychain, Google Password Manager, Windows Hello, 1Password, a phone) or a hardware security key such as a **YubiKey**. The sign-in page then offers **Sign in with a passkey**, and browsers that support it list your passkeys in the email field's autofill.
 
 - **A PIN or fingerprint is required.** tagave asks the authenticator to verify you (WebAuthn user verification) and refuses a key that only registers a touch. A YubiKey without a PIN: your browser asks you to create one when you add it. Because of this, a passkey sign-in counts as two factors and never asks for the authenticator code.
 - **Passkeys are bound to `PUBLIC_URL`'s host name.** They work only when you open tagave at that address, over https or on `localhost`. Changing the host name later means signing in with your password and adding them again; `tagave-doctor doctor` warns when `PUBLIC_URL` no longer matches the host your passkeys were made for.
-- Add at least two (for example a YubiKey and your phone) so losing one does not lock you out. Your settings › Account shows how many factors you have.
+- Add at least two (for example a YubiKey and your phone) so losing one does not lock you out. Personal › Account & security shows how many factors you have.
 - The setup wizard ends with a skippable **Protect your account** step that offers the same choices.
 
 ## Two-factor sign-in and backup codes
 
-Your settings › Account › **Authenticator app** turns on a second step after the password: a 6-digit code from an app on your phone (1Password, Aegis, Google Authenticator and so on).
+Personal › Account & security › **Authenticator app** turns on a second step after the password: a 6-digit code from an app on your phone (1Password, Aegis, Google Authenticator and so on).
 
 - Setting it up asks for your password, shows a QR code made in your browser (the secret never goes to a third-party service) and the key as text, and turns on only after you enter one correct code.
-- You then get **10 backup codes**, shown once, to download or print. Each signs you in once instead of the code. Your settings › Account shows how many are left; making new ones cancels the old ones.
+- You then get **10 backup codes**, shown once, to download or print. Each signs you in once instead of the code. Personal › Account & security shows how many are left; making new ones cancels the old ones.
 - The authenticator secret and the backup codes are stored encrypted with the sign-in secret derived from `APP_SECRET`. `tagave-doctor reseal` re-encrypts them when you rotate `APP_SECRET` (it changes nothing and stops if one cannot be decrypted with either secret).
 - Ten wrong codes in a row lock the second step for 15 minutes.
 - Passkey sign-in never asks for the code: a passkey with its PIN or fingerprint already counts as two factors.
 
 ### Trusted devices
 
-On the code page, **Don't ask for a code on this device for 30 days** remembers that browser. Your settings › Account › **Trusted devices** lists every remembered browser (browser, last use, expiry) and forgets any of them. Turning the authenticator off or changing your password forgets them all.
+On the code page, **Don't ask for a code on this device for 30 days** remembers that browser. Personal › Account & security › **Trusted devices** lists every remembered browser (browser, last use, expiry) and forgets any of them. Turning the authenticator off or changing your password forgets them all.
 
 ## Terminal sign-in (tagave CLI)
 
 `tagave login` signs a terminal in with a device code (RFC 8628). The terminal shows a code, you approve it at `/device` in a browser where you are signed in, and the terminal gets its own session.
 
 - **Database:** migration 0107 adds `auth_device_codes` and two columns on `auth_sessions` (`client_kind`, `client_name`). It is additive: an older release ignores them.
-- **Approval:** needs a browser session, the `player.use` permission, and a sign-in or re-verification from the last 5 minutes. The page shows the name the terminal sent. Check that the code matches the one in your terminal.
-- **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its token as `Authorization: Bearer <token>` and never gets a cookie. A terminal never counts as freshly verified, so actions that ask for a step-up refuse it.
-- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie. Passkeys, two-factor, password, profile and other sessions change only in a browser.
-- **Where they are listed:** Your settings › Account › **Trusted devices**, with name, first sign-in and last use (updated at most once an hour).
+- **Approval:** needs a browser session, the `player.use` permission, and a step-up from the last 5 minutes (a browser sign-in or a re-verification). The page shows the name the terminal sent. Check that the code matches the one in your terminal.
+- **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its token as `Authorization: Bearer <token>` and never gets a cookie. A new terminal sign-in never counts as a step-up: actions that ask for one refuse the terminal until it re-verifies explicitly.
+- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie, under either cookie name. Passkeys, two-factor, password, profile and other sessions change only in a browser.
+- **Where they are listed:** Personal › Account & security › **Trusted devices**, with name, first sign-in and last use (updated at most once an hour).
 - **What ends one:**
   - **Sign out** on that list;
   - `tagave logout`;
-  - a password change with **Sign out my other devices** ticked;
+  - a password change with **Sign out other devices** ticked;
   - turning the person off.
 
   Each sign-out of a terminal writes `device_session.revoked` to the audit log. Its event stream closes within 15 seconds.
 - **The `Authorization` header:**
   - `Bearer <token>`, the scheme in any case, one space: a terminal session (or a Music Connections token on `/mc`).
-  - HTTP Basic, or a JWT (a bearer with two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working.
+  - HTTP Basic, or a JWT-shaped bearer (two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working when they send Basic or a JWT.
+  - A proxy that sends an opaque bearer with no dots: tagave reads it as its own token, so requests fail (401, or 400 beside a session cookie). Configure the proxy not to pass it on.
   - A browser session's token sent as a bearer: 401.
   - A session cookie and a bearer together: 400.
   - Any other header that starts like a bearer (two spaces, a tab, trailing bytes, the header twice): 400.
@@ -134,11 +135,11 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
   - code issue (`/device/code`): 3 per 10 seconds per address;
   - approve and deny: 3 per 10 seconds per address, and 10 per person per 15 minutes from any address;
   - token polling (`/device/token`): every 5 seconds for the code's 10 minutes, `slow_down` when faster; more than 5 calls from one address with no 1-second gap are refused.
-- **Codes:** expire after 10 minutes and are removed when a new code is issued. A request that names `user_id`, or sends a field twice, is 400: a code is always claimed by whoever approves it at `/device`.
+- **Codes:** expire after 10 minutes. Codes more than 1 minute past expiry are removed when a new code is issued. A request that names `user_id` is 400: a code is always claimed by whoever approves it at `/device`. A field sent twice, in a form body or in the query string, is 400.
 
 ## Sign in with your login service
 
-Any OpenID Connect login service (Zitadel, Authentik, Authelia, Keycloak, Pocket ID) can add a **Sign in with …** button. Set it up in Settings › People › **Sign-in service**; each person links from Your settings › **Account**. The redirect URI:
+Any OpenID Connect login service (Zitadel, Authentik, Authelia, Keycloak, Pocket ID) can add a **Sign in with …** button. Set it up in Settings › People › **Sign-in service**; each person links from Personal › **Account & security**. The redirect URI:
 
 ```
 https://music.example.com/api/auth/callback/oidc

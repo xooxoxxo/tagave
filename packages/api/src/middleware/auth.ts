@@ -3,6 +3,7 @@ import type { SessionUser } from '@tagave/shared/auth';
 import {
   CLIENT_IP_HEADER,
   LEGACY_SESSION_COOKIE,
+  activeSessionCookieName,
   fromNodeHeaders,
   sessionCookieNames,
   type AuthHandle,
@@ -141,13 +142,23 @@ export function bearerSessionToken(request: FastifyRequest): string | null {
   return p.kind === 'bearer' ? rowToken(p.token) : null;
 }
 
-/** The session row's token the session cookie names (its signature is not checked here). */
-export function cookieSessionToken(request: FastifyRequest): string | null {
+/**
+ * The session rows' tokens the session cookies name, under either spelling
+ * (signatures are not checked here); `active` is the one under the name
+ * Better Auth reads (activeSessionCookieName).
+ */
+export function cookieSessionTokens(request: FastifyRequest): { all: string[]; active: string | null } {
+  const activeName = activeSessionCookieName(getAuthHandle().env);
+  const all: string[] = [];
+  let active: string | null = null;
   for (const n of sessionCookieNames()) {
     const v = request.cookies[n];
-    if (v) return rowToken(v);
+    const t = v ? rowToken(v) : null;
+    if (!t) continue;
+    all.push(t);
+    if (n === activeName) active = t;
   }
-  return null;
+  return { all, active };
 }
 
 /** The session a request presents (bearer or cookie), as stored. */
@@ -159,14 +170,21 @@ export interface PresentedSession {
 }
 
 /**
- * Look up the session the bearer or the cookie names, without Better Auth:
+ * Look up the session the bearer or the cookies name, without Better Auth:
  * what kind it is decides what it may reach, whichever header carried it.
+ * Every session cookie present counts, under either spelling: if any names a
+ * terminal's session, the request is a terminal's (a junk cookie under one
+ * name never hides a terminal's under the other). Otherwise it is the
+ * session under the name Better Auth reads.
  */
 export async function presentedSession(request: FastifyRequest): Promise<PresentedSession | null> {
-  const token = bearerSessionToken(request) ?? cookieSessionToken(request);
-  if (!token) return null;
-  const [row] = await getAuthHandle().sql<Array<{ id: string; user_id: string; kind: string; name: string | null }>>`
-    select id, user_id, client_kind as kind, client_name as name from auth_sessions where token = ${token}`;
+  const bearer = bearerSessionToken(request);
+  const cookies = bearer ? { all: [], active: null } : cookieSessionTokens(request);
+  const tokens = bearer ? [bearer] : cookies.all;
+  if (tokens.length === 0) return null;
+  const rows = await getAuthHandle().sql<Array<{ id: string; user_id: string; token: string; kind: string; name: string | null }>>`
+    select id, user_id, token, client_kind as kind, client_name as name from auth_sessions where token = any(${tokens})`;
+  const row = rows.find((r) => r.kind === 'terminal') ?? rows.find((r) => r.token === (bearer ?? cookies.active));
   if (!row) return null;
   return { id: row.id, userId: row.user_id, kind: row.kind === 'terminal' ? 'terminal' : 'browser', name: row.name };
 }

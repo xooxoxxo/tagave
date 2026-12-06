@@ -48,6 +48,20 @@ export function sessionCookieNames(): string[] {
   return [`${COOKIE_PREFIX}.session_token`, `__Secure-${COOKIE_PREFIX}.session_token`];
 }
 
+/** Secure cookies exactly when PUBLIC_URL is https (Better Auth's useSecureCookies). */
+function secureCookies(env: Pick<AuthEnvConfig, 'publicUrl'>): boolean {
+  return env.publicUrl.secure;
+}
+
+/**
+ * The one session cookie Better Auth reads (authCookies.sessionToken.name):
+ * `__Secure-tagave.session_token` on an https PUBLIC_URL, else
+ * `tagave.session_token`. The other spelling is never a session to it.
+ */
+export function activeSessionCookieName(env: Pick<AuthEnvConfig, 'publicUrl'>): string {
+  return `${secureCookies(env) ? '__Secure-' : ''}${COOKIE_PREFIX}.session_token`;
+}
+
 export interface CreateAuthOptions {
   env: AuthEnvConfig;
   /** A postgres.js URL; the auth layer keeps a small pool of its own. */
@@ -214,7 +228,7 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
     },
     advanced: {
       cookiePrefix: COOKIE_PREFIX,
-      useSecureCookies: env.publicUrl.secure,
+      useSecureCookies: secureCookies(env),
       database: { generateId: 'uuid' as const },
       // the client's address as the api worked it out (TRUST_PROXY), never X-Forwarded-For as sent
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
