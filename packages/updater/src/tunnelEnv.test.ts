@@ -58,11 +58,23 @@ describe('tunnelOnEnv', () => {
     expect(envGet(out, 'TAGAVE_TUNNEL_USER')).toBe('');
   });
 
-  it('keeps an address to go back to that is already set, and records none when the address stays', () => {
-    const env = 'PUBLIC_URL=https://old.example.com\nTAGAVE_PRE_TUNNEL_URL=http://192.168.1.10:3100\n';
-    const moved = tunnelOnEnv(env, { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true });
-    expect(envGet(moved, 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.10:3100');
+  const o = { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true };
+
+  it('records no address to go back to when the tunnel is already on (turned on by the installer)', () => {
+    const env = 'COMPOSE_PROFILES=app,tunnel\nPUBLIC_URL=https://old.example.com\n';
+    const moved = tunnelOnEnv(env, o);
+    expect(envGet(moved, 'TAGAVE_PRE_TUNNEL_URL')).toBeNull();
     expect(envGet(moved, 'ALLOWED_ORIGINS')).toBe('https://old.example.com');
+  });
+
+  it('replaces a stale address to go back to when the tunnel was off', () => {
+    const env = 'COMPOSE_PROFILES=app\nPUBLIC_URL=http://192.168.1.20:3100\nTAGAVE_PRE_TUNNEL_URL=http://192.168.1.10:3100\n';
+    expect(envGet(tunnelOnEnv(env, o), 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.20:3100');
+  });
+
+  it('leaves the address to go back to as it is while the tunnel is on, and records none when the address stays', () => {
+    const env = 'COMPOSE_PROFILES=app,tunnel\nPUBLIC_URL=https://old.example.com\nTAGAVE_PRE_TUNNEL_URL=http://192.168.1.10:3100\n';
+    expect(envGet(tunnelOnEnv(env, o), 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.10:3100');
     const same = tunnelOnEnv('PUBLIC_URL=https://music.example.com\n', { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true });
     expect(envGet(same, 'TAGAVE_PRE_TUNNEL_URL')).toBeNull();
   });

@@ -81,8 +81,8 @@ function currentUrl(env: string): string {
  * in ALLOWED_ORIGINS for password sign-in, an old http one leaves it), the
  * tunnel URL and user, the player's port on this computer only unless
  * `playerLocalOnly` is false (then as --keep-player-port), no first-account
- * setup over plain http. The old address is also kept, once, as
- * TAGAVE_PRE_TUNNEL_URL: turning the tunnel off goes back to it.
+ * setup over plain http. When the tunnel was off, the old address
+ * becomes TAGAVE_PRE_TUNNEL_URL: turning the tunnel off goes back to it.
  */
 export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: string; playerLocalOnly: boolean }): string {
   const publicUrl = normalizeTunnelAddress(o.publicUrl);
@@ -107,7 +107,9 @@ export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: str
   out = envSet(out, 'TAGAVE_TUNNEL_USER', o.tunnelUser);
   out = envSet(out, 'TAGAVE_PLAYER_BIND', bind);
   out = envSet(out, 'ALLOW_INSECURE_HTTP', 'false');
-  if (!envGet(env, 'TAGAVE_PRE_TUNNEL_URL') && oldUrl !== '' && oldUrl !== publicUrl) {
+  // Only when the tunnel was off, replacing any older value: with it on (the
+  // installer's enable-tunnel never writes this key) PUBLIC_URL is a tunnel address.
+  if (!hasProfile(env, 'tunnel') && oldUrl !== '' && oldUrl !== publicUrl) {
     out = envSet(out, 'TAGAVE_PRE_TUNNEL_URL', oldUrl);
   }
   return out;

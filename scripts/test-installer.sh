@@ -493,20 +493,26 @@ tun enable-tunnel --dir "$work/tun" --yes --no-start "${tunnel_args[@]}" </dev/n
   || { cat "$work/tun.log" >&2; fail "enable-tunnel"; }
 # The updater turns the tunnel on from Settings with the same rules
 # (packages/updater/src/tunnelEnv.ts); both check against this fixture.
-python3 - "$repo/packages/updater/src/testdata/tunnel-parity.json" "$work/tun/.env" <<'PY' \
-  || fail "enable-tunnel: .env differs from packages/updater/src/testdata/tunnel-parity.json"
+# tunnel_parity PART FILE: FILE holds the fixture's PART ("before" or "after").
+tunnel_parity() {
+  python3 - "$repo/packages/updater/src/testdata/tunnel-parity.json" "$1" "$2" <<'PY'
 import json, sys
-after = json.load(open(sys.argv[1]))["after"]
+want = json.load(open(sys.argv[1]))[sys.argv[2]]
 env = {}
-for line in open(sys.argv[2]).read().split("\n"):
+for line in open(sys.argv[3]).read().split("\n"):
     k, sep, v = line.partition("=")
     if sep and k == k.strip() and not k.startswith("#"):
         env[k] = v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"" else v
-diff = ["%s: .env %r, fixture %r" % (k, env.get(k), v) for k, v in after.items() if env.get(k) != v]
+diff = ["%s: .env %r, fixture %r" % (k, env.get(k), v) for k, v in want.items() if env.get(k) != v]
 if diff:
     print("\n".join(diff), file=sys.stderr)
     sys.exit(1)
 PY
+}
+tunnel_parity before "$work/tun-env-before" \
+  || fail "enable-tunnel: the test install no longer matches the before of packages/updater/src/testdata/tunnel-parity.json; update the fixture"
+tunnel_parity after "$work/tun/.env" \
+  || fail "enable-tunnel: .env differs from packages/updater/src/testdata/tunnel-parity.json"
 [ "$(mode_of "$work/tun/secrets/tunnel-token")" = "600" ] || fail "enable-tunnel: the token file is not mode 600"
 [ "$(mode_of "$work/tun/secrets")" = "700" ] || fail "enable-tunnel: the secrets folder is not mode 700"
 cmp -s "$work/tun/secrets/tunnel-token" "$work/tunnel-token-src" || fail "enable-tunnel: the token file does not hold the token"
