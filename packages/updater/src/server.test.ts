@@ -13,6 +13,8 @@ import { RepairLock } from './repair-lock.js';
 import type { CommandResult, Runner } from './runner.js';
 import { SignatureVerifier, signRequest, SIGNATURE_HEADER, TIME_HEADER } from './token.js';
 import { UpdaterService, STATE_DIR, type RepairHealer, type UpdaterOptions } from './server.js';
+import type { TunnelRun } from '@tagave/shared/tunnel';
+import { newTunnelRun } from './tunnelBase.js';
 import type { RemountResult } from './music-heal.js';
 import { DEFAULT_CONFIG, newRun } from './update.js';
 import { signed, testKey, testManifest } from './release.testkit.js';
@@ -1770,6 +1772,363 @@ describe('updater HTTP API', () => {
       const log = await runLog();
       expect(log.some((m) => m.startsWith('could not note the layout move as done: '))).toBe(true);
       expect(log.some((m) => m.startsWith('the music share layout was not changed'))).toBe(false);
+    });
+  });
+
+  describe('tunnel', () => {
+    // No upper case: redact()'s general rules miss it, so only the run's own mask (and the routes) keep it out.
+    const TOKEN = 'abcd1234efgh5678ijkl9012mnop3456/qrst+uvwx=';
+    const NEW_TOKEN = 'zyxw9876vuts5432rqpo1098nmlk7654/jihg+fedc=';
+    const ENV_OFF = 'TAGAVE_ROLE=all\nTAGAVE_VERSION=0.7.0\nCOMPOSE_PROJECT_NAME=tagave\nCOMPOSE_PROFILES=app,player\nPUBLIC_URL=http://192.168.1.10:3100\nAPP_SECRET=s\n';
+    const ENV_ON = 'TAGAVE_ROLE=all\nTAGAVE_VERSION=0.7.0\nCOMPOSE_PROJECT_NAME=tagave\nCOMPOSE_PROFILES=app,player,tunnel\nPUBLIC_URL=https://music.example.com\nTAGAVE_PRE_TUNNEL_URL=http://192.168.1.10:3100\nTAGAVE_TUNNEL_URL=http://tunnel:2000\nAPP_SECRET=s\n';
+    const TUNNEL_FILE = join(STATE_DIR, 'tunnel.json');
+    const SNAPSHOT = join(STATE_DIR, 'tunnel-snapshot.json');
+    const tokenPath = () => join(dir, 'secrets', 'tunnel-token');
+    const exists = (p: string) => readFile(p).then(() => true, () => false);
+
+    /** Docker for a tunnel run: compose's tunnel calls wait for `gate` and then fail (the run ends in preflight); the rest goes to the fake. */
+    let gate: Promise<void> | null;
+    let tunnelCalls: string[][];
+    const docker: Runner = async (args, opts) => {
+      const j = args.join(' ');
+      if (j.startsWith('compose --profile tunnel config')) {
+        tunnelCalls.push(args);
+        await gate;
+        if (j === 'compose --profile tunnel config --services') return { code: 0, stdout: 'app\nplayer\ntunnel\n', stderr: '' };
+        return { code: 1, stdout: '', stderr: 'no' };
+      }
+      if ((args[0] === 'rm' && args[1] === '-f') || j.startsWith('compose --profile tunnel ') || (args[0] === 'ps' && args[1] === '-a')) {
+        assertAllowed(args);
+        tunnelCalls.push(args);
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      return fake.docker(args, opts);
+    };
+    let chowns: Array<[string, number, number]>;
+    const tmake = (over: Partial<UpdaterOptions> = {}) =>
+      make({ docker, tunnel: { lockWaitMs: 50, chown: async (p, uid, gid) => { chowns.push([p, uid, gid]); } }, ...over });
+
+    const signedRelease = async () => {
+      const { text, signature } = signed(KEY, testManifest('0.7.0'));
+      await writeFile(join(dir, 'release-manifest.json'), text);
+      await writeFile(join(dir, 'release-manifest.json.sig'), signature);
+    };
+    const json = (v: unknown) => JSON.stringify(v);
+    const tunnelRun = (over: Partial<TunnelRun> = {}): TunnelRun => ({ ...newTunnelRun('t1', 'enable', 'https://music.example.com', new Date()), ...over });
+    const writeState = async (file: string, value: unknown) => {
+      await mkdir(join(dir, STATE_DIR), { recursive: true });
+      await writeFile(join(dir, file), JSON.stringify(value));
+    };
+    const readRun = async () => JSON.parse(await readFile(join(dir, TUNNEL_FILE), 'utf8')) as TunnelRun;
+    const lockHeld = async () => (await readdir(join(dir, STATE_DIR)).catch(() => [] as string[])).includes('repair.lock');
+
+    beforeEach(async () => {
+      gate = null;
+      tunnelCalls = [];
+      chowns = [];
+      await writeFile(join(dir, '.env'), ENV_OFF);
+      service = tmake();
+      await new Promise((r) => server.close(r));
+      server = service.listen(0, '127.0.0.1');
+      await new Promise((r) => server.once('listening', r));
+      base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    it('the routes need the signature', async () => {
+      expect((await fetch(`${base}/v1/tunnel`)).status).toBe(401);
+      expect((await fetch(`${base}/v1/tunnel/enable`, { method: 'POST', body: json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: true }) })).status).toBe(401);
+      expect((await fetch(`${base}/v1/tunnel/disable`, { method: 'POST', body: '{}' })).status).toBe(401);
+      expect((await fetch(`${base}/v1/tunnel/confirm`, { method: 'POST', body: '{}' })).status).toBe(401);
+      expect(tunnelCalls).toEqual([]);
+    });
+
+    it('GET /v1/tunnel: the tunnel as .env and the token file show it, never the token', async () => {
+      await mkdir(join(dir, 'secrets'), { recursive: true });
+      await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
+      await writeFile(join(dir, '.env'), ENV_ON);
+      const res = await call('GET', '/v1/tunnel');
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).not.toContain(TOKEN);
+      expect(JSON.parse(text)).toMatchObject({ on: true, publicUrl: 'https://music.example.com', preTunnelUrl: 'http://192.168.1.10:3100', tokenSavedAt: expect.any(String), playerOn: true, run: null });
+    });
+
+    it('enable → 202 with the run at once; GET shows it; it holds the slot and .updater/repair.lock until it ends', async () => {
+      await signedRelease();
+      let open!: () => void;
+      gate = new Promise((r) => { open = r; });
+      const res = await call('POST', '/v1/tunnel/enable', json({ publicUrl: ' HTTPS://Music.Example.com/ ', token: `sudo cloudflared service install ${TOKEN}\r\n`, playerLocalOnly: true }));
+      expect(res.status).toBe(202);
+      const text = await res.text();
+      expect(text).not.toContain(TOKEN);
+      const { run } = JSON.parse(text) as { run: TunnelRun };
+      expect(run).toMatchObject({ kind: 'tunnel', action: 'enable', publicUrl: 'https://music.example.com', status: 'running' });
+      await vi.waitFor(() => expect(tunnelCalls.length).toBeGreaterThan(0));
+      expect(await lockHeld()).toBe(true);
+      expect(service.updating()).toBe(true);
+      expect(service.moving()).toBe(true);
+      const view = (await (await call('GET', '/v1/tunnel')).json()) as { run: TunnelRun };
+      expect(view.run).toMatchObject({ id: run.id, status: 'running' });
+
+      // the other runs are refused while it runs, and nothing is written for them
+      const again = await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: true }));
+      expect(again.status).toBe(409);
+      expect(await again.json()).toEqual({ error: 'the tunnel is being turned on' });
+      expect(await (await call('POST', '/v1/repair')).json()).toEqual({ error: 'the tunnel is being turned on' });
+      expect((await call('POST', '/v1/update', release('0.8.0'))).status).toBe(409);
+      expect((await service.startModule('player', 'enable', false)).ok).toBe(false);
+      expect(await (await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'http://192.168.1.10:3100', deleteToken: false }))).json()).toEqual({ error: 'the tunnel is being turned on' });
+      expect(await readdir(join(dir, STATE_DIR))).not.toContain('repair.json');
+      // an installer's repair (another process) sees the lock
+      expect(await new RepairLock({ installDir: dir }).acquire('repair')).toEqual({ ok: false, holder: 'repair' });
+
+      open();
+      await service.idle();
+      const done = await readRun();
+      expect(done).toMatchObject({ id: run.id, status: 'failed' });
+      expect(await lockHeld()).toBe(false);
+      expect(service.updating()).toBe(false);
+      // the run ended before it changed anything: no snapshot left
+      expect(await exists(join(dir, SNAPSHOT))).toBe(false);
+      const files = [await readFile(join(dir, TUNNEL_FILE), 'utf8'), JSON.stringify(await (await call('GET', '/v1/tunnel')).json())];
+      for (const f of files) expect(f).not.toContain(TOKEN);
+    });
+
+    it('409 while a module run holds the slot, and a module run is refused while a tunnel run holds it', async () => {
+      await signedRelease();
+      service['moduleActive'] = new Promise(() => {});
+      service['moduleRun'] = { moduleName: 'Player', action: 'enable', status: 'running', startedAt: new Date().toISOString() } as never;
+      const res = await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: true }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'Player is being turned on' });
+      expect(await exists(join(dir, TUNNEL_FILE))).toBe(false);
+      expect(tunnelCalls).toEqual([]);
+      service['moduleActive'] = null;
+      service['moduleRun'] = null;
+
+      let open!: () => void;
+      gate = new Promise((r) => { open = r; });
+      expect((await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'http://192.168.1.10:3100', deleteToken: false }))).status).toBe(202);
+      expect(await service.startModule('player', 'enable', false)).toEqual({ ok: false, status: 409, error: 'the tunnel is being turned off' });
+      open();
+      await service.idle();
+    });
+
+    it('refused while a repair runs, while a self-heal attempt runs, and during a self-replace', async () => {
+      await signedRelease();
+      const body = json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: true });
+      // the installer's repair (another process) holds the lock
+      const held = await new RepairLock({ installDir: dir }).acquire('repair');
+      const r1 = await call('POST', '/v1/tunnel/enable', body);
+      expect(r1.status).toBe(409);
+      expect(await r1.json()).toEqual({ error: 'a repair is running' });
+      if (held.ok) await held.release();
+      // a repair in this process
+      let open!: () => void;
+      fake.versionGate = new Promise((r) => { open = r; });
+      expect((await call('POST', '/v1/repair')).status).toBe(202);
+      expect(await (await call('POST', '/v1/tunnel/enable', body)).json()).toEqual({ error: 'a repair is running' });
+      open();
+      await service.idle();
+      fake.versionGate = null;
+      // a self-heal attempt: its lock, or the attempt itself in this process
+      const heal = await service.lockParts('heal');
+      expect(await (await call('POST', '/v1/tunnel/enable', body)).json()).toEqual({ error: HEALING });
+      await (heal as () => Promise<void>)();
+      const healer = new FakeHealer();
+      healer.busy = true;
+      service.attachHealer(healer);
+      expect(await (await call('POST', '/v1/tunnel/enable', body)).json()).toEqual({ error: HEALING });
+      healer.busy = false;
+      // a self-replace
+      await service['selfReplace'].begin('0.8.0', 'r1');
+      const r4 = await call('POST', '/v1/tunnel/enable', body);
+      expect(r4.status).toBe(409);
+      expect(await r4.json()).toMatchObject({ selfReplace: { expectedVersion: '0.8.0' } });
+      expect(tunnelCalls).toEqual([]);
+      expect(await exists(join(dir, TUNNEL_FILE))).toBe(false);
+      expect(await lockHeld()).toBe(false);
+    });
+
+    it('400 with the field for a bad address or token; the body never echoes the token', async () => {
+      await signedRelease();
+      const bad = 'sudo cloudflared service install short!';
+      const r1 = await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: `${bad} ${TOKEN}x!`, playerLocalOnly: true }));
+      expect(r1.status).toBe(400);
+      const t1 = await r1.text();
+      expect(JSON.parse(t1)).toMatchObject({ field: 'token' });
+      expect(t1).not.toContain(TOKEN);
+      expect(t1).not.toContain('short');
+      const r2 = await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://x.com/tagave', token: TOKEN, playerLocalOnly: true }));
+      expect(r2.status).toBe(400);
+      const t2 = await r2.text();
+      expect(JSON.parse(t2)).toMatchObject({ field: 'publicUrl' });
+      expect(t2).not.toContain(TOKEN);
+      expect((await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN }))).status).toBe(400);
+      const r3 = await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'ftp://nas', deleteToken: false }));
+      expect(r3.status).toBe(400);
+      expect(await r3.json()).toMatchObject({ field: 'publicUrl' });
+      expect((await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'http://192.168.1.10:3100' }))).status).toBe(400);
+      expect(tunnelCalls).toEqual([]);
+      expect(await exists(join(dir, TUNNEL_FILE))).toBe(false);
+    });
+
+    it('422 when no signed release is kept here', async () => {
+      const res = await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: true }));
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ check: 'manifest' });
+      expect(await exists(join(dir, TUNNEL_FILE))).toBe(false);
+      expect(await lockHeld()).toBe(false);
+    });
+
+    it('confirm: 409 when no run waits at confirm', async () => {
+      const res = await call('POST', '/v1/tunnel/confirm', json({ runId: 'nope' }));
+      expect(res.status).toBe(409);
+      expect((await call('POST', '/v1/tunnel/confirm', '{}')).status).toBe(400);
+    });
+
+    it('a running tunnel.json without a snapshot reads failed after a start', async () => {
+      await writeState(TUNNEL_FILE, tunnelRun({ startedAt: new Date(Date.now() - 2 * 3600_000).toISOString() }));
+      const s = tmake();
+      await s.load();
+      await s.idle();
+      const run = await readRun();
+      expect(run).toMatchObject({ status: 'failed', reason: 'The updater restarted during the run. Press Turn on again.' });
+      expect(run.finishedAt).not.toBeNull();
+      expect((await s.startRepair('owner')).ok).toBe(true);
+    });
+
+    describe('after a restart, from the snapshot', () => {
+      const snapshot = (over: Record<string, unknown> = {}) => ({
+        runId: 't1', action: 'enable', env: ENV_OFF, token: { existed: false, mode: null, uid: null, gid: null },
+        running: ['app', 'player'], done: ['preflight'], lastStep: 'preflight', deleteToken: false, ...over,
+      });
+      const atStep = (run: TunnelRun, id: string) => {
+        let past = true;
+        for (const s of run.steps) {
+          if (s.id === id) { s.status = 'running'; past = false; } else if (past && s.id !== 'rollback') s.status = 'done';
+        }
+        return run;
+      };
+      const loadWith = async (run: TunnelRun, snap: unknown, env: string) => {
+        await writeFile(join(dir, '.env'), env);
+        await writeState(TUNNEL_FILE, run);
+        await writeState(SNAPSHOT, snap);
+        const s = tmake();
+        await s.load();
+        return s;
+      };
+
+      it('a first enable cut off after the swap: .env and no token as before, cloudflared and the check connector removed, the app recreated; rolled_back', async () => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
+        let open!: () => void;
+        fake.moveGate = new Promise((r) => { open = r; });
+        const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ done: ['preflight', 'token', 'swapping', 'token swapped'], lastStep: 'token swapped' }), ENV_ON);
+        // before it accepts any run
+        await vi.waitFor(() => expect(fake.calls.some((c) => c.join(' ') === 'compose up -d app player')).toBe(true));
+        expect(await s.startRepair('owner')).toEqual({ ok: false, status: 409, error: 'the tunnel is being turned on' });
+        expect(await lockHeld()).toBe(true);
+        open();
+        await s.idle();
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(ENV_OFF);
+        expect(await exists(tokenPath())).toBe(false);
+        expect(tunnelCalls.map((c) => c.join(' '))).toEqual(['rm -f tagave-tunnel-check', 'compose --profile tunnel rm --stop --force tunnel']);
+        const run = await readRun();
+        expect(run).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run' });
+        expect(run.steps.find((x) => x.id === 'connect')!.status).toBe('failed');
+        expect(run.steps.find((x) => x.id === 'rollback')!.status).toBe('done');
+        expect(await exists(join(dir, SNAPSHOT))).toBe(false);
+        expect(await lockHeld()).toBe(false);
+        expect((await s.startRepair('owner')).ok).toBe(true);
+      });
+
+      it('a token swapped while the tunnel was on is kept; cloudflared recreated on it; .bak deleted', async () => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(tokenPath(), `${NEW_TOKEN}\n`, { mode: 0o600 });
+        await writeFile(join(dir, 'secrets', '.tunnel-token.bak'), `${TOKEN}\n`, { mode: 0o600 });
+        const before = ENV_ON;
+        const switched = ENV_ON.replace('https://music.example.com', 'https://new.example.com');
+        const s = await loadWith(
+          atStep(tunnelRun({ publicUrl: 'https://new.example.com' }), 'switch'),
+          snapshot({ env: before, token: { existed: true, mode: 0o600, uid: 65532, gid: 65532 }, running: ['app', 'player', 'tunnel'], done: ['preflight', 'token', 'swapping', 'token swapped', 'connect', 'reach'], lastStep: 'reach' }),
+          switched,
+        );
+        await s.idle();
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(before);
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${NEW_TOKEN}\n`);
+        expect(await exists(join(dir, 'secrets', '.tunnel-token.bak'))).toBe(false);
+        expect(tunnelCalls.map((c) => c.join(' '))).toContain('compose --profile tunnel up -d --no-deps --force-recreate tunnel');
+        expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run' });
+      });
+
+      it('cut off before the swap: the .new file goes, the old token stays with its owner', async () => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
+        await writeFile(join(dir, 'secrets', '.tunnel-token.new'), `${NEW_TOKEN}\n`, { mode: 0o600 });
+        const uid = process.getuid?.() ?? 0;
+        const gid = process.getgid?.() ?? 0;
+        const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ env: ENV_ON, token: { existed: true, mode: 0o600, uid, gid }, running: ['app', 'player', 'tunnel'], done: ['preflight', 'token'], lastStep: 'token' }), ENV_ON);
+        await s.idle();
+        expect(await exists(join(dir, 'secrets', '.tunnel-token.new'))).toBe(false);
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+        expect(chowns).toEqual([]);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back' });
+      });
+
+      it('a swap cut off between its two renames: the old token is put back from .bak', async () => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(join(dir, 'secrets', '.tunnel-token.bak'), `${TOKEN}\n`, { mode: 0o600 });
+        await writeFile(join(dir, 'secrets', '.tunnel-token.new'), `${NEW_TOKEN}\n`, { mode: 0o600 });
+        const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ env: ENV_ON, token: { existed: true, mode: 0o600, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }, running: ['app', 'player', 'tunnel'], done: ['preflight', 'token', 'swapping'], lastStep: 'swapping' }), ENV_ON);
+        await s.idle();
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+        expect(await exists(join(dir, 'secrets', '.tunnel-token.new'))).toBe(false);
+        expect(await exists(join(dir, 'secrets', '.tunnel-token.bak'))).toBe(false);
+      });
+
+      it('a turn-off waiting at confirm with time left resumes the wait: confirm answers 200 and the run stops cloudflared', async () => {
+        const switched = 'TAGAVE_ROLE=all\nTAGAVE_VERSION=0.7.0\nCOMPOSE_PROJECT_NAME=tagave\nCOMPOSE_PROFILES=app,player,tunnel\nPUBLIC_URL=http://192.168.1.10:3100\nTAGAVE_TUNNEL_URL=http://tunnel:2000\nAPP_SECRET=s\n';
+        const run = atStep(newTunnelRun('t1', 'disable', 'http://192.168.1.10:3100', new Date()), 'confirm');
+        run.confirmBy = new Date(Date.now() + 5 * 60_000).toISOString();
+        const s = await loadWith(run, snapshot({ action: 'disable', env: ENV_ON, running: ['app', 'player', 'tunnel'], done: ['preflight', 'switch'], lastStep: 'switch' }), switched);
+        server.close();
+        server = s.listen(0, '127.0.0.1');
+        await new Promise((r) => server.once('listening', r));
+        base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        await vi.waitFor(() => expect(s['tunnelOp']).not.toBeNull());
+        expect(await s.startRepair('owner')).toEqual({ ok: false, status: 409, error: 'the tunnel is being turned off' });
+        expect((await call('POST', '/v1/tunnel/confirm', json({ runId: 'other' }))).status).toBe(409);
+        const res = await call('POST', '/v1/tunnel/confirm', json({ runId: 't1' }));
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as { run: TunnelRun }).run.id).toBe('t1');
+        await s.idle();
+        expect(await readRun()).toMatchObject({ status: 'succeeded', confirmBy: null });
+        expect(await readFile(join(dir, '.env'), 'utf8')).not.toContain('tunnel');
+        expect(await exists(join(dir, SNAPSHOT))).toBe(false);
+        expect(await lockHeld()).toBe(false);
+      });
+
+      it('a turn-off whose deadline passed while the updater was down rolls back: .env as before, the app recreated', async () => {
+        const switched = ENV_ON.replace('PUBLIC_URL=https://music.example.com', 'PUBLIC_URL=http://192.168.1.10:3100');
+        const run = atStep(newTunnelRun('t1', 'disable', 'http://192.168.1.10:3100', new Date()), 'confirm');
+        run.confirmBy = new Date(Date.now() - 60_000).toISOString();
+        const s = await loadWith(run, snapshot({ action: 'disable', env: ENV_ON, running: ['app', 'player', 'tunnel'], done: ['preflight', 'switch'], lastStep: 'switch' }), switched);
+        await s.idle();
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(ENV_ON);
+        expect(fake.calls.map((c) => c.join(' '))).toContain('compose up -d app player');
+        expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run' });
+      });
+
+      it('the snapshot and the saved run never hold the token', async () => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
+        const s = await loadWith(atStep(tunnelRun(), 'reach'), snapshot({ env: ENV_ON, token: { existed: true, mode: 0o600, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }, running: ['app', 'tunnel'], done: ['preflight', 'token', 'connect'], lastStep: 'connect' }), ENV_ON);
+        await s.idle();
+        for (const f of await readdir(join(dir, STATE_DIR))) {
+          expect(await readFile(join(dir, STATE_DIR, f), 'utf8').catch(() => '')).not.toContain(TOKEN);
+        }
+      });
     });
   });
 });
