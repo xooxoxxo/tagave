@@ -38,14 +38,18 @@ interface FakeOptions {
   noTunnelService?: boolean;
   /** No cloudflared container to begin with (it was removed by hand, or never created). */
   absent?: boolean;
-  /** `docker compose rm` fails. */
+  /** `docker compose rm` stops cloudflared, then fails to remove it. */
   rmFails?: boolean;
+  /** `docker rm <ids>` fails. */
+  dockerRmFails?: boolean;
 }
 
 /** A Docker that keeps one fact, whether cloudflared exists, and records every argv. */
 function fakeDocker(o: FakeOptions = {}) {
   const calls: Array<{ args: string[]; opts?: RunOptions }> = [];
   let tunnel = !o.absent;
+  /** cloudflared runs (it can exist stopped). */
+  let up = !o.absent;
   let leftover = o.leftover ?? false;
   const docker = async (args: string[], opts?: RunOptions): Promise<CommandResult> => {
     assertAllowed(args);
@@ -57,6 +61,7 @@ function fakeDocker(o: FakeOptions = {}) {
       return ok(ids.map((i) => `${i}\n`).join(''));
     }
     if (args[0] === 'rm') {
+      if (o.dockerRmFails) return no('Error response from daemon: removal in progress');
       if (!o.stuck) leftover = false;
       return ok();
     }
@@ -65,18 +70,23 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === '--profile') a = a.slice(2);
     if (a[0] === 'config' && a[1] === '--services') return ok(`postgres\napp\nupdater\nplayer\n${o.noTunnelService ? '' : 'tunnel\n'}`);
     if (a[0] === 'rm') {
+      up = false;
       if (o.rmFails) return no('Error response from daemon: cannot remove container');
       tunnel = false;
       return ok();
     }
     if (a[0] === 'up') {
-      if (a.includes('tunnel')) tunnel = true;
+      if (a.includes('tunnel')) {
+        if (o.noTunnelService) return no('no such service: tunnel');
+        tunnel = true;
+        up = true;
+      }
       return ok();
     }
     return no(`fake docker does not know: ${args.join(' ')}`);
   };
   const lines = () => calls.map((c) => c.args.join(' '));
-  return { docker, calls, lines, running: () => tunnel };
+  return { docker, calls, lines, running: () => up };
 }
 
 function clock() {
@@ -278,13 +288,35 @@ describe('tunnel turn off', () => {
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
   });
 
-  it('disable: compose rm fails → failed, nothing changed, cloudflared not started again', async () => {
+  it('disable: compose rm stops cloudflared, then fails → started again, failed, nothing changed', async () => {
     const fake = fakeDocker({ rmFails: true });
     const run = await turnOff(fake, { deleteToken: false });
     expect(run.status).toBe('failed');
     expect(run.reason).toMatch(/^docker compose could not stop and remove cloudflared.*Nothing was changed\.$/);
     expect(await env()).toBe(ENV_ON);
+    expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
+    expect(fake.running()).toBe(true);
+  });
+
+  it('disable: no tunnel service but a leftover container → removed; a later failure starts none and says so', async () => {
+    const fake = fakeDocker({ absent: true, leftover: true, noTunnelService: true });
+    const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
+    const run = await turnOff(fake, { deleteToken: false }, health);
+    expect(fake.lines()).toContain('rm --force c0ffee000002');
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
+    expect(run.status).toBe('rolled_back');
+    expect(await env()).toBe(ENV_ON);
+    expect(run.reason).toContain("cloudflared was removed, and this release's compose files cannot start it again");
+    expect(run.reason).toContain('./install-tagave.sh enable-tunnel');
+  });
+
+  it('disable: docker rm of a leftover fails partway → started again with compose, failed', async () => {
+    const fake = fakeDocker({ leftover: true, dockerRmFails: true });
+    const run = await turnOff(fake, { deleteToken: false });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^docker could not remove cloudflared.*Nothing was changed\.$/);
+    expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
+    expect(fake.running()).toBe(true);
   });
 });
 
@@ -306,7 +338,8 @@ describe('tunnelState', () => {
     await utimes(token, at, at);
     // unreadable: tunnelState only stat()s it, so it answers all the same
     await chmod(token, 0o000);
-    await expect(readFile(token, 'utf8')).rejects.toThrow();
+    // root reads it anyway: the proof holds only for another user
+    if (process.getuid?.() !== 0) await expect(readFile(token, 'utf8')).rejects.toThrow();
     const run = newTunnelRun('r', 'enable', ADDRESS, at);
     const s = await tunnelState(dir, run);
     expect(s).toEqual({

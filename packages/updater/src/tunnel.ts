@@ -131,8 +131,10 @@ export class TunnelOperation extends TunnelRunBase {
    */
   private async checkPinned(): Promise<void> {
     const { manifest } = this.deps.release;
+    const img = manifest.images['tunnel'];
+    if (!img) this.fail(`the ${manifest.version} release does not pin cloudflared; update tagave first`);
     const want = digestFor(manifest, 'tunnel', this.deps.platform);
-    const pin = manifest.images['tunnel']!.env;
+    const pin = img.env;
     const res = await this.compose(['config', '--format', 'json'], { quiet: true, timeoutMs: 60_000, ...(pin ? { env: { [pin]: want } } : {}) });
     if (res.code !== 0) this.fail(`docker compose cannot read the configuration: ${tail(res.stderr)}`);
     let services: Record<string, { image?: string }> | undefined;

@@ -57,8 +57,10 @@ interface ParityCase {
 const parity = JSON.parse(readFileSync(new URL('./testdata/tunnel-parity.json', import.meta.url), 'utf8')) as { cases: ParityCase[] };
 const envOf = (keys: Record<string, string>) => Object.entries(keys).map(([k, v]) => `${k}=${v}\n`).join('');
 
-function release(): VerifiedRelease {
-  const { text, signature } = signed(KEY, testManifest('0.10.0'));
+function release(withoutTunnel = false): VerifiedRelease {
+  const m = testManifest('0.10.0');
+  if (withoutTunnel) delete m.images['tunnel'];
+  const { text, signature } = signed(KEY, m);
   return verifyRelease(text, signature, [KEY.trusted], { version: '0.10.0' });
 }
 
@@ -154,13 +156,14 @@ describe('tunnel turn on', () => {
     fake: ReturnType<typeof fakeDocker>,
     input: { token: string | null; playerLocalOnly?: boolean; publicUrl?: string },
     health: TunnelDeps['app']['health'] = async () => ({ ok: true, detail: 'ok' }),
+    rel: VerifiedRelease = release(),
   ) => {
     const c = clock();
     const deps: TunnelDeps = {
       installDir: dir,
       docker: fake.docker,
       app: { health, versions: async () => null },
-      release: release(),
+      release: rel,
       platform: PLATFORM,
       config: { healthTimeoutMs: 600_000, readyTimeoutMs: 60_000, reachTimeoutMs: 60_000, pollMs: 2_000, commandTimeoutMs: 1000 },
       save: async (r) => { saved.push(r); },
@@ -417,6 +420,14 @@ describe('tunnel turn on', () => {
     await expect(stat(join(dir, 'secrets'))).rejects.toThrow();
     await expect(stat(join(dir, '.env.bak'))).rejects.toThrow();
     expect(fake.lines().some((l) => l.includes(' up '))).toBe(false);
+  });
+
+  it('enable: a release that pins no cloudflared is refused in preflight, readably', async () => {
+    const fake = fakeDocker();
+    const run = await turnOn(fake, { token: TOKEN }, undefined, release(true));
+    expect(run.status).toBe('failed');
+    expect(run.reason).toBe('the 0.10.0 release does not pin cloudflared; update tagave first. Nothing was changed.');
+    expect(await env()).toBe(ENV_OFF);
   });
 
   it('TunnelOperation takes enable runs only', () => {

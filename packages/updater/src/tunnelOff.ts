@@ -9,9 +9,11 @@
  *   stop       cloudflared stopped and removed, then no container of this
  *              install's tunnel service left (remove_tunnel_container in
  *              install-tagave.sh). A failure here starts cloudflared again
- *              when one was removed, and ends the run `failed`: .env and the
- *              token are untouched. With no container to begin with, nothing
- *              is removed and nothing is started again later.
+ *              (compose up -d, harmless when it still runs) and ends the run
+ *              `failed`: .env and the token are untouched. With no container
+ *              to begin with, nothing is removed or started again later; a
+ *              container compose does not declare is removed but cannot be
+ *              started again, and the reason says so.
  *   config     .env as disable-tunnel writes it, with PUBLIC_URL the address
  *              the owner picked (tunnelOffEnv); secrets/tunnel-token deleted
  *              when asked, now that no cloudflared uses it
@@ -43,8 +45,10 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** The token file and its owner and mode, read only when it is to be deleted. */
   private savedToken: { text: string; uid: number; gid: number; mode: number } | null = null;
   // what this run changed, for the roll back
-  /** A cloudflared container was removed: a failure starts it again. */
+  /** compose was asked to stop cloudflared (it may be down even when that failed): a failure starts it again. */
   private tunnelStopped = false;
+  /** A cloudflared compose no longer declares was removed: nothing here can start it again. */
+  private removedUndeclared = false;
   private envWritten = false;
   private tokenDeleted = false;
 
@@ -109,17 +113,19 @@ export class TunnelOffOperation extends TunnelRunBase {
       this.log('info', 'no cloudflared container to remove');
       return;
     }
+    // Marked before each attempt: a failed one may already have stopped cloudflared.
     if (this.tunnelService) {
+      this.tunnelStopped = true;
       const rm = await this.compose(['rm', '--stop', '--force', 'tunnel']);
       if (rm.code !== 0) this.fail(`docker compose could not stop and remove cloudflared: ${tail(rm.stderr, 3)}`);
-      this.tunnelStopped = true;
       ids = await this.tunnelContainers();
+    } else {
+      this.removedUndeclared = true;
     }
     if (ids.length) {
-      // one the compose files no longer declare
+      // one the compose files no longer declare (or compose left behind)
       const rm = await this.docker(['rm', '--force', ...ids]);
       if (rm.code !== 0) this.fail(`docker could not remove cloudflared: ${tail(rm.stderr, 3)}`);
-      this.tunnelStopped = true;
       ids = await this.tunnelContainers();
     }
     if (ids.length) this.fail(`cloudflared is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
@@ -158,8 +164,14 @@ export class TunnelOffOperation extends TunnelRunBase {
     return this.envWritten || this.tokenDeleted;
   }
 
+  /** Why cloudflared stays down after a failure, when this install's compose files do not declare it. */
+  private get cannotRestart(): string {
+    return "cloudflared was removed, and this release's compose files cannot start it again. Update tagave, then in the install folder run ./install-tagave.sh enable-tunnel";
+  }
+
   /** A failure up to the stop: cloudflared started again, so nothing has changed. */
   protected override async unchanged(reason: string): Promise<string> {
+    if (this.removedUndeclared) return `${reason}. .env and the token are as they were, but ${this.cannotRestart}`;
     if (!this.tunnelStopped) return super.unchanged(reason);
     const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
     if (up.code === 0) return super.unchanged(reason);
@@ -188,8 +200,13 @@ export class TunnelOffOperation extends TunnelRunBase {
       await this.restartAppAgain();
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
-      this.run.reason = this.scrub(reason);
-      this.log('warn', 'rolled back: the tunnel is on as before');
+      if (this.removedUndeclared) {
+        this.run.reason = this.scrub(`${reason}. .env and the token are back, but ${this.cannotRestart}`);
+        this.log('warn', `rolled back, but ${this.cannotRestart}`);
+      } else {
+        this.run.reason = this.scrub(reason);
+        this.log('warn', 'rolled back: the tunnel is on as before');
+      }
     } catch (err) {
       const message = (err as Error).message;
       this.end('rollback', 'failed');
