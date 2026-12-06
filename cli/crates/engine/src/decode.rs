@@ -14,8 +14,8 @@
 //! 4. write into the deck's ring through [`SourceFeeder`], waiting while the
 //!    ring is full.
 //!
-//! At the end it flushes the resampler and writes the end mark. It stops when
-//! the deck drops the source (replaced or stopped).
+//! At the end it flushes the resampler, writes the end mark and parks until
+//! a seek. It stops when the deck drops the source (replaced or stopped).
 //!
 //! # Seeks
 //!
@@ -24,7 +24,9 @@
 //! holds, seeks Symphonia to the source frame (`frame · rate / out_rate`, in
 //! the track's time base, plus any delay this module trims), resets the
 //! decoder and the resampler, drops decoded frames before the target, and
-//! writes on under the new generation. The feeder puts that generation's
+//! writes on under the new generation. AAC and Opus seek a little early
+//! and drop the extra frames too (a packet for AAC's overlap, 80 ms for
+//! Opus per RFC 7845), so the decoder is settled at the target. The feeder puts that generation's
 //! mark before the samples, so the deck never plays a stale frame.
 //!
 //! # Gapless
@@ -60,8 +62,11 @@ use crate::deck::{DeckSource, SourceFeeder};
 use crate::gapless::{self, Trim};
 use crate::resample::Resampler;
 
-/// How long the thread sleeps when the ring is full or the stream is over.
+/// How long the thread sleeps when the ring is full.
 const IDLE: Duration = Duration::from_millis(5);
+/// The longest the thread stays parked after the end of the stream (a
+/// seek or the deck dropping the source wake it at once).
+const PARKED: Duration = Duration::from_secs(1);
 /// Write once this many frames fit (or all that is left), not a trickle:
 /// every write costs the deck a mark.
 const MIN_WRITE: usize = 2048;
@@ -317,6 +322,11 @@ fn prepare(
         seek_failed: false,
         mix: Vec::new(),
         mix_for: None,
+        preroll: match info.codec.as_str() {
+            "aac" => 1024,
+            "opus" => u64::from(rate) * 80 / 1000,
+            _ => 0,
+        },
     };
     Ok((src, info, state))
 }
@@ -361,6 +371,9 @@ struct Decoder {
     done: bool,
     /// It is over because the last seek failed.
     seek_failed: bool,
+    /// Frames decoded and dropped before a seek target: an AAC packet (its
+    /// MDCT overlaps the one before), 80 ms for Opus (RFC 7845), else 0.
+    preroll: u64,
     /// The fold-down to stereo, and the layout it was made for.
     mix: Mix,
     mix_for: Option<Channels>,
@@ -397,7 +410,13 @@ impl Decoder {
                         self.feeder.finish();
                     }
                 }
-                thread::sleep(IDLE);
+                if self.feeder.is_finished() {
+                    // Nothing to do until a seek or the deck drops the
+                    // source; both wake the thread.
+                    self.feeder.wait_for_seek(PARKED);
+                } else {
+                    thread::sleep(IDLE);
+                }
                 continue;
             }
             self.step();
@@ -562,8 +581,11 @@ impl Decoder {
     }
 
     /// Seeks the reader to source frame `target` and resets the decoder.
+    /// The reader lands `preroll` frames early; those frames are decoded
+    /// and dropped, so the decoder state is settled at the target.
     fn seek_reader(&mut self, target: u64) {
-        let ts = target as i64 + i64::from(self.manual.delay) + self.skip_ts;
+        let start = target.saturating_sub(self.preroll);
+        let ts = start as i64 + i64::from(self.manual.delay) + self.skip_ts;
         let to = SeekTo::Timestamp {
             ts: Timestamp::new(self.frames_to_ts(ts)),
             track_id: self.track_id,

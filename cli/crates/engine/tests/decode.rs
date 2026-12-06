@@ -466,6 +466,78 @@ fn seek_lands_in_phase_in_every_format() {
     }
 }
 
+/// Seeks the 1 kHz `name` to frame 24 000 and returns the error of each
+/// 48-frame cycle from the new position on, against the sine at its steady
+/// level, relative to that level. The first ten cycles are the ramp-in.
+fn seek_error_profile(name: &str) -> Vec<f64> {
+    let mut out = OfflineOutput::new(RATE);
+    let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
+    let (src, _) = open_with(name, RATE, 4.0);
+    wait_ready(&src, 47_000);
+    engine.load(DeckId::A, src).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(4800), DeckCmd::Seek { frame: 24_000 })
+        .unwrap();
+    let mut buf = Vec::new();
+    for _ in 0..30 {
+        buf.extend(out.render(512));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let l = left(&buf);
+    // Where source frame 24 000 played, from the last position event.
+    let (frame, at) = drain(&mut events)
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::Position { frame, at, .. } => Some((*frame, *at)),
+            _ => None,
+        })
+        .next_back()
+        .expect("positions");
+    let start = (at - (frame - 24_000)) as usize;
+    let w = std::f64::consts::TAU * 1000.0 / f64::from(RATE);
+    let amp = f64::from(l[1000..4000].iter().fold(0.0f32, |m, v| m.max(v.abs())));
+    (0..40)
+        .map(|c| {
+            let a = start + c * 48;
+            let e: f64 = (a..a + 48)
+                .map(|k| {
+                    let src = 24_000.0 + (k - start) as f64;
+                    (f64::from(l[k]) - amp * (src * w).sin()).powi(2)
+                })
+                .sum();
+            (e / 48.0).sqrt() / amp
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_frames_after_a_seek_are_clean() {
+    // AAC needs the packet before the target for its overlap, Opus 80 ms of
+    // pre-roll (RFC 7845): without them the first frames after a seek come
+    // out wrong. The deck ramps in over 10 ms after a seek, which hides
+    // part of that, so each format is compared with lossless FLAC through
+    // the same seek: within 0.04 of its error per cycle during the ramp,
+    // and under 0.06 (coding noise) after it. Measured without the
+    // pre-roll, AAC is 0.11 worse during the ramp.
+    let flac = seek_error_profile("sine.flac");
+    for name in ["sine-aac.m4a", "sine.opus", "sine.mp3"] {
+        let e = seek_error_profile(name);
+        for c in 0..10 {
+            assert!(
+                e[c] - flac[c] <= 0.04,
+                "{name}: cycle {c} error {:.3} vs FLAC {:.3}",
+                e[c],
+                flac[c]
+            );
+        }
+        let worst = e[10..].iter().fold(0.0f64, |m, v| m.max(*v));
+        assert!(worst <= 0.06, "{name}: error {worst:.3} after the ramp");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Stretch
 

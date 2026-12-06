@@ -35,6 +35,10 @@
 //!    [`EngineEvent::SeekDone`], takes the mark's `start_frame` as its
 //!    position, and ramps in. Stale frames can never reach the output.
 //!
+//! When the feeder cannot seek, it ends the new generation with a failed end
+//! mark ([`SourceFeeder::fail_seek`]): the deck sends
+//! [`EngineEvent::SeekFailed`] instead of `SeekDone`, then `Ended`.
+//!
 //! A seek stamped far in the future stalls the deck once the old read-ahead
 //! runs out (the feeder has already moved on); stamp seeks at or near the
 //! time they are sent.
@@ -116,10 +120,12 @@ pub(crate) struct Mark {
     failed: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct SeekState {
     generation: u64,
     frame: u64,
+    /// A feeder parked in [`SourceFeeder::wait_for_seek`].
+    waiter: Option<std::thread::Thread>,
 }
 
 /// The control handle of a source: lets the control side move the feeder.
@@ -137,16 +143,28 @@ impl SeekControl {
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         s.generation += 1;
         s.frame = frame;
+        if let Some(t) = &s.waiter {
+            t.unpark();
+        }
         s.generation
     }
 
     /// The newest generation requested.
     pub fn generation(&self) -> u64 {
-        self.current().generation
+        self.current().0
     }
 
-    fn current(&self) -> SeekState {
-        *self.state.lock().unwrap_or_else(|p| p.into_inner())
+    /// (generation, frame) of the newest seek.
+    fn current(&self) -> (u64, u64) {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (s.generation, s.frame)
+    }
+
+    fn wake(&self) {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(t) = &s.waiter {
+            t.unpark();
+        }
     }
 }
 
@@ -157,6 +175,14 @@ pub struct DeckSource {
     marks: Consumer<Mark>,
     total_frames: Option<u64>,
     control: SeekControl,
+}
+
+impl Drop for DeckSource {
+    /// Wakes a feeder parked at the end of the stream so it sees it was
+    /// dropped. Sources are dropped off the audio thread (the drop queue).
+    fn drop(&mut self) {
+        self.control.wake();
+    }
 }
 
 impl DeckSource {
@@ -215,14 +241,32 @@ impl SourceFeeder {
     /// and moves [`position`](Self::position) to `frame`. Call before every
     /// write and reposition the decoder when it returns `Some`.
     pub fn poll_seek(&mut self) -> Option<(u64, u64)> {
-        let s = self.control.current();
-        if s.generation == self.generation {
+        let (generation, frame) = self.control.current();
+        if generation == self.generation {
             return None;
         }
-        self.generation = s.generation;
-        self.position = s.frame;
+        self.generation = generation;
+        self.position = frame;
         self.finished = false;
-        Some((s.generation, s.frame))
+        Some((generation, frame))
+    }
+
+    /// Parks the calling thread until a seek is requested, the deck drops
+    /// the source, or `timeout` passes (whichever is first). For a feeder
+    /// with nothing left to write.
+    pub fn wait_for_seek(&self, timeout: std::time::Duration) {
+        {
+            let mut s = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
+            if s.generation != self.generation {
+                return;
+            }
+            s.waiter = Some(std::thread::current());
+        }
+        if !self.is_abandoned() {
+            std::thread::park_timeout(timeout);
+        }
+        let mut s = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.waiter = None;
     }
 
     /// Writes as many whole frames of `interleaved` stereo as fit; returns

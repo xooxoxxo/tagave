@@ -74,7 +74,7 @@ use std::time::Duration;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 pub use command::{Curve, DeckCmd, DeckId};
-pub use cpal_output::{CpalOutput, list_outputs};
+pub use cpal_output::{CpalOutput, Opened, OpenedDevice, list_outputs};
 pub use deck::{DeckSource, SeekControl, SourceFeeder};
 pub use decode::{DecodeError, SourceInfo, open_source, supported};
 pub use events::{EngineEvent, EventRx};
