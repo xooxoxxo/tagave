@@ -611,6 +611,11 @@ fn render_does_not_allocate() {
     engine
         .send(DeckId::A, At::Sample(1500), DeckCmd::Seek { frame: 5000 })
         .unwrap();
+    // Back to exactly 1.0 while playing in stretch mode: the stretcher's
+    // delayed bypass takes over, no ramp.
+    engine
+        .send(DeckId::B, At::Sample(2000), DeckCmd::Rate { ratio: 1.0 })
+        .unwrap();
     engine
         .send(DeckId::B, At::Sample(2500), DeckCmd::Pause)
         .unwrap();
@@ -1063,4 +1068,91 @@ fn output_lost_clears_pending_starts() {
         .unwrap();
     let buf = fake.render(&mut [&mut fa, &mut fb], 512);
     assert_eq!((buf[1020], buf[1021]), (0.0, 1.0));
+}
+
+// ---------------------------------------------------------------------------
+// C3: parked findings from the C2 review
+
+/// An output whose `open` can be made to fail.
+#[derive(Clone)]
+struct Flaky {
+    out: OfflineOutput,
+    fail: Arc<Mutex<bool>>,
+}
+
+impl Output for Flaky {
+    fn open(&mut self, render: RenderFn, errors: ErrorTx) -> Result<u32, OutputError> {
+        if *self.fail.lock().unwrap() {
+            return Err(OutputError::NoDevice);
+        }
+        self.out.open(render, errors)
+    }
+    fn close(&mut self) {
+        self.out.close();
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+}
+
+#[test]
+fn failed_reopen_keeps_the_last_good_rate() {
+    let flaky = Flaky {
+        out: OfflineOutput::new(RATE),
+        fail: Arc::new(Mutex::new(false)),
+    };
+    let mut out = flaky.out.clone();
+    let (mut engine, _events) = Engine::new(Box::new(flaky.clone())).unwrap();
+    let (a, mut fa) = source(16_384, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+
+    *flaky.fail.lock().unwrap() = true;
+    assert!(engine.reopen_output().is_err());
+    // No output: a load cannot be prepared for a rate, so it is refused.
+    let (b, _fb) = source(16_384, None, dc());
+    assert!(
+        matches!(engine.load(DeckId::B, b), Err(EngineError::NoOutput)),
+        "load without an output"
+    );
+
+    // The device comes back at the same rate: nothing changed, deck A kept.
+    *flaky.fail.lock().unwrap() = false;
+    let r = engine.reopen_output().expect("reopen");
+    assert_eq!(
+        r,
+        Reopened {
+            rate: RATE,
+            changed: false
+        }
+    );
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    let l = left(&render(&mut out, &mut [&mut fa], 1024, 512));
+    assert!(
+        l.iter().all(|&s| s == 1.0),
+        "deck A survived the failed reopen"
+    );
+}
+
+#[test]
+fn failed_reopen_then_new_rate_reports_changed() {
+    let flaky = Flaky {
+        out: OfflineOutput::new(RATE),
+        fail: Arc::new(Mutex::new(true)),
+    };
+    *flaky.fail.lock().unwrap() = false;
+    let (mut engine, _events) = Engine::new(Box::new(flaky.clone())).unwrap();
+    *flaky.fail.lock().unwrap() = true;
+    assert!(engine.reopen_output().is_err());
+    assert!(engine.reopen_output().is_err());
+    *flaky.fail.lock().unwrap() = false;
+    flaky.out.set_rate(44_100);
+    assert_eq!(
+        engine.reopen_output().unwrap(),
+        Reopened {
+            rate: 44_100,
+            changed: true
+        }
+    );
 }

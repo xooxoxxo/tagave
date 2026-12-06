@@ -1,8 +1,11 @@
 //! tagave audio engine: decode, resample, stretch, output.
 //!
-//! This is the engine core (task C2): two sample-stamped decks, a command
-//! queue, the mixer, ramps and an offline output for tests. The device output
-//! and decoding come in C3, the daemon that drives the engine in C6.
+//! The engine core (task C2): two sample-stamped decks, a command queue, the
+//! mixer, ramps and an offline output for tests. Decoding, resampling, the
+//! stretch stage and the device output (task C3): [`open_source`] turns a
+//! file or stream into a [`DeckSource`] fed by its own decode thread, and
+//! [`CpalOutput`] plays the engine on a sound device. The daemon that drives
+//! the engine comes in C6.
 //!
 //! # Shape
 //!
@@ -11,12 +14,19 @@
 //!   with an [`At`].
 //! - The render callback (`mixer::Renderer`) owns both decks. It applies a
 //!   stamped command on its exact frame by splitting the block there. The
-//!   per-deck chain is: stretch (bypassed at a ratio of exactly 1.0) → level
-//!   → fade gain → transport ramp; then the decks are summed and the master
-//!   volume (ramped over 10 ms) is applied.
+//!   per-deck chain is: stretch (a deck that has only played at 1.0 skips
+//!   it; see [`deck`]) → level → fade gain → transport ramp; then the decks
+//!   are summed and the master volume (ramped over 10 ms) is applied.
 //! - [`EventRx`] carries [`EngineEvent`]s back.
 //! - Sources are fed through [`DeckSource`] / [`SourceFeeder`]; see
-//!   [`deck`] for the seek-generation scheme.
+//!   [`deck`] for the seek-generation scheme and [`decode`] for the decoder
+//!   thread that drives it.
+//!
+//! # Units
+//!
+//! Engine time, deck positions and `Seek { frame }` are frames at the output
+//! rate. [`SourceInfo`] describes the file at its own rate;
+//! [`SourceInfo::output_frames`] converts its length.
 //!
 //! # Ramps
 //!
@@ -43,15 +53,20 @@
 //! sized at construction, but its heap use is not visible to that check.
 
 mod command;
+mod cpal_output;
 pub mod deck;
+pub mod decode;
 mod events;
+mod gapless;
 mod mixer;
 mod output;
 mod ramp;
+mod resample;
+mod stretch;
 mod time;
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -59,9 +74,12 @@ use std::time::Duration;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 pub use command::{Curve, DeckCmd, DeckId};
+pub use cpal_output::{CpalOutput, list_outputs};
 pub use deck::{DeckSource, SeekControl, SourceFeeder};
+pub use decode::{DecodeError, SourceInfo, open_source, supported};
 pub use events::{EngineEvent, EventRx};
 pub use output::{ErrorTx, OfflineOutput, Output, OutputError, RenderFn};
+pub use stretch::Stretch;
 pub use time::{At, SampleTime};
 
 use command::{Msg, Op, Target};
@@ -84,6 +102,9 @@ pub enum EngineError {
     /// The command queue is full (the output is closed or stalled); the
     /// command was not sent and had no effect.
     CommandQueueFull,
+    /// No output is open (the last open or reopen failed), so a source
+    /// cannot be prepared for a rate. Reopen the output, then load.
+    NoOutput,
 }
 
 impl fmt::Display for EngineError {
@@ -93,6 +114,7 @@ impl fmt::Display for EngineError {
             EngineError::OutputBusy => write!(f, "the audio output still holds the renderer"),
             EngineError::Thread(e) => write!(f, "could not start the engine thread: {e}"),
             EngineError::CommandQueueFull => write!(f, "the engine command queue is full"),
+            EngineError::NoOutput => write!(f, "no audio output is open"),
         }
     }
 }
@@ -189,6 +211,9 @@ pub struct Engine {
     flags: Arc<ErrorFlags>,
     side: mpsc::Sender<EngineEvent>,
     dropped: AtomicU64,
+    /// The rate of the last successful open. A failed open never clears it,
+    /// so the next reopen compares against the rate the decks were built for.
+    last_rate: AtomicU32,
     janitor: Option<Janitor>,
 }
 
@@ -216,9 +241,10 @@ impl Engine {
             flags,
             side: side_tx,
             dropped: AtomicU64::new(0),
+            last_rate: AtomicU32::new(0),
             janitor: Some(Janitor::spawn(drop_rx)?),
         };
-        engine.open(renderer, None)?;
+        engine.open(renderer)?;
         Ok((
             engine,
             EventRx {
@@ -228,10 +254,12 @@ impl Engine {
         ))
     }
 
-    /// Opens the output with `renderer`; returns the rate. When `previous`
-    /// names a different rate, both decks are unloaded before the first
-    /// block at the new rate.
-    fn open(&self, renderer: Box<Renderer>, previous: Option<u32>) -> Result<u32, EngineError> {
+    /// Opens the output with `renderer`; returns the rate. When the last
+    /// good rate differs, both decks are unloaded before the first block at
+    /// the new rate. On failure the rate reads 0 (no output) and the last
+    /// good rate is kept.
+    fn open(&self, renderer: Box<Renderer>) -> Result<u32, EngineError> {
+        let previous = self.last_rate.load(Ordering::Acquire);
         let mut output = lock(&self.output);
         // Silence until the rate is known.
         self.shared.rate.store(0, Ordering::Release);
@@ -248,7 +276,7 @@ impl Engine {
             flags: self.flags.clone(),
         };
         let rate = output.open(render, errors)?;
-        if previous.is_some_and(|old| old != rate) {
+        if previous != 0 && previous != rate {
             for slot in lock(&self.controls).iter_mut() {
                 slot.seek = None;
                 slot.epoch += 1;
@@ -259,10 +287,12 @@ impl Engine {
             .channels
             .store(u32::from(output.channels()), Ordering::Release);
         self.shared.rate.store(rate, Ordering::Release);
+        self.last_rate.store(rate, Ordering::Release);
         Ok(rate)
     }
 
-    /// The output sample rate.
+    /// The output sample rate; 0 while no output is open (after a failed
+    /// open or reopen).
     pub fn rate(&self) -> u32 {
         self.shared.rate.load(Ordering::Acquire)
     }
@@ -274,10 +304,15 @@ impl Engine {
 
     /// Loads `src` on `deck`, replacing (and later freeing, off the audio
     /// thread) what was there. The deck comes up paused at the source's start.
-    /// On `CommandQueueFull` nothing changed and `src` is dropped.
+    /// On `CommandQueueFull` or `NoOutput` nothing changed and `src` is
+    /// dropped.
     pub fn load(&self, deck: DeckId, src: DeckSource) -> Result<(), EngineError> {
+        let rate = self.rate();
+        if rate == 0 {
+            return Err(EngineError::NoOutput);
+        }
         let control = src.control();
-        let loaded = LoadedSource::new(src, self.rate());
+        let loaded = LoadedSource::new(src, rate);
         self.push_with(At::Now, Target::Deck(deck), || {
             let mut controls = lock(&self.controls);
             let slot = &mut controls[deck.index()];
@@ -371,12 +406,14 @@ impl Engine {
     /// Closes and opens the output again. After an `OutputLost` the decks
     /// come back paused. At the same rate every deck keeps its source; at a
     /// new rate both decks are unloaded (`changed: true`): load them again.
+    /// "Same" compares with the last open that worked, so a failed reopen in
+    /// between changes nothing; while no output is open, `load` fails.
     pub fn reopen_output(&mut self) -> Result<Reopened, EngineError> {
-        let old = self.rate();
+        let old = self.last_rate.load(Ordering::Acquire);
         self.close_output();
         let renderer = lock(&self.slot).take().ok_or(EngineError::OutputBusy)?;
         self.flags.lost.store(false, Ordering::Release);
-        let rate = self.open(renderer, Some(old))?;
+        let rate = self.open(renderer)?;
         Ok(Reopened {
             rate,
             changed: rate != old,

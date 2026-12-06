@@ -45,6 +45,13 @@ struct Pending {
     lost: u32,
 }
 
+/// True when loss count `stamp` comes before `seen`, with wraparound: a
+/// command stamped with a newer count than the callback has read was sent
+/// after that loss and is kept.
+fn older(stamp: u32, seen: u32) -> bool {
+    (seen.wrapping_sub(stamp) as i32) > 0
+}
+
 /// Everything the callback owns. Built and sized on the control thread;
 /// `render` never allocates, frees, locks or makes a syscall.
 pub(crate) struct Renderer {
@@ -115,12 +122,15 @@ impl Renderer {
                 d.hard_unload(&mut self.ctx);
             }
         }
+        // Drain before reading the loss count: a command stamped with a
+        // count this block has not read yet was sent after that loss and
+        // must survive it.
+        self.drain();
         let lost = self.flags.lost_count.load(Ordering::Acquire);
         if lost != self.seen_lost {
             self.seen_lost = lost;
             self.output_lost();
         }
-        self.drain();
 
         let frames = out.len() / ch;
         let mut done = 0;
@@ -148,7 +158,7 @@ impl Renderer {
     fn drain(&mut self) {
         while self.pending_len < PENDING {
             let Ok(msg) = self.commands.pop() else { break };
-            if msg.lost != self.seen_lost && msg.op.starts_sound() {
+            if older(msg.lost, self.seen_lost) && msg.op.starts_sound() {
                 // Sent before an output loss: dropped (no heap in these ops).
                 continue;
             }
@@ -181,7 +191,7 @@ impl Renderer {
         for slot in self.pending.iter_mut() {
             if slot
                 .as_ref()
-                .is_some_and(|p| p.lost != self.seen_lost && p.op.starts_sound())
+                .is_some_and(|p| older(p.lost, self.seen_lost) && p.op.starts_sound())
             {
                 *slot = None;
                 self.pending_len -= 1;
@@ -324,6 +334,37 @@ mod tests {
     fn fill_drop_queue(r: &mut Renderer) {
         let (filler, _) = dc(0.0);
         assert!(r.ctx.drop.push(filler).is_ok());
+    }
+
+    #[test]
+    fn loss_stamps_compare_with_wraparound() {
+        assert!(older(0, 1));
+        assert!(!older(1, 1));
+        assert!(!older(2, 1), "sent after a loss not yet read");
+        assert!(older(u32::MAX, 0), "wrapped");
+        assert!(!older(0, u32::MAX), "newer across the wrap");
+    }
+
+    #[test]
+    fn start_stamped_after_an_unread_loss_survives_it() {
+        // The window the old order had: the callback read loss count 0, then
+        // the output failed (count 1) and the control side stamped a start
+        // with count 1, all before the drain. Modelled by leaving the count
+        // the callback reads at 0. The start was sent after the loss: keep it.
+        let (mut r, mut tx, _drops) = renderer();
+        render(&mut r, 64);
+        let (s1, _f1) = dc(1.0);
+        send(&mut tx, Op::Load { src: s1, epoch: 1 });
+        render(&mut r, 64);
+        let msg = Msg {
+            at: At::Now,
+            target: Target::Deck(DeckId::A),
+            op: Op::Start { ramp: false },
+            lost: 1,
+        };
+        assert!(tx.push(msg).is_ok());
+        let buf = render(&mut r, 512);
+        assert!(buf.iter().all(|&s| s == 1.0), "the start was dropped");
     }
 
     #[test]

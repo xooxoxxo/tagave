@@ -3,7 +3,7 @@
 //! # Sources and seek generations
 //!
 //! A [`DeckSource`] is the callback's half of two lock-free rings that a
-//! non-real-time feeder (the decoder thread, built in C3/C6) fills through
+//! non-real-time feeder (the decode thread of [`decode`](crate::decode)) fills through
 //! its [`SourceFeeder`]:
 //!
 //! - a sample ring of interleaved stereo `f32` frames at the output rate, and
@@ -52,6 +52,21 @@
 //! In stretch mode the stretcher is reset when the deck switches generation,
 //! so no audio from before the seek is left in it.
 //!
+//! # Direct and stretch mode
+//!
+//! A deck starts in direct mode: it reads the source with no latency, so a
+//! stamped command lands on its exact frame. The first ratio other than 1.0
+//! puts it in stretch mode, which runs everything through
+//! [`Stretch`] and so plays `latency_frames()` late.
+//!
+//! - Entering stretch mode while playing ramps out and back in (the
+//!   stretcher starts empty).
+//! - Inside stretch mode the ratio may change, through 1.0 too, with no
+//!   ramp: at exactly 1.0 the stretcher's delayed bypass plays, lined up with
+//!   the stretched path.
+//! - The deck goes back to direct mode only at a silent boundary: a seek, a
+//!   load, or `Rate { ratio: 1.0 }` while paused.
+//!
 //! # Real-time rules
 //!
 //! The callback side never allocates or frees: the stretcher and its input
@@ -62,11 +77,11 @@
 use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
-use signalsmith_stretch::Stretch;
 
 use crate::command::{DeckId, Op};
 use crate::events::EngineEvent;
 use crate::ramp::{Fade, TransportRamp};
+use crate::stretch::Stretch;
 use crate::time::SampleTime;
 
 /// The callback renders in passes of at most this many frames.
@@ -164,6 +179,11 @@ impl DeckSource {
 
     pub fn control(&self) -> SeekControl {
         self.control.clone()
+    }
+
+    /// Frames written by the feeder and not yet played (any generation).
+    pub fn buffered_frames(&self) -> usize {
+        self.samples.slots() / 2
     }
 }
 
@@ -280,7 +300,7 @@ impl LoadedSource {
         Self {
             src,
             rate,
-            stretch: Stretch::preset_default(2, rate.max(1)),
+            stretch: Stretch::new(rate),
             stretch_in: vec![0.0; STRETCH_IN_FRAMES * 2].into_boxed_slice(),
         }
     }
@@ -465,6 +485,8 @@ pub(crate) struct Deck {
     level: f32,
     fade: Fade,
     ratio: f64,
+    /// In stretch mode (see the module docs); always true when `ratio != 1.0`.
+    stretching: bool,
     frac: f64,
     /// Inside a dry spell that was reported.
     underrun: bool,
@@ -490,6 +512,7 @@ impl Deck {
             level: 1.0,
             fade: Fade::new(1.0),
             ratio: 1.0,
+            stretching: false,
             frac: 0.0,
             underrun: false,
             gap: false,
@@ -606,37 +629,45 @@ impl Deck {
             return;
         }
         let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
-        let mode_change = (self.ratio == 1.0) != (ratio == 1.0);
-        if self.after.is_some() || (self.playing && mode_change) {
-            // Switching the stretcher in or out is not seamless: ramp around it.
+        if self.after.is_some() || (self.playing && !self.stretching && ratio != 1.0) {
+            // Entering stretch mode is not seamless (the stretcher starts
+            // empty): ramp around it. A ratio for a ramp already running
+            // waits for its end too.
             self.ramp_out(None, None, Some(ratio), ctx);
+        } else if self.playing {
+            // Direct at 1.0, or inside stretch mode: both paths line up.
+            self.ratio = ratio;
         } else {
             self.set_ratio(ratio);
         }
     }
 
+    /// Sets the ratio at a silent moment, choosing the mode: direct at
+    /// exactly 1.0, stretch otherwise.
     fn set_ratio(&mut self, ratio: f64) {
-        if (self.ratio == 1.0) != (ratio == 1.0)
-            && let Some(src) = self.src.as_mut()
-        {
-            src.stretch.reset();
-        }
-        if ratio == 1.0 || self.ratio == 1.0 {
-            self.frac = 0.0;
-        }
-        self.ratio = ratio;
-    }
-
-    /// Switches the reader to seek `generation`. The stretcher holds input
-    /// from before the seek, so it starts over.
-    fn begin_seek(&mut self, generation: u64) {
-        self.reader.begin(generation);
-        if self.ratio != 1.0 {
+        let stretching = ratio != 1.0;
+        if stretching != self.stretching {
             if let Some(src) = self.src.as_mut() {
                 src.stretch.reset();
             }
             self.frac = 0.0;
         }
+        self.stretching = stretching;
+        self.ratio = ratio;
+    }
+
+    /// Switches the reader to seek `generation`. The stretcher holds input
+    /// from before the seek, so it starts over; at 1.0 the deck goes back to
+    /// direct mode.
+    fn begin_seek(&mut self, generation: u64) {
+        self.reader.begin(generation);
+        if self.stretching {
+            if let Some(src) = self.src.as_mut() {
+                src.stretch.reset();
+            }
+            self.frac = 0.0;
+        }
+        self.stretching = self.ratio != 1.0;
     }
 
     fn load(&mut self, src: LoadedSource, epoch: u64, ctx: &mut Ctx) {
@@ -657,6 +688,7 @@ impl Deck {
         self.underrun = false;
         self.gap = false;
         self.frac = 0.0;
+        self.stretching = self.ratio != 1.0;
         self.last_position = None;
     }
 
@@ -750,7 +782,7 @@ impl Deck {
             }
             let Some(src) = self.src.as_mut() else { break };
             let seg = &mut out[i * 2..(i + m) * 2];
-            let (got, end) = if self.ratio == 1.0 {
+            let (got, end) = if !self.stretching {
                 self.reader.read(&mut src.src, seg, m, ctx, self.id)
             } else {
                 read_stretched(
@@ -840,8 +872,8 @@ impl Deck {
 }
 
 /// The stretch path: reads `m * ratio` source frames and stretches them to
-/// `m` output frames. The output count it reports is approximate when the
-/// source ran dry.
+/// `m` output frames (at exactly 1.0, the stretcher's delayed bypass). The
+/// output count it reports is approximate when the source ran dry.
 #[allow(clippy::too_many_arguments)]
 fn read_stretched(
     reader: &mut Reader,
@@ -859,7 +891,7 @@ fn read_stretched(
     let input = &mut src.stretch_in[..need * 2];
     let (got, end) = reader.read(&mut src.src, input, need, ctx, deck);
     input[got * 2..].fill(0.0);
-    src.stretch.process(&*input, &mut *seg);
+    src.stretch.process(input, seg, ratio);
     let out = if got == need {
         m
     } else {

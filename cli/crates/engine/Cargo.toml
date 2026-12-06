@@ -14,3 +14,4 @@ symphonia-adapter-libopus.workspace = true
 cpal.workspace = true
 signalsmith-stretch.workspace = true
 rtrb.workspace = true
+rubato.workspace = true
