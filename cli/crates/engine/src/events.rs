@@ -25,6 +25,10 @@ pub enum EngineEvent {
     /// The first frame of seek `generation` reached the deck; older frames
     /// will never play.
     SeekDone { deck: DeckId, generation: u64 },
+    /// Seek `generation` could not be done (the source cannot seek, or the
+    /// seek failed). The deck stays silent and sends `Ended` right after:
+    /// that `Ended` is this failure, not the end of the track.
+    SeekFailed { deck: DeckId, generation: u64 },
     /// The output device failed. Every deck is paused; reopen the output
     /// with `Engine::reopen_output`.
     OutputLost,

@@ -112,6 +112,8 @@ pub(crate) struct Mark {
     start: u64,
     frames: u32,
     end: bool,
+    /// The seek to this generation failed (an end mark).
+    failed: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -241,6 +243,7 @@ impl SourceFeeder {
             start: self.position,
             frames: n as u32,
             end: false,
+            failed: false,
         };
         if self.marks.push(mark).is_err() {
             return 0;
@@ -262,6 +265,25 @@ impl SourceFeeder {
             start: self.position,
             frames: 0,
             end: true,
+            failed: false,
+        };
+        self.finished = self.marks.push(mark).is_ok();
+        self.finished
+    }
+
+    /// Ends the stream because the seek to the current generation failed:
+    /// the deck sends [`EngineEvent::SeekFailed`], then `Ended`. False while
+    /// the mark ring is full; call it again.
+    pub fn fail_seek(&mut self) -> bool {
+        if self.finished {
+            return true;
+        }
+        let mark = Mark {
+            generation: self.generation,
+            start: self.position,
+            frames: 0,
+            end: true,
+            failed: true,
         };
         self.finished = self.marks.push(mark).is_ok();
         self.finished
@@ -475,9 +497,11 @@ impl Reader {
             if mark.generation == self.generation {
                 if !self.acked {
                     self.acked = true;
-                    ctx.emit(EngineEvent::SeekDone {
-                        deck,
-                        generation: self.generation,
+                    let generation = self.generation;
+                    ctx.emit(if mark.failed {
+                        EngineEvent::SeekFailed { deck, generation }
+                    } else {
+                        EngineEvent::SeekDone { deck, generation }
                     });
                 }
                 self.position = mark.start;

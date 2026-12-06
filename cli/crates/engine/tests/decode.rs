@@ -174,8 +174,21 @@ fn opus_decodes_through_libopus() {
 #[test]
 fn supported_codecs() {
     assert!(!supported("wavpack"));
-    for codec in ["flac", "mp3", "aac", "alac", "opus", "vorbis", "wav", "pcm"] {
+    for codec in [
+        "flac",
+        "mp3",
+        "aac",
+        "alac",
+        "opus",
+        "vorbis",
+        "pcm",
+        "pcm_s24le",
+    ] {
         assert!(supported(codec), "{codec}");
+    }
+    // Codec names only: a container says nothing about what is inside.
+    for container in ["wav", "m4a", "mp4", "ogg", "oga"] {
+        assert!(!supported(container), "{container}");
     }
     assert!(supported("FLAC"), "case-insensitive");
 }
@@ -240,6 +253,85 @@ fn seek_ramp(src_rate: u32) -> (Vec<f64>, Vec<EngineEvent>) {
         .map(|&v| f64::from(v) * 100_000.0)
         .collect();
     (l, drain(&mut events))
+}
+
+/// A reader that cannot seek (a pipe, a plain HTTP stream).
+struct Pipe(Cursor<Vec<u8>>);
+
+impl std::io::Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl std::io::Seek for Pipe {
+    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "a pipe cannot seek",
+        ))
+    }
+}
+
+impl symphonia::core::io::MediaSource for Pipe {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[test]
+fn a_seek_on_a_pipe_fails_visibly() {
+    let mut out = OfflineOutput::new(RATE);
+    let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
+    let wav = ramp_wav(RATE, 2 * RATE);
+    let (src, info) = open_source(Box::new(Pipe(Cursor::new(wav))), "wav", RATE, 4.0).unwrap();
+    assert!(!info.seekable, "{info:?}");
+    wait_ready(&src, 20_000);
+    engine.load(DeckId::A, src).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(4800), DeckCmd::Seek { frame: 2_000 })
+        .unwrap();
+    let mut ev = Vec::new();
+    for _ in 0..40 {
+        out.render(512);
+        ev.extend(drain(&mut events));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let failed = ev.iter().position(|e| {
+        *e == EngineEvent::SeekFailed {
+            deck: DeckId::A,
+            generation: 1,
+        }
+    });
+    let ended = ev.iter().position(|e| {
+        matches!(
+            e,
+            EngineEvent::Ended {
+                deck: DeckId::A,
+                ..
+            }
+        )
+    });
+    assert!(
+        matches!((failed, ended), (Some(f), Some(e)) if f < e),
+        "{ev:?}"
+    );
+    assert!(
+        !ev.iter().any(|e| matches!(e, EngineEvent::SeekDone { .. })),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn files_are_seekable() {
+    let (_, info) = open("sine.flac", RATE);
+    assert!(info.seekable);
 }
 
 #[test]

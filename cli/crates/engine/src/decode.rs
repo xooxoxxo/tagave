@@ -6,7 +6,8 @@
 //! That thread is the source's feeder:
 //!
 //! 1. decode a packet and convert it to interleaved stereo `f32` (mono is
-//!    doubled; of more channels the first two are kept);
+//!    doubled; more channels fold down with ITU-R BS.775 gains, see
+//!    `downmix`);
 //! 2. trim the encoder delay and padding;
 //! 3. resample to the output rate when the source rate differs (see
 //!    `resample`);
@@ -31,8 +32,8 @@
 //! - MP3: Symphonia applies the LAME/Xing delay and padding.
 //! - Ogg Opus: the adapter skips the pre-skip; the end granule trims the end.
 //! - MP4 (AAC, ALAC): Symphonia applies neither edit lists nor `iTunSMPB`;
-//!   this module trims what `iTunSMPB` says (see `gapless`). An AAC file
-//!   with only an edit list (ffmpeg's) keeps its priming frames.
+//!   this module trims what `iTunSMPB` says, or else what the audio track's
+//!   edit list says (ffmpeg writes no `iTunSMPB`; see `gapless`).
 //!
 //! Positions and `Seek { frame }` are frames at the output rate. When
 //! resampling, a seek lands within one output frame of the exact spot.
@@ -43,6 +44,7 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
+use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymError;
@@ -80,6 +82,9 @@ pub struct SourceInfo {
     pub delay: u32,
     /// Encoder padding frames removed from the end, when known.
     pub padding: u32,
+    /// The reader can seek (`MediaSource::is_seekable`). Seeks on a source
+    /// that cannot fail: the deck sends `SeekFailed`, then `Ended`.
+    pub seekable: bool,
 }
 
 impl SourceInfo {
@@ -131,16 +136,25 @@ impl From<SymError> for DecodeError {
 }
 
 /// Codecs (and the containers that name them) this engine decodes.
-const SUPPORTED: &[&str] = &[
-    "flac", "mp3", "aac", "alac", "opus", "vorbis", "pcm", "wav", "wave", "m4a", "mp4", "ogg",
-    "oga",
-];
+const SUPPORTED: &[&str] = &["flac", "mp3", "aac", "alac", "opus", "vorbis", "pcm"];
 
-/// True when the engine decodes `codec_hint` (a codec or container name, any
-/// case). The daemon asks the server for `format=opus` otherwise.
-pub fn supported(codec_hint: &str) -> bool {
-    let hint = codec_hint.trim().to_ascii_lowercase();
-    SUPPORTED.contains(&hint.as_str()) || hint.starts_with("pcm_")
+/// True when the engine has a decoder for `codec` (a codec name such as the
+/// server's `codec` field: `flac`, `mp3`, `aac`, `alac`, `opus`, `vorbis`,
+/// `pcm` or `pcm_*`; any case). Container names (`wav`, `m4a`, `ogg`) say
+/// nothing about the codec inside and are not matched.
+///
+/// A supported name is not a promise: Symphonia's AAC decoder takes AAC-LC
+/// only, at most two channels, and has no SBR. HE-AAC signalled
+/// hierarchically (object type 5), or a 5.1 AAC file, reports `aac` but
+/// fails to open with [`DecodeError::Unsupported`]. HE-AAC signalled
+/// backward-compatibly or implicitly (what afconvert writes) opens as its
+/// AAC-LC core: half the sample rate, no upper band (an afconvert HE-AAC
+/// file at 44.1 kHz opens as 22 050 Hz AAC). The daemon (C6) asks the
+/// server for `format=opus` when this returns false and when `open_source`
+/// fails with `DecodeError::Unsupported`.
+pub fn supported(codec: &str) -> bool {
+    let codec = codec.trim().to_ascii_lowercase();
+    SUPPORTED.contains(&codec.as_str()) || codec.starts_with("pcm_")
 }
 
 fn codecs() -> &'static CodecRegistry {
@@ -160,6 +174,11 @@ fn codecs() -> &'static CodecRegistry {
 ///
 /// Errors while decoding later end the stream early: the deck gets the end
 /// mark and sends `Ended`.
+///
+/// Seeking needs a seekable reader (a file, or an HTTP reader that serves
+/// ranges): check [`SourceInfo::seekable`]. A seek the reader cannot do
+/// ends the stream with `EngineEvent::SeekFailed` for that generation,
+/// then `Ended`, so it is not mistaken for the end of the track.
 pub fn open_source(
     reader: Box<dyn MediaSource>,
     hint: &str,
@@ -187,7 +206,8 @@ fn prepare(
     // An MP4 edit list, read before the probe (Symphonia ignores it): the
     // fallback when there is no iTunSMPB.
     let mut reader = reader;
-    let edit_list = if reader.is_seekable() {
+    let seekable = reader.is_seekable();
+    let edit_list = if seekable {
         let el = gapless::read_edit_list(&mut reader);
         reader
             .seek(SeekFrom::Start(0))
@@ -246,6 +266,7 @@ fn prepare(
         frames: trim.frames,
         delay: trim.delay,
         padding: trim.padding,
+        seekable,
     };
 
     let resampler = if rate == out_rate {
@@ -293,6 +314,9 @@ fn prepare(
         outq: Vec::new(),
         out_pos: 0,
         done: false,
+        seek_failed: false,
+        mix: Vec::new(),
+        mix_for: None,
     };
     Ok((src, info, state))
 }
@@ -335,6 +359,11 @@ struct Decoder {
     out_pos: usize,
     /// The stream is over: everything left is in `outq`.
     done: bool,
+    /// It is over because the last seek failed.
+    seek_failed: bool,
+    /// The fold-down to stereo, and the layout it was made for.
+    mix: Mix,
+    mix_for: Option<Channels>,
 }
 
 impl Decoder {
@@ -362,7 +391,11 @@ impl Decoder {
             }
             if self.done {
                 if !self.feeder.is_finished() {
-                    self.feeder.finish();
+                    if self.seek_failed {
+                        self.feeder.fail_seek();
+                    } else {
+                        self.feeder.finish();
+                    }
                 }
                 thread::sleep(IDLE);
                 continue;
@@ -402,20 +435,35 @@ impl Decoder {
         // The timestamp names the packet's first frame before Symphonia's
         // own trim (MP3 delay); the decoded buffer starts after it.
         let pts = first_kept(&packet);
-        let decoded = match self.decoder.decode(&packet) {
-            Ok(buf) => buf,
-            // A damaged packet: skip it.
-            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => return,
+        let frames = match self.decoder.decode(&packet) {
+            Ok(decoded) => {
+                let channels = decoded.spec().channels();
+                let frames = decoded.frames();
+                if frames == 0 || channels.count() == 0 {
+                    return;
+                }
+                if self.mix_for.as_ref() != Some(channels) {
+                    self.mix = downmix(channels);
+                    self.mix_for = Some(channels.clone());
+                }
+                decoded.copy_to_vec_interleaved(&mut self.raw);
+                self.stereo.clear();
+                to_stereo(&self.raw, &self.mix, &mut self.stereo);
+                frames
+            }
+            // A damaged packet: its frames play as silence, so the frames
+            // after it keep their place.
+            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => {
+                let frames = packet_frames(&packet, self.time_base, self.rate);
+                if frames == 0 {
+                    return;
+                }
+                self.stereo.clear();
+                self.stereo.resize(frames * 2, 0.0);
+                frames
+            }
             Err(_) => return self.end(),
         };
-        let channels = decoded.spec().channels().count();
-        let frames = decoded.frames();
-        if frames == 0 || channels == 0 {
-            return;
-        }
-        decoded.copy_to_vec_interleaved(&mut self.raw);
-        self.stereo.clear();
-        to_stereo(&self.raw, channels, &mut self.stereo);
 
         if self.resync {
             self.resync = false;
@@ -492,6 +540,7 @@ impl Decoder {
         self.out_pos = 0;
         self.held.clear();
         self.done = false;
+        self.seek_failed = false;
         if let Some(r) = self.resampler.as_mut() {
             r.reset();
         }
@@ -506,6 +555,7 @@ impl Decoder {
         // (Symphonia's MP4 reader): start it afresh.
         if self.at_eof && !self.reopen() {
             self.done = true;
+            self.seek_failed = true;
             return;
         }
         self.seek_reader(target);
@@ -520,6 +570,7 @@ impl Decoder {
         };
         let Some(format) = self.format.as_mut() else {
             self.done = true;
+            self.seek_failed = true;
             return;
         };
         match format.seek(SeekMode::Accurate, to) {
@@ -528,8 +579,12 @@ impl Decoder {
                 self.from = target;
                 self.resync = true;
             }
-            // Past the end, or the input cannot seek.
-            Err(_) => self.done = true,
+            // The input cannot seek (seeks past the end stop earlier, at
+            // the known length, or land on the last packet).
+            Err(_) => {
+                self.done = true;
+                self.seek_failed = true;
+            }
         }
     }
 
@@ -584,14 +639,96 @@ fn first_kept(packet: &Packet) -> i64 {
         .saturating_add(i64::try_from(packet.trim_start.get()).unwrap_or(i64::MAX))
 }
 
-/// Interleaved `channels`-wide samples to interleaved stereo: mono is
-/// doubled; of more channels the first two (front left, front right) are
-/// kept.
-fn to_stereo(raw: &[f32], channels: usize, out: &mut Vec<f32>) {
+/// The frames a packet decodes to: its duration less its trims.
+fn packet_frames(packet: &Packet, tb: TimeBase, rate: u32) -> usize {
+    let to_frames = |ts: u64| {
+        let n = u128::from(ts) * u128::from(tb.numer.get()) * u128::from(rate);
+        (n / u128::from(tb.denom.get())) as usize
+    };
+    let dur = to_frames(packet.dur.get());
+    dur.saturating_sub(to_frames(packet.trim_start.get()) + to_frames(packet.trim_end.get()))
+}
+
+/// A stereo fold-down: the (left, right) gain of each input channel, in
+/// the decoder's channel order.
+type Mix = Vec<[f32; 2]>;
+
+/// The fold-down for `channels`. Mono is doubled and stereo passes through.
+/// More channels mix by ITU-R BS.775: centre and surrounds at -3 dB
+/// (0.7071) into their side, LFE dropped; the result is scaled so that
+/// full scale on every channel stays at full scale (the largest gain sum
+/// becomes 1). Discrete channels take the WAV layout for their count;
+/// channels without a known position go to both sides at half gain.
+fn downmix(channels: &Channels) -> Mix {
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let n = channels.count();
+    let positions = match channels {
+        Channels::Positioned(p) => Some(*p),
+        Channels::Discrete(c) if *c > 2 => Position::from_wave_channel_count(u32::from(*c)),
+        _ => None,
+    };
+    let Some(positions) = positions.filter(|_| n > 2) else {
+        return match n {
+            0 => Vec::new(),
+            1 => vec![[1.0, 1.0]],
+            2 => vec![[1.0, 0.0], [0.0, 1.0]],
+            _ => vec![[0.5, 0.5]; n],
+        };
+    };
+    let left = Position::FRONT_LEFT
+        | Position::REAR_LEFT
+        | Position::FRONT_LEFT_CENTER
+        | Position::SIDE_LEFT;
+    let right = Position::FRONT_RIGHT
+        | Position::REAR_RIGHT
+        | Position::FRONT_RIGHT_CENTER
+        | Position::SIDE_RIGHT;
+    let mut mix: Mix = positions
+        .iter()
+        .map(|p| {
+            if p == Position::FRONT_LEFT {
+                [1.0, 0.0]
+            } else if p == Position::FRONT_RIGHT {
+                [0.0, 1.0]
+            } else if p == Position::FRONT_CENTER || p == Position::REAR_CENTER {
+                [K, K]
+            } else if p == Position::LFE1 || p == Position::LFE2 {
+                [0.0, 0.0]
+            } else if left.contains(p) {
+                [K, 0.0]
+            } else if right.contains(p) {
+                [0.0, K]
+            } else {
+                [0.5, 0.5]
+            }
+        })
+        .collect();
+    mix.resize(n, [0.5, 0.5]);
+    let sum = |i: usize| mix.iter().map(|g| g[i]).sum::<f32>();
+    let norm = sum(0).max(sum(1));
+    if norm > 1.0 {
+        for g in &mut mix {
+            g[0] /= norm;
+            g[1] /= norm;
+        }
+    }
+    mix
+}
+
+/// Interleaved samples (one per `mix` entry per frame) to interleaved
+/// stereo.
+fn to_stereo(raw: &[f32], mix: &Mix, out: &mut Vec<f32>) {
+    let channels = mix.len();
+    if channels == 0 {
+        return;
+    }
     out.reserve(raw.len() / channels * 2);
     for frame in raw.chunks_exact(channels) {
-        let l = frame[0];
-        let r = if channels > 1 { frame[1] } else { l };
+        let (mut l, mut r) = (0.0, 0.0);
+        for (v, g) in frame.iter().zip(mix) {
+            l += v * g[0];
+            r += v * g[1];
+        }
         out.push(l);
         out.push(r);
     }
@@ -602,13 +739,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mono_and_surround_become_stereo() {
+    fn mono_and_stereo_pass_through() {
         let mut out = Vec::new();
-        to_stereo(&[0.1, 0.2], 1, &mut out);
+        to_stereo(&[0.1, 0.2], &downmix(&Channels::Discrete(1)), &mut out);
         assert_eq!(out, [0.1, 0.1, 0.2, 0.2]);
         out.clear();
-        to_stereo(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3, &mut out);
-        assert_eq!(out, [1.0, 2.0, 4.0, 5.0]);
+        let stereo = Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT);
+        to_stereo(&[0.1, 0.2], &downmix(&stereo), &mut out);
+        assert_eq!(out, [0.1, 0.2]);
+    }
+
+    #[test]
+    fn surround_folds_down_with_itu_gains() {
+        // 5.1 (FL FR FC LFE SL SR): L = FL + 0.7071·FC + 0.7071·SL, R the
+        // mirror, LFE dropped, scaled by 1 / (1 + 2 · 0.7071) so nothing
+        // clips.
+        let five_one = Channels::Positioned(Position::from_wave_channel_count(6).unwrap());
+        let m = downmix(&five_one);
+        let n = 1.0 / (1.0 + 2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let k = std::f32::consts::FRAC_1_SQRT_2 * n;
+        let mut out = Vec::new();
+        for (frame, want) in [
+            ([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [n, 0.0]),
+            ([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [0.0, n]),
+            ([0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [k, k]),
+            ([0.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0]),
+            ([0.0, 0.0, 0.0, 0.0, 1.0, 0.0], [k, 0.0]),
+            ([0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.0, k]),
+            ([1.0; 6], [1.0, 1.0]),
+        ] {
+            out.clear();
+            to_stereo(&frame, &m, &mut out);
+            assert!(
+                (out[0] - want[0]).abs() < 1e-6 && (out[1] - want[1]).abs() < 1e-6,
+                "{frame:?} -> {out:?}, want {want:?}"
+            );
+        }
+        // Discrete channels with a WAV count are taken as its layout.
+        assert_eq!(downmix(&Channels::Discrete(6)), m);
     }
 
     /// Seeks take the position from the first packet's timestamp, so the
@@ -640,6 +808,14 @@ mod tests {
                 // on the first decode (never again after a seek).
                 if packets > 0 && buf.frames() > 0 {
                     assert_eq!(at, index, "{name}: packet {packets}");
+                    // A damaged packet is replaced by this much silence.
+                    // (Not checked on an end-trimmed last packet: the Opus
+                    // adapter leaves the end trim to the stream's length.)
+                    assert!(
+                        p.trim_end.get() > 0
+                            || packet_frames(&p, d.time_base, d.rate) == buf.frames(),
+                        "{name}: packet {packets} length"
+                    );
                 }
                 index += buf.frames() as i64;
                 packets += 1;
@@ -657,6 +833,7 @@ mod tests {
             frames: Some(44_101),
             delay: 0,
             padding: 0,
+            seekable: true,
         };
         assert_eq!(info.output_frames(48_000), Some(48_001));
         assert_eq!(info.output_frames(44_100), Some(44_101));
