@@ -1,27 +1,15 @@
 /**
- * Settings › Account & security: the terminals (the tagave CLI) signed in to
- * this account. Presentational only: the page (S6) owns the query and the
- * sign-out. Two directions are drawn for the owner to pick from:
- *
- * - A: a Terminals group of its own, after Trusted devices, with the
- *   Trusted devices row shape: name, last seen, Sign out.
- * - B: one Trusted devices group: browsers and terminals together, a
- *   `Terminal` badge on the terminal rows.
+ * Settings › Account & security: the Trusted devices group, with the
+ * terminals (the tagave CLI) signed in to this account after the remembered
+ * browsers. A browser row: Forget; a terminal row: a `Terminal` badge
+ * (`This terminal` for the one asking) and Sign out. Presentational only:
+ * SettingsSecurityPage's TrustedDevicesSection owns the queries, the
+ * confirms and the status line.
  */
 import type { TerminalSessionView } from '@tagave/shared';
 import { Badge, Button, SaveStatus, SettingsGroup, SettingsRow } from '../../ui/primitives';
 import { shortDate } from '../../lib/format/time';
 import styles from './SettingsSecurityPage.module.css';
-
-export interface TerminalsSectionProps {
-  terminals: TerminalSessionView[];
-  /** the clock the "ago" labels count from (stories pin it) */
-  now?: Date;
-  /** a sign-out in flight */
-  pending?: boolean;
-  failed?: boolean;
-  onSignOut?: (id: string, current: boolean) => void;
-}
 
 const noop = () => undefined;
 
@@ -36,55 +24,37 @@ export function lastSeen(iso: string, now: Date): string {
   return shortDate(iso, { time: false, now });
 }
 
-function TerminalValue({ t, now, badge }: { t: TerminalSessionView; now: Date; badge: boolean }) {
-  return (
-    <span className={styles.value}>
-      {t.current ? <><Badge tone="neutral">This terminal</Badge>{' '}</> : badge && <><Badge tone="neutral">Terminal</Badge>{' '}</>}
-      {lastSeen(t.lastSeenAt, now)} · since {shortDate(t.createdAt, { time: false, now })}
-    </span>
-  );
-}
-
-/** Direction A: a Terminals group after Trusted devices. */
-export function TerminalsSection({ terminals, now = new Date(), pending = false, failed = false, onSignOut = noop }: TerminalsSectionProps) {
-  return (
-    <SettingsGroup
-      title="Terminals"
-      meta={terminals.length === 0 ? 'None' : null}
-      status={failed ? <SaveStatus state="failed" detail="Could not sign out that terminal." /> : null}
-    >
-      {terminals.map((t) => (
-        <SettingsRow key={t.id} as="div" label={t.name} value={<TerminalValue t={t} now={now} badge={false} />}>
-          <Button variant="quiet-danger" size="sm" onClick={() => onSignOut(t.id, t.current)} disabled={pending}>Sign out</Button>
-        </SettingsRow>
-      ))}
-    </SettingsGroup>
-  );
-}
-
 /** A remembered browser, as the Trusted devices group shows it. */
 export interface TrustedBrowserRow {
   id: string;
   /** "Safari on macOS" */
   label: string;
-  lastUsedAt: string;
+  lastUsedAt: string | null;
   expiresAt: string;
   ipAddress: string | null;
   current: boolean;
 }
 
-export interface DevicesAndTerminalsProps extends TerminalsSectionProps {
+export interface DevicesAndTerminalsProps {
   devices: TrustedBrowserRow[];
+  terminals: TerminalSessionView[];
+  /** the clock the "ago" labels count from (stories pin it) */
+  now?: Date;
+  /** a Forget or a Sign out in flight */
+  pending?: boolean;
+  /** the group's status line: a fixed label, never the server's text */
+  error?: string | null;
   onForget?: (id: string, current: boolean) => void;
+  onSignOut?: (id: string, current: boolean) => void;
 }
 
-/** Direction B: Trusted devices holds the terminals too, badged `Terminal`. */
-export function DevicesAndTerminalsSection({ devices, terminals, now = new Date(), pending = false, failed = false, onSignOut = noop, onForget = noop }: DevicesAndTerminalsProps) {
+/** Trusted devices: the browsers (Forget), then the terminals (Sign out). */
+export function DevicesAndTerminalsSection({ devices, terminals, now = new Date(), pending = false, error = null, onForget = noop, onSignOut = noop }: DevicesAndTerminalsProps) {
   return (
     <SettingsGroup
       title="Trusted devices"
       meta={devices.length + terminals.length === 0 ? 'None' : null}
-      status={failed ? <SaveStatus state="failed" detail="Could not sign out that terminal." /> : null}
+      status={error ? <SaveStatus state="failed" detail={error} /> : null}
     >
       {devices.map((d) => (
         <SettingsRow
@@ -92,15 +62,23 @@ export function DevicesAndTerminalsSection({ devices, terminals, now = new Date(
           as="div"
           label={d.label}
           value={<span className={styles.value}>
-            {d.current && <><Badge tone="neutral">This device</Badge>{' '}</>}
-            {shortDate(d.lastUsedAt, { now })} · until {shortDate(d.expiresAt, { time: false, now })}{d.ipAddress ? ` · ${d.ipAddress}` : ''}
+            {d.current && <Badge tone="neutral">This device</Badge>}{' '}
+            {d.lastUsedAt ? shortDate(d.lastUsedAt, { now }) : 'Unknown'} · until {shortDate(d.expiresAt, { time: false, now })}{d.ipAddress ? ` · ${d.ipAddress}` : ''}
           </span>}
         >
           <Button variant="quiet-danger" size="sm" onClick={() => onForget(d.id, d.current)} disabled={pending}>Forget</Button>
         </SettingsRow>
       ))}
       {terminals.map((t) => (
-        <SettingsRow key={t.id} as="div" label={t.name} value={<TerminalValue t={t} now={now} badge />}>
+        <SettingsRow
+          key={t.id}
+          as="div"
+          label={t.name}
+          value={<span className={styles.value}>
+            <Badge tone="neutral">{t.current ? 'This terminal' : 'Terminal'}</Badge>{' '}
+            {lastSeen(t.lastSeenAt, now)} · since {shortDate(t.createdAt, { time: false, now })}
+          </span>}
+        >
           <Button variant="quiet-danger" size="sm" onClick={() => onSignOut(t.id, t.current)} disabled={pending}>Sign out</Button>
         </SettingsRow>
       ))}

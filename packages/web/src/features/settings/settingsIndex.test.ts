@@ -133,7 +133,7 @@ describe('cross-scope searchSettings', () => {
 
 /** The files each section renders (SettingsPage.tsx), read as text. */
 const SECTION_FILES: Record<string, string[]> = {
-  account: ['./SettingsAccountPage.tsx', './SettingsSecurityPage.tsx', './SecurityPasskeys.tsx'],
+  account: ['./SettingsAccountPage.tsx', './SettingsSecurityPage.tsx', './SecurityPasskeys.tsx', './TerminalsSection.tsx'],
   appearance: ['./AppearanceSection.tsx', '../../ui/themes/ThemeSetting.tsx'],
   listening: ['./SettingsListeningPage.tsx'],
   dj: ['./SettingsDjPage.tsx'],

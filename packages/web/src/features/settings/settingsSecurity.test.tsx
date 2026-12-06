@@ -2,11 +2,21 @@
  * Your settings › Account › Security on the settings layout (spec §6):
  * groups in order, help behind `?`, Off and On instead of a checkbox.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { SecurityView } from './SettingsSecurityPage';
+import { MutationObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { TerminalSessionView } from '@tagave/shared';
+import { SecurityView, askSignOutTerminal, terminalErrorLine } from './SettingsSecurityPage';
+import { TERMINALS_KEY, fetchTerminals, signOutTerminalOptions } from './useSecurity';
 import type { SecurityStatus } from './securityModel';
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  del: vi.fn(),
+  confirm: vi.fn(),
+}));
+vi.mock('../../lib/api/api', () => ({ api: { get: (...a: unknown[]) => mocks.get(...a), delete: (...a: unknown[]) => mocks.del(...a) } }));
+vi.mock('../../ui/primitives', async (orig) => ({ ...(await orig<object>()), confirmDialog: (o: unknown) => mocks.confirm(o) }));
 
 const data: SecurityStatus = {
   config: { publicUrl: 'https://music.example.com', passkeysAvailable: true },
@@ -72,5 +82,100 @@ describe('Your settings › Account › Security', () => {
     expect(html).not.toContain('Change password');
     // Password validation slots use fieldStack so errors stack beneath inputs without horizontal shift
     expect(html).toMatch(/_fieldStack_/);
+  });
+});
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const studio: TerminalSessionView = { id: 'b1f0c2a4-0000-4000-8000-000000000001', name: 'tagave on studio', createdAt: ago(12 * DAY), lastSeenAt: ago(2 * MIN), current: false };
+const laptop: TerminalSessionView = { id: 'b1f0c2a4-0000-4000-8000-000000000002', name: 'tagave on deniz-mbp', createdAt: ago(40 * DAY), lastSeenAt: ago(3 * DAY), current: false };
+
+/** SecurityView with the terminals already loaded. */
+const renderWith = (terminals: TerminalSessionView[], status: SecurityStatus = data) => {
+  const client = new QueryClient();
+  client.setQueryData(TERMINALS_KEY, terminals);
+  return renderToStaticMarkup(<QueryClientProvider client={client}><SecurityView data={status} email="robin@example.com" /></QueryClientProvider>);
+};
+/** The Trusted devices group's markup. */
+const trusted = (html: string) => {
+  const from = html.indexOf('<section aria-label="Trusted devices"');
+  return html.slice(from, html.indexOf('</section>', from));
+};
+
+describe('Your settings › Account › Security: terminals in Trusted devices', () => {
+  beforeEach(() => {
+    mocks.get.mockReset();
+    mocks.del.mockReset();
+    mocks.confirm.mockReset();
+  });
+
+  it('lists the terminals from GET /me/terminals with the name and last seen', async () => {
+    mocks.get.mockResolvedValue({ terminals: [studio, laptop] });
+    await expect(fetchTerminals()).resolves.toEqual([studio, laptop]);
+    expect(mocks.get).toHaveBeenCalledWith('/me/terminals');
+
+    const group = trusted(renderWith([studio, laptop]));
+    // one group: the browser first, then the terminals, badged
+    expect(group).toContain('This device');
+    expect(group.indexOf('>Forget<')).toBeLessThan(group.indexOf('tagave on studio'));
+    expect(group.indexOf('tagave on studio')).toBeLessThan(group.indexOf('tagave on deniz-mbp'));
+    expect(group).toContain('2 min ago');
+    expect(group).toContain('3 d ago');
+    expect(group.match(/>Terminal</g)).toHaveLength(2);
+    expect(group.match(/>Sign out</g)).toHaveLength(2);
+    expect(renderWith([studio])).not.toContain('<section aria-label="Terminals"');
+  });
+
+  it('the terminal making the request says This terminal', () => {
+    const group = trusted(renderWith([{ ...studio, current: true }, laptop]));
+    expect(group).toContain('>This terminal<');
+    expect(group.match(/>Terminal</g)).toHaveLength(1);
+  });
+
+  it('Sign out asks first (the Forget confirm), then signs that terminal out', async () => {
+    const signOut = vi.fn();
+    mocks.confirm.mockResolvedValueOnce(false);
+    await askSignOutTerminal(studio.id, false, signOut);
+    expect(signOut).not.toHaveBeenCalled();
+    expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Sign out that terminal?', confirmLabel: 'Sign out', tone: 'danger' }));
+
+    mocks.confirm.mockResolvedValueOnce(true);
+    await askSignOutTerminal(studio.id, false, signOut);
+    expect(signOut).toHaveBeenCalledWith(studio.id);
+
+    // the current one (only a terminal's own request sees it) asks about this terminal
+    mocks.confirm.mockResolvedValueOnce(true);
+    await askSignOutTerminal(laptop.id, true, signOut);
+    expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Sign out this terminal?' }));
+    expect(signOut).toHaveBeenLastCalledWith(laptop.id);
+  });
+
+  it('signing out calls DELETE /me/terminals/:id and refreshes the list, also when it fails', async () => {
+    const client = new QueryClient();
+    const refresh = vi.spyOn(client, 'invalidateQueries');
+    mocks.del.mockResolvedValue({ ok: true });
+    await new MutationObserver(client, signOutTerminalOptions(client)).mutate(studio.id);
+    expect(mocks.del).toHaveBeenCalledWith(`/me/terminals/${studio.id}`);
+    expect(refresh).toHaveBeenCalledWith({ queryKey: TERMINALS_KEY });
+
+    refresh.mockClear();
+    mocks.del.mockRejectedValue({ status: 404, title: 'Not Found', detail: 'No such terminal' });
+    await new MutationObserver(client, signOutTerminalOptions(client)).mutate(laptop.id).catch(() => undefined);
+    expect(refresh).toHaveBeenCalledWith({ queryKey: TERMINALS_KEY });
+  });
+
+  it('a failed sign-out shows a fixed line, never the server text; gone already shows nothing', () => {
+    expect(terminalErrorLine({ status: 404, title: 'Not Found', detail: 'No such terminal' })).toBeNull();
+    expect(terminalErrorLine({ status: 500, title: 'Internal', detail: 'boom: db down' })).toBe('Could not sign out that terminal.');
+    expect(terminalErrorLine(new Error('Failed to fetch'))).toBe('Could not sign out that terminal.');
+  });
+
+  it('no terminals: only the browsers; no browsers and no terminals: None', () => {
+    const group = trusted(renderWith([]));
+    expect(group).toContain('>Forget<');
+    expect(group).not.toContain('Sign out');
+    expect(group).not.toMatch(/>None</);
+    expect(trusted(renderWith([], { ...data, trustedDevices: [] }))).toMatch(/>None</);
   });
 });

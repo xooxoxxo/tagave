@@ -1,50 +1,61 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TerminalSessionView } from '@tagave/shared';
-import { DevicesAndTerminalsSection, TerminalsSection, type TrustedBrowserRow } from './TerminalsSection';
+import { TrustedDevicesSection } from './SettingsSecurityPage';
+import { TERMINALS_KEY } from './useSecurity';
+import type { SecurityStatus } from './securityModel';
 import styles from './SettingsSecurityPage.module.css';
 
-const now = new Date('2026-12-06T10:00:00Z');
-const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+const now = Date.now();
+const ago = (ms: number) => new Date(now - ms).toISOString();
 const MIN = 60_000;
 const DAY = 86_400_000;
 
 const studio: TerminalSessionView = { id: 'b1f0c2a4-0000-4000-8000-000000000001', name: 'tagave on studio', createdAt: ago(12 * DAY), lastSeenAt: ago(2 * MIN), current: false };
 const laptop: TerminalSessionView = { id: 'b1f0c2a4-0000-4000-8000-000000000002', name: 'tagave on deniz-mbp', createdAt: ago(40 * DAY), lastSeenAt: ago(3 * DAY), current: false };
 
-const browser: TrustedBrowserRow = { id: 'a0', label: 'Safari on macOS', lastUsedAt: ago(20 * MIN), expiresAt: new Date(now.getTime() + 25 * DAY).toISOString(), ipAddress: '192.168.2.31', current: true };
-const phone: TrustedBrowserRow = { id: 'a1', label: 'Safari on iOS', lastUsedAt: ago(2 * DAY), expiresAt: new Date(now.getTime() + 18 * DAY).toISOString(), ipAddress: null, current: false };
+const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+const SAFARI_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 
-const lists = {
-  none: [] as TerminalSessionView[],
-  two: [studio, laptop],
-  oneCurrent: [{ ...studio, current: true }, laptop],
-};
+const status = (browsers: boolean): SecurityStatus => ({
+  config: { publicUrl: 'https://music.example.com', passkeysAvailable: true },
+  password: { set: true, changedAt: ago(60 * DAY) },
+  twoFactor: { enabled: true, backupCodesLeft: 7 },
+  passkeys: [],
+  trustedDevices: browsers
+    ? [
+        { id: 'a0', userAgent: SAFARI_MAC, ipAddress: '192.168.2.31', createdAt: ago(5 * DAY), lastUsedAt: ago(20 * MIN), expiresAt: ago(-25 * DAY), current: true },
+        { id: 'a1', userAgent: SAFARI_IOS, ipAddress: null, createdAt: ago(12 * DAY), lastUsedAt: ago(2 * DAY), expiresAt: ago(-18 * DAY), current: false },
+      ]
+    : [],
+});
 
-function Section({ direction, terminals }: { direction: 'A' | 'B'; terminals: TerminalSessionView[] }) {
+/** The real Trusted devices group, its terminals already loaded (nothing fetched). */
+function Section({ terminals, browsers = true }: { terminals: TerminalSessionView[]; browsers?: boolean }) {
+  const [client] = useState(() => {
+    const c = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    c.setQueryData(TERMINALS_KEY, terminals);
+    return c;
+  });
   return (
-    <div className={styles.page}>
-      {direction === 'A' ? (
-        <>
-          {/* Trusted devices as it is today (no terminals), then the new group */}
-          <DevicesAndTerminalsSection devices={[browser, phone]} terminals={[]} now={now} />
-          <TerminalsSection terminals={terminals} now={now} />
-        </>
-      ) : (
-        <DevicesAndTerminalsSection devices={[browser, phone]} terminals={terminals} now={now} />
-      )}
-    </div>
+    <QueryClientProvider client={client}>
+      <div className={styles.page}>
+        <TrustedDevicesSection data={status(browsers)} />
+      </div>
+    </QueryClientProvider>
   );
 }
 
 const meta = {
-  title: 'Pages/Settings › Account › Terminals (pick a direction)',
+  title: 'Pages/Settings › Account › Trusted devices',
   component: Section,
-  // two directions for the owner to compare; the one not picked is deleted
+  // the "ago" labels count from the real clock: kept out of the visual baselines
   tags: ['no-shot'],
   parameters: {
     docs: {
       description: {
-        component: 'Terminals signed in to this account. A: a Terminals group of its own after Trusted devices, the same row: name, last seen, Sign out. B: one Trusted devices group, terminal rows badged Terminal.',
+        component: 'Trusted devices: the remembered browsers (Forget), then the terminals signed in to this account, badged Terminal (Sign out).',
       },
     },
   },
@@ -53,9 +64,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const ANone: Story = { name: 'A · None', args: { direction: 'A', terminals: lists.none } };
-export const ATwo: Story = { name: 'A · Two terminals', args: { direction: 'A', terminals: lists.two } };
-export const AOneCurrent: Story = { name: 'A · One current', args: { direction: 'A', terminals: lists.oneCurrent } };
-export const BNone: Story = { name: 'B · None', args: { direction: 'B', terminals: lists.none } };
-export const BTwo: Story = { name: 'B · Two terminals', args: { direction: 'B', terminals: lists.two } };
-export const BOneCurrent: Story = { name: 'B · One current', args: { direction: 'B', terminals: lists.oneCurrent } };
+export const NoTerminals: Story = { name: 'No terminals', args: { terminals: [] } };
+export const TwoTerminals: Story = { name: 'Two terminals', args: { terminals: [studio, laptop] } };
+export const OneCurrent: Story = { name: 'This terminal', args: { terminals: [{ ...studio, current: true }, laptop] } };
+export const Nothing: Story = { name: 'None', args: { terminals: [], browsers: false } };

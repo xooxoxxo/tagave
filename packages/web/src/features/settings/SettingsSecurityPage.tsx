@@ -3,7 +3,8 @@
  * spacious cardless editorial groups:
  * - Sign-in protection: passkeys & security keys, authenticator app, and
  *   backup codes in one unified group with live factor health in its meta.
- * - Trusted devices: remembered browsers (or quiet `None` meta when empty).
+ * - Trusted devices: remembered browsers (Forget), then the signed-in
+ *   terminals (Sign out), or quiet `None` meta when there are neither.
  * - Password: current/new/confirm inputs with non-shifting inline errors and
  *   a crisp `Sign out other devices` checkbox tied to `Change password`.
  */
@@ -12,21 +13,13 @@ import { Badge, Banner, Button, Input, SaveStatus, SettingsGroup, SettingsRow, S
 import { AuthenticatorSetup } from './AuthenticatorSetup';
 import { BackupCodesPanel } from './BackupCodesPanel';
 import { useMe } from '../../lib/auth/useAuth';
-import { useForgetDevice, useRefreshSecurity, useSecurity } from './useSecurity';
+import { useForgetDevice, useRefreshSecurity, useSecurity, useSignOutTerminal, useTerminals } from './useSecurity';
+import { DevicesAndTerminalsSection } from './TerminalsSection';
 import { authClient } from '../../lib/auth/authClient';
-import { shortDate } from '../../lib/format/time';
 import { signInErrorMessage } from '../onboarding/loginErrors';
 import { accountHealth, deviceLabel, type SecurityStatus } from './securityModel';
 import { PasskeyRows } from './SecurityPasskeys';
 import styles from './SettingsSecurityPage.module.css';
-
-function when(iso: string | null): string {
-  return iso ? shortDate(iso) : 'Unknown';
-}
-
-function day(iso: string): string {
-  return shortDate(iso, { time: false });
-}
 
 export function SettingsSecurityPage() {
   const { data, isLoading, error } = useSecurity();
@@ -196,8 +189,28 @@ function SignInProtectionSection({ data, email }: { data: SecurityStatus; email:
   );
 }
 
-function TrustedDevicesSection({ data }: { data: SecurityStatus }) {
+/** A failed Sign out, as the group's status line: a fixed label. A 404 is gone already: no line (the list refreshes). */
+export function terminalErrorLine(err: unknown): string | null {
+  const status = err && typeof err === 'object' ? (err as { status?: unknown }).status : undefined;
+  return status === 404 ? null : 'Could not sign out that terminal.';
+}
+
+/** Sign out asks first, the way Forget does. */
+export async function askSignOutTerminal(id: string, current: boolean, signOut: (id: string) => void): Promise<void> {
+  const ok = await confirmDialog({
+    title: current ? 'Sign out this terminal?' : 'Sign out that terminal?',
+    message: 'It signs in again with tagave login.',
+    confirmLabel: 'Sign out',
+    tone: 'danger',
+  });
+  if (ok) signOut(id);
+}
+
+/** Trusted devices: the remembered browsers, then the signed-in terminals. */
+export function TrustedDevicesSection({ data }: { data: SecurityStatus }) {
   const forget = useForgetDevice();
+  const terminals = useTerminals();
+  const signOut = useSignOutTerminal();
   const onForget = async (id: string, current: boolean) => {
     const ok = await confirmDialog({
       title: current ? 'Forget this device?' : 'Forget that device?',
@@ -207,26 +220,30 @@ function TrustedDevicesSection({ data }: { data: SecurityStatus }) {
     });
     if (ok) forget.mutate(id);
   };
+  const devices = data.trustedDevices.map((d) => ({
+    id: d.id,
+    label: deviceLabel(d.userAgent),
+    lastUsedAt: d.lastUsedAt,
+    expiresAt: d.expiresAt,
+    ipAddress: d.ipAddress,
+    current: d.current,
+  }));
+  const error = forget.error
+    ? 'Could not forget that device.'
+    : signOut.error
+      ? terminalErrorLine(signOut.error)
+      : terminals.error && !terminals.data
+        ? 'Could not load terminals.'
+        : null;
   return (
-    <SettingsGroup
-      title="Trusted devices"
-      meta={data.trustedDevices.length === 0 ? 'None' : null}
-      status={forget.error ? <SaveStatus state="failed" detail="Could not forget that device." /> : null}
-    >
-      {data.trustedDevices.map((d) => (
-        <SettingsRow
-          key={d.id}
-          as="div"
-          label={deviceLabel(d.userAgent)}
-          value={<span className={styles.value}>
-            {d.current && <Badge tone="neutral">This device</Badge>}{' '}
-            {when(d.lastUsedAt)} · until {day(d.expiresAt)}{d.ipAddress ? ` · ${d.ipAddress}` : ''}
-          </span>}
-        >
-          <Button variant="quiet-danger" size="sm" onClick={() => void onForget(d.id, d.current)} disabled={forget.isPending}>Forget</Button>
-        </SettingsRow>
-      ))}
-    </SettingsGroup>
+    <DevicesAndTerminalsSection
+      devices={devices}
+      terminals={terminals.data ?? []}
+      pending={forget.isPending || signOut.isPending}
+      error={error}
+      onForget={(id, current) => void onForget(id, current)}
+      onSignOut={(id, current) => void askSignOutTerminal(id, current, (x) => signOut.mutate(x))}
+    />
   );
 }
 
