@@ -27,8 +27,8 @@ import { copyText } from '../albums/detail/AlbumFolders';
 import { RunLog, StepList, clock, useNow } from './InAppUpdate';
 import { useStepUpAction } from './users/useStepUpAction';
 import {
-  playerLocalDefault, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt, useAutoConfirm, useTunnel, useTunnelAction,
-  type TunnelActionInput,
+  playerLocalDefault, playerLocalKept, remoteAccessAt, rollbackLeftChanges, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt,
+  useAutoConfirm, useTunnel, useTunnelAction, type TunnelActionInput,
 } from './useTunnel';
 import runStyles from './InAppUpdate.module.css';
 import styles from './SettingsRemoteAccessPage.module.css';
@@ -115,7 +115,8 @@ export function submitForm(form: FormState, view: TunnelView, mode: FormMode): {
   const next = { ...form, token: '' };
   const publicUrl = mode === 'token' ? view.publicUrl ?? '' : form.address;
   const token = mode === 'address' ? '' : form.token;
-  const playerLocalOnly = mode === 'new' && view.playerOn ? form.playerLocalOnly : playerLocalDefault(view.playerBind);
+  // new: the owner's choice (or the default when the player is off); Replace token, Change address: as it is
+  const playerLocalOnly = mode !== 'new' ? playerLocalKept(view.playerBind) : view.playerOn ? form.playerLocalOnly : playerLocalDefault(view.playerBind);
   const input: TunnelActionInput = { action: 'enable', publicUrl, ...(token.trim() ? { token } : {}), playerLocalOnly };
   const errors: FieldErrors = {};
   const parsed = tunnelEnableSchema.safeParse(tunnelBody(input));
@@ -320,7 +321,7 @@ function Connection({ view }: { view: TunnelView }) {
 
 /** The status under the title: the dot and the state, then the address. */
 function StatusLine({ view, origin }: { view: TunnelView; origin: string }) {
-  const c = CONNECTION[view.on || view.connection !== 'off' ? view.connection : 'off'];
+  const c = CONNECTION[view.on ? view.connection : 'off'];
   return (
     <p className={styles.status}>
       <Badge dot tone={c.tone}>{c.label}</Badge>
@@ -399,15 +400,16 @@ function runHead(run: TunnelRun): { tone: 'info' | 'ok' | 'warn' | 'error'; titl
   switch (run.status) {
     case 'running': return { tone: 'info', title: on ? 'Turning on the tunnel' : 'Turning off the tunnel', body: current ? current.label : 'Starting' };
     case 'succeeded': return { tone: 'ok', title: on ? 'Tunnel on' : 'Tunnel off', ...(run.reason ? { body: reasonText(run.reason) } : {}) };
-    case 'rolled_back': return { tone: 'warn', title: `Turning ${on ? 'on' : 'off'} the tunnel failed; everything is as it was`, body: reasonText(run.reason) };
+    // the reason says what stayed changed when not everything is as it was
+    case 'rolled_back': return { tone: 'warn', title: `Turning ${on ? 'on' : 'off'} the tunnel failed${rollbackLeftChanges(run.reason) ? '' : '; everything is as it was'}`, body: reasonText(run.reason) };
     case 'rollback_failed': return { tone: 'error', title: `Turning ${on ? 'on' : 'off'} the tunnel failed, and so did the roll back`, body: reasonText(run.reason) };
     default: return { tone: 'warn', title: `The tunnel was not turned ${on ? 'on' : 'off'}`, body: reasonText(run.reason) };
   }
 }
 
-/** An external address as a secondary button (a new origin: not the router's). */
-function AddressLink({ href }: { href: string }) {
-  return <a className={buttonClassName({ variant: 'secondary', className: styles.addressLink })} href={href}><span className={buttonLabelClassName}>{href}</span></a>;
+/** Settings › Remote access at another address, labelled with the address, as a secondary button (a new origin: not the router's). */
+function AddressLink({ address }: { address: string }) {
+  return <a className={buttonClassName({ variant: 'secondary', className: styles.addressLink })} href={remoteAccessAt(address)}><span className={buttonLabelClassName}>{address}</span></a>;
 }
 
 export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = null, confirmError = null, onDismiss }: {
@@ -444,14 +446,14 @@ export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = 
         <div className={styles.next}>
           <p className={styles.nextText} role="status">{`Sign in at ${returnSignIn} within 10 minutes`}</p>
           <div className={styles.nextRow}>
-            <AddressLink href={returnSignIn} />
+            <AddressLink address={returnSignIn} />
             {left && <span className={styles.left}>{`${left} left`}</span>}
           </div>
         </div>
       ) : signedOut && (
         <div className={styles.next}>
           <p className={styles.nextText} role="status">Next: sign in at</p>
-          <AddressLink href={signedOut} />
+          <AddressLink address={signedOut} />
         </div>
       )}
       {confirmError && <p className={styles.error} role="alert">{confirmError}</p>}

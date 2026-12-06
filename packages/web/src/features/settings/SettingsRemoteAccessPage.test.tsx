@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { TunnelView } from '@tagave/shared';
 import {
-  CONFIRM_ATTEMPTS, confirmAt, confirmWithRetry, playerLocalDefault, postTunnelAction, rememberConfirmBy, shouldAutoConfirm, signedOutAddress,
+  CONFIRM_ATTEMPTS, SIGNED_OUT_POLL_MS, confirmAt, confirmWithRetry, playerLocalDefault, postTunnelAction, rememberConfirmBy, shouldAutoConfirm, signedOutAddress,
   tunnelBody, tunnelError, tunnelPollMs,
 } from './useTunnel';
 import { RemoteAccessView, TurnOffFields, routeParts, submitForm, tunnelChanges, turnOffInitial, type RemoteAccessViewProps } from './SettingsRemoteAccessPage';
@@ -170,6 +170,13 @@ describe('the tunnel is on', () => {
     expect(html).toContain('cloudflared /ready answers 503');
   });
 
+  // M4: the status line follows view.on only
+  it('the status line reads Tunnel off while the tunnel is off, whatever the connection check says', () => {
+    const html = render({ view: { ...OFF_VIEW, connection: 'not_connected', connectionDetail: 'cloudflared /ready answers 503' } });
+    expect(html).toContain('Tunnel off');
+    expect(html).not.toContain('Not connected');
+  });
+
   it('Replace token shows only the token field; Change address only the address', () => {
     const token = render({ view: ON_VIEW, origin: PUBLIC, editing: 'token' });
     expect(token).toContain('type="password"');
@@ -184,6 +191,18 @@ describe('the tunnel is on', () => {
     expect(out.input).toEqual({ action: 'enable', publicUrl: PUBLIC, token: TOKEN, playerLocalOnly: true });
     const change = submitForm({ address: 'https://tunes.example.com', token: '', playerLocalOnly: false }, ON_VIEW, 'address');
     expect(change.input).toEqual({ action: 'enable', publicUrl: 'https://tunes.example.com', playerLocalOnly: true });
+  });
+
+  // I3: the player's port stays as it is: on this computer only only when it already is
+  it('Replace token and Change address with an empty or network bind leave the player port open', () => {
+    for (const playerBind of [null, '', '0.0.0.0', '192.168.1.10']) {
+      const view = { ...ON_VIEW, playerBind };
+      expect(submitForm({ address: '', token: TOKEN, playerLocalOnly: true }, view, 'token').input, String(playerBind)).toMatchObject({ playerLocalOnly: false });
+      expect(submitForm({ address: 'https://tunes.example.com', token: '', playerLocalOnly: true }, view, 'address').input).toMatchObject({ playerLocalOnly: false });
+    }
+    for (const playerBind of ['127.0.0.1', 'localhost', '::1']) {
+      expect(submitForm({ address: '', token: TOKEN, playerLocalOnly: false }, { ...ON_VIEW, playerBind }, 'token').input).toMatchObject({ playerLocalOnly: true });
+    }
   });
 
   it('Turn off asks for the address after, the one from before the tunnel by default, and the token is kept', () => {
@@ -207,24 +226,32 @@ describe('a run', () => {
     expect(html).not.toContain('type="password"');
   });
 
-  it('polls every 2 s while it runs, every minute otherwise, and stops once signed out after the switch', () => {
+  it('polls every 2 s while it runs, every minute otherwise, every 15 s once signed out under a run', () => {
     const running = { ...OFF_VIEW, run: tunnelRun('enable', 'switch') };
     expect(tunnelPollMs(running, null)).toBe(2000);
     expect(tunnelPollMs(OFF_VIEW, null)).toBe(60_000);
     expect(tunnelPollMs(undefined, null)).toBe(60_000);
     // the app restarts: a failed poll keeps polling
     expect(tunnelPollMs(running, { status: 502 })).toBe(2000);
-    expect(tunnelPollMs(running, { status: 401 })).toBe(false);
+    // I2: signed out, a slow poll, so a later roll back shows once the session works again
+    expect(SIGNED_OUT_POLL_MS).toBe(15_000);
+    expect(tunnelPollMs(running, { status: 401 })).toBe(SIGNED_OUT_POLL_MS);
+    expect(tunnelPollMs({ ...OFF_VIEW, run: tunnelRun('enable', 'reach') }, { status: 401 })).toBe(SIGNED_OUT_POLL_MS);
   });
 
-  it('a 401 after the run reached switch shows Next: sign in at the new address', () => {
+  it('a 401 while a run runs shows Next: sign in at the run’s address, linking to Remote access there', () => {
     expect(signedOutAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, { status: 401 })).toBe(PUBLIC);
     expect(signedOutAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'verify') }, { status: 401 })).toBe(PUBLIC);
-    // before the switch a 401 is an ordinary sign-out
-    expect(signedOutAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'reach') }, { status: 401 })).toBeNull();
+    // I2: the last good poll may predate the switch: any 401 while the run runs counts
+    expect(signedOutAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'reach') }, { status: 401 })).toBe(PUBLIC);
+    expect(signedOutAddress({ ...ON_VIEW, run: tunnelRun('disable', 'preflight') }, { status: 401 })).toBe(HOME);
     expect(signedOutAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, { status: 502 })).toBeNull();
+    // no run, or one that ended: an ordinary sign-out
+    expect(signedOutAddress(OFF_VIEW, { status: 401 })).toBeNull();
+    expect(signedOutAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back', 'x') }, { status: 401 })).toBeNull();
     const html = render({ view: { ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, signedOut: PUBLIC });
-    expect(html).toMatch(/Next: sign in at<\/p>.*href="https:\/\/music\.example\.com".*>https:\/\/music\.example\.com</s);
+    // I1: the link opens Settings › Remote access there
+    expect(html).toMatch(/Next: sign in at<\/p>.*href="https:\/\/music\.example\.com\/settings\/remote-access".*>https:\/\/music\.example\.com</s);
   });
 
   it('turning off, at the tunnel address: sign in at the return address within 10 minutes, with the time left', () => {
@@ -232,7 +259,9 @@ describe('a run', () => {
     expect(confirmAt(view, PUBLIC)).toBe('tunnel');
     const html = render({ view, origin: PUBLIC });
     expect(html).toContain(`Sign in at ${HOME} within 10 minutes`);
-    expect(html).toContain(`href="${HOME}"`);
+    // I1: the link opens Settings › Remote access at the return address, where the page confirms
+    expect(html).toContain(`href="${HOME}/settings/remote-access"`);
+    expect(html).toContain(`>${HOME}<`);
     expect(html).toContain('9:12 left');
   });
 
@@ -242,7 +271,7 @@ describe('a run', () => {
     expect(signedOutAddress(view, { status: 401 })).toBe(HOME);
     const unknown = render({ view, origin: PUBLIC, signedOut: HOME });
     expect(unknown).toContain(`Sign in at ${HOME} within 10 minutes`);
-    expect(unknown).toContain(`href="${HOME}"`);
+    expect(unknown).toContain(`href="${HOME}/settings/remote-access"`);
     expect(unknown).not.toContain('Next: sign in at');
     expect(unknown).not.toContain(' left<');
     const seen = new Date(NOW + 4 * 60_000 + 5_000).toISOString();
@@ -294,7 +323,19 @@ describe('a run', () => {
   it('a run that ended shows how, with Done', () => {
     const html = render({ view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back', `${PUBLIC} reaches another server`) } });
     expect(html).toContain(`${PUBLIC} reaches another server`);
+    expect(html).toContain('everything is as it was');
     expect(html).toContain('>Done<');
+  });
+
+  // M3: a roll back that kept the new token, or removed a cloudflared it cannot start again, does not say all is as it was
+  it('a roll back that left something changed shows its reason, not "everything is as it was"', () => {
+    const kept = render({ view: { ...ON_VIEW, run: tunnelRun('enable', 'verify', 'rolled_back', 'cloudflared lost its connection to Cloudflare. The new token is kept.') } });
+    expect(kept).not.toContain('everything is as it was');
+    expect(kept).toContain('Turning on the tunnel failed');
+    expect(kept).toContain('The new token is kept.');
+    const removed = render({ view: { ...ON_VIEW, run: tunnelRun('disable', 'switch', 'rolled_back', ".env and the token are back, but cloudflared was removed, and this release's compose files cannot start it again. Update tagave, then in the install folder run ./install-tagave.sh enable-tunnel") } });
+    expect(removed).not.toContain('everything is as it was');
+    expect(removed).toContain('cannot start it again');
   });
 });
 

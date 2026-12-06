@@ -2,9 +2,10 @@
  * Settings › Remote access. The updater turns the tunnel on and off as a
  * run, so the page polls: every two seconds while one runs (the app
  * restarts during the run, so a failed poll keeps the last answer), every
- * minute otherwise. Once the owner's session ends at the switch (the cookie
- * of the old address no longer counts), polling stops and the page says
- * where to sign in next.
+ * minute otherwise. Once the owner's session ends while a run runs (at the
+ * switch the cookie of the old address no longer counts), the page says
+ * where to sign in next and polls every 15 s: a roll back that brings the
+ * session back shows as soon as a poll works again.
  *
  * The token goes from the form straight into one request. It is never kept
  * in the query cache, a mutation's variables, browser storage or a log, so
@@ -25,24 +26,23 @@ type ErrorLike = { status?: number; title?: string; detail?: string; field?: str
 
 const statusOf = (err: unknown) => (err as ErrorLike)?.status;
 
-/** The step ids from which the app runs on the run's address: the old session may end. */
-const AFTER_SWITCH = new Set(['switch', 'verify', 'confirm', 'stop']);
+/** How often a page signed out during a run asks again. */
+export const SIGNED_OUT_POLL_MS = 15_000;
 
 /**
- * The address to sign in at when a poll answers 401 after the run reached
- * its switch step (the app restarted on the new address); null otherwise.
+ * The address to sign in at when a poll answers 401 while the last run seen
+ * was running, turning on or off: the app restarted on the run's address at
+ * the switch (the last good poll may be from before it); null otherwise.
  */
 export function signedOutAddress(data: TunnelView | undefined, error: unknown): string | null {
   if (statusOf(error) !== 401) return null;
   const run = data?.run;
-  if (!run || run.status !== 'running') return null;
-  const reached = run.steps.some((s) => AFTER_SWITCH.has(s.id) && s.status !== 'pending' && s.status !== 'skipped');
-  return reached ? run.publicUrl : null;
+  return run && run.status === 'running' ? run.publicUrl : null;
 }
 
-/** How often to ask again: 2 s while a run runs (or the app restarts under one), a minute otherwise, never once signed out after the switch. */
+/** How often to ask again: 2 s while a run runs (or the app restarts under one), 15 s once signed out under a run, a minute otherwise. */
 export function tunnelPollMs(data: TunnelView | undefined, error: unknown): number | false {
-  if (signedOutAddress(data, error)) return false;
+  if (signedOutAddress(data, error)) return SIGNED_OUT_POLL_MS;
   if (data?.run?.status === 'running') return 2000;
   return 60_000;
 }
@@ -58,10 +58,21 @@ export function useTunnel(enabled = true) {
   });
 }
 
+const isLoopback = (bind: string) => bind === '127.0.0.1' || bind === 'localhost' || bind === '::1';
+
+/**
+ * Replace token and Change address keep the player's port as it is: on this
+ * computer only when its bind already is a loopback address; otherwise
+ * (empty or unset included) it stays open, and the updater writes no change.
+ */
+export function playerLocalKept(playerBind: string | null | undefined): boolean {
+  return isLoopback((playerBind ?? '').trim());
+}
+
 /** "Player port on this computer only" starts checked when the player's port is bound to this computer, or not bound at all (R6). */
 export function playerLocalDefault(playerBind: string | null | undefined): boolean {
   const bind = (playerBind ?? '').trim();
-  return bind === '' || bind === '127.0.0.1' || bind === 'localhost' || bind === '::1';
+  return bind === '' || isLoopback(bind);
 }
 
 /** The POST body: the address normalised, the token alone (the last word of a pasted command), left out when empty. */
@@ -111,6 +122,21 @@ function originOf(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The page that confirms a turn-off, and shows a run's end, at `address`. */
+export const REMOTE_ACCESS_PATH = '/settings/remote-access';
+export const remoteAccessAt = (address: string) => `${address.replace(/\/+$/, '')}${REMOTE_ACCESS_PATH}`;
+
+/**
+ * A roll back that did not put everything back says so in its reason: the
+ * updater keeps a new token Cloudflare may already need (tunnel.ts,
+ * tunnelRecover.ts), or removed a cloudflared its compose files cannot start
+ * again (tunnelOff.ts).
+ */
+const LEFT_CHANGED = ['The new token is kept.', 'cannot start it again'];
+export function rollbackLeftChanges(reason: string | null | undefined): boolean {
+  return LEFT_CHANGED.some((m) => (reason ?? '').includes(m));
 }
 
 /**

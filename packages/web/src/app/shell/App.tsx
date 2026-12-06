@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useMe } from '../../lib/auth/useAuth';
-import { rememberConsentRequest, signInTarget } from '../../features/onboarding/connectReturn';
+import { forgetReturnPath, rememberSignedOutPage, signInTarget } from '../../features/onboarding/connectReturn';
 import styles from './App.module.css';
 
 export function App() {
@@ -17,18 +17,22 @@ export function App() {
       const isInvitePage = location.pathname.startsWith('/invite/');
 
       if (isError && !isAuthPage && !isInvitePage) {
-        // Not authenticated and not on auth page - redirect to login. A
-        // Music Connections consent page comes back after signing in.
-        if (location.pathname === '/connect/consent') rememberConsentRequest((location.search as { request?: unknown }).request);
+        // Not authenticated and not on auth page - redirect to login. The
+        // page asked for (a Music Connections consent page, Settings ›
+        // Remote access, …) comes back after signing in.
+        rememberSignedOutPage(location.pathname, location.href, Date.now(), location.search as { request?: unknown });
         navigate({ to: '/login' });
       } else if (user && isAuthPage) {
         // Authenticated and on an auth page. The account was just created on
         // /setup: first-run setup continues on /onboarding (music folder,
         // first scan). From /login, the consent page that sent them there, or the dashboard.
         navigate(location.pathname === '/setup' ? { to: '/onboarding' } : signInTarget());
+      } else if (user && !isAuthPage) {
+        // signed in and on a page: the page asked for before signing in is reached (or no longer wanted)
+        forgetReturnPath();
       }
     }
-  }, [user, isLoading, isError, location.pathname, location.search, navigate]);
+  }, [user, isLoading, isError, location.pathname, location.href, location.search, navigate]);
 
   // Show loading state while checking authentication
   if (isLoading) {
