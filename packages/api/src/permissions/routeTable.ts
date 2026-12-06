@@ -176,6 +176,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'PUT /api/v1/me/player/device': 'player.use',
   'DELETE /api/v1/me/player/device/:deviceId': 'player.use',
   'POST /api/v1/me/player/command': 'player.use',
+  'POST /api/v1/me/player/handoff': 'player.use',
   // DJ (routes/dj.ts): what the player's DJ engine reads, and its asks for the next tracks' analysis
   'GET /api/v1/me/dj/tracks': 'player.use',
   'GET /api/v1/me/dj/peaks/:localTrackId': 'player.use',

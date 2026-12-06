@@ -113,6 +113,43 @@ describe('player device routes: guards', () => {
     expect(presence.playerPresence().deviceCount('anna')).toBe(presence.MAX_DEVICES);
   });
 
+  it('keeps a terminal device’s kind in the devices event; a device without one is a browser', async () => {
+    const frames: Array<{ type: string; data: any }> = [];
+    let buf = '';
+    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const req = http.get(`${base}/api/v1/me/player/events`, { headers: as('anna') }, resolve);
+      req.on('error', reject);
+    });
+    res.setEncoding('utf8');
+    res.on('data', (chunk: string) => {
+      buf += chunk;
+      let i: number;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const frame = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const type = /^event: (.+)$/m.exec(frame)?.[1];
+        const data = /^data: (.+)$/m.exec(frame)?.[1];
+        if (type && data) frames.push({ type, data: JSON.parse(data) });
+      }
+    });
+    try {
+      // a browser sends no kind
+      clock += 1000;
+      expect((await app.inject({ method: 'PUT', url: '/api/v1/me/player/device', headers: as('anna'), payload: device('mac-tab-00001') })).statusCode).toBe(200);
+      clock += 1000;
+      expect((await app.inject({ method: 'PUT', url: '/api/v1/me/player/device', headers: as('anna'), payload: { ...device('term-studio-01'), name: 'tagave on studio', kind: 'terminal' } })).statusCode).toBe(200);
+      clock += 1000;
+      expect((await app.inject({ method: 'PUT', url: '/api/v1/me/player/device', headers: as('anna'), payload: { ...device('term-studio-02'), kind: 'toaster' } })).statusCode).toBe(400);
+      // devices events are throttled (DEVICES_THROTTLE_MS)
+      const both = () => [...frames].reverse().find((f) => f.type === 'devices' && f.data.devices.length === 2);
+      for (let i = 0; i < 40 && !both(); i++) await new Promise((r) => setTimeout(r, 50));
+      const last = both();
+      expect(last?.data.devices.map((d: any) => [d.deviceId, d.kind])).toEqual([['mac-tab-00001', 'browser'], ['term-studio-01', 'terminal']]);
+    } finally {
+      res.destroy();
+    }
+  });
+
   it('refuses a device id or name of the wrong shape', async () => {
     const bad = [
       { ...device('short') },

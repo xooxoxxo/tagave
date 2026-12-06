@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DeviceStripView, DevicesKeyView, type DevicesKeyViewProps } from './DevicesKey';
+import { DeviceStripView, DevicesKeyView, deviceMenuItems, type DevicesKeyViewProps } from './DevicesKey';
+import { ChevronRightIcon } from '../../ui/primitives';
 import { defaultDeviceName, deviceName, resetDeviceIdentity, setDeviceName } from './deviceIdentity';
 
 describe('device names', () => {
@@ -57,5 +58,18 @@ describe('the device key and strip', () => {
     const html = renderToStaticMarkup(<DeviceStripView playingOn="Safari on iPhone" menu={base} />);
     expect(html).toContain('aria-label="Playing on Safari on iPhone"');
     expect(html).toContain('aria-haspopup="menu"');
+  });
+
+  it('marks a terminal in the menu with the prompt glyph; a browser has none', () => {
+    const glyph = renderToStaticMarkup(<ChevronRightIcon />);
+    const items = deviceMenuItems([
+      { id: 'mac', name: 'Chrome on Mac', here: true, playing: false },
+      { id: 'studio', name: 'tagave on studio', here: false, playing: true, kind: 'terminal' },
+    ], () => undefined);
+    const label = (i: number) => renderToStaticMarkup(<>{items[i]!.label}</>);
+    expect(label(1)).toContain(glyph);
+    expect(label(1)).toContain('tagave on studio');
+    expect(label(0)).not.toContain('<svg');
+    expect(label(0)).toContain('Chrome on Mac');
   });
 });

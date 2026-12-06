@@ -84,3 +84,16 @@
     color: Highlight;
   }
 }
+
+/* A terminal (the tagave CLI) in the devices menu: the prompt glyph before its name. */
+.terminal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.terminal svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}

@@ -12,17 +12,21 @@
  *   PUT    /api/v1/me/player/device             this device's state (its heartbeat)
  *   DELETE /api/v1/me/player/device/:deviceId   this device closed
  *   POST   /api/v1/me/player/command            to another device of the person's (404 when it is not online)
+ *   POST   /api/v1/me/player/handoff            play a queue on another device of the person's: the queue is written
+ *                                               (mode play, that device) and a transfer command sent; 404 and no
+ *                                               change when it is not online
  *
  * Everything is per person: a stream hears only its person's devices, and a
  * command reaches only their own.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { playerCommandSchema, playerDeviceIdSchema, playerDeviceStateSchema } from '@tagave/shared';
+import { playerCommandSchema, playerDeviceIdSchema, playerDeviceStateSchema, playerHandoffSchema } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getSql } from '../../db.js';
 import { getAuthHandle } from '../../middleware/auth.js';
 import { permission, requirePlayer } from '../../lib/playerAccess.js';
 import { connectPresenceBus, playerPresence } from '../../lib/playerPresence.js';
+import { writeQueue } from '../../lib/playQueue.js';
 
 export const EVENTS_PING_MS = 15_000;
 
@@ -163,5 +167,30 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
       command: { to: c.deviceId, from: c.from ?? null, action: c.action, value: c.value ?? null, index: c.index ?? null },
     });
     return { ok: true };
+  });
+
+  fastify.post('/me/player/handoff', permission('player.use'), async (request: FastifyRequest): Promise<{ revision: number }> => {
+    const user = requirePlayer(request);
+    const parsed = playerHandoffSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new ApiError(400, 'Bad Request', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'Not a handoff');
+    }
+    const h = parsed.data;
+    await ready();
+    const presence = playerPresence();
+    // checked before anything is written: an offline device leaves the queue as it was
+    if (!presence.hasDevice(user.id, h.deviceId)) throw new ApiError(404, 'Not Found', 'That device is not online');
+    const index = Math.min(h.index, h.items.length - 1);
+    const saved = await writeQueue(getSql(), user.id, { items: h.items, context: h.context, index, positionMs: h.positionMs, deviceId: h.deviceId, mode: 'play' });
+    // mode play always writes; this is only a guard
+    if (!saved.ok) throw new ApiError(409, 'Conflict', 'The queue changed on another device.');
+    await presence.publish({ t: 'queue', userId: user.id, queue: { deviceId: saved.deviceId, revision: saved.revision, mode: 'play' } });
+    await presence.publish({
+      t: 'command',
+      userId: user.id,
+      command: { to: h.deviceId, from: null, action: 'transfer', value: h.positionMs / 1000, index },
+    });
+    return { revision: saved.revision };
   });
 }

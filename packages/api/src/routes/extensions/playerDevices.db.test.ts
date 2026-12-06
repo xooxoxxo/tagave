@@ -155,4 +155,65 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('play in one place: events and c
       a.close();
     }
   });
+
+  describe('POST /me/player/handoff', () => {
+    const stamp = async () => (await app.inject({ method: 'GET', url: '/api/v1/me/player/queue/stamp', headers: as(anna) })).json();
+    const handoff = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/api/v1/me/player/handoff', headers: as(anna), payload });
+    const items = () => [{ id: randomUUID(), origin: 'context' }, { id: randomUUID(), origin: 'context' }];
+
+    it('an offline target: 404, and the queue and its revision stay as they were', async () => {
+      const mac = `mac-${randomUUID()}`;
+      const before = items();
+      await app.inject({ method: 'PUT', url: '/api/v1/me/player/queue', headers: as(anna), payload: { items: before, context: null, index: 0, positionMs: 0, deviceId: mac, mode: 'play' } });
+      const was = await stamp();
+      const res = await handoff({ deviceId: `term-${randomUUID()}`, items: items(), context: null, index: 1, positionMs: 5000 });
+      expect(res.statusCode).toBe(404);
+      expect(res.json().detail).toBe('That device is not online');
+      expect(await stamp()).toEqual(was);
+      const [row] = await sql`select items from player_queue_state where user_id = ${anna}`;
+      expect(row.items.map((i: any) => i.id)).toEqual(before.map((i) => i.id));
+    });
+
+    it('an online target gets the queue and one transfer command; a later play wins by revision', async () => {
+      const a = await open(base, anna);
+      const mac = `mac-${randomUUID()}`;
+      const term = `term-${randomUUID()}`;
+      try {
+        await a.next('hello');
+        expect((await app.inject({ method: 'PUT', url: '/api/v1/me/player/device', headers: as(anna), payload: device(term, { name: 'tagave on studio', kind: 'terminal' }) })).statusCode).toBe(200);
+        await a.next('devices', (d) => d.devices.some((x: any) => x.deviceId === term));
+        const was = (await stamp()).revision;
+
+        const queue = items();
+        const res = await handoff({ deviceId: term, items: queue, context: null, index: 1, positionMs: 42_500 });
+        expect(res.statusCode).toBe(200);
+        const { revision } = res.json();
+        expect(revision).toBe(was + 1);
+        expect(await stamp()).toMatchObject({ deviceId: term, revision });
+        const [row] = await sql`select items, idx, position_ms from player_queue_state where user_id = ${anna}`;
+        expect(row.items.map((i: any) => i.id)).toEqual(queue.map((i) => i.id));
+        expect([row.idx, row.position_ms]).toEqual([1, 42_500]);
+
+        expect(await a.next('queue', (q) => q.revision === revision)).toEqual({ deviceId: term, revision, mode: 'play' });
+        expect(await a.next('command', (c) => c.to === term)).toEqual({ to: term, from: null, action: 'transfer', value: 42.5, index: 1 });
+        await new Promise((r) => setTimeout(r, 100));
+        expect(a.heard.filter((h) => h.type === 'command' && h.data.to === term)).toHaveLength(1);
+
+        // another device plays after the handoff: its revision is newer, and the terminal's save is refused
+        const play = await app.inject({ method: 'PUT', url: '/api/v1/me/player/queue', headers: as(anna), payload: { items: items(), context: null, index: 0, positionMs: 0, deviceId: mac, mode: 'play' } });
+        expect(play.json().revision).toBe(revision + 1);
+        expect(await stamp()).toMatchObject({ deviceId: mac, revision: revision + 1 });
+        const save = await app.inject({ method: 'PUT', url: '/api/v1/me/player/queue', headers: as(anna), payload: { items: queue, context: null, index: 1, positionMs: 50_000, deviceId: term, mode: 'save', revision } });
+        expect(save.statusCode).toBe(409);
+      } finally {
+        a.close();
+      }
+    });
+
+    it('refuses a handoff of the wrong shape', async () => {
+      expect((await handoff({ deviceId: 'short', items: items(), context: null, index: 0, positionMs: 0 })).statusCode).toBe(400);
+      expect((await handoff({ deviceId: `term-${randomUUID()}`, items: [], context: null, index: 0, positionMs: 0 })).statusCode).toBe(400);
+      expect((await handoff({ deviceId: `term-${randomUUID()}`, items: items(), context: null, index: -1, positionMs: 0 })).statusCode).toBe(400);
+    });
+  });
 });

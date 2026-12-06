@@ -88,6 +88,7 @@ export function deviceState(s: PlayerState = usePlayerStore.getState()): PlayerD
     volume: Math.min(1, Math.max(0, s.volume)),
     hidden: globalThis.document?.visibilityState === 'hidden',
     casting: own ? castLine(useCastStore.getState()) : null,
+    kind: 'browser',
   };
 }
 

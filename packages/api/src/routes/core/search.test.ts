@@ -120,6 +120,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('search route', () => {
     expect(albums.map((a) => a.title).slice(0, 2)).toEqual(['Road Salt One', 'Road Salt Two']);
   });
 
+  it('returns each row’s match tier as rank; albums also their title’s own tier', async () => {
+    const album = async (q: string, title: string) => ((await search(q)).albums as any[]).find((a) => a.title === title);
+    expect(await album('road salt', 'Road Salt One')).toMatchObject({ rank: 1, titleRank: 1 });
+    expect(await album('road salt one', 'Road Salt One')).toMatchObject({ rank: 0, titleRank: 0 });
+    // found by its artist: the artist's tier plus one, and the title did not match
+    expect(await album('pain of salvation', 'Road Salt One')).toMatchObject({ rank: 1, titleRank: 6 });
+    expect(((await search('salt cellar')).artists as any[])[0]).toMatchObject({ name: 'Salt Cellar', rank: 0 });
+    expect(((await search('teardrop')).tracks as any[])[0]).toMatchObject({ title: 'Teardrop', rank: 0 });
+  });
+
   it('puts whole-word matches above fuzzy ones', async () => {
     const titles = (await search('salt')).albums.map((a) => a.title);
     const firstFuzzy = Math.min(...['Salva', 'Saliva Sessions'].map((t) => titles.indexOf(t)).filter((i) => i >= 0));
