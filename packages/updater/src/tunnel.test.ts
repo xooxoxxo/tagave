@@ -81,6 +81,8 @@ interface FakeOptions {
   logToken?: string;
   /** The tunnel image `compose config` resolves (default: compose.yml's, pinned by TAGAVE_DIGEST_TUNNEL). */
   image?: string;
+  /** The check connector's /ready answers (default true). */
+  checkReady?: boolean;
 }
 
 interface Call {
@@ -91,6 +93,8 @@ interface Call {
 /** A Docker that answers what a tunnel run asks, recording every argv and option. */
 function fakeDocker(o: FakeOptions = {}) {
   const calls: Call[] = [];
+  /** What the check connector's mounted token file held when it started. */
+  const checkFiles: string[] = [];
   const docker = async (args: string[], opts?: RunOptions): Promise<CommandResult> => {
     assertAllowed(args);
     calls.push({ args: [...args], opts });
@@ -98,6 +102,13 @@ function fakeDocker(o: FakeOptions = {}) {
     const no = (stderr: string): CommandResult => ({ code: 1, stdout: '', stderr });
     if (args[0] === 'info') return ok(o.rootless ? 'name=seccomp,profile=builtin name=rootless name=cgroupns ' : 'name=seccomp,profile=builtin name=cgroupns ');
     if (args[0] === 'pull' || args[0] === 'tag') return ok();
+    if (args[0] === 'run') {
+      const mount = args[args.indexOf('-v') + 1]!.split(':')[0]!;
+      checkFiles.push(await readFile(mount, 'utf8').catch(() => '(missing)'));
+      return ok('c0ffee\n');
+    }
+    if (args[0] === 'rm' && args[1] === '-f') return ok();
+    if (args[0] === 'logs') return ok(`ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\n`);
     if (args[0] === 'image' && args[1] === 'inspect') {
       const [repo, wanted] = args.at(-1)!.split('@') as [string, string];
       return ok(JSON.stringify([`${repo.replace(/:[^/:]+$/, '')}@${wanted}`]));
@@ -117,6 +128,7 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === 'exec') {
       const url = a.find((x) => x.startsWith('TAGAVE_PROBE_URL='))?.slice('TAGAVE_PROBE_URL='.length) ?? '';
       if (url === 'http://tunnel:2000/ready') return o.ready === false ? no('') : ok();
+      if (/^http:\/\/[a-z0-9]+-tunnel-check:2000\/ready$/.test(url)) return o.checkReady === false ? no('') : ok();
       if (url.startsWith('https://') && a.some((x) => /^TAGAVE_PROBE_NONCE=[0-9a-f]{32}$/.test(x))) {
         const code = o.proof ?? (o.reaches === false ? 1 : 0);
         return { code, stdout: '', stderr: '' };
@@ -126,7 +138,7 @@ function fakeDocker(o: FakeOptions = {}) {
     return no(`fake docker does not know: ${args.join(' ')}`);
   };
   const lines = () => calls.map((c) => c.args.join(' '));
-  return { docker, calls, lines };
+  return { docker, calls, lines, checkFiles };
 }
 
 /** A clock that moves only when the run sleeps. */
@@ -211,7 +223,7 @@ describe('tunnel turn on', () => {
     expect(up).toBeGreaterThan(pull);
     expect(app).toBeGreaterThan(up);
     // the probes go through the app container, the URL in its environment
-    const probe = fake.calls.find((c) => c.args.includes('exec'))!.args;
+    const probe = fake.calls.find((c) => c.args.includes('TAGAVE_PROBE_URL=http://tunnel:2000/ready'))!.args;
     expect(probe.slice(0, 7)).toEqual(['compose', 'exec', '-T', '-e', 'TAGAVE_PROBE_URL=http://tunnel:2000/ready', 'app', 'node']);
     expect(probe.at(-1)).toContain('process.env.TAGAVE_PROBE_URL');
     expect(saved.at(-1)!.status).toBe('succeeded');
@@ -284,6 +296,77 @@ describe('tunnel turn on', () => {
     expect(fake.lines().filter((l) => l.includes(`TAGAVE_PROBE_URL=${ADDRESS} `)).length).toBeGreaterThanOrEqual(30);
   });
 
+  it('first enable, a failure after the swap: rolled back to no token and no cloudflared', async () => {
+    const fake = fakeDocker({ reaches: false });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('rolled_back');
+    expect(fake.checkFiles).toEqual([`${TOKEN}\n`]);
+    await expect(stat(tokenPath())).rejects.toThrow();
+    expect(await readdir(join(dir, 'secrets'))).toEqual([]);
+    expect(fake.lines()).toContain('compose --profile tunnel rm --stop --force tunnel');
+    expect(await env()).toBe(ENV_OFF);
+  });
+
+  it('first enable, the new token never connects: failed, nothing changed, cloudflared never started', async () => {
+    const fake = fakeDocker({ checkReady: false });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/Nothing was changed\.$/);
+    expect(await env()).toBe(ENV_OFF);
+    await expect(stat(tokenPath())).rejects.toThrow();
+    await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+    expect(fake.lines().some((l) => l.startsWith('compose --profile tunnel up') || l.startsWith('compose --profile tunnel rm'))).toBe(false);
+  });
+
+  it('the check connector is named after the compose project, tagave when .env names none', async () => {
+    await writeFile(join(dir, '.env'), ENV_OFF.replace('COMPOSE_PROJECT_NAME=t1\n', ''));
+    const fake = fakeDocker();
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('succeeded');
+    const check = fake.calls.find((c) => c.args[0] === 'run')!.args;
+    expect(check.slice(0, 7)).toEqual(['run', '-d', '--rm', '--name', 'tagave-tunnel-check', '--network', 'tagave_default']);
+    expect(fake.lines()).toContain('rm -f tagave-tunnel-check');
+  });
+
+  it.each<[string, FakeOptions, ((e: () => Promise<string>) => TunnelDeps['app']['health']) | null]>([
+    ['success', {}, null],
+    ['the check fails', { checkReady: false }, null],
+    ['cloudflared not ready after the swap', { ready: false }, null],
+    ['the address never answers', { reaches: false }, null],
+    ['the switch fails', {}, (e) => async () => (envGet(await e(), 'PUBLIC_URL') === ADDRESS ? { ok: false, detail: '503' } : { ok: true, detail: 'ok' })],
+  ])('the check connector and the .new file are gone at the end: %s', async (_, o, health) => {
+    const fake = fakeDocker(o);
+    const run = await turnOn(fake, { token: TOKEN }, health ? health(env) : undefined);
+    expect(run.finishedAt).not.toBeNull();
+    const l = fake.lines();
+    expect(l.lastIndexOf('rm -f t1-tunnel-check')).toBeGreaterThan(l.findIndex((x) => x.startsWith('run -d')));
+    await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+    await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
+  });
+
+  it('the check connector cannot start: failed, nothing changed, the .new file gone', async () => {
+    const base = fakeDocker();
+    const fake = { ...base, docker: async (args: string[], opts?: RunOptions) => (args[0] === 'run' ? { code: 125, stdout: '', stderr: 'network t1_default not found' } : base.docker(args, opts)) };
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^docker could not start a connector on the new token \(network t1_default not found\)\. Nothing was changed\.$/);
+    await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+  });
+
+  it('reach: a redirect (Cloudflare Access) fails at once, without waiting out the timeout', async () => {
+    const fake = fakeDocker({ proof: 3 });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('rolled_back');
+    expect(fake.lines().filter((l) => l.includes(`TAGAVE_PROBE_URL=${ADDRESS} `))).toHaveLength(1);
+  });
+
+  it('reach: another server keeps being asked until the timeout (DNS may still point at an old one)', async () => {
+    const fake = fakeDocker({ proof: 4 });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('rolled_back');
+    expect(fake.lines().filter((l) => l.includes(`TAGAVE_PROBE_URL=${ADDRESS} `)).length).toBeGreaterThanOrEqual(30);
+  });
+
   it('enable: reach and verify send a fresh nonce to the proof probe, nothing secret in argv', async () => {
     const fake = fakeDocker();
     const run = await turnOn(fake, { token: TOKEN });
@@ -303,7 +386,7 @@ describe('tunnel turn on', () => {
     const run = await turnOn(fake, { token: TOKEN });
     expect(run.status).toBe('rolled_back');
     expect(run.steps.find((s) => s.id === 'reach')!.status).toBe('failed');
-    expect(run.reason).toContain(`${ADDRESS} answers with a redirect (Cloudflare Access?). Let /api/v1/tunnel/proof through Access, or turn the tunnel on with install-tagave.sh`);
+    expect(run.reason).toContain(`${ADDRESS} answers with a redirect or a 401/403 (Cloudflare Access?). Let /api/v1/tunnel/proof through Access, or turn the tunnel on with install-tagave.sh`);
     expect(await env()).toBe(ENV_OFF);
     expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
   });
@@ -384,15 +467,113 @@ describe('tunnel turn on', () => {
       expect(envGet(await env(), 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.10:3100');
     });
 
-    it('replace token, cloudflared not ready: old token back, tunnel recreated on it', async () => {
+    it('replace token, the new token never connects: failed, nothing changed, the old connector untouched', async () => {
+      const fake = fakeDocker({ checkReady: false });
+      const before = await stat(tokenPath());
+      const run = await turnOn(fake, { token: TOKEN });
+      expect(run.status).toBe('failed');
+      expect(run.steps.find((s) => s.id === 'connect')!.status).toBe('failed');
+      expect(run.steps.find((s) => s.id === 'rollback')!.status).toBe('skipped');
+      expect(run.reason).toMatch(/^the new token did not connect to Cloudflare: a wrong token, or outbound connections blocked/);
+      expect(run.reason).toMatch(/Nothing was changed\.$/);
+      expect(await env()).toBe(ENV_ON);
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
+      expect((await stat(tokenPath())).ino).toBe(before.ino);
+      await expect(stat(join(dir, '.env.bak'))).rejects.toThrow();
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
+      const l = fake.lines();
+      expect(l.some((x) => x.includes('--force-recreate'))).toBe(false);
+      expect(l.some((x) => x.startsWith('compose --profile tunnel rm'))).toBe(false);
+      expect(l.some((x) => x.startsWith('compose up'))).toBe(false);
+      expect(l.lastIndexOf('rm -f t1-tunnel-check')).toBeGreaterThan(l.findIndex((x) => x.startsWith('run -d')));
+      // asked for 60 s, every 2 s
+      expect(l.filter((x) => x.includes('TAGAVE_PROBE_URL=http://t1-tunnel-check:2000/ready')).length).toBeGreaterThanOrEqual(30);
+      // the check connector's log, token masked
+      expect(run.reason).toContain('Invalid tunnel secret" ***');
+    });
+
+    it('replace token, proved: the check connector runs on the .new file, then the swap', async () => {
+      const fake = fakeDocker();
+      const run = await turnOn(fake, { token: TOKEN });
+      expect(run.status).toBe('succeeded');
+      const check = fake.calls.find((c) => c.args[0] === 'run')!.args;
+      expect(check).toEqual([
+        'run', '-d', '--rm', '--name', 't1-tunnel-check', '--network', 't1_default', '--user', '65532:65532',
+        '-v', `${dir}/secrets/.tunnel-token.new:/run/secrets/tunnel-token:ro`,
+        `cloudflare/cloudflared:2026.10.7@${digest('72')}`,
+        'tunnel', '--no-autoupdate', '--metrics', '0.0.0.0:2000', 'run', '--token-file', '/run/secrets/tunnel-token',
+      ]);
+      expect(fake.checkFiles).toEqual([`${TOKEN}\n`]);
+      const l = fake.lines();
+      const started = l.indexOf(check.join(' '));
+      const ready = l.findIndex((x) => x.includes('TAGAVE_PROBE_URL=http://t1-tunnel-check:2000/ready'));
+      const removed = l.lastIndexOf('rm -f t1-tunnel-check');
+      const recreated = l.indexOf('compose --profile tunnel up -d --no-deps --force-recreate tunnel');
+      expect(ready).toBeGreaterThan(started);
+      expect(removed).toBeGreaterThan(ready);
+      expect(recreated).toBeGreaterThan(removed);
+      expect(fake.calls.find((c) => c.args.includes('TAGAVE_PROBE_URL=http://t1-tunnel-check:2000/ready'))!.args.slice(0, 7))
+        .toEqual(['compose', 'exec', '-T', '-e', 'TAGAVE_PROBE_URL=http://t1-tunnel-check:2000/ready', 'app', 'node']);
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+      expect((await stat(tokenPath())).mode & 0o777).toBe(0o600);
+      expect(chowns).toContainEqual(['secrets/.tunnel-token.new', 65532, 65532]);
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
+    });
+
+    it('replace token, cloudflared not ready after the swap: the new token is kept, cloudflared recreated on it', async () => {
       const fake = fakeDocker({ ready: false });
       const run = await turnOn(fake, { token: TOKEN });
       expect(run.status).toBe('rolled_back');
-      expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
       expect(await env()).toBe(ENV_ON);
       expect(fake.lines().filter((l) => l === 'compose --profile tunnel up -d --no-deps --force-recreate tunnel')).toHaveLength(2);
       expect(fake.lines()).not.toContain('compose --profile tunnel rm --stop --force tunnel');
       await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+    });
+
+    it('replace token and address, the switch fails: .env and the address back, the new token and the running cloudflared kept', async () => {
+      const fake = fakeDocker();
+      const NEXT = 'https://tagave.example.org';
+      const health = async () => (envGet(await env(), 'PUBLIC_URL') === NEXT ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
+      const run = await turnOn(fake, { token: TOKEN, publicUrl: NEXT }, health);
+      expect(run.status).toBe('rolled_back');
+      expect(run.steps.find((s) => s.id === 'switch')!.status).toBe('failed');
+      expect(await env()).toBe(ENV_ON);
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+      // recreated once, on the new token, and left running
+      expect(fake.lines().filter((l) => l === 'compose --profile tunnel up -d --no-deps --force-recreate tunnel')).toHaveLength(1);
+      expect(fake.lines()).not.toContain('compose --profile tunnel rm --stop --force tunnel');
+      expect(fake.lines().filter((l) => l === 'compose up -d app player')).toHaveLength(2);
+      expect(run.log.at(-1)!.message).toMatch(/new token/);
+      expect(run.log.map((l) => l.message)).toContain('the new token stays in secrets/tunnel-token (Cloudflare may refuse the old one already)');
+      await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
+    });
+
+    it('rootless: the check connector runs as 0:0', async () => {
+      const fake = fakeDocker({ rootless: true });
+      const run = await turnOn(fake, { token: TOKEN });
+      expect(run.status).toBe('succeeded');
+      const check = fake.calls.find((c) => c.args[0] === 'run')!.args;
+      expect(check[check.indexOf('--user') + 1]).toBe('0:0');
+      expect(chowns).toEqual([]);
+    });
+
+    it('both tokens stay out of argv, the saved run, logs and every file but the token file', async () => {
+      const bad = fakeDocker({ checkReady: false });
+      const r1 = await turnOn(bad, { token: `sudo cloudflared service install ${TOKEN}\r\n` });
+      expect(r1.status).toBe('failed');
+      const late = fakeDocker({ ready: false, logToken: OLD_TOKEN });
+      const r2 = await turnOn(late, { token: TOKEN });
+      expect(r2.status).toBe('rolled_back');
+      const seen = [...[...bad.calls, ...late.calls].map((c) => JSON.stringify(c)), JSON.stringify(saved), JSON.stringify(r1), JSON.stringify(r2)];
+      for (const f of await filesUnder(dir)) if (f !== tokenPath()) seen.push(await readFile(f, 'utf8'));
+      for (const text of seen) {
+        expect(text).not.toContain(TOKEN);
+        expect(text).not.toContain(OLD_TOKEN);
+      }
     });
 
     it('kept token, cloudflared not ready: the saved token is masked too', async () => {
@@ -424,7 +605,7 @@ describe('tunnel turn on', () => {
   it('rootful: chown 65532 and TAGAVE_TUNNEL_USER empty; rootless: no chown and 0:0', async () => {
     const rootful = await turnOn(fakeDocker(), { token: TOKEN });
     expect(rootful.status).toBe('succeeded');
-    expect(chowns).toContainEqual(['secrets/tunnel-token', 65532, 65532]);
+    expect(chowns).toContainEqual(['secrets/.tunnel-token.new', 65532, 65532]);
     expect(envGet(await env(), 'TAGAVE_TUNNEL_USER')).toBe('');
 
     await writeFile(join(dir, '.env'), ENV_OFF);
@@ -555,6 +736,18 @@ describe('proofProbeScript (run with node against a local server)', () => {
     expect(r.out).not.toContain(SECRET);
     answer = () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<html>sign in</html>' });
     expect((await probe()).code).toBe(4);
+  });
+
+  it.each([401, 403])('exits 3 on a %i (Cloudflare Access answering a non-browser fetch)', async (status) => {
+    answer = () => ({ status, body: 'Forbidden' });
+    expect((await probe()).code).toBe(3);
+  });
+
+  it('exits 4 on a proof of the right length in characters but not in bytes', async () => {
+    answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proof: 'é'.repeat(good.length) }) });
+    const r = await probe();
+    expect(r.code).toBe(4);
+    expect(r.out).toBe('');
   });
 
   it('exits 1 on anything else: a 404, no server, no APP_SECRET, a bad nonce', async () => {

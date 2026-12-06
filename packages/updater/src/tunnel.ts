@@ -11,12 +11,18 @@
  *              read with the pin this run writes), cloudflared pulled by
  *              digest and the digest checked. Nothing in the install has
  *              changed yet.
- *   token      the old secrets/tunnel-token kept as .tunnel-token.bak, the
- *              new one written mode 600 in a 700 folder, handed to
- *              cloudflared's user (65532) when Docker is rootful
- *   connect    .env kept as .env.bak, then only what cloudflared needs (the
- *              profile, TAGAVE_TUNNEL_URL and _USER); cloudflared recreated
- *              and its /ready asked from the app container
+ *   token      a pasted token written to secrets/.tunnel-token.new, mode 600
+ *              in a 700 folder, handed to cloudflared's user (65532) when
+ *              Docker is rootful; secrets/tunnel-token not touched yet
+ *   connect    a pasted token proved first: a second connector,
+ *              <project>-tunnel-check, runs on the .new file next to the
+ *              one already serving, and its /ready is asked from the app
+ *              container. If it never connects, it and the .new file go and
+ *              the run ends `failed`: nothing changed. Otherwise it goes,
+ *              the old token file becomes .tunnel-token.bak and the .new one
+ *              secrets/tunnel-token. Then .env kept as .env.bak, only what
+ *              cloudflared needs written (the profile, TAGAVE_TUNNEL_URL and
+ *              _USER), cloudflared recreated and its /ready asked
  *   reach      <address>/api/v1/tunnel/proof asked from the app container
  *              with a fresh nonce; only this install's HMAC of it passes
  *              (another tagave, a Cloudflare Access page or a redirect fail)
@@ -26,9 +32,15 @@
  *
  * The tunnel is up and reachable before the app's address changes: until
  * the switch the owner's session and address are untouched. A failure in
- * preflight ends the run as `failed`; a failure later rolls back: .env and
- * the token file as they were, cloudflared removed (it was off) or
- * recreated on the old token, the app restarted when the switch did.
+ * preflight, or before the new token replaced the old one, ends the run as
+ * `failed`; a failure later rolls back: .env as it was, the app restarted
+ * when the switch did. A replaced token is not put back when the tunnel was
+ * on: Cloudflare may already refuse the old one, so the new token and the
+ * cloudflared running on it stay. When the tunnel was off, cloudflared is
+ * removed and the token file is as it was (none, or the saved one).
+ *
+ * The check connector and the .new file are removed whichever way the run
+ * ends, and so is .tunnel-token.bak.
  *
  * Turn off is tunnelOff.ts. tunnelBase.ts holds what both share.
  *
@@ -65,8 +77,9 @@ export interface TunnelInput {
  * the container's own APP_SECRET, asks <address>/api/v1/tunnel/proof?n=<nonce>
  * without following redirects, and compares the answer with its own
  * HMAC-SHA256(APP_SECRET, "tagave-tunnel-proof\n" + nonce). It prints
- * nothing. Exit 0: the proof matches; 3: a redirect (Cloudflare Access);
- * 4: a 200 without this install's proof (another server); 1: anything else.
+ * nothing. Exit 0: the proof matches; 3: a redirect, a 401 or a 403
+ * (Cloudflare Access); 4: a 200 without this install's proof (another
+ * server); 1: anything else.
  */
 export function proofProbeScript(): string {
   return [
@@ -75,20 +88,25 @@ export function proofProbeScript(): string {
     'if(!u||!s||!/^[0-9a-f]{32}$/.test(n))process.exit(1);',
     "const w=c.createHmac('sha256',s).update('tagave-tunnel-proof\\n'+n).digest('hex');",
     "fetch(u+'/api/v1/tunnel/proof?n='+n,{redirect:'manual',signal:AbortSignal.timeout(5000)}).then(async(r)=>{",
-    "if(r.type==='opaqueredirect'||(r.status>=300&&r.status<400))process.exit(3);",
+    "if(r.type==='opaqueredirect'||(r.status>=300&&r.status<400)||r.status===401||r.status===403)process.exit(3);",
     'if(r.status!==200)process.exit(1);',
     'let p;try{p=(await r.json()).proof}catch{}',
-    "process.exit(typeof p==='string'&&p.length===w.length&&c.timingSafeEqual(Buffer.from(p),Buffer.from(w))?0:4)",
+    // compared as bytes: a proof of the right length in characters but not in bytes is another server's
+    "const a=typeof p==='string'?Buffer.from(p):null,b=Buffer.from(w);",
+    'process.exit(a&&a.length===b.length&&c.timingSafeEqual(a,b)?0:4)',
     '},()=>process.exit(1))',
   ].join('');
 }
 
 /** The reason for a proof probe's exit code; `otherwise` when the address did not answer at all. */
 export function proofFailure(url: string, code: number, otherwise: string): string {
-  if (code === 3) return `${url} answers with a redirect (Cloudflare Access?). Let /api/v1/tunnel/proof through Access, or turn the tunnel on with install-tagave.sh`;
+  if (code === 3) return `${url} answers with a redirect or a 401/403 (Cloudflare Access?). Let /api/v1/tunnel/proof through Access, or turn the tunnel on with install-tagave.sh`;
   if (code === 4) return `${url} reaches another server, not this tagave`;
   return otherwise;
 }
+
+/** A pasted token waits here until a check connector has proved it. */
+export const TOKEN_NEW = 'secrets/.tunnel-token.new';
 
 /** The settings the app (and player) read that the switch may change: a restart only when one did. */
 const APP_KEYS = ['PUBLIC_URL', 'ALLOWED_ORIGINS', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PLAYER_BIND', 'TAGAVE_TUNNEL_URL'] as const;
@@ -102,18 +120,31 @@ export class TunnelOperation extends TunnelRunBase {
   private wasOn = false;
   /** The token file before this run: its owner and mode, or null when there was none. */
   private oldToken: { uid: number; gid: number; mode: number } | null = null;
+  /** The compose project: the check connector's name and network. */
+  private project = 'tagave';
+  private readonly newPath: string;
   // what this run changed, for the roll back
   private changedAny = false;
-  private tokenWritten = false;
+  private newWritten = false;
+  private checkStarted = false;
+  /** The pasted token replaced secrets/tunnel-token. */
+  private swapped = false;
   private tokenChowned = false;
   private envWritten = false;
   private tunnelStarted = false;
+  /** The main connector reported /ready in this run. */
+  private tunnelReady = false;
 
   constructor(private readonly deps: TunnelDeps, run: TunnelRun, private readonly input: TunnelInput) {
     super(deps, run);
     if (run.action !== 'enable') throw new Error('this run turns the tunnel off (TunnelOffOperation in tunnelOff.ts)');
     this.token = input.token !== null ? tunnelTokenFrom(input.token) : null;
     this.mask(this.token);
+    this.newPath = join(deps.installDir, TOKEN_NEW);
+  }
+
+  private checkName(): string {
+    return `${this.project}-tunnel-check`;
   }
 
   private tunnelUser(): string {
@@ -132,6 +163,7 @@ export class TunnelOperation extends TunnelRunBase {
     const env = await readText(this.envPath);
     if (env === null) this.fail(`there is no .env in ${this.deps.installDir}`);
     this.originalEnv = env;
+    this.project = envGet(env, 'COMPOSE_PROJECT_NAME') || 'tagave';
     this.wasOn = hasProfile(env, 'tunnel');
     const role = envGet(env, 'TAGAVE_ROLE') || 'all';
     if (role !== 'all' && role !== 'app') this.fail('this computer runs only the file worker; turn the tunnel on on the app computer');
@@ -187,8 +219,8 @@ export class TunnelOperation extends TunnelRunBase {
 
   /** 'skipped' when the saved token is kept as it is. */
   private async saveToken(): Promise<'done' | 'skipped'> {
-    this.changedAny = true;
     if (this.token === null) {
+      this.changedAny = true;
       // Kept, but on rootful Docker it must be cloudflared's (enable-tunnel as root chowns it too).
       if (this.rootless || (this.oldToken!.uid === CLOUDFLARED_UID && this.oldToken!.gid === CLOUDFLARED_UID)) {
         this.log('info', `${TOKEN_FILE} is kept`);
@@ -202,18 +234,87 @@ export class TunnelOperation extends TunnelRunBase {
     const folder = dirname(this.tokenPath);
     await mkdirKeepingOwner(folder, 0o700);
     await nodeFs.chmod(folder, 0o700);
-    if (this.oldToken) {
-      await writePrivate(join(this.deps.installDir, TOKEN_BAK), await nodeFs.readFile(this.tokenPath, 'utf8'));
-      this.log('info', `the old token kept as ${TOKEN_BAK}`);
-    }
-    this.tokenWritten = true;
-    await writePrivate(this.tokenPath, `${this.token}\n`);
-    if (!this.rootless) await this.chown(this.tokenPath, CLOUDFLARED_UID, CLOUDFLARED_UID);
-    this.log('info', `${TOKEN_FILE} written (mode 600${this.rootless ? '' : ", cloudflared's user"})`);
+    // Not over secrets/tunnel-token yet: the connector serving now keeps it until the new one is proved.
+    this.newWritten = true;
+    await writePrivate(this.newPath, `${this.token}\n`);
+    if (!this.rootless) await this.chown(this.newPath, CLOUDFLARED_UID, CLOUDFLARED_UID);
+    this.log('info', `the new token written to ${TOKEN_NEW} (mode 600${this.rootless ? '' : ", cloudflared's user"}), to be checked first`);
     return 'done';
   }
 
+  /**
+   * A second connector on the .new file, next to the one serving now: the
+   * pinned image, the tunnel's user, the file mounted read-only. Fails when
+   * its /ready never answers; it is removed either way (connect's finally).
+   */
+  private async proveNewToken(): Promise<void> {
+    const name = this.checkName();
+    // One left by a run that never finished would hold the name.
+    await this.docker(['rm', '-f', name], { quiet: true, timeoutMs: 30_000 });
+    this.checkStarted = true;
+    const user = this.rootless ? '0:0' : `${CLOUDFLARED_UID}:${CLOUDFLARED_UID}`;
+    const image = pinnedRef(this.deps.release.manifest, 'tunnel', this.deps.platform);
+    const res = await this.docker([
+      'run', '-d', '--rm', '--name', name, '--network', `${this.project}_default`, '--user', user,
+      '-v', `${this.newPath}:/run/secrets/tunnel-token:ro`, image,
+      'tunnel', '--no-autoupdate', '--metrics', '0.0.0.0:2000', 'run', '--token-file', '/run/secrets/tunnel-token',
+    ]);
+    // No 'token:' before the error: redact() would read the error as the token's value.
+    if (res.code !== 0) this.fail(`docker could not start a connector on the new token (${tail(res.stderr, 3)})`);
+    const issue = await this.waitFor(() => this.probe(`http://${name}:2000/ready`), this.deps.config.readyTimeoutMs);
+    if (issue) {
+      const logs = await this.docker(['logs', '--tail', '20', name], { quiet: true, timeoutMs: 30_000 });
+      const text = this.scrub(tail(`${logs.stdout}\n${logs.stderr}`, 20));
+      this.fail(`the new token did not connect to Cloudflare: a wrong token, or outbound connections blocked${text ? `. Its log: ${text}` : ''}`);
+    }
+    this.log('info', 'the new token connects to Cloudflare');
+  }
+
+  /** The check connector gone; a failure to remove it is told, not thrown (it only adds a connection). */
+  private async removeCheck(): Promise<void> {
+    if (!this.checkStarted) return;
+    this.checkStarted = false;
+    const res = await this.docker(['rm', '-f', this.checkName()], { timeoutMs: 30_000 });
+    if (res.code !== 0) this.log('warn', `could not remove ${this.checkName()}; remove it by hand: docker rm -f ${this.checkName()}`);
+  }
+
+  private async dropNewToken(): Promise<void> {
+    if (!this.newWritten || this.swapped) return;
+    this.newWritten = false;
+    try {
+      await nodeFs.unlink(this.newPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.log('warn', `could not delete ${TOKEN_NEW}; delete it by hand: ${(err as Error).message}`);
+    }
+  }
+
+  /** The proved token over secrets/tunnel-token, the old file kept as .tunnel-token.bak until the run ends. */
+  private async swapToken(): Promise<void> {
+    const bak = join(this.deps.installDir, TOKEN_BAK);
+    if (this.oldToken) await nodeFs.rename(this.tokenPath, bak);
+    try {
+      await nodeFs.rename(this.newPath, this.tokenPath);
+    } catch (err) {
+      if (this.oldToken) await nodeFs.rename(bak, this.tokenPath).catch(() => undefined);
+      throw err;
+    }
+    this.swapped = true;
+    this.changedAny = true;
+    this.log('info', `${TOKEN_FILE} is the new token now`);
+  }
+
   private async connect(): Promise<void> {
+    if (this.token !== null) {
+      try {
+        await this.proveNewToken();
+      } catch (err) {
+        await this.removeCheck();
+        await this.dropNewToken();
+        throw err;
+      }
+      await this.removeCheck();
+      await this.swapToken();
+    }
     this.changedAny = true;
     // The only .env write that keeps a backup: .env.bak is .env as it was before this run.
     this.envWritten = true;
@@ -228,17 +329,19 @@ export class TunnelOperation extends TunnelRunBase {
       const text = this.scrub(tail(`${logs.stdout}\n${logs.stderr}`, 20));
       this.fail(`cloudflared did not connect to Cloudflare: a wrong token, or outbound connections blocked${text ? `. Its log: ${text}` : ''}`);
     }
+    this.tunnelReady = true;
     this.log('info', 'cloudflared is connected to Cloudflare');
   }
 
   private async reach(): Promise<void> {
     const url = this.run.publicUrl;
     let code = 1;
-    const issue = await this.waitFor(async () => {
+    await this.waitFor(async () => {
       code = await this.proveReach(url);
-      return code === 0 ? null : `${url} does not answer with this install's proof yet`;
+      // A redirect or 401/403 is Cloudflare Access: waiting does not change it. Another server may be old DNS.
+      return code === 0 || code === 3 ? null : `${url} does not answer with this install's proof yet`;
     }, this.deps.config.reachTimeoutMs);
-    if (issue) this.fail(proofFailure(url, code, `${url} does not answer through the tunnel. Check its route: hostname ${url.replace(/^https:\/\//, '')}, Service URL http://app:3000`));
+    if (code !== 0) this.fail(proofFailure(url, code, `${url} does not answer through the tunnel. Check its route: hostname ${url.replace(/^https:\/\//, '')}, Service URL http://app:3000`));
     this.log('info', `${url} answers through the tunnel`);
   }
 
@@ -278,14 +381,13 @@ export class TunnelOperation extends TunnelRunBase {
 
   private async restoreToken(): Promise<void> {
     const old = this.oldToken;
-    if (this.tokenWritten) {
-      if (old) {
-        const text = await nodeFs.readFile(join(this.deps.installDir, TOKEN_BAK), 'utf8');
-        await writePrivate(this.tokenPath, text);
-        await nodeFs.chmod(this.tokenPath, old.mode);
-        await this.chown(this.tokenPath, old.uid, old.gid);
+    if (this.swapped) {
+      if (this.wasOn) {
+        this.log('info', `the new token stays in ${TOKEN_FILE} (Cloudflare may refuse the old one already)`);
+      } else if (old) {
+        // The same file as before the run: its owner and mode came along.
+        await nodeFs.rename(join(this.deps.installDir, TOKEN_BAK), this.tokenPath);
         this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
-        await this.dropTokenBackup();
       } else {
         await nodeFs.unlink(this.tokenPath).catch(() => undefined);
         this.log('info', `removed the new ${TOKEN_FILE}`);
@@ -317,17 +419,20 @@ export class TunnelOperation extends TunnelRunBase {
         this.log('info', 'put back .env as it was');
       }
       await this.restoreToken();
-      if (this.tunnelStarted) {
-        const res = this.wasOn
+      const keptNew = this.wasOn && this.swapped;
+      // Kept on the new token: recreated only when it never reported /ready on it.
+      const recreate = this.wasOn && (keptNew ? !this.tunnelReady : this.tunnelStarted);
+      if (recreate || (!this.wasOn && this.tunnelStarted)) {
+        const res = recreate
           ? await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel'])
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
-        if (res.code !== 0) throw new Error(`docker compose could not ${this.wasOn ? 'recreate cloudflared on the old token' : 'remove cloudflared'} (${tail(res.stderr, 3)})`);
+        if (res.code !== 0) throw new Error(`docker compose could not ${recreate ? `recreate cloudflared on the ${keptNew ? 'new' : 'old'} token` : 'remove cloudflared'} (${tail(res.stderr, 3)})`);
       }
       await this.restartAppAgain();
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
       this.run.reason = this.scrub(reason);
-      this.log('warn', `rolled back: the tunnel is ${this.wasOn ? 'on' : 'off'} as before`);
+      this.log('warn', keptNew ? "rolled back: tagave's address is as before; the tunnel stays on, with the new token" : `rolled back: the tunnel is ${this.wasOn ? 'on' : 'off'} as before`);
     } catch (err) {
       const message = (err as Error).message;
       this.end('rollback', 'failed');
@@ -345,6 +450,19 @@ export class TunnelOperation extends TunnelRunBase {
   }
 
   async execute(): Promise<TunnelRun> {
+    try {
+      return await this.runSteps();
+    } finally {
+      // Whichever way the run ended: no check connector, no .new file, no old token left behind.
+      await this.removeCheck();
+      await this.dropNewToken();
+      // Kept after a roll back that did not finish: the owner may need it to put things back by hand.
+      if (this.swapped && this.run.status !== 'rollback_failed') await this.dropTokenBackup();
+      await this.persist();
+    }
+  }
+
+  private runSteps(): Promise<TunnelRun> {
     return this.drive([
       ['preflight', () => this.preflight()],
       ['token', () => this.saveToken()],
