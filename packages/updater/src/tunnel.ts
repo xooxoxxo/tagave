@@ -62,6 +62,8 @@ export interface TunnelDeps extends TunnelBaseDeps {
   /** The signed manifest of the release this install runs, verified: it pins cloudflared. */
   release: VerifiedRelease;
   platform: string;
+  /** rename(2) for the token swap; tests make it fail. */
+  rename?: (from: string, to: string) => Promise<void>;
 }
 
 export interface TunnelInput {
@@ -134,6 +136,9 @@ export class TunnelOperation extends TunnelRunBase {
   private tunnelStarted = false;
   /** The main connector reported /ready in this run. */
   private tunnelReady = false;
+  /** A failed swap could not put the old token file back: it is only in .tunnel-token.bak. */
+  private tokenStranded = false;
+  private readonly rename: (from: string, to: string) => Promise<void>;
 
   constructor(private readonly deps: TunnelDeps, run: TunnelRun, private readonly input: TunnelInput) {
     super(deps, run);
@@ -141,6 +146,7 @@ export class TunnelOperation extends TunnelRunBase {
     this.token = input.token !== null ? tunnelTokenFrom(input.token) : null;
     this.mask(this.token);
     this.newPath = join(deps.installDir, TOKEN_NEW);
+    this.rename = deps.rename ?? nodeFs.rename;
   }
 
   private checkName(): string {
@@ -163,6 +169,10 @@ export class TunnelOperation extends TunnelRunBase {
     const env = await readText(this.envPath);
     if (env === null) this.fail(`there is no .env in ${this.deps.installDir}`);
     this.originalEnv = env;
+    // Left by a run whose roll back did not finish: it may hold the only copy of a token.
+    if (await nodeFs.stat(join(this.deps.installDir, TOKEN_BAK)).then(() => true, () => false)) {
+      this.fail(`${TOKEN_BAK} is left from a run that did not finish: put it back as ${TOKEN_FILE}, or delete it`);
+    }
     this.project = envGet(env, 'COMPOSE_PROJECT_NAME') || 'tagave';
     this.wasOn = hasProfile(env, 'tunnel');
     const role = envGet(env, 'TAGAVE_ROLE') || 'all';
@@ -244,8 +254,9 @@ export class TunnelOperation extends TunnelRunBase {
 
   /**
    * A second connector on the .new file, next to the one serving now: the
-   * pinned image, the tunnel's user, the file mounted read-only. Fails when
-   * its /ready never answers; it is removed either way (connect's finally).
+   * pinned image, the tunnel's user, the file mounted read-only. Not --rm,
+   * so a connector that stopped still has its log. Fails when its /ready
+   * never answers or it stops; connect removes it either way.
    */
   private async proveNewToken(): Promise<void> {
     const name = this.checkName();
@@ -255,17 +266,26 @@ export class TunnelOperation extends TunnelRunBase {
     const user = this.rootless ? '0:0' : `${CLOUDFLARED_UID}:${CLOUDFLARED_UID}`;
     const image = pinnedRef(this.deps.release.manifest, 'tunnel', this.deps.platform);
     const res = await this.docker([
-      'run', '-d', '--rm', '--name', name, '--network', `${this.project}_default`, '--user', user,
+      'run', '-d', '--name', name, '--network', `${this.project}_default`, '--user', user,
       '-v', `${this.newPath}:/run/secrets/tunnel-token:ro`, image,
       'tunnel', '--no-autoupdate', '--metrics', '0.0.0.0:2000', 'run', '--token-file', '/run/secrets/tunnel-token',
     ]);
     // No 'token:' before the error: redact() would read the error as the token's value.
     if (res.code !== 0) this.fail(`docker could not start a connector on the new token (${tail(res.stderr, 3)})`);
-    const issue = await this.waitFor(() => this.probe(`http://${name}:2000/ready`), this.deps.config.readyTimeoutMs);
-    if (issue) {
+    let stopped = false;
+    const issue = await this.waitFor(async () => {
+      const notReady = await this.probe(`http://${name}:2000/ready`);
+      if (notReady === null) return null;
+      // A connector that exited (cloudflared gives up on a refused token) will not come up: no need to wait it out.
+      const st = await this.docker(['inspect', '--format', '{{.State.Status}}', name], { quiet: true, timeoutMs: 30_000 });
+      stopped = st.code === 0 && ['exited', 'dead'].includes(st.stdout.trim());
+      return stopped ? null : notReady;
+    }, this.deps.config.readyTimeoutMs);
+    if (issue || stopped) {
       const logs = await this.docker(['logs', '--tail', '20', name], { quiet: true, timeoutMs: 30_000 });
       const text = this.scrub(tail(`${logs.stdout}\n${logs.stderr}`, 20));
-      this.fail(`the new token did not connect to Cloudflare: a wrong token, or outbound connections blocked${text ? `. Its log: ${text}` : ''}`);
+      const why = stopped ? 'the check connector stopped' : 'a wrong token, or outbound connections blocked';
+      this.fail(`the new token did not connect to Cloudflare: ${why}${text ? `. Its log: ${text}` : ''}`);
     }
     this.log('info', 'the new token connects to Cloudflare');
   }
@@ -274,7 +294,7 @@ export class TunnelOperation extends TunnelRunBase {
   private async removeCheck(): Promise<void> {
     if (!this.checkStarted) return;
     this.checkStarted = false;
-    const res = await this.docker(['rm', '-f', this.checkName()], { timeoutMs: 30_000 });
+    const res = await this.docker(['rm', '-f', this.checkName()], { timeoutMs: 30_000 }).catch((err: Error) => ({ code: -1, stdout: '', stderr: err.message }));
     if (res.code !== 0) this.log('warn', `could not remove ${this.checkName()}; remove it by hand: docker rm -f ${this.checkName()}`);
   }
 
@@ -291,11 +311,18 @@ export class TunnelOperation extends TunnelRunBase {
   /** The proved token over secrets/tunnel-token, the old file kept as .tunnel-token.bak until the run ends. */
   private async swapToken(): Promise<void> {
     const bak = join(this.deps.installDir, TOKEN_BAK);
-    if (this.oldToken) await nodeFs.rename(this.tokenPath, bak);
+    if (this.oldToken) await this.rename(this.tokenPath, bak);
     try {
-      await nodeFs.rename(this.newPath, this.tokenPath);
+      await this.rename(this.newPath, this.tokenPath);
     } catch (err) {
-      if (this.oldToken) await nodeFs.rename(bak, this.tokenPath).catch(() => undefined);
+      if (this.oldToken) {
+        try {
+          await this.rename(bak, this.tokenPath);
+        } catch (back) {
+          this.tokenStranded = true;
+          this.log('warn', `could not put the old token back: it is in ${TOKEN_BAK} (${(back as Error).message})`);
+        }
+      }
       throw err;
     }
     this.swapped = true;
@@ -406,6 +433,12 @@ export class TunnelOperation extends TunnelRunBase {
     }
   }
 
+  /** A failure before the swap: nothing changed, unless a failed swap left the old token only in .bak. */
+  protected override async unchanged(reason: string): Promise<string> {
+    if (!this.tokenStranded) return super.unchanged(reason);
+    return `${reason}. ${TOKEN_FILE} is missing: the old token is in ${TOKEN_BAK}. Rename it back to ${TOKEN_FILE}`;
+  }
+
   protected changed(): boolean {
     return this.changedAny;
   }
@@ -454,11 +487,20 @@ export class TunnelOperation extends TunnelRunBase {
       return await this.runSteps();
     } finally {
       // Whichever way the run ended: no check connector, no .new file, no old token left behind.
-      await this.removeCheck();
-      await this.dropNewToken();
+      // Each on its own: one that throws neither skips the rest nor turns the run into a rejection.
+      await this.settle(() => this.removeCheck());
+      await this.settle(() => this.dropNewToken());
       // Kept after a roll back that did not finish: the owner may need it to put things back by hand.
-      if (this.swapped && this.run.status !== 'rollback_failed') await this.dropTokenBackup();
-      await this.persist();
+      if (this.swapped && this.run.status !== 'rollback_failed') await this.settle(() => this.dropTokenBackup());
+      await this.persist().catch(() => undefined);
+    }
+  }
+
+  private async settle(cleanup: () => Promise<void>): Promise<void> {
+    try {
+      await cleanup();
+    } catch (err) {
+      this.log('warn', `clean up: ${(err as Error).message}`);
     }
   }
 
