@@ -39,15 +39,15 @@ export interface TunnelRun {
 
 /** The tunnel as the updater knows it. */
 export interface UpdaterTunnel {
-  /** The tunnel container runs and the app's address is the public one. */
+  /** The tunnel profile is on in .env (COMPOSE_PROFILES has `tunnel`); says nothing of whether cloudflared runs or is connected. */
   on: boolean;
-  /** The public address (https), null when the tunnel was never turned on. */
+  /** PUBLIC_URL from .env, whether the tunnel is on or off (the tunnel's https address when on); null when unset. */
   publicUrl: string | null;
   /** The address the app had before the tunnel, which turning it off goes back to. */
   preTunnelUrl: string | null;
   /** When the tunnel token was saved; null when none is saved. The token itself never leaves the updater. */
   tokenSavedAt: string | null;
-  /** The address the player listens on (host:port), null when the player is off. */
+  /** TAGAVE_PLAYER_BIND from .env as written (an IP address such as 127.0.0.1, no port); null when unset or empty. */
   playerBind: string | null;
   /** The player module is on. */
   playerOn: boolean;

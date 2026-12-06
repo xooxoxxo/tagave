@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -8,7 +9,9 @@ import { verifyRelease, type VerifiedRelease } from './release.js';
 import { digest, signed, testKey, testManifest } from './release.testkit.js';
 import { assertAllowed } from './argv-guard.testkit.js';
 import type { CommandResult, RunOptions } from './runner.js';
-import { TunnelOperation, newTunnelRun, type TunnelDeps } from './tunnel.js';
+import { TunnelOperation, type TunnelDeps } from './tunnel.js';
+import { newTunnelRun } from './tunnelBase.js';
+import { TUNNEL_KEYS } from './tunnelEnv.js';
 
 const KEY = testKey();
 const PLATFORM = 'linux/arm64';
@@ -43,6 +46,17 @@ const ENV_ON = [
   '',
 ].join('\n');
 
+interface ParityCase {
+  name: string;
+  before: Record<string, string>;
+  input: { publicUrl: string; tunnelUser: string; playerLocalOnly: boolean };
+  after: Record<string, string>;
+  updaterOnly: Record<string, string | null>;
+  keptToken?: { docker: 'rootful' | 'rootless'; owner: string; chown: [number, number] };
+}
+const parity = JSON.parse(readFileSync(new URL('./testdata/tunnel-parity.json', import.meta.url), 'utf8')) as { cases: ParityCase[] };
+const envOf = (keys: Record<string, string>) => Object.entries(keys).map(([k, v]) => `${k}=${v}\n`).join('');
+
 function release(): VerifiedRelease {
   const { text, signature } = signed(KEY, testManifest('0.10.0'));
   return verifyRelease(text, signature, [KEY.trusted], { version: '0.10.0' });
@@ -57,6 +71,8 @@ interface FakeOptions {
   reaches?: boolean;
   /** The token cloudflared's log shows (default the new one). */
   logToken?: string;
+  /** The tunnel image `compose config` resolves (default: compose.yml's, pinned by TAGAVE_DIGEST_TUNNEL). */
+  image?: string;
 }
 
 interface Call {
@@ -81,7 +97,13 @@ function fakeDocker(o: FakeOptions = {}) {
     if (args[0] !== 'compose') return no(`fake docker does not know: ${args.join(' ')}`);
     let a = args.slice(1);
     if (a[0] === '--profile') a = a.slice(2);
-    if (a[0] === 'config' && a[1] === '--services') return ok(`postgres\napp\nupdater\nplayer\n${o.noTunnelService ? '' : 'tunnel\n'}`);
+    if (a[0] === 'config' && a[1] === '--format' && a[2] === 'json') {
+      // compose.yml's line, interpolated with what the call's environment sets over .env
+      const pin = opts?.env?.['TAGAVE_DIGEST_TUNNEL'];
+      const services: Record<string, { image: string }> = { app: { image: 'ghcr.io/xooxoxxo/tagave-app:0.10.0' } };
+      if (!o.noTunnelService) services['tunnel'] = { image: o.image ?? `cloudflare/cloudflared:2026.10.7${pin ? `@${pin}` : ''}` };
+      return ok(JSON.stringify({ name: 't1', services }));
+    }
     if (a[0] === 'up' || a[0] === 'rm') return ok();
     if (a[0] === 'logs') return ok(`ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\nINF retrying\n`);
     if (a[0] === 'exec') {
@@ -367,5 +389,56 @@ describe('tunnel turn on', () => {
     expect(rootless.status).toBe('succeeded');
     expect(chowns).toEqual([]);
     expect(envGet(await env(), 'TAGAVE_TUNNEL_USER')).toBe('0:0');
+  });
+
+  it('enable: preflight asks compose which image cloudflared would run, with the pin, before anything is written', async () => {
+    const fake = fakeDocker();
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('succeeded');
+    const at = fake.lines().indexOf('compose --profile tunnel config --format json');
+    expect(at).toBeGreaterThan(-1);
+    // compose reads the pin this run writes, over whatever .env holds now
+    expect(fake.calls[at]!.opts?.env).toEqual({ TAGAVE_DIGEST_TUNNEL: digest('72') });
+    expect(at).toBeLessThan(fake.lines().indexOf('compose --profile tunnel up -d --no-deps --force-recreate tunnel'));
+  });
+
+  it.each([
+    ['an override with another tag', 'cloudflare/cloudflared:latest'],
+    ["a digest that is not the release's", `cloudflare/cloudflared:2026.10.7@${digest('99')}`],
+  ])('enable: compose would run %s → refused in preflight, naming the image, nothing changed', async (_, image) => {
+    const fake = fakeDocker({ image });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('failed');
+    expect(run.steps.find((s) => s.id === 'preflight')!.status).toBe('failed');
+    expect(run.reason).toContain(image);
+    expect(run.reason).toContain(`cloudflare/cloudflared:2026.10.7@${digest('72')}`);
+    expect(run.reason).toMatch(/Nothing was changed\.$/);
+    expect(await env()).toBe(ENV_OFF);
+    await expect(stat(join(dir, 'secrets'))).rejects.toThrow();
+    await expect(stat(join(dir, '.env.bak'))).rejects.toThrow();
+    expect(fake.lines().some((l) => l.includes(' up '))).toBe(false);
+  });
+
+  it('TunnelOperation takes enable runs only', () => {
+    const run = newTunnelRun('x', 'disable', 'http://192.168.1.10:3100', new Date());
+    expect(() => new TunnelOperation({ installDir: dir } as TunnelDeps, run, { token: null, playerLocalOnly: true })).toThrow(/turns the tunnel off/);
+  });
+
+  const kept = parity.cases.find((c) => c.keptToken)!;
+  it(`parity: ${kept.name}`, async () => {
+    await writeFile(join(dir, '.env'), envOf({ TAGAVE_VERSION: '0.10.0', ...kept.before }));
+    await mkdir(join(dir, 'secrets'), { mode: 0o700 });
+    await writeFile(tokenPath(), `${OLD_TOKEN}\n`, { mode: 0o600 });
+    // the test user stands in for 4321: anyone but cloudflared's own user
+    expect((await stat(tokenPath())).uid).not.toBe(65532);
+    const fake = fakeDocker({ rootless: kept.keptToken!.docker === 'rootless' });
+    const run = await turnOn(fake, { token: null, playerLocalOnly: kept.input.playerLocalOnly, publicUrl: kept.input.publicUrl });
+    expect(run.status).toBe('succeeded');
+    expect(chowns).toEqual([['secrets/tunnel-token', ...kept.keptToken!.chown]]);
+    expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
+    const e = await env();
+    expect(envGet(e, 'TAGAVE_TUNNEL_USER')).toBe(kept.input.tunnelUser);
+    for (const k of TUNNEL_KEYS) expect([k, envGet(e, k)]).toEqual([k, kept.after[k] ?? null]);
+    for (const [k, v] of Object.entries(kept.updaterOnly)) expect([k, envGet(e, k)]).toEqual([k, v]);
   });
 });

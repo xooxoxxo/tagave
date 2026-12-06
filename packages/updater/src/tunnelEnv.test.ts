@@ -15,10 +15,18 @@ import {
   tunnelTokenFrom,
 } from './tunnelEnv.js';
 
-interface Parity {
+interface ParityCase {
+  name?: string;
   before: Record<string, string>;
   input: { publicUrl: string; tunnelUser: string; playerLocalOnly: boolean };
+  /** TUNNEL_KEYS as enable-tunnel writes them. */
   after: Record<string, string>;
+  /** What only the updater writes, compared apart from the installer's keys (null: not written). */
+  updaterOnly: Record<string, string | null>;
+}
+interface Parity extends ParityCase {
+  /** Cases the installer test does not run: the updater's tests only. */
+  cases: ParityCase[];
 }
 const parity = JSON.parse(readFileSync(new URL('./testdata/tunnel-parity.json', import.meta.url), 'utf8')) as Parity;
 
@@ -39,6 +47,22 @@ describe('tunnelOnEnv', () => {
   it('writes what enable-tunnel --yes --no-start writes (testdata/tunnel-parity.json)', () => {
     const out = tunnelOnEnv(envOf(parity.before), parity.input);
     expect(keysOf(out)).toEqual(Object.fromEntries(TUNNEL_KEYS.map((k) => [k, parity.after[k] ?? null])));
+  });
+
+  it.each(parity.cases.map((c) => [c.name, c] as const))('parity: %s', (_, c) => {
+    const out = tunnelOnEnv(envOf(c.before), c.input);
+    expect(keysOf(out)).toEqual(Object.fromEntries(TUNNEL_KEYS.map((k) => [k, c.after[k] ?? null])));
+  });
+
+  it('keeps TAGAVE_PRE_TUNNEL_URL out of the installer keys and checks it apart', () => {
+    expect(TUNNEL_KEYS).not.toContain('TAGAVE_PRE_TUNNEL_URL');
+    expect(Object.keys(parity.after)).not.toContain('TAGAVE_PRE_TUNNEL_URL');
+    expect(parity.cases.length).toBeGreaterThanOrEqual(2);
+    for (const c of [parity, ...parity.cases]) {
+      expect(Object.keys(c.updaterOnly)).toEqual(['TAGAVE_PRE_TUNNEL_URL']);
+      const out = tunnelOnEnv(envOf(c.before), c.input);
+      expect(envGet(out, 'TAGAVE_PRE_TUNNEL_URL')).toBe(c.updaterOnly['TAGAVE_PRE_TUNNEL_URL']);
+    }
   });
 
   it('changes nothing when run again on its own output', () => {

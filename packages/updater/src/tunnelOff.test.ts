@@ -1,17 +1,15 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TunnelRun } from '@tagave/shared/tunnel';
 import { envGet } from './envFile.js';
-import { verifyRelease, type VerifiedRelease } from './release.js';
-import { digest, signed, testKey, testManifest } from './release.testkit.js';
+import { digest } from './release.testkit.js';
 import { assertAllowed } from './argv-guard.testkit.js';
 import type { CommandResult, RunOptions } from './runner.js';
-import { TunnelOperation, newTunnelRun, type TunnelDeps } from './tunnel.js';
-import { tunnelState } from './tunnelOff.js';
+import { newTunnelRun, type TunnelBaseDeps } from './tunnelBase.js';
+import { TunnelOffOperation, tunnelState } from './tunnelOff.js';
 
-const KEY = testKey();
 const TOKEN = 'abcd1234efgh5678ijkl9012mnop3456/qrst+uvwx=';
 const ADDRESS = 'https://music.example.com';
 const BACK = 'http://192.168.1.10:3100';
@@ -32,23 +30,22 @@ const ENV_ON = [
   '',
 ].join('\n');
 
-function release(): VerifiedRelease {
-  const { text, signature } = signed(KEY, testManifest('0.10.0'));
-  return verifyRelease(text, signature, [KEY.trusted], { version: '0.10.0' });
-}
-
 interface FakeOptions {
   /** `docker ps` still lists a cloudflared after every removal. */
   stuck?: boolean;
   /** A cloudflared an older compose file left behind, gone after `docker rm`. */
   leftover?: boolean;
   noTunnelService?: boolean;
+  /** No cloudflared container to begin with (it was removed by hand, or never created). */
+  absent?: boolean;
+  /** `docker compose rm` fails. */
+  rmFails?: boolean;
 }
 
 /** A Docker that keeps one fact, whether cloudflared exists, and records every argv. */
 function fakeDocker(o: FakeOptions = {}) {
   const calls: Array<{ args: string[]; opts?: RunOptions }> = [];
-  let tunnel = true;
+  let tunnel = !o.absent;
   let leftover = o.leftover ?? false;
   const docker = async (args: string[], opts?: RunOptions): Promise<CommandResult> => {
     assertAllowed(args);
@@ -68,6 +65,7 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === '--profile') a = a.slice(2);
     if (a[0] === 'config' && a[1] === '--services') return ok(`postgres\napp\nupdater\nplayer\n${o.noTunnelService ? '' : 'tunnel\n'}`);
     if (a[0] === 'rm') {
+      if (o.rmFails) return no('Error response from daemon: cannot remove container');
       tunnel = false;
       return ok();
     }
@@ -117,15 +115,13 @@ describe('tunnel turn off', () => {
   const turnOff = (
     fake: ReturnType<typeof fakeDocker>,
     input: { deleteToken: boolean; publicUrl?: string },
-    health: TunnelDeps['app']['health'] = async () => ({ ok: true, detail: 'ok' }),
+    health: TunnelBaseDeps['app']['health'] = async () => ({ ok: true, detail: 'ok' }),
   ) => {
     const c = clock();
-    const deps: TunnelDeps = {
+    const deps: TunnelBaseDeps = {
       installDir: dir,
       docker: fake.docker,
       app: { health, versions: async () => null },
-      release: release(),
-      platform: 'linux/arm64',
       config: { healthTimeoutMs: 600_000, readyTimeoutMs: 60_000, reachTimeoutMs: 60_000, pollMs: 2_000, commandTimeoutMs: 1000 },
       save: async (r) => { saved.push(r); },
       now: c.now,
@@ -133,7 +129,7 @@ describe('tunnel turn off', () => {
       chown: async (p, uid, gid) => { chowns.push([relative(dir, p), uid, gid]); },
     };
     const run = newTunnelRun('off1', 'disable', input.publicUrl ?? BACK, c.now());
-    return new TunnelOperation(deps, run, { deleteToken: input.deleteToken }).execute();
+    return new TunnelOffOperation(deps, run, { deleteToken: input.deleteToken }).execute();
   };
 
   it('disable: step labels', () => {
@@ -155,7 +151,7 @@ describe('tunnel turn off', () => {
     expect(run.steps.map((s) => `${s.id}:${s.status}`)).toEqual(['preflight:done', 'stop:done', 'config:done', 'verify:done', 'rollback:skipped']);
     const l = fake.lines();
     const rmAt = l.indexOf('compose --profile tunnel rm --stop --force tunnel');
-    const psAt = l.indexOf('ps -a -q --filter label=com.docker.compose.project=t1 --filter label=com.docker.compose.service=tunnel');
+    const psAt = l.lastIndexOf('ps -a -q --filter label=com.docker.compose.project=t1 --filter label=com.docker.compose.service=tunnel');
     const upAt = l.indexOf('compose up -d app player');
     expect(rmAt).toBeGreaterThan(-1);
     expect(psAt).toBeGreaterThan(rmAt);
@@ -219,6 +215,7 @@ describe('tunnel turn off', () => {
 
   it('disable: app never healthy → rolled_back: .env, the deleted token and the tunnel back, app restarted', async () => {
     const fake = fakeDocker();
+    const owner = await stat(tokenPath());
     const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
     const run = await turnOff(fake, { deleteToken: true }, health);
     expect(run.status).toBe('rolled_back');
@@ -228,7 +225,7 @@ describe('tunnel turn off', () => {
     expect(await env()).toBe(ENV_ON);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
     expect((await stat(tokenPath())).mode & 0o777).toBe(0o600);
-    expect(chowns.some(([p]) => p === 'secrets/tunnel-token')).toBe(true);
+    expect(chowns).toEqual([['secrets/tunnel-token', owner.uid, owner.gid]]);
     expect(fake.running()).toBe(true);
     const l = fake.lines();
     const tunnelUp = l.lastIndexOf('compose --profile tunnel up -d --no-deps tunnel');
@@ -262,6 +259,33 @@ describe('tunnel turn off', () => {
     for (const text of seen) expect(text).not.toContain(TOKEN);
     expect(rolled.reason).toContain('boom ***');
   });
+  it('disable: no cloudflared container to begin with → a later failure does not start one', async () => {
+    const fake = fakeDocker({ absent: true });
+    const health = async () => (envGet(await env(), 'PUBLIC_URL') === BACK ? { ok: false, detail: 'health answered 503' } : { ok: true, detail: 'ok' });
+    const run = await turnOff(fake, { deleteToken: false }, health);
+    expect(run.status).toBe('rolled_back');
+    expect(await env()).toBe(ENV_ON);
+    expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
+    expect(fake.running()).toBe(false);
+  });
+
+  it('disable: no tunnel service and no container → nothing removed, the roll back starts none', async () => {
+    const fake = fakeDocker({ absent: true, noTunnelService: true });
+    const run = await turnOff(fake, { deleteToken: false }, async () => ({ ok: false, detail: 'no answer' }));
+    expect(run.status).toBe('rollback_failed');
+    expect(run.reason).not.toContain('could not start cloudflared');
+    expect(fake.lines().some((l) => l.includes(' rm '))).toBe(false);
+    expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
+  });
+
+  it('disable: compose rm fails → failed, nothing changed, cloudflared not started again', async () => {
+    const fake = fakeDocker({ rmFails: true });
+    const run = await turnOff(fake, { deleteToken: false });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^docker compose could not stop and remove cloudflared.*Nothing was changed\.$/);
+    expect(await env()).toBe(ENV_ON);
+    expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
+  });
 });
 
 describe('tunnelState', () => {
@@ -280,6 +304,9 @@ describe('tunnelState', () => {
     await writeFile(token, `${TOKEN}\n`, { mode: 0o600 });
     const at = new Date('2026-11-30T08:15:00.000Z');
     await utimes(token, at, at);
+    // unreadable: tunnelState only stat()s it, so it answers all the same
+    await chmod(token, 0o000);
+    await expect(readFile(token, 'utf8')).rejects.toThrow();
     const run = newTunnelRun('r', 'enable', ADDRESS, at);
     const s = await tunnelState(dir, run);
     expect(s).toEqual({

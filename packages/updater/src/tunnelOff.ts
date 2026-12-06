@@ -1,7 +1,7 @@
 /**
  * Turning the Cloudflare Tunnel off from Settings › Remote access, and what
- * the updater tells about the tunnel (GET /v1/tunnel). TunnelOperation
- * (tunnel.ts) hands a disable run here.
+ * the updater tells about the tunnel (GET /v1/tunnel). Turning it on is
+ * tunnel.ts; tunnelBase.ts holds what both share.
  *
  *   preflight  role all or app, the tunnel profile on, the address to go
  *              back to http or https with no path (not the tunnel's own),
@@ -9,7 +9,9 @@
  *   stop       cloudflared stopped and removed, then no container of this
  *              install's tunnel service left (remove_tunnel_container in
  *              install-tagave.sh). A failure here starts cloudflared again
- *              and ends the run `failed`: .env and the token are untouched.
+ *              when one was removed, and ends the run `failed`: .env and the
+ *              token are untouched. With no container to begin with, nothing
+ *              is removed and nothing is started again later.
  *   config     .env as disable-tunnel writes it, with PUBLIC_URL the address
  *              the owner picked (tunnelOffEnv); secrets/tunnel-token deleted
  *              when asked, now that no cloudflared uses it
@@ -25,16 +27,12 @@ import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelOffEnv } from './tunnelEnv.js';
-import {
-  TOKEN_BAK,
-  TOKEN_FILE,
-  TunnelRunBase,
-  hasProfile,
-  tail,
-  writePrivate,
-  type TunnelBaseDeps,
-  type TunnelOffInput,
-} from './tunnel.js';
+import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
+
+export interface TunnelOffInput {
+  /** Delete secrets/tunnel-token too, once cloudflared is gone. */
+  deleteToken: boolean;
+}
 
 /** The compose project when .env names none (modules.ts reads it the same way). */
 const DEFAULT_PROJECT = 'tagave';
@@ -45,6 +43,7 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** The token file and its owner and mode, read only when it is to be deleted. */
   private savedToken: { text: string; uid: number; gid: number; mode: number } | null = null;
   // what this run changed, for the roll back
+  /** A cloudflared container was removed: a failure starts it again. */
   private tunnelStopped = false;
   private envWritten = false;
   private tokenDeleted = false;
@@ -105,16 +104,22 @@ export class TunnelOffOperation extends TunnelRunBase {
   }
 
   private async stop(): Promise<void> {
-    this.tunnelStopped = true;
+    let ids = await this.tunnelContainers();
+    if (!ids.length) {
+      this.log('info', 'no cloudflared container to remove');
+      return;
+    }
     if (this.tunnelService) {
       const rm = await this.compose(['rm', '--stop', '--force', 'tunnel']);
       if (rm.code !== 0) this.fail(`docker compose could not stop and remove cloudflared: ${tail(rm.stderr, 3)}`);
+      this.tunnelStopped = true;
+      ids = await this.tunnelContainers();
     }
-    let ids = await this.tunnelContainers();
     if (ids.length) {
       // one the compose files no longer declare
       const rm = await this.docker(['rm', '--force', ...ids]);
       if (rm.code !== 0) this.fail(`docker could not remove cloudflared: ${tail(rm.stderr, 3)}`);
+      this.tunnelStopped = true;
       ids = await this.tunnelContainers();
     }
     if (ids.length) this.fail(`cloudflared is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
