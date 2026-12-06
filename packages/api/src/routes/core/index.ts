@@ -19,6 +19,7 @@ import { createUpdateRoutes } from './updates.js';
 import { createUpdaterInternalRoutes, createUpdaterRoutes } from './updater.js';
 import { createUserPrefsRoutes } from './userPrefs.js';
 import { createUserRoutes } from './users.js';
+import { createTunnelProofRoutes } from './tunnelProof.js';
 
 export interface CoreRouteDeps {
   backupService: BackupService;
@@ -41,6 +42,9 @@ export function registerCorePublicRoutes(app: FastifyInstance): void {
 
   // Invite and set-password links: opened before the person has an account
   app.register(createInviteRoutes, { prefix: '/api/v1' });
+
+  // Proof that a tunnel address reaches this install: the updater's probe has no session
+  app.register(createTunnelProofRoutes, { prefix: '/api/v1' });
 }
 
 /** Session-authenticated core platform routes. */

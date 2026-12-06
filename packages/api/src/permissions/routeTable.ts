@@ -17,6 +17,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /api/v1/auth/setup': 'public',
   'GET /api/v1/auth/setup-required': 'public',
   'GET /api/v1/health': 'public',
+  // Proof that a tunnel address reaches this install (routes/core/tunnelProof.ts): an HMAC of the caller's nonce, rate limited.
+  'GET /api/v1/tunnel/proof': 'public',
   'GET /api/v1/internal/updater/versions': 'public',
   'GET /api/v1/internal/updater/music': 'public',
   'POST /api/v1/internal/updater/music-heal': 'public',

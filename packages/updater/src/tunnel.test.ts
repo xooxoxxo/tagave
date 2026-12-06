@@ -1,4 +1,8 @@
+import { execFile } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -9,7 +13,7 @@ import { verifyRelease, type VerifiedRelease } from './release.js';
 import { digest, signed, testKey, testManifest } from './release.testkit.js';
 import { assertAllowed } from './argv-guard.testkit.js';
 import type { CommandResult, RunOptions } from './runner.js';
-import { TunnelOperation, type TunnelDeps } from './tunnel.js';
+import { TunnelOperation, proofProbeScript, type TunnelDeps } from './tunnel.js';
 import { newTunnelRun } from './tunnelBase.js';
 import { TUNNEL_KEYS } from './tunnelEnv.js';
 
@@ -71,6 +75,8 @@ interface FakeOptions {
   ready?: boolean;
   /** The public address answers (default true). */
   reaches?: boolean;
+  /** The proof probe's exit code at the public address (default 0, or 1 when reaches is false). */
+  proof?: number;
   /** The token cloudflared's log shows (default the new one). */
   logToken?: string;
   /** The tunnel image `compose config` resolves (default: compose.yml's, pinned by TAGAVE_DIGEST_TUNNEL). */
@@ -111,7 +117,10 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === 'exec') {
       const url = a.find((x) => x.startsWith('TAGAVE_PROBE_URL='))?.slice('TAGAVE_PROBE_URL='.length) ?? '';
       if (url === 'http://tunnel:2000/ready') return o.ready === false ? no('') : ok();
-      if (url.endsWith('/api/v1/health')) return o.reaches === false ? no('') : ok();
+      if (url.startsWith('https://') && a.some((x) => /^TAGAVE_PROBE_NONCE=[0-9a-f]{32}$/.test(x))) {
+        const code = o.proof ?? (o.reaches === false ? 1 : 0);
+        return { code, stdout: '', stderr: '' };
+      }
       return no('unknown probe');
     }
     return no(`fake docker does not know: ${args.join(' ')}`);
@@ -272,7 +281,40 @@ describe('tunnel turn on', () => {
     expect(await env()).toBe(ENV_OFF);
     expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
     expect(fake.lines()).toContain('compose --profile tunnel rm --stop --force tunnel');
-    expect(fake.lines().filter((l) => l.includes(`TAGAVE_PROBE_URL=${ADDRESS}/api/v1/health`)).length).toBeGreaterThanOrEqual(30);
+    expect(fake.lines().filter((l) => l.includes(`TAGAVE_PROBE_URL=${ADDRESS} `)).length).toBeGreaterThanOrEqual(30);
+  });
+
+  it('enable: reach and verify send a fresh nonce to the proof probe, nothing secret in argv', async () => {
+    const fake = fakeDocker();
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('succeeded');
+    const probes = fake.calls.filter((c) => c.args.includes(`TAGAVE_PROBE_URL=${ADDRESS}`)).map((c) => c.args);
+    expect(probes.length).toBe(2);
+    const nonces = probes.map((p) => p.find((x) => x.startsWith('TAGAVE_PROBE_NONCE='))!.slice('TAGAVE_PROBE_NONCE='.length));
+    for (const n of nonces) expect(n).toMatch(/^[0-9a-f]{32}$/);
+    expect(nonces[0]).not.toBe(nonces[1]);
+    expect(probes[0]!.slice(0, 9)).toEqual(['compose', 'exec', '-T', '-e', `TAGAVE_PROBE_URL=${ADDRESS}`, '-e', `TAGAVE_PROBE_NONCE=${nonces[0]}`, 'app', 'node']);
+    expect(probes[0]!.at(-1)).toBe(proofProbeScript());
+    expect(probes.flat().join(' ')).not.toMatch(/APP_SECRET=/);
+  });
+
+  it('enable: the address answers with a redirect → rolled_back naming Cloudflare Access', async () => {
+    const fake = fakeDocker({ proof: 3 });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('rolled_back');
+    expect(run.steps.find((s) => s.id === 'reach')!.status).toBe('failed');
+    expect(run.reason).toContain(`${ADDRESS} answers with a redirect (Cloudflare Access?). Let /api/v1/tunnel/proof through Access, or turn the tunnel on with install-tagave.sh`);
+    expect(await env()).toBe(ENV_OFF);
+    expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
+  });
+
+  it('enable: the address gives a wrong proof → rolled_back, another server', async () => {
+    const fake = fakeDocker({ proof: 4 });
+    const run = await turnOn(fake, { token: TOKEN });
+    expect(run.status).toBe('rolled_back');
+    expect(run.steps.find((s) => s.id === 'reach')!.status).toBe('failed');
+    expect(run.reason).toContain(`${ADDRESS} reaches another server, not this tagave`);
+    expect(await env()).toBe(ENV_OFF);
   });
 
   it('enable: .env.bak cannot be written → rolled_back, .env as this run found it', async () => {
@@ -451,5 +493,76 @@ describe('tunnel turn on', () => {
     expect(envGet(e, 'TAGAVE_TUNNEL_USER')).toBe(kept.input.tunnelUser);
     for (const k of TUNNEL_KEYS) expect([k, envGet(e, k)]).toEqual([k, kept.after[k] ?? null]);
     for (const [k, v] of Object.entries(kept.updaterOnly)) expect([k, envGet(e, k)]).toEqual([k, v]);
+  });
+});
+
+describe('proofProbeScript (run with node against a local server)', () => {
+  const SECRET = 'b'.repeat(64);
+  const NONCE = '00112233445566778899aabbccddeeff';
+  const good = createHmac('sha256', SECRET).update(`tagave-tunnel-proof\n${NONCE}`).digest('hex');
+  let server: Server;
+  let base: string;
+  let answer: (url: string) => { status: number; headers?: Record<string, string>; body?: string };
+  const seen: string[] = [];
+
+  beforeEach(async () => {
+    seen.length = 0;
+    server = createServer((req, res) => {
+      seen.push(req.url ?? '');
+      const a = answer(req.url ?? '');
+      res.writeHead(a.status, a.headers ?? {});
+      res.end(a.body ?? '');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const probe = (env: Record<string, string> = {}) =>
+    new Promise<{ code: number; out: string }>((resolve) => {
+      execFile(
+        process.execPath,
+        ['-e', proofProbeScript()],
+        { env: { PATH: process.env['PATH'] ?? '', APP_SECRET: SECRET, TAGAVE_PROBE_URL: base, TAGAVE_PROBE_NONCE: NONCE, ...env }, timeout: 15_000 },
+        (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, out: `${stdout}${stderr}` }),
+      );
+    });
+
+  it('exits 0 on a 200 JSON with the right proof, asking /api/v1/tunnel/proof?n=<nonce>', async () => {
+    answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proof: good }) });
+    const r = await probe();
+    expect(r.code).toBe(0);
+    expect(seen).toEqual([`/api/v1/tunnel/proof?n=${NONCE}`]);
+    expect(r.out).toBe('');
+  });
+
+  it('exits 3 on a redirect, without following it', async () => {
+    answer = (url) => (url.startsWith('/api/') ? { status: 302, headers: { location: '/cdn-cgi/access/login' } } : { status: 200, body: JSON.stringify({ proof: good }) });
+    const r = await probe();
+    expect(r.code).toBe(3);
+    expect(seen).toEqual([`/api/v1/tunnel/proof?n=${NONCE}`]);
+    expect(r.out).toBe('');
+  });
+
+  it('exits 4 on a wrong proof (another tagave) or a 200 that is not the proof', async () => {
+    const other = createHmac('sha256', 'c'.repeat(64)).update(`tagave-tunnel-proof\n${NONCE}`).digest('hex');
+    answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proof: other }) });
+    const r = await probe();
+    expect(r.code).toBe(4);
+    expect(r.out).not.toContain(good);
+    expect(r.out).not.toContain(SECRET);
+    answer = () => ({ status: 200, headers: { 'content-type': 'text/html' }, body: '<html>sign in</html>' });
+    expect((await probe()).code).toBe(4);
+  });
+
+  it('exits 1 on anything else: a 404, no server, no APP_SECRET, a bad nonce', async () => {
+    answer = () => ({ status: 404, body: 'not found' });
+    expect((await probe()).code).toBe(1);
+    answer = () => ({ status: 200, body: JSON.stringify({ proof: good }) });
+    expect((await probe({ APP_SECRET: '' })).code).toBe(1);
+    expect((await probe({ TAGAVE_PROBE_NONCE: 'x' })).code).toBe(1);
+    expect((await probe({ TAGAVE_PROBE_URL: 'http://127.0.0.1:1' })).code).toBe(1);
   });
 });

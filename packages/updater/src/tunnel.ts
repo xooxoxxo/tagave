@@ -17,10 +17,12 @@
  *   connect    .env kept as .env.bak, then only what cloudflared needs (the
  *              profile, TAGAVE_TUNNEL_URL and _USER); cloudflared recreated
  *              and its /ready asked from the app container
- *   reach      <address>/api/v1/health asked from the app container
+ *   reach      <address>/api/v1/tunnel/proof asked from the app container
+ *              with a fresh nonce; only this install's HMAC of it passes
+ *              (another tagave, a Cloudflare Access page or a redirect fail)
  *   switch     the rest of enable-tunnel's .env (PUBLIC_URL and the others);
  *              the app (and the player) restarted when those changed
- *   verify     /ready and the public address once more
+ *   verify     /ready and the public address's proof once more
  *
  * The tunnel is up and reachable before the app's address changes: until
  * the switch the owner's session and address are untouched. A failure in
@@ -33,6 +35,7 @@
  * The token goes nowhere but its file: not in argv, a log line, the saved
  * run, .env or an error. Every line of this run's log has it masked.
  */
+import { randomBytes } from 'node:crypto';
 import * as nodeFs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { TunnelRun } from '@tagave/shared/tunnel';
@@ -54,6 +57,37 @@ export interface TunnelInput {
   token: string | null;
   /** The player's port on this computer only (TAGAVE_PLAYER_BIND=127.0.0.1). */
   playerLocalOnly: boolean;
+}
+
+/**
+ * The script the app container runs to prove an address reaches this
+ * install. It reads TAGAVE_PROBE_URL (the address), TAGAVE_PROBE_NONCE and
+ * the container's own APP_SECRET, asks <address>/api/v1/tunnel/proof?n=<nonce>
+ * without following redirects, and compares the answer with its own
+ * HMAC-SHA256(APP_SECRET, "tagave-tunnel-proof\n" + nonce). It prints
+ * nothing. Exit 0: the proof matches; 3: a redirect (Cloudflare Access);
+ * 4: a 200 without this install's proof (another server); 1: anything else.
+ */
+export function proofProbeScript(): string {
+  return [
+    "const c=require('node:crypto');",
+    'const u=process.env.TAGAVE_PROBE_URL,n=process.env.TAGAVE_PROBE_NONCE||"",s=process.env.APP_SECRET;',
+    'if(!u||!s||!/^[0-9a-f]{32}$/.test(n))process.exit(1);',
+    "const w=c.createHmac('sha256',s).update('tagave-tunnel-proof\\n'+n).digest('hex');",
+    "fetch(u+'/api/v1/tunnel/proof?n='+n,{redirect:'manual',signal:AbortSignal.timeout(5000)}).then(async(r)=>{",
+    "if(r.type==='opaqueredirect'||(r.status>=300&&r.status<400))process.exit(3);",
+    'if(r.status!==200)process.exit(1);',
+    'let p;try{p=(await r.json()).proof}catch{}',
+    "process.exit(typeof p==='string'&&p.length===w.length&&c.timingSafeEqual(Buffer.from(p),Buffer.from(w))?0:4)",
+    '},()=>process.exit(1))',
+  ].join('');
+}
+
+/** The reason for a proof probe's exit code; `otherwise` when the address did not answer at all. */
+export function proofFailure(url: string, code: number, otherwise: string): string {
+  if (code === 3) return `${url} answers with a redirect (Cloudflare Access?). Let /api/v1/tunnel/proof through Access, or turn the tunnel on with install-tagave.sh`;
+  if (code === 4) return `${url} reaches another server, not this tagave`;
+  return otherwise;
 }
 
 /** The settings the app (and player) read that the switch may change: a restart only when one did. */
@@ -199,8 +233,12 @@ export class TunnelOperation extends TunnelRunBase {
 
   private async reach(): Promise<void> {
     const url = this.run.publicUrl;
-    const issue = await this.waitFor(() => this.probe(`${url}/api/v1/health`), this.deps.config.reachTimeoutMs);
-    if (issue) this.fail(`${url} does not answer through the tunnel. Check its route: hostname ${url.replace(/^https:\/\//, '')}, Service URL http://app:3000`);
+    let code = 1;
+    const issue = await this.waitFor(async () => {
+      code = await this.proveReach(url);
+      return code === 0 ? null : `${url} does not answer with this install's proof yet`;
+    }, this.deps.config.reachTimeoutMs);
+    if (issue) this.fail(proofFailure(url, code, `${url} does not answer through the tunnel. Check its route: hostname ${url.replace(/^https:\/\//, '')}, Service URL http://app:3000`));
     this.log('info', `${url} answers through the tunnel`);
   }
 
@@ -218,10 +256,21 @@ export class TunnelOperation extends TunnelRunBase {
     this.log('info', `tagave answers healthy at ${this.run.publicUrl}`);
   }
 
+  /** The proof probe's exit code for `url`, asked from the app container with a fresh nonce (not a secret). */
+  private async proveReach(url: string): Promise<number> {
+    const nonce = randomBytes(16).toString('hex');
+    const res = await this.docker(
+      ['compose', 'exec', '-T', '-e', `TAGAVE_PROBE_URL=${url}`, '-e', `TAGAVE_PROBE_NONCE=${nonce}`, 'app', 'node', '-e', proofProbeScript()],
+      { quiet: true, timeoutMs: 30_000 },
+    );
+    return res.code;
+  }
+
   private async verify(): Promise<void> {
     if (await this.probe(`${TUNNEL_URL}/ready`)) this.fail('cloudflared lost its connection to Cloudflare');
     const url = this.run.publicUrl;
-    if (await this.probe(`${url}/api/v1/health`)) this.fail(`${url} stopped answering through the tunnel`);
+    const code = await this.proveReach(url);
+    if (code !== 0) this.fail(proofFailure(url, code, `${url} stopped answering through the tunnel`));
     this.log('info', `the tunnel is connected and tagave answers at ${url}`);
   }
 
