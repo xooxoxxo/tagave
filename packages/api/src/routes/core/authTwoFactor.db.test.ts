@@ -122,6 +122,21 @@ describe.skipIf(!url)('two-factor sign-in (integration)', () => {
     expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie: cookieHeader(signedIn) } })).statusCode).toBe(200);
   });
 
+  it('signs in with the code behind a proxy that sends its JWT on every request; the answer carries no token', async () => {
+    const jwt = { authorization: 'Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcm94eSJ9.c2lnbmF0dXJl' };
+    const first = await app.inject({ method: 'POST', url: '/api/auth/sign-in/email', headers: { ...json(), ...jwt }, payload: { email: EMAIL, password: PASSWORD } });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json()).toMatchObject({ twoFactorRedirect: true });
+    const jar = cookieJar(first.headers['set-cookie']);
+    const ok = await app.inject({ method: 'POST', url: '/api/auth/two-factor/verify-totp', headers: { ...json(jar), ...jwt }, payload: { code: totpFromUri(totpUri) } });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).not.toHaveProperty('token');
+    const signedIn = cookieJar(ok.headers['set-cookie'], { ...jar });
+    expect(signedIn[SESSION]).toBeTruthy();
+    const me = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie: cookieHeader(signedIn), ...jwt } });
+    expect(me.statusCode, me.body).toBe(200);
+  });
+
   it('keeps the legacy /api/v1/auth/login wrapper from skipping the code', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { email: EMAIL, password: PASSWORD } });
     expect(res.statusCode).toBe(403);

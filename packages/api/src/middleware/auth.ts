@@ -9,7 +9,7 @@ import {
 } from '@tagave/auth';
 import { enforceRoutePermission } from '../permissions/guard.js';
 import { ApiError } from './errorHandler.js';
-import { slideTerminalSession, terminalSlideDue } from '../lib/terminalSessions.js';
+import { slideTerminalSession, terminalSlideDue, terminalTouchDue, touchTerminalSession } from '../lib/terminalSessions.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -75,14 +75,20 @@ function hasSessionCookie(request: FastifyRequest): boolean {
 /**
  * The one reading of `Authorization` every route and Better Auth share.
  *
- *   bearer     exactly `Bearer <token>`, the token in the b64token alphabet
- *              (RFC 6750; session tokens, their signed form, MC feed tokens)
- *   malformed  anything else that starts like a bearer (any case, any
- *              spacing, trailing bytes such as U+00A0, a second header):
- *              refused with 400 before any route runs. Better Auth's bearer
- *              plugin reads `bearer ` loosely and trims, so a looser header
- *              must never reach it.
- *   other      some other scheme (Basic for connect); none: no header
+ *   bearer     `Bearer <token>`, the scheme in any case (RFC 7235), one
+ *              space, the token in the b64token alphabet (RFC 6750) with at
+ *              most one dot: a session token, its signed form
+ *              (`token.signature`), an MC feed token
+ *   malformed  anything else that starts like a bearer (any spacing,
+ *              trailing bytes such as U+00A0, a second header): refused with
+ *              400 before any route runs. Better Auth's bearer plugin reads
+ *              `bearer ` loosely and trims, so a looser header must never
+ *              reach it.
+ *   other      some other scheme (Basic for connect), or a bearer with two
+ *              or more dots: a JWT a proxy adds (oauth2-proxy
+ *              --pass-authorization-header, Traefik ForwardAuth), never a
+ *              tagave token. Dropped before Better Auth, like Basic.
+ *   none       no header
  */
 export type AuthorizationParse =
   | { kind: 'none' }
@@ -91,7 +97,7 @@ export type AuthorizationParse =
   | { kind: 'other' };
 
 const BEARERISH = /^\s*bearer(?![^\s])/i;
-const STRICT_BEARER = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/;
+const STRICT_BEARER = /^bearer ([A-Za-z0-9._~+/-]+=*)$/i;
 
 function authorizationValues(request: FastifyRequest): string[] {
   const raw = request.raw?.rawHeaders;
@@ -111,22 +117,58 @@ export function parseAuthorization(request: FastifyRequest): AuthorizationParse 
   if (values.length > 1) return bearerish ? { kind: 'malformed' } : { kind: 'other' };
   const m = STRICT_BEARER.exec(values[0]!);
   // what Node made of the header must be the very same string
-  if (m && request.headers.authorization === values[0]) return { kind: 'bearer', token: m[1]! };
+  if (m && request.headers.authorization === values[0]) {
+    // a tagave bearer is `token` or `token.signature`: two dots or more is a proxy's JWT
+    return m[1]!.split('.').length > 2 ? { kind: 'other' } : { kind: 'bearer', token: m[1]! };
+  }
   return bearerish ? { kind: 'malformed' } : { kind: 'other' };
 }
 
-/** `Authorization: Bearer <session token>`, as the tagave CLI sends it (the strict form only). */
+/** `Authorization: Bearer <session token>`, as the tagave CLI sends it (the strict form only; any case). */
 export function hasBearer(request: FastifyRequest): boolean {
   return parseAuthorization(request).kind === 'bearer';
+}
+
+/** The row's token in a raw token or a signed value (`token.signature`; the signature after the last dot). */
+function rowToken(value: string): string | null {
+  const dot = value.lastIndexOf('.');
+  return (dot < 0 ? value : value.slice(0, dot)) || null;
 }
 
 /** The session row's token a bearer names: the raw token, or the signed cookie value (`token.signature`). */
 export function bearerSessionToken(request: FastifyRequest): string | null {
   const p = parseAuthorization(request);
-  if (p.kind !== 'bearer') return null;
-  // the signed form is `token.signature`; the signature is after the last dot
-  const dot = p.token.lastIndexOf('.');
-  return (dot < 0 ? p.token : p.token.slice(0, dot)) || null;
+  return p.kind === 'bearer' ? rowToken(p.token) : null;
+}
+
+/** The session row's token the session cookie names (its signature is not checked here). */
+export function cookieSessionToken(request: FastifyRequest): string | null {
+  for (const n of sessionCookieNames()) {
+    const v = request.cookies[n];
+    if (v) return rowToken(v);
+  }
+  return null;
+}
+
+/** The session a request presents (bearer or cookie), as stored. */
+export interface PresentedSession {
+  id: string;
+  userId: string;
+  kind: 'browser' | 'terminal';
+  name: string | null;
+}
+
+/**
+ * Look up the session the bearer or the cookie names, without Better Auth:
+ * what kind it is decides what it may reach, whichever header carried it.
+ */
+export async function presentedSession(request: FastifyRequest): Promise<PresentedSession | null> {
+  const token = bearerSessionToken(request) ?? cookieSessionToken(request);
+  if (!token) return null;
+  const [row] = await getAuthHandle().sql<Array<{ id: string; user_id: string; kind: string; name: string | null }>>`
+    select id, user_id, client_kind as kind, client_name as name from auth_sessions where token = ${token}`;
+  if (!row) return null;
+  return { id: row.id, userId: row.user_id, kind: row.kind === 'terminal' ? 'terminal' : 'browser', name: row.name };
 }
 
 /**
@@ -150,9 +192,10 @@ export const MALFORMED_AUTHORIZATION = 'Send exactly one Authorization header: B
 
 /**
  * Root onRequest hook: a header that starts like a bearer but is not exactly
- * `Bearer <token>` is 400 on every route. Another scheme passes: a proxy's
- * HTTP Basic sign-in (nginx auth_basic, Caddy basicauth) sends one on every
- * request, and Better Auth never sees it (canonicalAuthorization drops it).
+ * `Bearer <token>` is 400 on every route. Another scheme passes, and so does
+ * a JWT: a proxy's HTTP Basic sign-in (nginx auth_basic, Caddy basicauth) or
+ * forwarded identity token comes on every request, and Better Auth never
+ * sees it (canonicalAuthorization drops it).
  */
 export async function refuseMalformedAuthorization(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> {
   if (parseAuthorization(request).kind === 'malformed') {
@@ -295,8 +338,8 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
   const kind = (response.session as { clientKind?: unknown }).clientKind === 'terminal' ? 'terminal' : 'browser';
   // A bearer is a terminal's; a browser's session token sent as one is not accepted.
   if (bearer && kind !== 'terminal') return;
-  // a terminal gets no cookie
-  if (!bearer) forwardSetCookies(reply, headers);
+  // only a browser gets a cookie (a terminal's session held as a cookie is a terminal's)
+  if (!bearer && kind === 'browser') forwardSetCookies(reply, headers);
   // Turned off or removed: their sessions are deleted at that moment; this
   // covers a session that raced the change.
   const u = response.user as { disabledAt?: unknown; removedAt?: unknown };
@@ -305,10 +348,12 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
   request.clientKind = kind;
   request.user = toSessionUser(response.user);
   // A terminal's session lasts a year from its last use, moved at most once a
-  // day; the kind and the end come with the session (no query for browsers).
-  const s = response.session as { expiresAt: Date | string };
-  if (kind === 'terminal' && terminalSlideDue(s.expiresAt)) {
-    await slideTerminalSession(getAuthHandle().sql, response.session.id);
+  // day; its last use (updated_at, Settings › Security) at most once an hour.
+  // The kind, the end and the last use come with the session (no query for browsers).
+  const s = response.session as { expiresAt: Date | string; updatedAt: Date | string };
+  if (kind === 'terminal') {
+    if (terminalSlideDue(s.expiresAt)) await slideTerminalSession(getAuthHandle().sql, response.session.id);
+    else if (terminalTouchDue(s.updatedAt)) await touchTerminalSession(getAuthHandle().sql, response.session.id);
   }
 }
 

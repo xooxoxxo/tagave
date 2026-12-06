@@ -50,7 +50,7 @@ const EXPIRED_CODE_GRACE = '1 minute';
 /** The fields of a JSON or form body (empty when it is neither). */
 export function bodyFields(body: string | undefined, contentType: string | undefined): Record<string, unknown> {
   if (!body) return {};
-  if ((contentType ?? '').toLowerCase().includes('application/x-www-form-urlencoded')) {
+  if (isForm(contentType)) {
     return Object.fromEntries(new URLSearchParams(body));
   }
   try {
@@ -119,14 +119,39 @@ async function codeByDeviceCode(deviceCode: unknown): Promise<CodeRow | null> {
   return row ?? null;
 }
 
-/** Read the request; a code bound to someone up front (`user_id`) is refused. */
+/**
+ * A field named twice in a query or a form body (`user_id=<id>&user_id=`):
+ * tagave reads the last value, Better Auth the first that is not empty, so
+ * the two would act on different values.
+ */
+export function repeatedField(params: URLSearchParams): string | null {
+  const seen = new Set<string>();
+  for (const key of params.keys()) {
+    if (seen.has(key)) return key;
+    seen.add(key);
+  }
+  return null;
+}
+
+function isForm(contentType: string | undefined): boolean {
+  return (contentType ?? '').toLowerCase().includes('application/x-www-form-urlencoded');
+}
+
+/** Read the request; a code bound to someone up front (`user_id`), or a field sent twice, is refused. */
 export async function readDeviceRequest(
   request: FastifyRequest,
   subPath: string,
   body: string | undefined,
 ): Promise<DeviceRequest | DeviceRefusal> {
+  const params = request.method === 'GET'
+    ? new URL(request.url, 'http://x').searchParams
+    : isForm(request.headers['content-type']) ? new URLSearchParams(body ?? '') : null;
+  const twice = params ? repeatedField(params) : null;
+  if (twice) {
+    return { status: 400, body: { error: 'invalid_request', error_description: `${twice} is sent more than once` } };
+  }
   const fields = request.method === 'GET'
-    ? Object.fromEntries(new URL(request.url, 'http://x').searchParams)
+    ? Object.fromEntries(params!)
     : bodyFields(body, request.headers['content-type']);
   switch (subPath) {
     case DEVICE_PATHS.code:

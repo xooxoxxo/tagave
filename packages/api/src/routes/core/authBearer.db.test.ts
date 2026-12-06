@@ -161,6 +161,107 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     }
   });
 
+  it('a proxy-injected JWT is dropped: cookie requests work, anonymous ones stay anonymous', async () => {
+    // oauth2-proxy --pass-authorization-header, Traefik ForwardAuth: `Bearer <header>.<payload>.<signature>`
+    const jwt = { authorization: 'Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlX2hlcmU' };
+    const withCookie = { ...jwt, cookie: browserCookie };
+    const meRes = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: withCookie });
+    expect(meRes.statusCode, meRes.body).toBe(200);
+    expect(meRes.json().user).toMatchObject({ id: userId });
+    const gs = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: withCookie });
+    expect(gs.statusCode, gs.body).toBe(200);
+    expect(gs.json().user).toMatchObject({ id: userId });
+
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: jwt })).statusCode).toBe(401);
+    const anon = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: jwt });
+    expect(anon.statusCode, anon.body).toBe(200);
+    expect(anon.json()).toBeNull();
+
+    // browser sign-in with the header on every request
+    const signIn = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-in/email',
+      headers: { ...jwt, origin: TEST_PUBLIC_URL, 'content-type': 'application/json' },
+      payload: { email: owner.email, password: owner.password },
+    });
+    expect(signIn.statusCode, signIn.body).toBe(200);
+    expect(cookieJar(signIn.headers['set-cookie'])).not.toEqual({});
+
+    // passkey sign-in answers exactly as it does without the header
+    const calls: Array<['GET' | 'POST', string, object | undefined]> = [
+      ['GET', '/api/auth/passkey/generate-authenticate-options', undefined],
+      ['POST', '/api/auth/passkey/verify-authentication', { response: {} }],
+      ['POST', '/api/auth/two-factor/verify-totp', { code: '000000' }],
+    ];
+    for (const [method, path, payload] of calls) {
+      const base = { origin: TEST_PUBLIC_URL, 'content-type': 'application/json' };
+      const plain = await app.inject({ method, url: path, headers: base, ...(payload ? { payload } : {}) });
+      const proxied = await app.inject({ method, url: path, headers: { ...base, ...jwt }, ...(payload ? { payload } : {}) });
+      expect(proxied.statusCode, `${method} ${path}: ${proxied.body}`).toBe(plain.statusCode);
+    }
+  });
+
+  it('a lower-case scheme is a bearer (RFC 7235)', async () => {
+    const res = await me(`bearer ${rawToken}`);
+    expect(res.statusCode, res.body).toBe(200);
+    const gs = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `bEaReR ${rawToken}` } });
+    expect(gs.statusCode, gs.body).toBe(200);
+    expect(gs.json().user).toMatchObject({ id: userId });
+    // still exactly one space
+    expect((await me(`bearer  ${rawToken}`)).statusCode).toBe(400);
+  });
+
+  it('a terminal session held as a cookie is a terminal: /api/auth keeps it to get-session and sign-out', async () => {
+    const name = browserCookie.slice(0, browserCookie.indexOf('='));
+    const terminalCookie = `${name}=${encodeURIComponent(signedToken)}`;
+    const refused = await app.inject({ method: 'GET', url: '/api/auth/passkey/generate-register-options', headers: { origin: TEST_PUBLIC_URL, cookie: terminalCookie } });
+    expect(refused.statusCode, refused.body).toBe(403);
+    for (const [method, path, payload] of [
+      ['POST', '/api/auth/passkey/verify-registration', { response: {} }],
+      ['POST', '/api/auth/update-user', { name: 'Taken Over' }],
+      ['GET', '/api/auth/list-sessions', undefined],
+    ] as const) {
+      const res = await app.inject({ method, url: path, headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', cookie: terminalCookie }, ...(payload ? { payload } : {}) });
+      expect(res.statusCode, `${method} ${path}`).toBe(403);
+    }
+    const gs = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { cookie: terminalCookie } });
+    expect(gs.statusCode).toBe(200);
+    // on /api/v1 it is the terminal session, as its bearer is
+    const probe = await app.inject({ method: 'GET', url: '/api/v1/probe', headers: { cookie: terminalCookie } });
+    expect(probe.statusCode).toBe(200);
+    expect(probe.json().clientKind).toBe('terminal');
+    // the browser cookie still reaches its account routes
+    const browser = await app.inject({ method: 'GET', url: '/api/auth/passkey/generate-register-options', headers: { origin: TEST_PUBLIC_URL, cookie: browserCookie } });
+    expect(browser.statusCode, browser.body).toBe(200);
+  });
+
+  it('a bearer get-session due for refresh hands out no cookie', async () => {
+    // inside Better Auth's refresh window (expiresIn less updateAge)
+    await sql`update auth_sessions set expires_at = now() + interval '3 days' where token = ${rawToken}`;
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${rawToken}` } });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.headers['set-cookie']).toBeUndefined();
+      const v1 = await me(`Bearer ${rawToken}`);
+      expect(v1.statusCode).toBe(200);
+      expect(v1.headers['set-cookie']).toBeUndefined();
+    } finally {
+      await sql`update auth_sessions set expires_at = now() + interval '365 days' where token = ${rawToken}`;
+    }
+  });
+
+  it('sign-in answers carry no session token', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-in/email',
+      headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json' },
+      payload: { email: owner.email, password: owner.password },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).not.toHaveProperty('token');
+    expect(res.json().user).toMatchObject({ id: userId });
+  });
+
   it('bad bearer is 401', async () => {
     expect((await me('Bearer nope')).statusCode).toBe(401);
     expect((await me('Bearer nope.forged')).statusCode).toBe(401);

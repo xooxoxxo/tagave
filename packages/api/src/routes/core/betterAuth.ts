@@ -2,16 +2,17 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieNames, type Auth } from '@tagave/auth';
 import {
-  bearerSessionToken,
   canonicalAuthorization,
   forwardSetCookies,
   getAuthHandle,
   hasBearer,
   isAuthPath,
+  presentedSession,
   rawPath,
   refuseCookieAndBearer,
 } from '../../middleware/auth.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
+import { auditTerminalSignOut } from '../../lib/terminalSessions.js';
 import { deviceGuard, finishDeviceResponse, isDevicePath, readDeviceRequest, DEVICE_PATHS } from './deviceAuth.js';
 
 /**
@@ -87,22 +88,30 @@ export function betterAuthAllowed(method: string, pathname: string): boolean {
   return BETTER_AUTH_ALLOWED.has(`${method} ${path.replace(/\/+$/, '') || '/'}`);
 }
 
-async function isTerminalToken(token: string | null): Promise<boolean> {
-  if (!token) return false;
-  const [row] = await getAuthHandle().sql<Array<{ kind: string }>>`
-    select client_kind as kind from auth_sessions where token = ${token}`;
-  return row?.kind === 'terminal';
-}
-
-/** What a terminal's bearer may reach on /api/auth/*; device code and token need no session. */
+/**
+ * What a terminal's session may reach on /api/auth/*, whether it comes as a
+ * bearer or as a cookie; device code and token need no session.
+ */
 export const TERMINAL_ALLOWED: ReadonlySet<string> = new Set(['GET /get-session', 'POST /sign-out']);
 
-const SESSION_ANSWERS: ReadonlySet<string> = new Set(['/get-session', '/list-sessions']);
+/** The answers that carry a session (or its token): reading it, and every sign-in on the allowlist. */
+const SESSION_ANSWERS: ReadonlySet<string> = new Set([
+  '/get-session',
+  '/list-sessions',
+  '/sign-in/email',
+  '/two-factor/verify-totp',
+  '/two-factor/verify-backup-code',
+  '/passkey/verify-authentication',
+  '/passkey/verify-registration',
+  // with revokeOtherSessions it answers the new session's token
+  '/change-password',
+]);
 
 /**
- * A session's token is its key: get-session and list-sessions answer without
- * it (the browser holds its own in an httpOnly cookie; a terminal got its own
- * once, from /device/token).
+ * A session's token is its key: no answer carries it (the browser holds its
+ * own in an httpOnly cookie; a terminal got its own once, from
+ * /device/token). Dropped at the top level, from `session`, and from each
+ * session of a list.
  */
 export function withoutSessionTokens(subPath: string, text: string | null): string | null {
   if (text === null || !SESSION_ANSWERS.has(subPath)) return text;
@@ -112,11 +121,16 @@ export function withoutSessionTokens(subPath: string, text: string | null): stri
   } catch {
     return text;
   }
+  const isObject = (s: unknown): s is Record<string, unknown> => Boolean(s) && typeof s === 'object' && !Array.isArray(s);
   const strip = (s: unknown) => {
-    if (s && typeof s === 'object' && !Array.isArray(s)) delete (s as Record<string, unknown>).token;
+    if (isObject(s)) delete s.token;
   };
   if (Array.isArray(body)) body.forEach(strip);
-  else if (body && typeof body === 'object') strip((body as Record<string, unknown>).session);
+  else if (isObject(body)) {
+    if (!('token' in body) && !isObject(body.session)) return text;
+    strip(body);
+    strip(body.session);
+  }
   return JSON.stringify(body);
 }
 
@@ -221,16 +235,17 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       const subPath = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '');
       // A bearer is a terminal's session, never a browser's, and never beside a cookie.
       refuseCookieAndBearer(request);
-      if (hasBearer(request)) {
-        if (!(await isTerminalToken(bearerSessionToken(request)))) {
-          return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
-        }
-        // A terminal reads its session and signs out; account changes
-        // (passkeys, two-factor, password, profile, other sessions) and
-        // claiming codes happen in a browser.
-        if (!TERMINAL_ALLOWED.has(`${request.method} ${subPath}`)) {
-          return reply.status(403).send({ status: 403, title: 'Forbidden', detail: 'Not available to a terminal session' });
-        }
+      const bearer = hasBearer(request);
+      const presented = await presentedSession(request);
+      if (bearer && presented?.kind !== 'terminal') {
+        return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
+      }
+      // A terminal reads its session and signs out; account changes
+      // (passkeys, two-factor, password, profile, other sessions) and
+      // claiming codes happen in a browser. By the session's kind: a
+      // terminal's session sent as a cookie is still a terminal's.
+      if (presented?.kind === 'terminal' && !TERMINAL_ALLOWED.has(`${request.method} ${subPath}`)) {
+        return reply.status(403).send({ status: 403, title: 'Forbidden', detail: 'Not available to a terminal session' });
       }
       await deviceGuard(request, reply, subPath);
       const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);
@@ -245,6 +260,10 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         new Request(url, { method: request.method, headers, ...(body !== undefined ? { body } : {}) }),
       );
       if (tryKey && response.ok) accountTries.release(tryKey, tryAt);
+      if (response.ok && subPath === '/sign-out' && presented?.kind === 'terminal') {
+        await auditTerminalSignOut(getAuthHandle().sql, presented);
+        request.log.info({ event: 'auth.device_session.revoked', userId: presented.userId, sessionId: presented.id, current: true }, 'terminal signed out');
+      }
       const text = response.body ? await response.text() : null;
       const out = device && response.ok && text !== null
         ? await finishDeviceResponse(request, device, text)
@@ -270,8 +289,9 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         }
         reply.header(key, value);
       });
-      // a terminal gets its token in the body and no cookie
-      if (subPath !== DEVICE_PATHS.token) forwardSetCookies(reply, response.headers);
+      // a terminal gets its token in the body and never a cookie: a bearer's
+      // refreshed session would come back as a browser's signed cookie
+      if (subPath !== DEVICE_PATHS.token && !bearer) forwardSetCookies(reply, response.headers);
       return reply.send(out);
     },
   });

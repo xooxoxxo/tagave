@@ -264,6 +264,27 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     expect(res.json().error).toBe('invalid_request');
   });
 
+  it('a field sent twice in a form body is 400 (tagave and Better Auth would read different values)', async () => {
+    const form = (payload: string) =>
+      app.inject({ method: 'POST', url: '/api/auth/device/code', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload });
+    const codes = async () => (await sql<Array<{ n: number }>>`select count(*)::int as n from auth_device_codes`)[0]!.n;
+    const before = await codes();
+    for (const body of [
+      `client_id=tagave-cli&user_id=${owner.userId}&user_id=`,
+      `client_id=tagave-cli&user_id=&user_id=${owner.userId}`,
+      'client_id=tagave-cli&client_id=other',
+    ]) {
+      const res = await form(body);
+      expect(res.statusCode, body).toBe(400);
+      expect(res.json().error, body).toBe('invalid_request');
+    }
+    // no code was issued for any of them
+    expect(await codes()).toBe(before);
+    // once each: a code
+    const ok = await form('client_id=tagave-cli&client_name=form');
+    expect(ok.statusCode, ok.body).toBe(200);
+  });
+
   it('disabled person: their terminal session goes, the token is then 401', async () => {
     const person = await createTestUser(handle, { role: 'listener', name: 'Turned Off' });
     const token = await c.signInTerminal(person, 'tagave on pi');
@@ -414,7 +435,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
         ['trailing 0xA0', [line(Buffer.concat([Buffer.from(`Bearer ${token}`), Buffer.from([0xa0])]))]],
         ['tab after the scheme', [line(`Bearer\t${token}`)]],
         ['lower case, two spaces', [line(`bearer  ${token}`)]],
-        ['lower case', [line(`bearer ${token}`)]],
+        ['two spaces', [line(`Bearer  ${token}`)]],
         ['sent twice', [line(`Bearer ${token}`), line(`Bearer ${token}`)]],
       ];
       for (const [name, lines] of variants) {
@@ -445,9 +466,11 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
       expect((await rawBytes(port, '/api/v1/auth/me', [basic])).status).toBe(401);
       expect((await rawBytes(port, '/api/v1/auth/me', [basic, Buffer.from(`Cookie: ${owner.cookie}`)])).status).toBe(200);
 
-      // the exact form still works
-      expect((await rawBytes(port, '/api/auth/get-session', [line(`Bearer ${token}`)])).status).toBe(200);
-      expect((await rawBytes(port, '/api/v1/auth/me', [line(`Bearer ${token}`)])).status).toBe(200);
+      // the exact form still works, the scheme in any case (RFC 7235)
+      for (const scheme of ['Bearer', 'bearer', 'BEARER']) {
+        expect((await rawBytes(port, '/api/auth/get-session', [line(`${scheme} ${token}`)])).status, scheme).toBe(200);
+        expect((await rawBytes(port, '/api/v1/auth/me', [line(`${scheme} ${token}`)])).status, scheme).toBe(200);
+      }
     });
 
     it('anonymous → 401; stale → 403 Step-up required; a terminal bearer → 403; fresh → ok', async () => {

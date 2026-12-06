@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MutationObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TerminalSessionView } from '@tagave/shared';
-import { SecurityView, askSignOutTerminal, terminalErrorLine } from './SettingsSecurityPage';
+import { SecurityView, askSignOutTerminal, terminalErrorLine, trustedDevicesErrorLine } from './SettingsSecurityPage';
 import { TERMINALS_KEY, fetchTerminals, signOutTerminalOptions } from './useSecurity';
 import type { SecurityStatus } from './securityModel';
 
@@ -169,6 +169,28 @@ describe('Your settings › Account › Security: terminals in Trusted devices',
     expect(terminalErrorLine({ status: 404, title: 'Not Found', detail: 'No such terminal' })).toBeNull();
     expect(terminalErrorLine({ status: 500, title: 'Internal', detail: 'boom: db down' })).toBe('Could not sign out that terminal.');
     expect(terminalErrorLine(new Error('Failed to fetch'))).toBe('Could not sign out that terminal.');
+  });
+
+  it('terminals that did not load: the browsers still show, with the fixed line', () => {
+    // a failed load as the page holds it (no retry while rendering)
+    const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+    client.getQueryCache().build(client, { queryKey: TERMINALS_KEY, queryFn: fetchTerminals })
+      .setState({ status: 'error', error: new Error('db down'), fetchStatus: 'idle', data: undefined });
+    const group = trusted(renderToStaticMarkup(<QueryClientProvider client={client}><SecurityView data={data} email="robin@example.com" /></QueryClientProvider>));
+    expect(group).toContain('>Forget<');
+    expect(group).toContain('Could not load terminals.');
+    expect(group).not.toContain('db down');
+  });
+
+  it('the status line: a Sign out 404 has none of its own and falls through to terminals that did not load', () => {
+    const notFound = { status: 404, title: 'Not Found', detail: 'No such terminal' };
+    const boom = { status: 500, title: 'Internal', detail: 'boom' };
+    expect(trustedDevicesErrorLine({ forgetError: null, signOutError: notFound, terminalsError: new Error('x'), terminalsLoaded: false })).toBe('Could not load terminals.');
+    expect(trustedDevicesErrorLine({ forgetError: null, signOutError: notFound, terminalsError: null, terminalsLoaded: true })).toBeNull();
+    expect(trustedDevicesErrorLine({ forgetError: null, signOutError: boom, terminalsError: new Error('x'), terminalsLoaded: false })).toBe('Could not sign out that terminal.');
+    expect(trustedDevicesErrorLine({ forgetError: boom, signOutError: boom, terminalsError: null, terminalsLoaded: true })).toBe('Could not forget that device.');
+    // loaded before, failing to refresh: the list stays, no line
+    expect(trustedDevicesErrorLine({ forgetError: null, signOutError: null, terminalsError: new Error('x'), terminalsLoaded: true })).toBeNull();
   });
 
   it('no terminals: only the browsers; no browsers and no terminals: None', () => {

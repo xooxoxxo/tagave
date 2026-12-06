@@ -195,11 +195,27 @@ export function terminalErrorLine(err: unknown): string | null {
   return status === 404 ? null : 'Could not sign out that terminal.';
 }
 
+/**
+ * The group's one status line: a failed Forget, then a failed Sign out, then
+ * terminals that did not load. A Sign out with no line (a 404) falls through.
+ */
+export function trustedDevicesErrorLine(s: {
+  forgetError: unknown;
+  signOutError: unknown;
+  terminalsError: unknown;
+  terminalsLoaded: boolean;
+}): string | null {
+  if (s.forgetError) return 'Could not forget that device.';
+  const signOutLine = s.signOutError ? terminalErrorLine(s.signOutError) : null;
+  if (signOutLine) return signOutLine;
+  return s.terminalsError && !s.terminalsLoaded ? 'Could not load terminals.' : null;
+}
+
 /** Sign out asks first, the way Forget does. */
 export async function askSignOutTerminal(id: string, current: boolean, signOut: (id: string) => void): Promise<void> {
   const ok = await confirmDialog({
     title: current ? 'Sign out this terminal?' : 'Sign out that terminal?',
-    message: 'It signs in again with tagave login.',
+    message: 'Its next use asks for tagave login.',
     confirmLabel: 'Sign out',
     tone: 'danger',
   });
@@ -228,13 +244,12 @@ export function TrustedDevicesSection({ data }: { data: SecurityStatus }) {
     ipAddress: d.ipAddress,
     current: d.current,
   }));
-  const error = forget.error
-    ? 'Could not forget that device.'
-    : signOut.error
-      ? terminalErrorLine(signOut.error)
-      : terminals.error && !terminals.data
-        ? 'Could not load terminals.'
-        : null;
+  const error = trustedDevicesErrorLine({
+    forgetError: forget.error,
+    signOutError: signOut.error,
+    terminalsError: terminals.error,
+    terminalsLoaded: terminals.data !== undefined,
+  });
   return (
     <DevicesAndTerminalsSection
       devices={devices}

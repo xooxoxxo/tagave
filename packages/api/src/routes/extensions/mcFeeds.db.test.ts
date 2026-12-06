@@ -706,6 +706,14 @@ describe.skipIf(!adminUrl)('music connections feeds (integration)', () => {
   const from = (target: FastifyInstance, ip: string, t: string, xff?: string) =>
     target.inject({ method: 'GET', url: '/mc/v1/identity?limit=1', remoteAddress: ip, headers: { authorization: `Bearer ${t}`, ...(xff ? { 'x-forwarded-for': xff } : {}) } });
 
+  it('the scheme in any case reaches the feed (RFC 7235)', async () => {
+    const t = await newToken(person.userId, ALL);
+    for (const scheme of ['bearer', 'BEARER']) {
+      const res = await app.inject({ method: 'GET', url: '/mc/v1/identity?limit=1', remoteAddress: '10.9.7.1', headers: { authorization: `${scheme} ${t}` } });
+      expect(res.statusCode, `${scheme}: ${res.body}`).toBe(200);
+    }
+  });
+
   it('a malformed token, or one that already missed, is 401 without a lookup and is not counted', async () => {
     for (const t of ['short', 'x'.repeat(201)]) expect((await from(app, '10.9.8.1', t)).statusCode).toBe(401);
     // not `Bearer <b64token>` at all: refused before any route (middleware/auth.ts parseAuthorization)

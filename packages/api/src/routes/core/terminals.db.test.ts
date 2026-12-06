@@ -214,6 +214,56 @@ describe.skipIf(!url)('terminals (integration)', () => {
     expect((await list(cookie(ada))).statusCode).toBe(200);
   });
 
+  it('signing out from the terminal itself writes the audit row too (/api/auth/sign-out, /api/v1/auth/logout)', async () => {
+    const viaAuth = await c.signInTerminal(ada, 'tagave on sign-out');
+    const viaV1 = await c.signInTerminal(ada, 'tagave on logout');
+    const authId = (await sessionId(viaAuth))!;
+    const v1Id = (await sessionId(viaV1))!;
+
+    const out = await app.inject({ method: 'POST', url: '/api/auth/sign-out', headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', ...bearer(viaAuth) }, payload: {} });
+    expect(out.statusCode, out.body).toBe(200);
+    expect(out.headers['set-cookie']).toBeUndefined();
+    const logout = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { origin: TEST_PUBLIC_URL, ...bearer(viaV1) } });
+    expect(logout.statusCode, logout.body).toBe(200);
+    expect(await sessionId(viaAuth)).toBeUndefined();
+    expect(await sessionId(viaV1)).toBeUndefined();
+
+    const audit = await sql<Array<{ subject_id: string; actor_user_id: string; subject_type: string; payload: { clientName: string; current: boolean } }>>`
+      select subject_id, actor_user_id, subject_type, payload from audit_log
+       where action = 'device_session.revoked' and subject_id in (${authId}, ${v1Id}) order by at`;
+    expect(audit).toEqual([
+      { subject_id: authId, actor_user_id: ada.userId, subject_type: 'auth_session', payload: { clientName: 'tagave on sign-out', current: true } },
+      { subject_id: v1Id, actor_user_id: ada.userId, subject_type: 'auth_session', payload: { clientName: 'tagave on logout', current: true } },
+    ]);
+
+    // a browser signing out writes none
+    const browserUser = await createTestUser(handle, { role: 'listener', name: 'Browser Out' });
+    const [row] = await sql<Array<{ id: string }>>`select id from auth_sessions where user_id = ${browserUser.userId}`;
+    expect((await app.inject({ method: 'POST', url: '/api/auth/sign-out', headers: { ...cookie(browserUser), 'content-type': 'application/json' }, payload: {} })).statusCode).toBe(200);
+    expect(await sql`select 1 from audit_log where action = 'device_session.revoked' and subject_id = ${row!.id}`).toHaveLength(0);
+  });
+
+  it('last seen moves when a terminal is used, at most once an hour', async () => {
+    const token = await c.signInTerminal(ada, 'tagave on seen');
+    const seen = async () => (await sql<Array<{ updated_at: Date }>>`select updated_at from auth_sessions where token = ${token}`)[0]!.updated_at.getTime();
+
+    // used two hours ago, end not due to move: the next use moves last seen
+    await sql`update auth_sessions set updated_at = now() - interval '2 hours' where token = ${token}`;
+    expect((await c.me(token)).statusCode).toBe(200);
+    // the database's clock, not this machine's
+    const [clock] = await sql<Array<{ now: Date }>>`select now() as now`;
+    expect(await seen()).toBeGreaterThan(clock!.now.getTime() - 60_000);
+
+    // used half an hour ago: left alone
+    await sql`update auth_sessions set updated_at = now() - interval '30 minutes' where token = ${token}`;
+    const before = await seen();
+    expect((await c.me(token)).statusCode).toBe(200);
+    expect(await seen()).toBe(before);
+
+    const listed = (await list(bearer(token))).json() as { terminals: TerminalSessionView[] };
+    expect(listed.terminals.find((t) => t.current)!.lastSeenAt).toBe(new Date(before).toISOString());
+  });
+
   it('a signed-out terminal’s event stream closes at its next ping; another session’s stream keeps going', async () => {
     const token = await c.signInTerminal(ada, 'tagave on stream');
     const id = (await sessionId(token))!;

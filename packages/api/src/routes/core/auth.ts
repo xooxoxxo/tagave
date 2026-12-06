@@ -6,7 +6,8 @@ import { getDb } from '../../db.js';
 import { APIError, LEGACY_SESSION_COOKIE } from '@tagave/auth';
 import { setupRequestSchema, loginRequestSchema } from '@tagave/shared/auth';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { authRequestHeaders, forwardSetCookies, getAuthHandle, toSessionUser, tryGetAuthHandle } from '../../middleware/auth.js';
+import { authRequestHeaders, forwardSetCookies, getAuthHandle, hasBearer, toSessionUser, tryGetAuthHandle } from '../../middleware/auth.js';
+import { auditTerminalSignOut } from '../../lib/terminalSessions.js';
 import { createAuthSecurityRoutes } from './authSecurity.js';
 import { createStepUpRoutes } from './stepUp.js';
 import { createOidcAuthRoutes } from './oidc.js';
@@ -189,9 +190,19 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     if (legacy && /^[0-9a-f-]{36}$/i.test(legacy)) {
       await sql`delete from sessions where id = ${legacy}`;
     }
+    // `tagave logout`: the same audit row as Settings › Security's Sign out
+    const terminal = request.clientKind === 'terminal' && request.sessionId && request.user
+      ? (await sql<Array<{ name: string | null }>>`select client_name as name from auth_sessions where id = ${request.sessionId}`)
+          .map((r) => ({ id: request.sessionId!, userId: request.user!.id, name: r.name }))[0]
+      : undefined;
     try {
       const res = await auth.api.signOut({ headers: authRequestHeaders(request), returnHeaders: true });
-      forwardSetCookies(reply, res.headers);
+      // a bearer never gets a cookie
+      if (!hasBearer(request)) forwardSetCookies(reply, res.headers);
+      if (terminal) {
+        await auditTerminalSignOut(sql, terminal);
+        request.log.info({ event: 'auth.device_session.revoked', userId: terminal.userId, sessionId: terminal.id, current: true }, 'terminal signed out');
+      }
     } catch (err) {
       request.log.debug({ err }, 'logout: no Better Auth session to end');
     }

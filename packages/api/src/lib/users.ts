@@ -131,8 +131,9 @@ const LAST_OWNER = 'tagave needs at least one owner who can sign in. Make someon
 
 /** End every way in: sessions (new and legacy), terminal sign-ins not yet taken, trusted devices, step-ups. */
 async function signOutEverywhere(tx: postgres.TransactionSql, userId: string): Promise<void> {
-  await tx`delete from auth_sessions where user_id = ${userId}`;
+  // codes first: a code redeemed between the two would leave a new session behind
   await tx`delete from auth_device_codes where user_id = ${userId}`;
+  await tx`delete from auth_sessions where user_id = ${userId}`;
   await tx`delete from sessions where user_id = ${userId}`;
   await tx`delete from auth_trusted_devices where user_id = ${userId}`;
   await tx`delete from auth_verifications where identifier like 'trust-device-%' and value = ${userId}`;
