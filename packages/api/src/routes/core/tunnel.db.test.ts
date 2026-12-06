@@ -53,6 +53,10 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
   let tunnelBody: UpdaterTunnel;
   let readyStatus = 200;
   let refuse: { status: number; body: Record<string, unknown> } | null = null;
+  /** What the stand-in answers at GET /v1/modules (null: 404, an updater that never asks for a manifest). */
+  let modulesView: { version: string; verified: boolean; problem: string | null } | null = null;
+  const MANIFEST = '{"version":"0.9.2"}';
+  const SIGNATURE = 'sig-0.9.2';
 
   const headers = (extra: Record<string, string> = {}) => ({ origin: TEST_PUBLIC_URL, 'content-type': 'application/json', cookie: cookieHeader(jar), ...extra });
   const get = () => app.inject({ method: 'GET', url: '/api/v1/tunnel', headers: { cookie: cookieHeader(jar) } });
@@ -81,6 +85,9 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
       req.on('end', () => {
         // cloudflared's metrics port, as checkTunnel asks it (no signature)
         if (req.url === '/ready') { res.writeHead(readyStatus).end(); return; }
+        // the release assets (TAGAVE_RELEASE_ASSETS_URL), no signature
+        const asset = /^\/v0\.9\.2\/(release-manifest\.json(?:\.sig)?)$/.exec(req.url ?? '');
+        if (asset) { res.writeHead(200).end(asset[1]!.endsWith('.sig') ? SIGNATURE : MANIFEST); return; }
         const h = (n: string) => req.headers[n] as string | undefined;
         if (!verifier.verify({ method: req.method!, path: req.url!, body, time: h(TIME_HEADER), signature: h(SIGNATURE_HEADER) }).ok) {
           res.writeHead(401).end('{"error":"bad signature"}');
@@ -89,6 +96,13 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
         received.push({ method: req.method!, path: req.url!, body });
         const send = (status: number, b: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
         if (req.method === 'GET' && req.url === '/v1/tunnel') return send(tunnelStatus, tunnelStatus === 200 ? tunnelBody : { error: `answered ${tunnelStatus}` });
+        if (req.method === 'GET' && req.url === '/v1/modules') return modulesView ? send(200, { ...modulesView, modules: [], run: null }) : send(404, { error: 'not found' });
+        if (req.method === 'POST' && req.url === '/v1/release') {
+          const b = JSON.parse(body) as { manifest: string; signature: string };
+          if (!modulesView || b.manifest !== MANIFEST || b.signature !== SIGNATURE) return send(422, { error: 'not the manifest' });
+          modulesView = { ...modulesView, verified: true, problem: null };
+          return send(200, { ...modulesView, modules: [], run: null });
+        }
         if (req.method === 'POST' && refuse) return send(refuse.status, refuse.body);
         if (req.method === 'POST' && req.url === '/v1/tunnel/enable') return send(202, { run: run() });
         if (req.method === 'POST' && req.url === '/v1/tunnel/disable') return send(202, { run: run({ action: 'disable', publicUrl: 'http://192.168.1.10:3100' }) });
@@ -112,11 +126,13 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
   beforeEach(async () => {
     received = [];
     refuse = null;
+    modulesView = null;
     tunnelStatus = 200;
     readyStatus = 200;
     tunnelBody = { on: false, publicUrl: 'http://localhost:3100', preTunnelUrl: null, tokenSavedAt: null, playerBind: null, playerOn: false, run: null };
     resetStepUpFailures();
     process.env.TAGAVE_UPDATER_URL = base;
+    process.env.TAGAVE_RELEASE_ASSETS_URL = base;
     delete process.env.TAGAVE_TUNNEL_URL;
     process.env.PUBLIC_URL = TEST_PUBLIC_URL;
     await handle.sql`update users set role = 'owner' where id = ${ownerId}`;
@@ -126,7 +142,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
   });
 
   afterAll(async () => {
-    for (const k of ['TAGAVE_UPDATER_URL', 'TAGAVE_TUNNEL_URL', 'PUBLIC_URL']) delete process.env[k];
+    for (const k of ['TAGAVE_UPDATER_URL', 'TAGAVE_RELEASE_ASSETS_URL', 'TAGAVE_TUNNEL_URL', 'PUBLIC_URL']) delete process.env[k];
     await app?.close();
     await handle?.close();
     await new Promise((r) => fake?.close(r));
@@ -199,6 +215,47 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     expect((await post('enable', { publicUrl: 'https://music.example.com' })).json()).toMatchObject({ status: 400, field: 'playerLocalOnly' });
     expect(logs.join('')).not.toContain(TOKEN.slice(10));
     expect(posts()).toEqual([]);
+  });
+
+  // M7: an address the regex lets through but that is no host: 400 under Address, never a 500
+  it('a malformed host: 400 naming publicUrl, for turn on and turn off', async () => {
+    await reprove();
+    for (const publicUrl of ['https://..', 'https://a..b', 'https://1.2.3.4.5', 'https://x.com:99999']) {
+      const r = await post('enable', { publicUrl, token: TOKEN, playerLocalOnly: false });
+      expect(r.statusCode, publicUrl).toBe(400);
+      expect(r.json()).toMatchObject({ status: 400, field: 'publicUrl' });
+      expect(r.body).not.toContain(TOKEN);
+    }
+    const d = await post('disable', { publicUrl: 'http://1.2.3.4.5', deleteToken: false });
+    expect(d.statusCode).toBe(400);
+    expect(d.json()).toMatchObject({ status: 400, field: 'publicUrl' });
+    expect(posts()).toEqual([]);
+  });
+
+  // M1: as Settings › Modules does, the running release's signed manifest goes to an updater without one
+  it('turn on hands the release manifest to an updater that has none, then turns on', async () => {
+    await reprove();
+    modulesView = { version: '0.9.2', verified: false, problem: 'the signed manifest of 0.9.2 is not here yet' };
+    const res = await post('enable', { publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: false });
+    expect(res.statusCode).toBe(202);
+    expect(received.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/modules', 'POST /v1/release', 'POST /v1/tunnel/enable']);
+    expect(received[1]!.body).not.toContain(TOKEN);
+  });
+
+  it('turn on with a manifest that cannot be brought: 422, nothing started', async () => {
+    await reprove();
+    modulesView = { version: '9.9.9', verified: false, problem: 'the signed manifest of 9.9.9 is not here yet' };
+    const res = await post('enable', { publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: false });
+    expect(res.json()).toMatchObject({ status: 422, title: 'Release refused' });
+    expect(posts()).toEqual([]);
+  });
+
+  it('turn off asks for no manifest', async () => {
+    await reprove();
+    modulesView = { version: '0.9.2', verified: false, problem: 'the signed manifest of 0.9.2 is not here yet' };
+    tunnelBody = { ...tunnelBody, on: true, publicUrl: 'https://music.example.com' };
+    expect((await post('disable', { publicUrl: 'http://localhost:3100', deleteToken: false })).statusCode).toBe(202);
+    expect(received.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /v1/tunnel/disable']);
   });
 
   it("passes the updater's refusals on: busy 409, its 400 with the field, 422 manifest", async () => {

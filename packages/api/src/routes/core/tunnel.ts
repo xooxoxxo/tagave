@@ -5,7 +5,9 @@
  *   GET  /api/v1/tunnel           the updater's view of the tunnel, the connection
  *                                 (the doctor's Tunnel check) and who a new address affects
  *   POST /api/v1/tunnel/enable    owner + step-up re-proved in this session (R5) + the
- *                                 sign-in guard (R2): { publicUrl, token?, playerLocalOnly } (202)
+ *                                 sign-in guard (R2): { publicUrl, token?, playerLocalOnly } (202);
+ *                                 an updater without the release manifest gets it first, as
+ *                                 Settings › Modules hands it over (cloudflared is pinned there)
  *   POST /api/v1/tunnel/disable   the same checks: { publicUrl, deleteToken } (202)
  *   POST /api/v1/tunnel/confirm   owner, no step-up, from the return address (R3): { runId } (200)
  *
@@ -24,13 +26,14 @@ import { readOidcSettingsView } from '@tagave/auth';
 import { checkTunnel } from '@tagave/doctor';
 import {
   tunnelConfirmSchema, tunnelDisableSchema, tunnelEnableSchema,
-  type TunnelConnection, type TunnelRun, type TunnelView, type UpdaterTunnel,
+  type TunnelConnection, type TunnelRun, type TunnelView, type UpdaterModules, type UpdaterTunnel,
 } from '@tagave/shared';
 import type { ZodError } from 'zod';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getAuthHandle } from '../../middleware/auth.js';
 import { RELEASE_REFUSED_TITLE, UPDATER_RESTARTING_TITLE, callUpdater, requireOwner, updaterUrl, type CallResult } from './updater.js';
 import { requireReprovedStepUp } from './stepUp.js';
+import { bringRelease } from './modules.js';
 
 // Owner only: requireOwner below. With the permission layer these are
 // 'GET /api/v1/tunnel' and 'POST /api/v1/tunnel/:action' → system.manage.
@@ -49,6 +52,23 @@ function badField(reply: FastifyReply, err: ZodError) {
     detail: issue?.code === 'custom' || issue?.code === 'invalid_format' ? issue.message : `${field ?? 'body'} is missing or not valid`,
     ...(field ? { field } : {}),
   });
+}
+
+/** A host `new URL` refuses, or one with an empty label ("https://..", "a..b"): the regexes let these through. */
+function badHost(raw: string): boolean {
+  try {
+    return new URL(raw).hostname.split('.').some((label) => label === '');
+  } catch {
+    return true;
+  }
+}
+
+/** The updater has no signed manifest of the running release (it pins cloudflared): bring it, as Settings › Modules does. */
+async function handOverRelease(base: string): Promise<void> {
+  const status = await callUpdater<UpdaterModules>(base, 'GET', '/v1/modules');
+  if (!status.ok || status.body.verified) return;
+  const brought = await bringRelease(base, status.body);
+  if (typeof brought === 'string') throw new ApiError(422, RELEASE_REFUSED_TITLE, `${brought}. Nothing was changed.`);
 }
 
 /** The updater said no: restarting itself, busy (409), a bad field (400, its field passed on), no signed release (422), too old (404), or no answer (502). */
@@ -141,10 +161,14 @@ export async function createTunnelRoutes(fastify: FastifyInstance) {
 
     const parsed = action === 'enable' ? tunnelEnableSchema.safeParse(request.body ?? {}) : tunnelDisableSchema.safeParse(request.body ?? {});
     if (!parsed.success) return badField(reply, parsed.error);
+    if (badHost(parsed.data.publicUrl)) {
+      return reply.status(400).send({ title: 'Bad Request', status: 400, detail: 'That address has no valid host name or port', field: 'publicUrl' });
+    }
     const base = updaterUrl();
     if (!base) throw new ApiError(409, 'Conflict', NO_UPDATER);
     await requireReprovedStepUp(request);
     await signInGuard(user.id, parsed.data.publicUrl);
+    if (action === 'enable') await handOverRelease(base);
 
     // Only the checked fields go on; a token left out is left out (the updater keeps the saved one).
     const res = await callUpdater<{ run: TunnelRun }>(base, 'POST', `/v1/tunnel/${action}`, parsed.data);

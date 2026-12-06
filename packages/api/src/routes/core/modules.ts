@@ -26,8 +26,8 @@ import { requireFreshStepUp } from './stepUp.js';
 // Owner only: requireOwner below. With the permission layer these are
 // 'GET /api/v1/modules' and 'POST /api/v1/modules/:id/:action' → system.manage.
 
-/** The updater has no manifest yet: fetch the running release's and hand it over. Null when it has one or took this one. */
-async function bringRelease(base: string, view: UpdaterModules): Promise<UpdaterModules | string> {
+/** The updater has no manifest yet: fetch the running release's and hand it over. The updater's view when it has one or took this one, else why not. Also used before turning the tunnel on (tunnel.ts). */
+export async function bringRelease(base: string, view: UpdaterModules): Promise<UpdaterModules | string> {
   if (view.verified || !view.version) return view;
   let files: { manifest: string; signature: string };
   try {
