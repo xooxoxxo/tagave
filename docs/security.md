@@ -113,7 +113,7 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
 - **Database:** migration 0107 adds `auth_device_codes` and two columns on `auth_sessions` (`client_kind`, `client_name`). It is additive: an older release ignores them.
 - **Approval:** needs a browser session, the `player.use` permission, and a step-up from the last 5 minutes (a browser sign-in or a re-verification). The page shows the name the terminal sent. Check that the code matches the one in your terminal.
 - **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its token as `Authorization: Bearer <token>` and never gets a cookie. A new terminal sign-in never counts as a step-up: actions that ask for one refuse the terminal until it re-verifies explicitly.
-- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie, under either cookie name. Passkeys, two-factor, password, profile and other sessions change only in a browser.
+- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie, under either cookie name. The check uses the session Better Auth itself resolves from the same request, and also every session cookie present; if the session cannot be resolved, the request is refused (500). Signing in stays open to a browser holding a terminal's cookie: it makes a new session. Passkeys, two-factor, password, profile and other sessions change only in a browser.
 - **Where they are listed:** Personal › Account & security › **Trusted devices**, with name, first sign-in and last use (updated at most once an hour).
 - **What ends one:**
   - **Sign out** on that list;
@@ -125,17 +125,18 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
 - **The `Authorization` header:**
   - `Bearer <token>`, the scheme in any case, one space: a terminal session (or a Music Connections token on `/mc`).
   - HTTP Basic, or a JWT-shaped bearer (two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working when they send Basic or a JWT.
-  - A proxy that sends an opaque bearer with no dots: tagave reads it as its own token, so requests fail (401, or 400 beside a session cookie). Configure the proxy not to pass it on.
+  - A proxy that sends an opaque bearer with fewer than two dots: tagave reads it as its own token, so requests fail (401, or 400 beside a session cookie). Configure the proxy not to pass it on.
   - A browser session's token sent as a bearer: 401.
   - A session cookie and a bearer together: 400.
   - Any other header that starts like a bearer (two spaces, a tab, trailing bytes, the header twice): 400.
+- **Session cookie:** a session cookie with a `"` or a byte outside ASCII (such as U+00A0) in its name or value: 400. Better Auth never sets one.
 - **Paths:** a `/api/auth` path that is not canonical (`/./`, `/../`, `//`, `%2e`): 400.
 - **Tokens in answers:** `get-session`, `list-sessions` and the sign-in answers no longer carry `token`. A browser keeps its token in the httpOnly cookie; a terminal gets its token once, from `/device/token`.
 - **Rate limits:**
   - code issue (`/device/code`): 3 per 10 seconds per address;
   - approve and deny: 3 per 10 seconds per address, and 10 per person per 15 minutes from any address;
   - token polling (`/device/token`): every 5 seconds for the code's 10 minutes, `slow_down` when faster; more than 5 calls from one address with no 1-second gap are refused.
-- **Codes:** expire after 10 minutes. Codes more than 1 minute past expiry are removed when a new code is issued. A request that names `user_id` is 400: a code is always claimed by whoever approves it at `/device`. A field sent twice, in a form body or in the query string, is 400.
+- **Codes:** expire after 10 minutes. Codes more than 1 minute past expiry are removed when a new code is issued. A request that names `user_id` is 400: a code is always claimed by whoever approves it at `/device`. A field sent twice (in the query string on GET, in the form body on POST) is 400.
 
 ## Sign in with your login service
 

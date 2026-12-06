@@ -10,6 +10,8 @@ import {
   presentedSession,
   rawPath,
   refuseCookieAndBearer,
+  refuseOddSessionCookie,
+  type PresentedSession,
 } from '../../middleware/auth.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 import { auditTerminalSignOut } from '../../lib/terminalSessions.js';
@@ -93,6 +95,22 @@ export function betterAuthAllowed(method: string, pathname: string): boolean {
  * bearer or as a cookie; device code and token need no session.
  */
 export const TERMINAL_ALLOWED: ReadonlySet<string> = new Set(['GET /get-session', 'POST /sign-out']);
+
+/**
+ * Routes that act without a session: sign-in (email, the login service's
+ * answer, a passkey) and the terminal's own code and token calls. Everything
+ * else is gated on the session Better Auth resolves.
+ */
+const SESSIONLESS: ReadonlySet<string> = new Set([
+  'GET /ok',
+  'GET /error',
+  'POST /sign-in/email',
+  'GET /callback/oidc',
+  'GET /passkey/generate-authenticate-options',
+  'POST /passkey/verify-authentication',
+  'POST /device/code',
+  'POST /device/token',
+]);
 
 /** The answers that carry a session (or its token): reading it, and every sign-in on the allowlist. */
 const SESSION_ANSWERS: ReadonlySet<string> = new Set([
@@ -235,18 +253,49 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       const subPath = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '');
       // A bearer is a terminal's session, never a browser's, and never beside a cookie.
       refuseCookieAndBearer(request);
+      refuseOddSessionCookie(request);
       const bearer = hasBearer(request);
+      const route = `${request.method} ${subPath}`;
+      const sessionless = SESSIONLESS.has(route);
+      // the session Better Auth itself will act on: the very headers the
+      // handler gets, read by its own cookie parser (no refresh, no cookie)
+      let resolved: PresentedSession | null = null;
+      if (!sessionless) {
+        try {
+          const s = await auth.api.getSession({ headers, query: { disableRefresh: true } });
+          if (s) {
+            const extra = s.session as { clientKind?: unknown; clientName?: unknown };
+            resolved = {
+              id: s.session.id,
+              userId: s.user.id,
+              kind: extra.clientKind === 'terminal' ? 'terminal' : 'browser',
+              name: typeof extra.clientName === 'string' ? extra.clientName : null,
+            };
+          }
+        } catch (err) {
+          // fail closed: the handler is never asked without the check
+          request.log.error({ err, route }, 'auth: could not resolve the session for the terminal check');
+          return reply.status(500).send({ status: 500, title: 'Internal Server Error', detail: 'Could not check the session.' });
+        }
+      }
+      // and, as a second check, every session cookie present (either name)
       const presented = await presentedSession(request);
-      if (bearer && presented?.kind !== 'terminal') {
+      if (bearer && (presented?.kind !== 'terminal' || (resolved !== null && resolved.kind !== 'terminal'))) {
         return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
       }
       // A terminal reads its session and signs out; account changes
       // (passkeys, two-factor, password, profile, other sessions) and
       // claiming codes happen in a browser. By the session's kind: a
-      // terminal's session sent as a cookie is still a terminal's.
-      if (presented?.kind === 'terminal' && !TERMINAL_ALLOWED.has(`${request.method} ${subPath}`)) {
+      // terminal's session sent as a cookie is still a terminal's. A sign-in
+      // route makes a new session and is open to a cookie of any kind.
+      const terminal = resolved?.kind === 'terminal'
+        || (presented?.kind === 'terminal' && (bearer || !sessionless));
+      if (terminal && !TERMINAL_ALLOWED.has(route)) {
         return reply.status(403).send({ status: 403, title: 'Forbidden', detail: 'Not available to a terminal session' });
       }
+      const signingOut = route === 'POST /sign-out'
+        ? (resolved?.kind === 'terminal' ? resolved : presented?.kind === 'terminal' ? presented : null)
+        : null;
       await deviceGuard(request, reply, subPath);
       const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);
       const tryAt = Date.now();
@@ -260,9 +309,9 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         new Request(url, { method: request.method, headers, ...(body !== undefined ? { body } : {}) }),
       );
       if (tryKey && response.ok) accountTries.release(tryKey, tryAt);
-      if (response.ok && subPath === '/sign-out' && presented?.kind === 'terminal') {
-        await auditTerminalSignOut(getAuthHandle().sql, presented);
-        request.log.info({ event: 'auth.device_session.revoked', userId: presented.userId, sessionId: presented.id, current: true }, 'terminal signed out');
+      if (response.ok && signingOut) {
+        await auditTerminalSignOut(getAuthHandle().sql, signingOut);
+        request.log.info({ event: 'auth.device_session.revoked', userId: signingOut.userId, sessionId: signingOut.id, current: true }, 'terminal signed out');
       }
       const text = response.body ? await response.text() : null;
       const out = device && response.ok && text !== null

@@ -224,6 +224,37 @@ export async function refuseMalformedAuthorization(request: FastifyRequest, repl
 
 export const COOKIE_AND_BEARER = 'Send a session cookie or a bearer token, not both.';
 
+export const ODD_SESSION_COOKIE = 'Send the session cookie as it was set.';
+
+/**
+ * A session cookie that the two cookie parsers would read apart: a `"` or a
+ * byte at or above 0x80 (U+00A0 included) in its name or value. Fastify's
+ * parser keeps them, Better Auth's trims and unquotes them, so the session
+ * tagave checks and the one Better Auth signs in could differ. Read from the
+ * raw header (latin1), so neither parser decides it. Better Auth never sets
+ * such a value.
+ */
+export function oddSessionCookie(request: FastifyRequest): boolean {
+  const raw = request.raw?.headers?.cookie;
+  if (typeof raw !== 'string') return false;
+  const names = sessionCookieNames();
+  const odd = /["\u0080-\uffff]/;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    const name = eq < 0 ? part : part.slice(0, eq);
+    const value = eq < 0 ? '' : part.slice(eq + 1);
+    // the name either parser could take it for
+    if (!names.includes(name.replace(/[\s"\u0080-\uffff]/g, ''))) continue;
+    if (odd.test(name) || odd.test(value)) return true;
+  }
+  return false;
+}
+
+/** 400 for a session cookie the two parsers would read apart (oddSessionCookie). */
+export function refuseOddSessionCookie(request: FastifyRequest): void {
+  if (oddSessionCookie(request)) throw new ApiError(400, 'Bad Request', ODD_SESSION_COOKIE);
+}
+
 /** A request may carry one session: a cookie (browser) or a bearer (terminal). */
 export function refuseCookieAndBearer(request: FastifyRequest): void {
   if (hasSessionCookie(request) && hasBearer(request)) throw new ApiError(400, 'Bad Request', COOKIE_AND_BEARER);
@@ -345,6 +376,7 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
   request.sessionId = undefined;
   request.clientKind = undefined;
   refuseCookieAndBearer(request);
+  refuseOddSessionCookie(request);
   const bearer = hasBearer(request);
   if (!hasSessionCookie(request) && !bearer) return;
   const { auth } = getAuthHandle();
