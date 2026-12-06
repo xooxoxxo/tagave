@@ -68,6 +68,11 @@ function hasSessionCookie(request: FastifyRequest): boolean {
   return sessionCookieNames().some((n) => Boolean(request.cookies[n]));
 }
 
+/** `Authorization: Bearer <session token>`, as the tagave CLI sends it. */
+function hasBearer(request: FastifyRequest): boolean {
+  return /^Bearer\s+\S+$/i.test(request.headers.authorization ?? '');
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface Bridged {
@@ -137,11 +142,11 @@ export async function bridgeLegacySession(request: FastifyRequest, reply: Fastif
   request.cookies[bridged.cookiePair.slice(0, eq)] = decodeURIComponent(bridged.cookiePair.slice(eq + 1));
 }
 
-/** Resolve `request.user` from the Better Auth session (refreshing its cookie when due). */
+/** Resolve `request.user` from the Better Auth session, by cookie or bearer token (refreshing the cookie when due). */
 export async function resolveSession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   request.user = undefined;
   request.sessionId = undefined;
-  if (!hasSessionCookie(request)) return;
+  if (!hasSessionCookie(request) && !hasBearer(request)) return;
   const { auth } = getAuthHandle();
   const { headers, response } = await auth.api.getSession({
     headers: fromNodeHeaders(request.headers),

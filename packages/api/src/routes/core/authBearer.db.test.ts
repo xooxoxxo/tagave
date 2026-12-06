@@ -1,0 +1,114 @@
+/**
+ * Bearer sessions: /api/v1 accepts `Authorization: Bearer <session token>`
+ * (what the tagave CLI sends) as well as the session cookie. The Subsonic
+ * gateway keeps its own sign-in and never reads the header.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import postgres from 'postgres';
+import type { FastifyInstance } from 'fastify';
+import type { AuthHandle } from '@tagave/auth';
+import { TEST_PUBLIC_URL, buildAuthApp, cookieJar, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
+import { createSubsonicGatewayRoutes } from '../extensions/subsonicGateway.js';
+
+const url = process.env.TEST_DATABASE_URL;
+
+const owner = {
+  email: 'bearer@example.com',
+  password: 'twelve chars+',
+  displayName: 'Bearer Owner',
+  contactString: 'bearer@example.com',
+};
+
+const PLAYER_ENV = {
+  TAGAVE_PLAYER_URL: 'http://127.0.0.1:9',
+  TAGAVE_PLAYER_USER: 'admin',
+  TAGAVE_PLAYER_PASSWORD: 'nav-admin-pw',
+  APP_SECRET: 'test-app-secret-'.padEnd(48, 'g'),
+} as const;
+
+describe.skipIf(!url)('bearer sessions (integration)', () => {
+  let admin: postgres.Sql;
+  let db: { url: string; name: string };
+  let handle: AuthHandle;
+  let app: FastifyInstance;
+  let sql: postgres.Sql;
+  let userId = '';
+  /** The session cookie's value, as Better Auth's bearer plugin hands it out (set-auth-token). */
+  let signedToken = '';
+  /** The session row's own token. */
+  let rawToken = '';
+  const savedEnv: Record<string, string | undefined> = {};
+
+  const me = (authorization: string) =>
+    app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization } });
+
+  beforeAll(async () => {
+    process.env.ALLOW_INSECURE_HTTP = 'true';
+    for (const [k, v] of Object.entries(PLAYER_ENV)) {
+      savedEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    admin = postgres(url!, { max: 1, onnotice: () => undefined });
+    db = await createScratchDb(url!, admin);
+    await migrateAll(db.url);
+    handle = testAuth(db.url);
+    sql = handle.sql;
+    app = await buildAuthApp(handle, undefined, async (root) => root.register(createSubsonicGatewayRoutes));
+
+    const res = await app.inject({ method: 'POST', url: '/api/v1/auth/setup', headers: { origin: TEST_PUBLIC_URL }, payload: owner });
+    expect(res.statusCode).toBe(201);
+    userId = res.json().user.id;
+    const jar = cookieJar(res.headers['set-cookie']);
+    const name = Object.keys(jar).find((n) => n.endsWith('session_token'));
+    expect(name).toBeDefined();
+    signedToken = decodeURIComponent(jar[name!]!);
+    const [row] = await sql<{ token: string }[]>`select token from auth_sessions where user_id = ${userId}`;
+    rawToken = row!.token;
+  });
+
+  afterAll(async () => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await app?.close();
+    await handle?.close();
+    if (db) await admin.unsafe(`drop database if exists ${db.name} with (force)`).catch(() => undefined);
+    await admin.end({ timeout: 2 });
+  });
+
+  it('bearer token reads /api/v1/auth/me', async () => {
+    for (const token of [rawToken, signedToken]) {
+      const res = await me(`Bearer ${token}`);
+      expect(res.statusCode).toBe(200);
+      expect(res.json().user).toMatchObject({ id: userId, email: owner.email });
+    }
+    // request.sessionId is set the same way as with the cookie
+    const probe = await app.inject({ method: 'GET', url: '/api/v1/probe', headers: { authorization: `Bearer ${rawToken}` } });
+    expect(probe.statusCode).toBe(200);
+    const [session] = await sql<{ id: string }[]>`select id from auth_sessions where token = ${rawToken}`;
+    expect(probe.json().sessionId).toBe(session!.id);
+  });
+
+  it('bad bearer is 401', async () => {
+    expect((await me('Bearer nope')).statusCode).toBe(401);
+    expect((await me('Bearer nope.forged')).statusCode).toBe(401);
+  });
+
+  it('subsonic gateway still refuses Authorization', async () => {
+    const res = await app.inject({ method: 'GET', url: '/rest/ping.view?f=json', headers: { authorization: `Bearer ${rawToken}` } });
+    expect(res.statusCode).toBe(200);
+    const body = res.json()['subsonic-response'];
+    expect(body.status).toBe('failed');
+    expect([10, 40]).toContain(body.error.code);
+  });
+
+  it('bearer of a disabled person is 401', async () => {
+    await sql`update users set disabled_at = now() where id = ${userId}`;
+    try {
+      expect((await me(`Bearer ${rawToken}`)).statusCode).toBe(401);
+    } finally {
+      await sql`update users set disabled_at = null where id = ${userId}`;
+    }
+  });
+});

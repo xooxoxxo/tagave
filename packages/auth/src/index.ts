@@ -1,5 +1,5 @@
 import { betterAuth } from 'better-auth';
-import { twoFactor } from 'better-auth/plugins';
+import { bearer, twoFactor } from 'better-auth/plugins';
 import { passkey } from '@better-auth/passkey';
 // Lets declaration emit name the WebAuthn types inside the passkey plugin's options.
 import type {} from '@simplewebauthn/server';
@@ -287,6 +287,8 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
         },
       }),
       tagavePlugin(sql, env.publicUrl.hostname),
+      // `Authorization: Bearer <session token>` (the tagave CLI) reads as the session cookie.
+      bearer(),
     ],
   };
 }
