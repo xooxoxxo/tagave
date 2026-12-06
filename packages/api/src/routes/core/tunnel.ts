@@ -1,0 +1,180 @@
+/**
+ * Settings › Remote access (owner only): a Cloudflare Tunnel, turned on and
+ * off by the updater as a run (packages/updater/src/tunnel.ts, tunnelOff.ts).
+ *
+ *   GET  /api/v1/tunnel           the updater's view of the tunnel, the connection
+ *                                 (the doctor's Tunnel check) and who a new address affects
+ *   POST /api/v1/tunnel/enable    owner + step-up re-proved in this session (R5) + the
+ *                                 sign-in guard (R2): { publicUrl, token?, playerLocalOnly } (202)
+ *   POST /api/v1/tunnel/disable   the same checks: { publicUrl, deleteToken } (202)
+ *   POST /api/v1/tunnel/confirm   owner, no step-up, from the return address (R3): { runId } (200)
+ *
+ * The token passes through to the updater and nowhere else: the request log
+ * carries no body (lib/logRedact.ts requestSerializer), the route logs no
+ * body field but the address, and every refusal is built from field names
+ * and fixed text, never from what was sent.
+ *
+ * Without the updater the view comes from the environment (`updater:
+ * false`) and the page shows the installer's commands. An updater that
+ * answers 404 at /v1/tunnel is too old (`'old'`); one that does not answer
+ * is `'unreachable'` (R11).
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { readOidcSettingsView } from '@tagave/auth';
+import { checkTunnel } from '@tagave/doctor';
+import {
+  tunnelConfirmSchema, tunnelDisableSchema, tunnelEnableSchema,
+  type TunnelConnection, type TunnelRun, type TunnelView, type UpdaterTunnel,
+} from '@tagave/shared';
+import type { ZodError } from 'zod';
+import { ApiError } from '../../middleware/errorHandler.js';
+import { getAuthHandle } from '../../middleware/auth.js';
+import { RELEASE_REFUSED_TITLE, UPDATER_RESTARTING_TITLE, callUpdater, requireOwner, updaterUrl, type CallResult } from './updater.js';
+import { requireReprovedStepUp } from './stepUp.js';
+
+// Owner only: requireOwner below. With the permission layer these are
+// 'GET /api/v1/tunnel' and 'POST /api/v1/tunnel/:action' → system.manage.
+
+export const SIGN_IN_GUARD_TITLE = 'Add a password first';
+const OLD_UPDATER = 'the updater here is older than the tunnel; update tagave first';
+const NO_UPDATER = 'The updater is not installed on this server; run ./install-tagave.sh enable-tunnel or disable-tunnel in the install folder';
+
+/** A 400 that names the field and says what it needs; never quotes what was sent. */
+function badField(reply: FastifyReply, err: ZodError) {
+  const issue = err.issues[0];
+  const field = typeof issue?.path[0] === 'string' ? issue.path[0] : undefined;
+  return reply.status(400).send({
+    title: 'Bad Request',
+    status: 400,
+    detail: issue?.code === 'custom' || issue?.code === 'invalid_format' ? issue.message : `${field ?? 'body'} is missing or not valid`,
+    ...(field ? { field } : {}),
+  });
+}
+
+/** The updater said no: restarting itself, busy (409), a bad field (400, its field passed on), no signed release (422), too old (404), or no answer (502). */
+function refusal(reply: FastifyReply, res: Extract<CallResult<unknown>, { ok: false }>) {
+  if (res.restarting) throw new ApiError(409, UPDATER_RESTARTING_TITLE, res.error);
+  if (res.status === 400) return reply.status(400).send({ title: 'Bad Request', status: 400, detail: res.error, ...(res.field ? { field: res.field } : {}) });
+  if (res.status === 409) throw new ApiError(409, 'Conflict', res.error);
+  if (res.status === 422) throw new ApiError(422, RELEASE_REFUSED_TITLE, res.error);
+  if (res.status === 404) throw new ApiError(409, 'Conflict', OLD_UPDATER);
+  throw new ApiError(502, 'Bad Gateway', res.error);
+}
+
+/** Active people other than `selfId` with no password, and everyone with a phone password. */
+async function people(selfId: string): Promise<Pick<TunnelView, 'passkeyOnlyPeople' | 'oidcOnlyPeople' | 'phonePeople'>> {
+  const [row] = await getAuthHandle().sql<Array<{ passkey_only: number; oidc_only: number; phone: number }>>`
+    with others as (
+      select exists (select 1 from auth_accounts a where a.user_id = u.id and a.provider_id = 'credential' and a.password is not null) as password,
+             exists (select 1 from auth_accounts a where a.user_id = u.id and a.provider_id = 'oidc') as oidc,
+             exists (select 1 from auth_passkeys p where p.user_id = u.id) as passkey
+        from users u
+       where u.disabled_at is null and u.removed_at is null and u.id <> ${selfId}
+    )
+    select (select count(*)::int from others where not password and not oidc and passkey) as passkey_only,
+           (select count(*)::int from others where not password and oidc) as oidc_only,
+           (select count(distinct pu.user_id)::int
+              from player_users pu join users u on u.id = pu.user_id
+             where pu.phone_password and pu.state = 'active' and u.disabled_at is null and u.removed_at is null) as phone`;
+  return { passkeyOnlyPeople: row?.passkey_only ?? 0, oidcOnlyPeople: row?.oidc_only ?? 0, phonePeople: row?.phone ?? 0 };
+}
+
+async function connection(): Promise<{ connection: TunnelConnection; connectionDetail: string | null }> {
+  const check = await checkTunnel(process.env, fetch);
+  if (check.status === 'pass') return { connection: 'connected', connectionDetail: check.detail };
+  if (check.status === 'fail') return { connection: 'not_connected', connectionDetail: check.detail };
+  return { connection: 'off', connectionDetail: null };
+}
+
+/**
+ * R2: a new host name leaves the owner's passkeys behind (they are bound to
+ * the current one), and the login service may refuse the new callback, so
+ * only a password counts. At the same host name there is no guard.
+ */
+async function signInGuard(userId: string, target: string): Promise<void> {
+  const current = getAuthHandle().env.publicUrl.hostname;
+  if (new URL(target).hostname === current) return;
+  const [row] = await getAuthHandle().sql<Array<{ password: boolean }>>`
+    select exists (select 1 from auth_accounts where user_id = ${userId} and provider_id = 'credential' and password is not null) as password`;
+  if (!row?.password) throw new ApiError(409, SIGN_IN_GUARD_TITLE, `Your passkeys only work at ${current}.`);
+}
+
+/** The origin the request came from: its Origin header, else the protocol and host Fastify sees (trustProxy applies). */
+function requestOrigin(request: FastifyRequest): string | null {
+  const header = request.headers.origin;
+  const raw = typeof header === 'string' && header !== 'null' ? header : `${request.protocol}://${request.host}`;
+  return originOf(raw);
+}
+
+function originOf(raw: string): string | null {
+  try {
+    return new URL(raw.trim().toLowerCase()).origin;
+  } catch {
+    return null;
+  }
+}
+
+export async function createTunnelRoutes(fastify: FastifyInstance) {
+  fastify.get('/tunnel', async (request: FastifyRequest, reply: FastifyReply) => {
+    const user = requireOwner(request);
+    const base = updaterUrl();
+    const [state, conn, who, oidcView] = await Promise.all([
+      base ? callUpdater<UpdaterTunnel>(base, 'GET', '/v1/tunnel') : Promise.resolve(null),
+      connection(),
+      people(user.id),
+      readOidcSettingsView(getAuthHandle().sql),
+    ]);
+    const shared = { ...conn, ...who, oidc: oidcView !== null, openJoining: Boolean(oidcView?.enabled && oidcView.joinEnabled) };
+    if (state?.ok) return reply.send({ ...state.body, updater: true, ...shared, problem: null } satisfies TunnelView);
+    // R2/R12: no (usable) updater: what the app's own environment says.
+    const fromEnv = { on: Boolean(process.env['TAGAVE_TUNNEL_URL']?.trim()), publicUrl: process.env['PUBLIC_URL']?.trim() || null };
+    if (!state) return reply.send({ ...fromEnv, updater: false, ...shared, problem: null } satisfies TunnelView);
+    const old = state.status === 404;
+    return reply.send({ ...fromEnv, updater: old ? 'old' : 'unreachable', ...shared, problem: old ? OLD_UPDATER : state.error } satisfies TunnelView);
+  });
+
+  fastify.post<{ Params: { action: string } }>('/tunnel/:action', async (request, reply) => {
+    const user = requireOwner(request);
+    const { action } = request.params;
+    if (action === 'confirm') return confirm(request, reply);
+    if (action !== 'enable' && action !== 'disable') throw new ApiError(404, 'Not Found', 'No such tunnel action');
+
+    const parsed = action === 'enable' ? tunnelEnableSchema.safeParse(request.body ?? {}) : tunnelDisableSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return badField(reply, parsed.error);
+    const base = updaterUrl();
+    if (!base) throw new ApiError(409, 'Conflict', NO_UPDATER);
+    await requireReprovedStepUp(request);
+    await signInGuard(user.id, parsed.data.publicUrl);
+
+    // Only the checked fields go on; a token left out is left out (the updater keeps the saved one).
+    const res = await callUpdater<{ run: TunnelRun }>(base, 'POST', `/v1/tunnel/${action}`, parsed.data);
+    if (!res.ok) return refusal(reply, res);
+    request.log.info({
+      event: `tunnel.${action}`, userId: user.id, runId: res.body.run.id, publicUrl: parsed.data.publicUrl,
+      ...('token' in parsed.data ? { newToken: parsed.data.token !== undefined } : {}),
+    }, `tunnel ${action} started`);
+    return reply.status(202).send(res.body);
+  });
+}
+
+/**
+ * R3: the owner signed in at the return address. Only a request from there
+ * confirms (that is the proof the address works); no step-up, since the
+ * sign-in there was just made.
+ */
+async function confirm(request: FastifyRequest, reply: FastifyReply) {
+  const user = requireOwner(request);
+  const parsed = tunnelConfirmSchema.safeParse(request.body ?? {});
+  if (!parsed.success) return badField(reply, parsed.error);
+  const base = updaterUrl();
+  if (!base) throw new ApiError(409, 'Conflict', NO_UPDATER);
+  const state = await callUpdater<UpdaterTunnel>(base, 'GET', '/v1/tunnel');
+  if (!state.ok) return refusal(reply, state);
+  const run = state.body.run;
+  if (!run || run.id !== parsed.data.runId || run.action !== 'disable') throw new ApiError(409, 'Conflict', 'That run is not waiting for a sign-in');
+  if (requestOrigin(request) !== originOf(run.publicUrl)) throw new ApiError(403, 'Forbidden', `Sign in at ${run.publicUrl} to confirm`);
+  const res = await callUpdater<{ run: TunnelRun }>(base, 'POST', '/v1/tunnel/confirm', { runId: run.id });
+  if (!res.ok) return refusal(reply, res);
+  request.log.info({ event: 'tunnel.confirm', userId: user.id, runId: run.id }, 'tunnel turn-off confirmed');
+  return reply.send(res.body);
+}

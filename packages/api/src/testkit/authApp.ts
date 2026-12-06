@@ -104,7 +104,7 @@ export async function buildAuthApp(
   handle: AuthHandle,
   protectedRoutes?: Extra,
   rootRoutes?: Extra,
-  serverOptions: Pick<FastifyServerOptions, 'trustProxy'> = {},
+  serverOptions: Pick<FastifyServerOptions, 'trustProxy' | 'logger'> = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false, ...serverOptions });
   await app.register(fastifyCookie);

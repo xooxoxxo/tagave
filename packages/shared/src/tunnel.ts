@@ -70,13 +70,24 @@ export type TunnelConnection = 'connected' | 'not_connected' | 'off';
 
 /** What Settings › Remote access shows (the api adds what only it knows). */
 export interface TunnelView extends Partial<UpdaterTunnel> {
-  /** The updater answers; without it the page can only explain how to turn it on. */
-  updater: boolean;
+  /**
+   * true           the updater answers
+   * false          no updater here: the page can only explain how to turn it on
+   * 'old'          the updater answers 404 at /v1/tunnel: too old for the tunnel, update tagave first
+   * 'unreachable'  the updater is set up but does not answer (502 or a timeout): the run is unknown
+   */
+  updater: boolean | 'old' | 'unreachable';
   connection: TunnelConnection;
   /** What the connection check saw, in a few words; null when there is nothing to add. */
   connectionDetail: string | null;
-  /** People who sign in with a passkey only; their passkeys are bound to the current address. */
+  /** Other active people who sign in with a passkey only (no password, no login service); their passkeys are bound to the current address. */
   passkeyOnlyPeople: number;
+  /** Other active people with no password who sign in through the login service; it may refuse the new address's callback. */
+  oidcOnlyPeople: number;
+  /** Active people with a phone password: phone apps can sign in at the public address. */
+  phonePeople: number;
+  /** The login service's sign-in button and "Anyone can join" are on: anyone it lets in joins. */
+  openJoining: boolean;
   /** Single sign-on is set up; its redirect address must change with the public address. */
   oidc: boolean;
   /** Why the page cannot offer the tunnel now, in one sentence; null when it can. */
@@ -131,3 +142,9 @@ export const tunnelDisableSchema = z.object({
   deleteToken: z.boolean(),
 });
 export type TunnelDisable = z.infer<typeof tunnelDisableSchema>;
+
+/** POST body that confirms a turn-off from the return address: the run waiting at `confirm`. */
+export const tunnelConfirmSchema = z.object({
+  runId: z.string().min(1).max(100),
+});
+export type TunnelConfirm = z.infer<typeof tunnelConfirmSchema>;

@@ -11,6 +11,7 @@ import { createInviteRoutes } from './invites.js';
 import { createJobRoutes } from './jobs.js';
 import { createMaintenanceRoutes } from './maintenance.js';
 import { createModuleRoutes } from './modules.js';
+import { createTunnelRoutes } from './tunnel.js';
 import { createOidcSettingsRoutes } from './oidc.js';
 import { createSearchRoutes } from './search.js';
 import { createStorageRoutes } from './storage.js';
@@ -57,6 +58,8 @@ export function registerCoreRoutes(instance: FastifyInstance, deps: CoreRouteDep
   instance.register(createUpdaterRoutes, { prefix: '/api/v1' });
   // Settings › Modules: optional parts from the signed catalogue (owner, step-up)
   instance.register(createModuleRoutes, { prefix: '/api/v1' });
+  // Settings › Remote access: the Cloudflare Tunnel, through the updater (owner, step-up re-proved)
+  instance.register(createTunnelRoutes, { prefix: '/api/v1' });
   // Job & maintenance routes
   instance.register(createJobRoutes, { prefix: '/api/v1' });
   instance.register(createMaintenanceRoutes, { prefix: '/api/v1' });

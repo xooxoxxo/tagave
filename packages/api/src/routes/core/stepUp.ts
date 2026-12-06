@@ -68,6 +68,22 @@ export async function requireFreshStepUp(request: FastifyRequest): Promise<void>
   }
 }
 
+/**
+ * The stricter guard (the tunnel routes, design R5): only a re-verification
+ * in this session counts (auth_step_ups.verified_at), never the sign-in that
+ * made it, so a session just made by another path (a CLI device-code login,
+ * a fresh browser login) must re-prove first. Same window and same error as
+ * requireFreshStepUp, so the page shows the same dialog.
+ */
+export async function requireReprovedStepUp(request: FastifyRequest): Promise<void> {
+  const { sessionId } = requireSession(request);
+  const [row] = await getAuthHandle().sql<Array<{ verified_at: Date }>>`
+    select verified_at from auth_step_ups where session_id = ${sessionId}`;
+  if (!isFresh(row ? new Date(row.verified_at) : null)) {
+    throw new ApiError(403, STEP_UP_REQUIRED, 'Confirm it is you first: this action needs a re-verification from the last five minutes.');
+  }
+}
+
 function checkLock(userId: string): void {
   const f = failures.get(userId);
   if (f && f.count >= MAX_FAILURES && Date.now() - f.since < LOCK_MS) {
