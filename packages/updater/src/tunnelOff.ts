@@ -28,9 +28,11 @@
  *              started again later; a container compose does not declare is
  *              removed but cannot be started again, and the reason says so.
  *
- * A failure (or the timeout) after the switch rolls back: .env as it was
- * (from memory), the deleted token written back, cloudflared started again
- * when this run asked compose to stop it, the app restarted. The token is
+ * A failure in the switch, or the timeout, rolls back: .env as it was (from
+ * memory), the app restarted; cloudflared was never stopped. A failure in
+ * the stop, after the sign-in, keeps the switched .env (the return address
+ * is proven), starts cloudflared again when this run stopped it, keeps the
+ * token and ends `failed` (stopFailed). The token is
  * read only when it is to be deleted, kept in memory for the roll back, and
  * masked in everything the run writes.
  */
@@ -68,6 +70,8 @@ export class TunnelOffOperation extends TunnelRunBase {
   private tokenDeleted = false;
   /** Set by confirm() while the run waits at confirm; the wait reads it. */
   private confirmed = false;
+  /** The stop wrote .env with the profile out. */
+  private stopEnvWritten = false;
 
   constructor(base: TunnelBaseDeps, run: TunnelRun, private readonly input: TunnelOffInput) {
     super(base, run);
@@ -164,6 +168,7 @@ export class TunnelOffOperation extends TunnelRunBase {
   private async stop(): Promise<void> {
     await this.removeCloudflared();
     const next = tunnelStopEnv(this.switchedEnv!);
+    this.stopEnvWritten = true;
     await writeFileAtomic(this.envPath, next);
     this.log('info', `COMPOSE_PROFILES=${envGet(next, 'COMPOSE_PROFILES')}, TAGAVE_TUNNEL_URL cleared in .env`);
     if (!this.input.deleteToken) {
@@ -172,14 +177,15 @@ export class TunnelOffOperation extends TunnelRunBase {
       }
       return;
     }
+    // The backup first: deleting the token is the last thing the run does, so no failure follows it.
+    await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err;
+    });
     if (this.savedToken) {
       this.tokenDeleted = true;
       await nodeFs.unlink(this.tokenPath);
       this.log('info', `deleted ${TOKEN_FILE}`);
     }
-    await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== 'ENOENT') throw err;
-    });
   }
 
   private async removeCloudflared(): Promise<void> {
@@ -218,7 +224,36 @@ export class TunnelOffOperation extends TunnelRunBase {
     return "cloudflared was removed, and this release's compose files cannot start it again. Update tagave, then in the install folder run ./install-tagave.sh enable-tunnel";
   }
 
+  /**
+   * A stop failure after the owner signed in at the return address: that
+   * address is proven, so .env stays as the switch wrote it (going back to the
+   * tunnel's https address could leave no way to sign in). cloudflared is
+   * started again when this run stopped it, so the profile-on .env still holds;
+   * the token is kept. The run ends `failed`.
+   */
+  private async stopFailed(cause: string): Promise<void> {
+    const at = `tagave answers at ${this.run.publicUrl}`;
+    let reason: string;
+    if (this.stopEnvWritten) {
+      reason = `${at} and cloudflared is removed, but ${cause}`;
+    } else if (this.removedUndeclared) {
+      reason = `${at}; cloudflared could not be removed: ${cause}. ${this.cannotRestart}`;
+    } else if (this.tunnelStopped) {
+      const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
+      reason = up.code === 0
+        ? `${at}; cloudflared could not be removed: ${cause}. cloudflared was started again; .env still has the tunnel profile`
+        : `${at}; cloudflared could not be removed: ${cause}. cloudflared could not be started again either (${tail(up.stderr, 3)}). In the install folder, run ./install-tagave.sh disable-tunnel`;
+    } else {
+      reason = `${at}; cloudflared could not be removed: ${cause}`;
+    }
+    this.end('rollback', 'skipped');
+    this.run.status = 'failed';
+    this.run.reason = this.scrub(reason);
+    this.log('warn', `kept ${this.run.publicUrl}: the sign-in there worked`);
+  }
+
   protected async rollback(reason: string): Promise<void> {
+    if (this.confirmed) return this.stopFailed(reason);
     this.begin('rollback');
     try {
       if (this.envWritten) {

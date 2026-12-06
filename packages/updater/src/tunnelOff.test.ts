@@ -42,6 +42,8 @@ interface FakeOptions {
   rmFails?: boolean;
   /** `docker rm <ids>` fails. */
   dockerRmFails?: boolean;
+  /** `docker compose up tunnel` fails. */
+  upTunnelFails?: boolean;
 }
 
 /** A Docker that keeps one fact, whether cloudflared exists, and records every argv. */
@@ -78,6 +80,7 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === 'up') {
       if (a.includes('tunnel')) {
         if (o.noTunnelService) return no('no such service: tunnel');
+        if (o.upTunnelFails) return no('Error response from daemon: port is already allocated');
         tunnel = true;
         up = true;
       }
@@ -125,7 +128,7 @@ describe('tunnel turn off', () => {
    */
   const start = (
     fake: ReturnType<typeof fakeDocker>,
-    input: { deleteToken: boolean; publicUrl?: string; confirmAfterMs?: number | null },
+    input: { deleteToken: boolean; publicUrl?: string; confirmAfterMs?: number | null; confirmCalls?: number },
     health: TunnelBaseDeps['app']['health'] = async () => ({ ok: true, detail: 'ok' }),
   ) => {
     let t = Date.parse('2026-12-06T10:00:00Z');
@@ -139,7 +142,9 @@ describe('tunnel turn off', () => {
       const op = holder.op!;
       if (!confirmRunning(op)) return;
       waitingSince ??= t - ms;
-      if (confirmAfter !== null && t - waitingSince >= confirmAfter) confirms.push(op.confirm());
+      if (confirmAfter !== null && t - waitingSince >= confirmAfter) {
+        for (let i = 0; i < (input.confirmCalls ?? 1); i++) confirms.push(op.confirm());
+      }
     };
     const deps: TunnelBaseDeps = {
       installDir: dir,
@@ -250,6 +255,38 @@ describe('tunnel turn off', () => {
     expect(fake.running()).toBe(false);
   });
 
+  it('disable: a sign-in during the last wait, at the deadline itself, counts', async () => {
+    const fake = fakeDocker();
+    const { op, confirms } = start(fake, { deleteToken: false, confirmAfterMs: 10 * 60_000 });
+    const run = await op.execute();
+    expect(confirms).toEqual([true]);
+    expect(run.status).toBe('succeeded');
+    expect(fake.running()).toBe(false);
+  });
+
+  it('disable: confirm() twice while waiting is true both times', async () => {
+    const { op, confirms } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: 4_000, confirmCalls: 2 });
+    const run = await op.execute();
+    expect(confirms).toEqual([true, true]);
+    expect(run.status).toBe('succeeded');
+  });
+
+  it('disable: confirm() during the timeout roll back is false', async () => {
+    const holder: { op?: TunnelOffOperation } = {};
+    const duringRollback: boolean[] = [];
+    const health = async () => {
+      const op = holder.op!;
+      if (op.run.steps.find((s) => s.id === 'rollback')!.status === 'running') duringRollback.push(op.confirm());
+      return { ok: true, detail: 'ok' };
+    };
+    const { op } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null }, health);
+    holder.op = op;
+    const run = await op.execute();
+    expect(run.status).toBe('rolled_back');
+    expect(duringRollback.length).toBeGreaterThan(0);
+    expect(duringRollback.every((x) => x === false)).toBe(true);
+  });
+
   it('disable: confirm() is false before the run, during the switch and after it', async () => {
     const fake = fakeDocker();
     let duringSwitch: boolean | null = null;
@@ -283,20 +320,35 @@ describe('tunnel turn off', () => {
     await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
   });
 
-  it('disable: tunnel still listed after rm → rolled back: cloudflared started again, .env back', async () => {
+  it('disable: tunnel still listed after rm, after the sign-in → failed: .env stays switched, cloudflared started again, token kept', async () => {
     const fake = fakeDocker({ stuck: true });
     const run = await turnOff(fake, { deleteToken: true });
-    expect(run.status).toBe('rolled_back');
-    expect(run.steps.find((s) => s.id === 'stop')!.status).toBe('failed');
-    expect(run.reason).toMatch(/^cloudflared is still there after removing it.*docker rm --force c0ffee000001/);
-    expect(await env()).toBe(ENV_ON);
+    expect(run.status).toBe('failed');
+    expect(statuses(run)).toEqual(['preflight:done', 'switch:done', 'confirm:done', 'stop:failed', 'rollback:skipped']);
+    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: cloudflared is still there after removing it.*docker rm --force c0ffee000001.*cloudflared was started again/);
+    const e = await env();
+    expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
+    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+    expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
+    expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
     expect(fake.running()).toBe(true);
-    const l = fake.lines();
-    const tunnelUp = l.lastIndexOf('compose --profile tunnel up -d --no-deps tunnel');
-    expect(tunnelUp).toBeGreaterThan(l.indexOf('compose --profile tunnel rm --stop --force tunnel'));
-    expect(l.filter((x) => x === 'compose up -d app player')).toHaveLength(2);
-    expect(l.lastIndexOf('compose up -d app player')).toBeGreaterThan(tunnelUp);
+    expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
+  });
+
+  it('disable: cloudflared cannot be started again after a failed stop → failed, .env stays switched, the reason says so', async () => {
+    const fake = fakeDocker({ stuck: true, upTunnelFails: true });
+    const run = await turnOff(fake, { deleteToken: true });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: .*cloudflared could not be started again either \(.*port is already allocated\).*\.\/install-tagave\.sh disable-tunnel/);
+    const e = await env();
+    expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
+    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+    expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
+    expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
+    expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
   });
 
   it('disable: the tunnel is off → failed in preflight, nothing sent', async () => {
@@ -388,33 +440,50 @@ describe('tunnel turn off', () => {
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
   });
 
-  it('disable: compose rm stops cloudflared, then fails → started again, rolled back', async () => {
+  it('disable: compose rm stops cloudflared, then fails → started again, failed, .env stays switched', async () => {
     const fake = fakeDocker({ rmFails: true });
     const run = await turnOff(fake, { deleteToken: false });
-    expect(run.status).toBe('rolled_back');
-    expect(run.reason).toMatch(/^docker compose could not stop and remove cloudflared/);
-    expect(await env()).toBe(ENV_ON);
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: docker compose could not stop and remove cloudflared/);
+    const e = await env();
+    expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
+    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+    expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
+    expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
     expect(fake.running()).toBe(true);
   });
 
-  it('disable: no tunnel service but a leftover container that cannot be removed → rolled back, says it cannot start one', async () => {
+  it('disable: no tunnel service but a leftover container that cannot be removed, after the sign-in → failed, .env stays switched, says it cannot start one', async () => {
     const fake = fakeDocker({ absent: true, leftover: true, noTunnelService: true, dockerRmFails: true });
-    const run = await turnOff(fake, { deleteToken: false });
+    const run = await turnOff(fake, { deleteToken: true });
     expect(fake.lines()).toContain('rm --force c0ffee000002');
     expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
-    expect(run.status).toBe('rolled_back');
-    expect(await env()).toBe(ENV_ON);
-    expect(run.reason).toContain("cloudflared was removed, and this release's compose files cannot start it again");
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: docker could not remove cloudflared/);
+    expect(run.reason).toContain("this release's compose files cannot start it again");
     expect(run.reason).toContain('./install-tagave.sh enable-tunnel');
+    const e = await env();
+    expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
+    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+    expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
+    expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
+    expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
   });
 
-  it('disable: docker rm of a leftover fails partway → started again with compose, rolled back', async () => {
+  it('disable: docker rm of a leftover fails partway → started again with compose, failed, .env stays switched', async () => {
     const fake = fakeDocker({ leftover: true, dockerRmFails: true });
     const run = await turnOff(fake, { deleteToken: false });
-    expect(run.status).toBe('rolled_back');
-    expect(run.reason).toMatch(/^docker could not remove cloudflared/);
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: docker could not remove cloudflared/);
     expect(fake.running()).toBe(true);
-    expect(await env()).toBe(ENV_ON);
+    const e = await env();
+    expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
+    expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');
+    expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
+    expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
   });
 });
 
