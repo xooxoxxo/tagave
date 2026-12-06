@@ -1,0 +1,176 @@
+/**
+ * Terminal sign-in (RFC 8628), tagave's side of Better Auth's
+ * device-authorization endpoints (betterAuth.ts forwards them):
+ *
+ *   POST /api/auth/device/code     { client_id: 'tagave-cli', client_name? }   the terminal asks
+ *   GET  /api/auth/device?user_code=…                                           the browser claims the code
+ *   POST /api/auth/device/approve  { userCode }   fresh step-up                 the browser approves
+ *   POST /api/auth/device/deny     { userCode }                                  the browser refuses
+ *   POST /api/auth/device/token    { grant_type, device_code, client_id }        the terminal polls
+ *
+ * Here: the step-up guard on approval, the terminal's name (kept on the code,
+ * shown when it is claimed, copied onto the session), the session marked as
+ * a terminal's, and the audit rows.
+ */
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { getAuthHandle, resolveSession } from '../../middleware/auth.js';
+import { markTerminalSession, terminalName, TERMINAL_SESSION_MS } from '../../lib/terminalSessions.js';
+import { requireFreshStepUp } from './stepUp.js';
+
+export const DEVICE_PATHS = {
+  code: '/device/code',
+  token: '/device/token',
+  verify: '/device',
+  approve: '/device/approve',
+  deny: '/device/deny',
+} as const;
+
+const DEVICE_SUBPATHS: ReadonlySet<string> = new Set(Object.values(DEVICE_PATHS));
+
+export function isDevicePath(subPath: string): boolean {
+  return DEVICE_SUBPATHS.has(subPath);
+}
+
+/** The fields of a JSON or form body (empty when it is neither). */
+export function bodyFields(body: string | undefined, contentType: string | undefined): Record<string, unknown> {
+  if (!body) return {};
+  if ((contentType ?? '').toLowerCase().includes('application/x-www-form-urlencoded')) {
+    return Object.fromEntries(new URLSearchParams(body));
+  }
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Before Better Auth sees approve or deny: who is asking (the catch-all skips
+ * the session hook), and for approval a sign-in or re-verification from the
+ * last five minutes (403 Step-up required).
+ */
+export async function devicePreHandler(request: FastifyRequest, reply: FastifyReply, subPath: string): Promise<void> {
+  if (request.method !== 'POST' || (subPath !== DEVICE_PATHS.approve && subPath !== DEVICE_PATHS.deny)) return;
+  await resolveSession(request, reply);
+  if (subPath === DEVICE_PATHS.approve) await requireFreshStepUp(request);
+}
+
+/** A refusal in RFC 8628's shape, before Better Auth is asked. */
+export interface DeviceRefusal {
+  status: number;
+  body: { error: string; error_description: string };
+}
+
+/** What the request carries that the answer needs (the name, the code). */
+export interface DeviceRequest {
+  subPath: string;
+  fields: Record<string, unknown>;
+  clientName: string | null;
+}
+
+const USER_CODE_MATCH = `upper(regexp_replace($1, '[^a-zA-Z0-9]', '', 'g'))`;
+
+async function nameByUserCode(userCode: unknown): Promise<string | null> {
+  if (typeof userCode !== 'string' || !userCode) return null;
+  const rows = await getAuthHandle().sql.unsafe<Array<{ client_name: string | null }>>(
+    `select client_name from auth_device_codes where user_code = $1 or user_code = ${USER_CODE_MATCH} limit 1`,
+    [userCode],
+  );
+  return rows[0]?.client_name ?? null;
+}
+
+async function nameByDeviceCode(deviceCode: unknown): Promise<string | null> {
+  if (typeof deviceCode !== 'string' || !deviceCode) return null;
+  const [row] = await getAuthHandle().sql<Array<{ client_name: string | null }>>`
+    select client_name from auth_device_codes where device_code = ${deviceCode}`;
+  return row?.client_name ?? null;
+}
+
+/** Read the request; a code bound to someone up front (`user_id`) is refused. */
+export async function readDeviceRequest(
+  request: FastifyRequest,
+  subPath: string,
+  body: string | undefined,
+): Promise<DeviceRequest | DeviceRefusal> {
+  const fields = request.method === 'GET'
+    ? Object.fromEntries(new URL(request.url, 'http://x').searchParams)
+    : bodyFields(body, request.headers['content-type']);
+  switch (subPath) {
+    case DEVICE_PATHS.code:
+      // Better Auth would bind the code to that account without its consent
+      // being asked in the browser; a code is always claimed by who signs in.
+      if (fields.user_id !== undefined && fields.user_id !== '') {
+        return { status: 400, body: { error: 'invalid_request', error_description: 'user_id is not accepted' } };
+      }
+      return { subPath, fields, clientName: terminalName(fields.client_name) };
+    case DEVICE_PATHS.token:
+      return { subPath, fields, clientName: await nameByDeviceCode(fields.device_code) };
+    case DEVICE_PATHS.verify:
+      return { subPath, fields, clientName: await nameByUserCode(fields.user_code) };
+    case DEVICE_PATHS.approve:
+    case DEVICE_PATHS.deny:
+      return { subPath, fields, clientName: await nameByUserCode(fields.userCode) };
+    default:
+      return { subPath, fields, clientName: null };
+  }
+}
+
+function parseJson(text: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * After a successful answer: keep the name on a new code, mark the session a
+ * token call made, write the audit row. Returns the body to send (changed for
+ * the token and the claim).
+ */
+export async function finishDeviceResponse(request: FastifyRequest, req: DeviceRequest, text: string): Promise<string> {
+  const { sql } = getAuthHandle();
+  const out = parseJson(text);
+  if (!out) return text;
+  switch (req.subPath) {
+    case DEVICE_PATHS.code: {
+      if (typeof out.device_code === 'string') {
+        await sql`update auth_device_codes set client_name = ${req.clientName} where device_code = ${out.device_code}`;
+      }
+      // codes nobody took (each one lives ten minutes)
+      await sql`delete from auth_device_codes where expires_at < now() - interval '1 day'`;
+      return text;
+    }
+    case DEVICE_PATHS.token: {
+      if (typeof out.access_token !== 'string') return text;
+      const [session] = await sql<Array<{ id: string; user_id: string }>>`
+        select id, user_id from auth_sessions where token = ${out.access_token}`;
+      if (!session) throw new Error('device token: the new session is missing');
+      try {
+        await markTerminalSession(sql, session.id, req.clientName ?? '');
+      } catch (err) {
+        // never hand out a token for a session that is not marked a terminal's
+        await sql`delete from auth_sessions where id = ${session.id}`.catch(() => undefined);
+        throw err;
+      }
+      request.log.info({ event: 'auth.device.signed_in', userId: session.user_id, sessionId: session.id }, 'terminal signed in');
+      return JSON.stringify({ ...out, expires_in: Math.floor(TERMINAL_SESSION_MS / 1000) });
+    }
+    case DEVICE_PATHS.verify:
+      // the name only to the person who claimed the code (Better Auth adds client_id for them alone)
+      return out.client_id !== undefined ? JSON.stringify({ ...out, client_name: req.clientName }) : text;
+    case DEVICE_PATHS.approve:
+    case DEVICE_PATHS.deny: {
+      const action = req.subPath === DEVICE_PATHS.approve ? 'device_auth.approved' : 'device_auth.denied';
+      const userId = request.user?.id ?? null;
+      await sql`insert into audit_log (library_id, actor_user_id, action, subject_type, payload)
+                values (null, ${userId}, ${action}, 'device_code', ${JSON.stringify({ clientName: req.clientName })}::text::jsonb)`;
+      request.log.info({ event: `auth.${action}`, userId }, action);
+      return text;
+    }
+    default:
+      return text;
+  }
+}

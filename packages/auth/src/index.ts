@@ -1,5 +1,5 @@
 import { betterAuth } from 'better-auth';
-import { bearer, twoFactor } from 'better-auth/plugins';
+import { bearer, deviceAuthorization, twoFactor } from 'better-auth/plugins';
 import { passkey } from '@better-auth/passkey';
 // Lets declaration emit name the WebAuthn types inside the passkey plugin's options.
 import type {} from '@simplewebauthn/server';
@@ -39,6 +39,9 @@ export const COOKIE_PREFIX = 'tagave';
 export const LEGACY_SESSION_COOKIE = 'sessionId';
 
 export const SESSION_EXPIRES_IN_S = 30 * 24 * 60 * 60;
+
+/** The one client the device-code flow serves: the tagave CLI. */
+export const TERMINAL_CLIENT_ID = 'tagave-cli';
 
 /** Both spellings of the Better Auth session cookie. */
 export function sessionCookieNames(): string[] {
@@ -142,6 +145,12 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
         userAgent: 'user_agent',
         userId: 'user_id',
       },
+      additionalFields: {
+        // browser | terminal (0107): a terminal's session lasts 365 days, sliding.
+        clientKind: { type: 'string' as const, required: false, defaultValue: 'browser', input: false, fieldName: 'client_kind' },
+        // The name a terminal sent at sign-in ("tagave on studio").
+        clientName: { type: 'string' as const, required: false, input: false, fieldName: 'client_name' },
+      },
       expiresIn: SESSION_EXPIRES_IN_S,
       updateAge: 24 * 60 * 60,
       // Freshness by age is off: step-up (Keyward, L5) replaces it.
@@ -191,6 +200,12 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
       storage: 'database' as const,
       modelName: 'auth_rate_limits',
       fields: { key: 'key', count: 'count', lastRequest: 'last_request' },
+      // Terminal sign-in is held to sign-in's limit (3 in 10 s per address).
+      customRules: {
+        '/device/code': { window: 10, max: 3 },
+        '/device/approve': { window: 10, max: 3 },
+        '/device/deny': { window: 10, max: 3 },
+      },
     },
     advanced: {
       cookiePrefix: COOKIE_PREFIX,
@@ -289,8 +304,40 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
       tagavePlugin(sql, env.publicUrl.hostname),
       // `Authorization: Bearer <session token>` (the tagave CLI) reads as the session cookie.
       bearer(),
+      terminalSignIn(),
     ],
   };
+}
+
+/**
+ * Terminal sign-in (RFC 8628). The api guards approval with step-up and marks
+ * the sessions it makes (routes/core/betterAuth.ts). Typed by its id only:
+ * nothing calls its endpoints through `auth.api`, and their inferred types
+ * cannot be named in this package's declarations.
+ */
+function terminalSignIn(): { id: 'device-authorization' } {
+  return deviceAuthorization({
+    verificationUri: '/device',
+    expiresIn: '10m',
+    interval: '5s',
+    validateClient: (id: string) => id === TERMINAL_CLIENT_ID,
+    schema: {
+      deviceCode: {
+        modelName: 'auth_device_codes',
+        fields: {
+          deviceCode: 'device_code',
+          userCode: 'user_code',
+          userId: 'user_id',
+          expiresAt: 'expires_at',
+          status: 'status',
+          lastPolledAt: 'last_polled_at',
+          pollingInterval: 'polling_interval',
+          clientId: 'client_id',
+          scope: 'scope',
+        },
+      },
+    },
+  }) as { id: 'device-authorization' };
 }
 
 /** The passkey or security key did not check its PIN or fingerprint. */

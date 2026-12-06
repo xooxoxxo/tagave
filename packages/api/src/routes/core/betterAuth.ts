@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieNames, type Auth } from '@tagave/auth';
 import { forwardSetCookies, getAuthHandle } from '../../middleware/auth.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
+import { devicePreHandler, finishDeviceResponse, isDevicePath, readDeviceRequest, DEVICE_PATHS } from './deviceAuth.js';
 
 /**
  * The Better Auth endpoints tagave uses; every other one answers 404 (deny
@@ -39,6 +40,12 @@ export const BETTER_AUTH_ALLOWED: ReadonlySet<string> = new Set([
   // The login service's answer (routes/oidc.ts starts every flow server-side:
   // /sign-in/social and /link-social stay off this list).
   'GET /callback/oidc',
+  // Terminal sign-in (deviceAuth.ts): approval needs a fresh step-up.
+  'POST /device/code',
+  'POST /device/token',
+  'GET /device',
+  'POST /device/approve',
+  'POST /device/deny',
 ]);
 
 const OIDC_CALLBACK = '/callback/oidc';
@@ -143,6 +150,11 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
   fastify.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',
+    preHandler: async (request: FastifyRequest, reply: FastifyReply) => {
+      const pathname = request.url.split('?')[0]!;
+      if (!betterAuthAllowed(request.method, pathname)) return;
+      await devicePreHandler(request, reply, pathname.slice('/api/auth'.length).replace(/\/+$/, ''));
+    },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const { auth } = getAuthHandle();
       const url = new URL(request.url, `${request.protocol}://${request.headers.host ?? 'localhost'}`);
@@ -169,10 +181,14 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         reply.header('retry-after', String(accountTries.retryAfterS(tryKey, tryAt)));
         return reply.status(429).send({ code: ACCOUNT_SIGN_IN_LIMITED, message: 'Too many wrong passwords for this account. Try again in 15 minutes.' });
       }
+      const device = isDevicePath(subPath) ? await readDeviceRequest(request, subPath, body) : null;
+      if (device && 'status' in device) return reply.status(device.status).send(device.body);
       const response = await auth.handler(
         new Request(url, { method: request.method, headers, ...(body !== undefined ? { body } : {}) }),
       );
       if (tryKey && response.ok) accountTries.release(tryKey, tryAt);
+      const text = response.body ? await response.text() : null;
+      const out = device && response.ok && text !== null ? await finishDeviceResponse(request, device, text) : text;
       reply.status(response.status);
       const isCallback = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '') === OIDC_CALLBACK;
       response.headers.forEach((value: string, key: string) => {
@@ -194,8 +210,9 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         }
         reply.header(key, value);
       });
-      forwardSetCookies(reply, response.headers);
-      return reply.send(response.body ? await response.text() : null);
+      // a terminal gets its token in the body and no cookie
+      if (subPath !== DEVICE_PATHS.token) forwardSetCookies(reply, response.headers);
+      return reply.send(out);
     },
   });
 }

@@ -8,6 +8,7 @@ import {
   type AuthHandle,
 } from '@tagave/auth';
 import { enforceRoutePermission } from '../permissions/guard.js';
+import { slideTerminalSession, terminalSlideDue } from '../lib/terminalSessions.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -160,6 +161,12 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
   if (u.disabledAt || u.removedAt) return;
   request.sessionId = response.session.id;
   request.user = toSessionUser(response.user);
+  // A terminal's session lasts a year from its last use, moved at most once a
+  // day; the kind and the end come with the session (no query for browsers).
+  const s = response.session as { clientKind?: unknown; expiresAt: Date | string };
+  if (s.clientKind === 'terminal' && terminalSlideDue(s.expiresAt)) {
+    await slideTerminalSession(getAuthHandle().sql, response.session.id);
+  }
 }
 
 /**
