@@ -20,7 +20,7 @@ You need a Cloudflare account (the free plan is enough) and a domain on it. The 
 
 1. **Create the tunnel.** In the Cloudflare dashboard, open **Networking › Tunnels** and press **Create a tunnel**. Give it a name. Cloudflare shows an install command with a long token in it. Copy only the token: the long string at the end of the command. You do not run the command: tagave runs `cloudflared` for you.
 2. **Add the route.** Open the tunnel, then **Routes › Add route › Published application**. Set **Subdomain** to `music`, **Domain** to `example.com`, leave the path empty, and set **Service URL** to `http://app:3000`. Press **Add route**.
-3. **Turn it on in tagave.** From the install folder:
+3. **Turn it on in tagave.** Open **Settings › Remote access**, paste the token and the address (`https://music.example.com`), and press **Turn on**. This needs the in-app updater ([From Settings](#from-settings)). Or, from the install folder:
 
    ```sh
    ./install-tagave.sh enable-tunnel --public-url https://music.example.com
@@ -42,6 +42,16 @@ It works on the roles `all` and `app`. The app's own port (`TAGAVE_PORT`, 3100) 
 `./install-tagave.sh disable-tunnel` removes the tunnel. It keeps the token file unless you add `--delete-data`, and it leaves `PUBLIC_URL` as it is. If Docker cannot remove `cloudflared`, it stops and changes nothing.
 
 Settings › Status shows **Tunnel** as passed once `cloudflared` is connected.
+
+### From Settings
+
+**Turn on** makes the same changes as `enable-tunnel`, listed on the page before you press it. The token goes only to `secrets/tunnel-token`.
+
+- **The address check.** Before tagave changes its address, it asks `https://music.example.com/api/v1/tunnel/proof` for an answer only this install can give. If the address answers with something else, nothing changes. Behind Cloudflare Access, let `/api/v1/tunnel/proof` through Access, or use `enable-tunnel`.
+- **Sign-in.** **Turn on** and **Turn off** ask for your password or passkey again in this session. A move to a new host name (**Turn on**, **Change address**, **Turn off**) needs a password on your account: passkeys work only at their own host name, and a login service (OIDC) does not count.
+- **Replace token.** The new token runs on a second, temporary `cloudflared` first. The running one is replaced only once the new one connects, and from then on the new token is kept.
+- **Change address.** With the token field empty, the saved token is kept.
+- **Turn off** asks for **Address after**: the address from before the tunnel, or empty when `enable-tunnel` turned it on. tagave switches to that address and keeps `cloudflared` running. Sign in there within 10 minutes and open Settings › Remote access: only then does tagave stop `cloudflared`, and delete the token if you ticked **Delete the saved token**. With no sign-in in time, the tunnel address is put back.
 
 ### Finish setup
 
