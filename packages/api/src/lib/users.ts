@@ -129,9 +129,10 @@ export const OWNER_NEEDS_LOCAL = 'An owner needs a password or a passkey. Send t
 
 const LAST_OWNER = 'tagave needs at least one owner who can sign in. Make someone else an owner first.';
 
-/** End every way in: sessions (new and legacy), trusted devices, step-ups. */
+/** End every way in: sessions (new and legacy), terminal sign-ins not yet taken, trusted devices, step-ups. */
 async function signOutEverywhere(tx: postgres.TransactionSql, userId: string): Promise<void> {
   await tx`delete from auth_sessions where user_id = ${userId}`;
+  await tx`delete from auth_device_codes where user_id = ${userId}`;
   await tx`delete from sessions where user_id = ${userId}`;
   await tx`delete from auth_trusted_devices where user_id = ${userId}`;
   await tx`delete from auth_verifications where identifier like 'trust-device-%' and value = ${userId}`;

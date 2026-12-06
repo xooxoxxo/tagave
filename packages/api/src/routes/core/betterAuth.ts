@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieNames, type Auth } from '@tagave/auth';
-import { forwardSetCookies, getAuthHandle } from '../../middleware/auth.js';
+import {
+  bearerSessionToken,
+  forwardSetCookies,
+  getAuthHandle,
+  hasBearer,
+  rawPath,
+  refuseCookieAndBearer,
+} from '../../middleware/auth.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
-import { devicePreHandler, finishDeviceResponse, isDevicePath, readDeviceRequest, DEVICE_PATHS } from './deviceAuth.js';
+import { deviceGuard, finishDeviceResponse, isDevicePath, readDeviceRequest, DEVICE_PATHS } from './deviceAuth.js';
 
 /**
  * The Better Auth endpoints tagave uses; every other one answers 404 (deny
@@ -78,6 +85,36 @@ export function betterAuthAllowed(method: string, pathname: string): boolean {
   return BETTER_AUTH_ALLOWED.has(`${method} ${path.replace(/\/+$/, '') || '/'}`);
 }
 
+async function isTerminalToken(token: string | null): Promise<boolean> {
+  if (!token) return false;
+  const [row] = await getAuthHandle().sql<Array<{ kind: string }>>`
+    select client_kind as kind from auth_sessions where token = ${token}`;
+  return row?.kind === 'terminal';
+}
+
+const SESSION_ANSWERS: ReadonlySet<string> = new Set(['/get-session', '/list-sessions']);
+
+/**
+ * A session's token is its key: get-session and list-sessions answer without
+ * it (the browser holds its own in an httpOnly cookie; a terminal got its own
+ * once, from /device/token).
+ */
+export function withoutSessionTokens(subPath: string, text: string | null): string | null {
+  if (text === null || !SESSION_ANSWERS.has(subPath)) return text;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const strip = (s: unknown) => {
+    if (s && typeof s === 'object' && !Array.isArray(s)) delete (s as Record<string, unknown>).token;
+  };
+  if (Array.isArray(body)) body.forEach(strip);
+  else if (body && typeof body === 'object') strip((body as Record<string, unknown>).session);
+  return JSON.stringify(body);
+}
+
 /**
  * Wrong passwords per account, from any address: Better Auth limits sign-in
  * per client address only, and a client on the LAN can name any address in
@@ -150,14 +187,14 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
   fastify.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',
-    preHandler: async (request: FastifyRequest, reply: FastifyReply) => {
-      const pathname = request.url.split('?')[0]!;
-      if (!betterAuthAllowed(request.method, pathname)) return;
-      await devicePreHandler(request, reply, pathname.slice('/api/auth'.length).replace(/\/+$/, ''));
-    },
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const { auth } = getAuthHandle();
       const url = new URL(request.url, `${request.protocol}://${request.headers.host ?? 'localhost'}`);
+      // one path for every check and for Better Auth: the canonical one
+      // (the root hook refuses the others first; this is the backstop)
+      if (rawPath(request.url) !== url.pathname) {
+        return reply.status(400).send({ status: 400, title: 'Bad Request', detail: 'Use the canonical path.' });
+      }
       if (!betterAuthAllowed(request.method, url.pathname)) {
         return reply.status(404).send({ status: 404, title: 'Not Found', detail: 'Not available on tagave' });
       }
@@ -175,6 +212,12 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       headers.delete('content-length');
       // a hit is taken before the try (tries at once cannot all pass) and handed back when it succeeds
       const subPath = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '');
+      // A bearer is a terminal's session, never a browser's, and never beside a cookie.
+      refuseCookieAndBearer(request);
+      if (hasBearer(request) && !(await isTerminalToken(bearerSessionToken(request)))) {
+        return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
+      }
+      await deviceGuard(request, reply, subPath);
       const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);
       const tryAt = Date.now();
       if (tryKey && !accountTries.allow(tryKey, tryAt)) {
@@ -188,7 +231,9 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       );
       if (tryKey && response.ok) accountTries.release(tryKey, tryAt);
       const text = response.body ? await response.text() : null;
-      const out = device && response.ok && text !== null ? await finishDeviceResponse(request, device, text) : text;
+      const out = device && response.ok && text !== null
+        ? await finishDeviceResponse(request, device, text)
+        : withoutSessionTokens(subPath, text);
       reply.status(response.status);
       const isCallback = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '') === OIDC_CALLBACK;
       response.headers.forEach((value: string, key: string) => {

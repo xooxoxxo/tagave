@@ -205,6 +205,11 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
         '/device/code': { window: 10, max: 3 },
         '/device/approve': { window: 10, max: 3 },
         '/device/deny': { window: 10, max: 3 },
+        // Better Auth's window restarts only after a quiet window, so the
+        // default (100 per 10 s) stops a terminal polling every 5 s after
+        // ~8 minutes. The plugin's slow_down paces each code; this only
+        // stops a flood (more than 5 calls with no 1 s gap, per address).
+        '/device/token': { window: 1, max: 5 },
       },
     },
     advanced: {

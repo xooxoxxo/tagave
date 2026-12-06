@@ -3,20 +3,28 @@
  * code, a signed-in person with a fresh step-up approves it in the browser,
  * and the terminal's poll returns a session token. Those sessions are marked
  * `terminal`, carry the name the terminal sent, and last 365 days, sliding.
+ * Approve and deny pass one guard, on the canonical path only (checked over a
+ * real socket: inject normalises the path).
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
-import type { AuthHandle } from '@tagave/auth';
-import { TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
+import { createAuth, lastVerifiedAt, readAuthEnv, type AuthHandle } from '@tagave/auth';
+import { TEST_APP_SECRET, TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 import { createTestUser, type TestUser } from '../../testkit/users.js';
 import { changeUser } from '../../lib/users.js';
+import { createSimilarArtistsRoutes } from '../music/similarArtists.js';
 import { STEP_UP_REQUIRED } from './stepUp.js';
+import { resetDeviceDecisionLimits, DEVICE_DECISIONS_PER_PERSON } from './deviceAuth.js';
 
 const url = process.env.TEST_DATABASE_URL;
 
 const GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The title the web app's step-up hook waits for (web/src/features/settings/users/useStepUpAction.tsx). */
+const WEB_STEP_UP_TITLE = 'Step-up required';
 
 const PLAYER_ENV = {
   TAGAVE_PLAYER_URL: 'http://127.0.0.1:9',
@@ -35,6 +43,62 @@ interface CodeResponse {
   interval: number;
 }
 
+/** The calls a test makes, against one app. */
+function client(app: () => FastifyInstance) {
+  const json = { 'content-type': 'application/json' };
+  const browser = (u: TestUser) => ({ ...json, origin: TEST_PUBLIC_URL, cookie: u.cookie });
+  const at = (ip?: string) => (ip ? { remoteAddress: ip } : {});
+  const c = {
+    requestCode: (payload: object, ip?: string) =>
+      app().inject({ method: 'POST', url: '/api/auth/device/code', headers: json, payload, ...at(ip) }),
+    claim: (u: TestUser, userCode: string) =>
+      app().inject({ method: 'GET', url: `/api/auth/device?user_code=${encodeURIComponent(userCode)}`, headers: { origin: TEST_PUBLIC_URL, cookie: u.cookie } }),
+    approve: (u: TestUser, userCode: string, ip?: string) =>
+      app().inject({ method: 'POST', url: '/api/auth/device/approve', headers: browser(u), payload: { userCode }, ...at(ip) }),
+    deny: (u: TestUser, userCode: string, ip?: string) =>
+      app().inject({ method: 'POST', url: '/api/auth/device/deny', headers: browser(u), payload: { userCode }, ...at(ip) }),
+    poll: (deviceCode: string, clientId = 'tagave-cli') =>
+      app().inject({ method: 'POST', url: '/api/auth/device/token', headers: json, payload: { grant_type: GRANT, device_code: deviceCode, client_id: clientId } }),
+    me: (token: string) =>
+      app().inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${token}` } }),
+    async newCode(clientName?: string): Promise<CodeResponse> {
+      const res = await c.requestCode({ client_id: 'tagave-cli', ...(clientName !== undefined ? { client_name: clientName } : {}) });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as CodeResponse;
+    },
+    /** code → claim → approve → token, as `u`; returns the access token. */
+    async signInTerminal(u: TestUser, clientName?: string): Promise<string> {
+      const code = await c.newCode(clientName);
+      expect((await c.claim(u, code.user_code)).statusCode).toBe(200);
+      const ok = await c.approve(u, code.user_code);
+      expect(ok.statusCode, ok.body).toBe(200);
+      const res = await c.poll(code.device_code);
+      expect(res.statusCode, res.body).toBe(200);
+      return (res.json() as { access_token: string }).access_token;
+    },
+  };
+  return c;
+}
+
+/** One request over a real socket, the path sent exactly as given. */
+function raw(port: number, method: string, path: string, headers: Record<string, string>, body?: object): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    const req = httpRequest(
+      { host: '127.0.0.1', port, method, path, headers: { ...headers, ...(data ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(data)) } : {}) } },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => { text += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+      },
+    );
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
 describe.skipIf(!url)('device-code sign-in (integration)', () => {
   let admin: postgres.Sql;
   let db: { url: string; name: string };
@@ -42,40 +106,9 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
   let app: FastifyInstance;
   let sql: postgres.Sql;
   let owner: TestUser;
+  let port = 0;
   const savedEnv: Record<string, string | undefined> = {};
-
-  const json = { 'content-type': 'application/json' };
-  const browser = (u: TestUser) => ({ ...json, origin: TEST_PUBLIC_URL, cookie: u.cookie });
-
-  const requestCode = (payload: object) =>
-    app.inject({ method: 'POST', url: '/api/auth/device/code', headers: json, payload });
-  const claim = (u: TestUser, userCode: string) =>
-    app.inject({ method: 'GET', url: `/api/auth/device?user_code=${encodeURIComponent(userCode)}`, headers: { origin: TEST_PUBLIC_URL, cookie: u.cookie } });
-  const approve = (u: TestUser, userCode: string) =>
-    app.inject({ method: 'POST', url: '/api/auth/device/approve', headers: browser(u), payload: { userCode } });
-  const deny = (u: TestUser, userCode: string) =>
-    app.inject({ method: 'POST', url: '/api/auth/device/deny', headers: browser(u), payload: { userCode } });
-  const poll = (deviceCode: string, clientId = 'tagave-cli') =>
-    app.inject({ method: 'POST', url: '/api/auth/device/token', headers: json, payload: { grant_type: GRANT, device_code: deviceCode, client_id: clientId } });
-  const me = (token: string) =>
-    app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${token}` } });
-
-  async function newCode(clientName?: string): Promise<CodeResponse> {
-    const res = await requestCode({ client_id: 'tagave-cli', ...(clientName !== undefined ? { client_name: clientName } : {}) });
-    expect(res.statusCode, res.body).toBe(200);
-    return res.json() as CodeResponse;
-  }
-
-  /** code → claim → approve → token, as `u`; returns the access token. */
-  async function signInTerminal(u: TestUser, clientName?: string): Promise<string> {
-    const code = await newCode(clientName);
-    expect((await claim(u, code.user_code)).statusCode).toBe(200);
-    const ok = await approve(u, code.user_code);
-    expect(ok.statusCode, ok.body).toBe(200);
-    const res = await poll(code.device_code);
-    expect(res.statusCode, res.body).toBe(200);
-    return (res.json() as { access_token: string }).access_token;
-  }
+  const c = client(() => app);
 
   const sessionRow = async (token: string) =>
     (await sql<Array<{ id: string; client_kind: string; client_name: string | null; expires_at: Date }>>`
@@ -91,9 +124,20 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     await migrateAll(db.url);
     handle = testAuth(db.url);
     sql = handle.sql;
-    app = await buildAuthApp(handle);
+    app = await buildAuthApp(handle, async (instance) => {
+      await instance.register(createSimilarArtistsRoutes, { prefix: '/api/v1' });
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    port = (app.server.address() as AddressInfo).port;
     owner = await createTestUser(handle, { role: 'owner', name: 'Ada Owner' });
+    // a module whose switch is step-up protected (similar artists)
+    await sql`insert into libraries (owner_user_id, name, settings) values (${owner.userId}, 'Shared', '{}')`;
+    await sql`insert into installed_modules (id, enabled, enabled_at) values ('similar-artists', true, now()) on conflict (id) do nothing`;
   }, 60_000);
+
+  beforeEach(() => {
+    resetDeviceDecisionLimits();
+  });
 
   afterEach(() => {
     vi.useRealTimers();
@@ -111,45 +155,46 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
   });
 
   it('code → approve → token: the token reads /api/v1/auth/me', async () => {
-    const code = await newCode('tagave on studio');
+    const code = await c.newCode('tagave on studio');
     expect(code).toMatchObject({ expires_in: 600, interval: 5 });
     expect(code.verification_uri).toBe(`${TEST_PUBLIC_URL}/device`);
     expect(code.verification_uri_complete).toBe(`${TEST_PUBLIC_URL}/device?user_code=${code.user_code}`);
 
     // before approval the terminal waits
-    const pending = await poll(code.device_code);
+    const pending = await c.poll(code.device_code);
     expect(pending.statusCode).toBe(400);
     expect(pending.json().error).toBe('authorization_pending');
 
-    const seen = await claim(owner, code.user_code);
+    const seen = await c.claim(owner, code.user_code);
     expect(seen.statusCode).toBe(200);
     expect(seen.json()).toMatchObject({ status: 'pending', client_id: 'tagave-cli', client_name: 'tagave on studio' });
-    expect((await approve(owner, code.user_code)).statusCode).toBe(200);
+    expect((await c.approve(owner, code.user_code)).statusCode).toBe(200);
 
     // the next poll comes after the interval
     await sql`update auth_device_codes set last_polled_at = now() - interval '10 seconds' where device_code = ${code.device_code}`;
-    const res = await poll(code.device_code);
+    const res = await c.poll(code.device_code);
     expect(res.statusCode, res.body).toBe(200);
     const body = res.json() as { access_token: string; token_type: string; expires_in: number };
     expect(body.access_token).toMatch(/\S{20,}/);
     expect(body.token_type).toBe('Bearer');
-    expect(body.expires_in).toBeGreaterThan(364 * 24 * 60 * 60);
+    // the 365-day end, as the session has it
+    expect(Math.abs(body.expires_in - 31_536_000)).toBeLessThanOrEqual(5);
     // the token only ever travels in the body
     expect(res.headers['set-auth-token']).toBeUndefined();
     expect(res.headers['set-cookie']).toBeUndefined();
 
-    const who = await me(body.access_token);
+    const who = await c.me(body.access_token);
     expect(who.statusCode).toBe(200);
     expect(who.json().user).toMatchObject({ id: owner.userId });
 
     // one use only
-    const again = await poll(code.device_code);
+    const again = await c.poll(code.device_code);
     expect(again.statusCode).toBe(400);
     expect(again.json().error).toBe('invalid_grant');
   });
 
   it('terminal session marked: kind, name, a year', async () => {
-    const token = await signInTerminal(owner, 'tagave on studio');
+    const token = await c.signInTerminal(owner, 'tagave on studio');
     const row = await sessionRow(token);
     expect(row).toMatchObject({ client_kind: 'terminal', client_name: 'tagave on studio' });
     expect(row!.expires_at.getTime()).toBeGreaterThan(Date.now() + 364 * DAY_MS);
@@ -160,93 +205,322 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
   });
 
   it('client name: trimmed, at most 60 characters, "tagave CLI" when absent', async () => {
-    const long = await sessionRow(await signInTerminal(owner, `   ${'x'.repeat(80)}   `));
+    const long = await sessionRow(await c.signInTerminal(owner, `   ${'x'.repeat(80)}   `));
     expect(long!.client_name).toBe('x'.repeat(60));
-    const none = await sessionRow(await signInTerminal(owner));
+    const none = await sessionRow(await c.signInTerminal(owner));
     expect(none!.client_name).toBe('tagave CLI');
-    const blank = await sessionRow(await signInTerminal(owner, '   '));
+    const blank = await sessionRow(await c.signInTerminal(owner, '   '));
     expect(blank!.client_name).toBe('tagave CLI');
   });
 
   it('sliding expiry: a terminal session moves to a year again, at most once a day', async () => {
-    const token = await signInTerminal(owner, 'slide');
+    const token = await c.signInTerminal(owner, 'slide');
     await sql`update auth_sessions set expires_at = now() + interval '200 days' where token = ${token}`;
-    expect((await me(token)).statusCode).toBe(200);
+    expect((await c.me(token)).statusCode).toBe(200);
     const moved = (await sessionRow(token))!.expires_at.getTime();
     expect(moved).toBeGreaterThan(Date.now() + 364 * DAY_MS);
 
     // within the day: left alone
     await sql`update auth_sessions set expires_at = now() + interval '364 days 12 hours' where token = ${token}`;
     const before = (await sessionRow(token))!.expires_at.getTime();
-    expect((await me(token)).statusCode).toBe(200);
+    expect((await c.me(token)).statusCode).toBe(200);
     expect((await sessionRow(token))!.expires_at.getTime()).toBe(before);
   });
 
   it('approve needs a fresh step-up', async () => {
     const stale = await createTestUser(handle, { role: 'listener', name: 'Stale' });
     await sql`update auth_sessions set created_at = now() - interval '10 minutes' where user_id = ${stale.userId}`;
-    const code = await newCode('tagave on laptop');
-    expect((await claim(stale, code.user_code)).statusCode).toBe(200);
-    const res = await approve(stale, code.user_code);
+    const code = await c.newCode('tagave on laptop');
+    expect((await c.claim(stale, code.user_code)).statusCode).toBe(200);
+    const res = await c.approve(stale, code.user_code);
     expect(res.statusCode).toBe(403);
     expect(res.json().title).toBe(STEP_UP_REQUIRED);
     const [row] = await sql<Array<{ status: string }>>`select status from auth_device_codes where device_code = ${code.device_code}`;
     expect(row!.status).toBe('pending');
   });
 
-  it('approve without a session is 401', async () => {
-    const code = await newCode();
-    const res = await app.inject({ method: 'POST', url: '/api/auth/device/approve', headers: { ...json, origin: TEST_PUBLIC_URL }, payload: { userCode: code.user_code } });
-    expect(res.statusCode).toBe(401);
+  it('a code claimed by someone else is refused before Better Auth', async () => {
+    const other = await createTestUser(handle, { role: 'listener', name: 'Other' });
+    const code = await c.newCode();
+    expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
+    expect((await c.approve(other, code.user_code)).statusCode).toBe(403);
+    expect((await c.deny(other, code.user_code)).statusCode).toBe(403);
+    const [row] = await sql<Array<{ status: string }>>`select status from auth_device_codes where device_code = ${code.device_code}`;
+    expect(row!.status).toBe('pending');
   });
 
   it('deny: the token call answers access_denied', async () => {
-    const code = await newCode('tagave on denied');
-    expect((await claim(owner, code.user_code)).statusCode).toBe(200);
-    expect((await deny(owner, code.user_code)).statusCode).toBe(200);
-    const res = await poll(code.device_code);
+    const code = await c.newCode('tagave on denied');
+    expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
+    expect((await c.deny(owner, code.user_code)).statusCode).toBe(200);
+    const res = await c.poll(code.device_code);
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('access_denied');
   });
 
   it('expired: after 10 minutes the token call answers expired_token', async () => {
-    const code = await newCode();
+    const code = await c.newCode();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + 11 * 60 * 1000);
-    const res = await poll(code.device_code);
+    const res = await c.poll(code.device_code);
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('expired_token');
   });
 
+  it('expired codes are deleted when a code is issued', async () => {
+    const old = await c.newCode();
+    await sql`update auth_device_codes set expires_at = now() - interval '2 minutes' where device_code = ${old.device_code}`;
+    await c.newCode();
+    expect(await sql`select 1 from auth_device_codes where device_code = ${old.device_code}`).toHaveLength(0);
+  });
+
   it('unknown client is 400', async () => {
-    const res = await requestCode({ client_id: 'x' });
+    const res = await c.requestCode({ client_id: 'x' });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('invalid_client');
   });
 
   it('a code cannot be bound to someone up front', async () => {
-    const res = await requestCode({ client_id: 'tagave-cli', user_id: owner.userId });
+    const res = await c.requestCode({ client_id: 'tagave-cli', user_id: owner.userId });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('invalid_request');
   });
 
   it('disabled person: their terminal session goes, the token is then 401', async () => {
     const person = await createTestUser(handle, { role: 'listener', name: 'Turned Off' });
-    const token = await signInTerminal(person, 'tagave on pi');
-    expect((await me(token)).statusCode).toBe(200);
+    const token = await c.signInTerminal(person, 'tagave on pi');
+    expect((await c.me(token)).statusCode).toBe(200);
     await changeUser(sql, owner.userId, person.userId, { disabled: true });
     expect(await sessionRow(token)).toBeUndefined();
-    expect((await me(token)).statusCode).toBe(401);
+    expect((await c.me(token)).statusCode).toBe(401);
   });
 
-  it('audit: approvals and denials are written', async () => {
-    const rows = await sql<Array<{ action: string; actor_user_id: string; payload: { clientName?: string } }>>`
-      select action, actor_user_id, payload from audit_log where action like 'device_auth.%' order by at`;
-    const approved = rows.filter((r) => r.action === 'device_auth.approved');
-    const denied = rows.filter((r) => r.action === 'device_auth.denied');
-    expect(approved.length).toBeGreaterThan(0);
-    expect(denied).toHaveLength(1);
-    expect(approved[0]).toMatchObject({ actor_user_id: owner.userId, payload: { clientName: 'tagave on studio' } });
-    expect(denied[0]).toMatchObject({ actor_user_id: owner.userId, payload: { clientName: 'tagave on denied' } });
+  it('disabled between approval and redemption: no token', async () => {
+    const person = await createTestUser(handle, { role: 'listener', name: 'Off Before Token' });
+    const code = await c.newCode('tagave on late');
+    expect((await c.claim(person, code.user_code)).statusCode).toBe(200);
+    expect((await c.approve(person, code.user_code)).statusCode).toBe(200);
+    await changeUser(sql, owner.userId, person.userId, { disabled: true });
+    const res = await c.poll(code.device_code);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('invalid_grant');
+    expect(res.json()).not.toHaveProperty('access_token');
+    expect(await sql`select 1 from auth_sessions where user_id = ${person.userId}`).toHaveLength(0);
   });
+
+  it('a person turned off after approving cannot redeem even if the code survives', async () => {
+    const person = await createTestUser(handle, { role: 'listener', name: 'Raced' });
+    const code = await c.newCode();
+    expect((await c.claim(person, code.user_code)).statusCode).toBe(200);
+    expect((await c.approve(person, code.user_code)).statusCode).toBe(200);
+    // the account goes off without the sign-out sweep (a race)
+    await sql`update users set disabled_at = now() where id = ${person.userId}`;
+    const res = await c.poll(code.device_code);
+    expect(res.statusCode).not.toBe(200);
+    expect(res.json()).not.toHaveProperty('access_token');
+    expect(await sql`select 1 from auth_sessions where user_id = ${person.userId} and client_kind = 'terminal'`).toHaveLength(0);
+  });
+
+  it('audit: an approval and a denial each write a row naming the code', async () => {
+    const auditor = await createTestUser(handle, { role: 'listener', name: 'Auditor' });
+    const yes = await c.newCode('tagave on yes');
+    const no = await c.newCode('tagave on no');
+    const [yesRow] = await sql<Array<{ id: string }>>`select id from auth_device_codes where device_code = ${yes.device_code}`;
+    const [noRow] = await sql<Array<{ id: string }>>`select id from auth_device_codes where device_code = ${no.device_code}`;
+    expect((await c.claim(auditor, yes.user_code)).statusCode).toBe(200);
+    expect((await c.claim(auditor, no.user_code)).statusCode).toBe(200);
+    expect((await c.approve(auditor, yes.user_code)).statusCode).toBe(200);
+    expect((await c.deny(auditor, no.user_code)).statusCode).toBe(200);
+    const rows = await sql<Array<{ action: string; subject_type: string; subject_id: string; payload: { clientName?: string } }>>`
+      select action, subject_type, subject_id, payload from audit_log
+       where actor_user_id = ${auditor.userId} and action like 'device_auth.%' order by at`;
+    expect(rows).toEqual([
+      { action: 'device_auth.approved', subject_type: 'device_code', subject_id: yesRow!.id, payload: { clientName: 'tagave on yes' } },
+      { action: 'device_auth.denied', subject_type: 'device_code', subject_id: noRow!.id, payload: { clientName: 'tagave on no' } },
+    ]);
+  });
+
+  describe('terminals never pass step-up by being new', () => {
+    const putSetting = (token: string) =>
+      app.inject({ method: 'PUT', url: '/api/v1/settings/similar-artists', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, payload: { enabled: false } });
+
+    it('a new terminal session has no verification and is refused; an explicit re-verification counts', async () => {
+      const token = await c.signInTerminal(owner, 'tagave on new');
+      const session = await sessionRow(token);
+      expect(await lastVerifiedAt(sql, session!.id)).toBeNull();
+      const refused = await putSetting(token);
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json().title).toBe(WEB_STEP_UP_TITLE);
+
+      const at = new Date();
+      await sql`insert into auth_step_ups (session_id, user_id, method, verified_at) values (${session!.id}, ${owner.userId}, 'password', ${at})`;
+      expect((await lastVerifiedAt(sql, session!.id))!.getTime()).toBe(at.getTime());
+      const ok = await putSetting(token);
+      expect(ok.statusCode, ok.body).toBe(200);
+    });
+
+    it('a browser sign-in still counts as a verification', async () => {
+      const [row] = await sql<Array<{ id: string; created_at: Date }>>`
+        select id, created_at from auth_sessions where user_id = ${owner.userId} and client_kind = 'browser' order by created_at limit 1`;
+      expect((await lastVerifiedAt(sql, row!.id))!.getTime()).toBe(row!.created_at.getTime());
+    });
+  });
+
+  describe('approve and deny over a real socket', () => {
+    const post = (path: string, headers: Record<string, string>, userCode: string) =>
+      raw(port, 'POST', path, { origin: TEST_PUBLIC_URL, ...headers }, { userCode });
+
+    it('a dot-segment, doubled-slash or encoded-dot path is 400 and approves nothing', async () => {
+      const code = await c.newCode();
+      expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
+      for (const path of [
+        '/api/auth/./device/approve',
+        '/api/auth/x/../device/approve',
+        '/api/auth//device/approve',
+        '/api/auth/%2e/device/approve',
+        '/api/x/../auth/device/approve',
+      ]) {
+        const res = await post(path, { cookie: owner.cookie }, code.user_code);
+        expect(res.status, path).toBe(400);
+      }
+      const [row] = await sql<Array<{ id: string; status: string }>>`select id, status from auth_device_codes where device_code = ${code.device_code}`;
+      expect(row!.status).toBe('pending');
+      expect(await sql`select 1 from audit_log where subject_id = ${row!.id}`).toHaveLength(0);
+    });
+
+    it('anonymous → 401; stale → 403 Step-up required; a terminal bearer → 403; fresh → ok', async () => {
+      const code = await c.newCode();
+      expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
+
+      expect((await post('/api/auth/device/approve', {}, code.user_code)).status).toBe(401);
+
+      const stale = await createTestUser(handle, { role: 'listener', name: 'Stale Socket' });
+      await sql`update auth_sessions set created_at = now() - interval '10 minutes' where user_id = ${stale.userId}`;
+      const staleCode = await c.newCode();
+      expect((await c.claim(stale, staleCode.user_code)).statusCode).toBe(200);
+      const staleRes = await post('/api/auth/device/approve', { cookie: stale.cookie }, staleCode.user_code);
+      expect(staleRes.status).toBe(403);
+      expect(JSON.parse(staleRes.body)).toMatchObject({ status: 403, title: WEB_STEP_UP_TITLE });
+
+      const terminal = await c.signInTerminal(owner, 'tagave on bearer');
+      const viaBearer = await post('/api/auth/device/approve', { authorization: `Bearer ${terminal}` }, code.user_code);
+      expect(viaBearer.status).toBe(403);
+      const viaBoth = await post('/api/auth/device/approve', { cookie: owner.cookie, authorization: `Bearer ${terminal}` }, code.user_code);
+      expect(viaBoth.status).toBe(400);
+      const [pending] = await sql<Array<{ status: string }>>`select status from auth_device_codes where device_code = ${code.device_code}`;
+      expect(pending!.status).toBe('pending');
+
+      const ok = await post('/api/auth/device/approve', { cookie: owner.cookie }, code.user_code);
+      expect(ok.status, ok.body).toBe(200);
+      const [approved] = await sql<Array<{ status: string }>>`select status from auth_device_codes where device_code = ${code.device_code}`;
+      expect(approved!.status).toBe('approved');
+    });
+  });
+});
+
+describe.skipIf(!url)('device-code sign-in with the rate limiter on (integration)', () => {
+  let admin: postgres.Sql;
+  let db: { url: string; name: string };
+  let handle: AuthHandle;
+  let app: FastifyInstance;
+  let sql: postgres.Sql;
+  let owner: TestUser;
+  const savedEnv: Record<string, string | undefined> = {};
+  const c = client(() => app);
+
+  beforeAll(async () => {
+    for (const [k, v] of Object.entries(PLAYER_ENV)) {
+      savedEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    admin = postgres(url!, { max: 1, onnotice: () => undefined });
+    db = await createScratchDb(url!, admin);
+    await migrateAll(db.url);
+    handle = createAuth({
+      env: readAuthEnv({ APP_SECRET: TEST_APP_SECRET, PUBLIC_URL: TEST_PUBLIC_URL }),
+      databaseUrl: db.url,
+      rateLimit: true,
+      maxConnections: 4,
+    });
+    sql = handle.sql;
+    app = await buildAuthApp(handle);
+    owner = await createTestUser(handle, { role: 'owner', name: 'Limited Owner' });
+  }, 60_000);
+
+  beforeEach(() => {
+    resetDeviceDecisionLimits();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  afterAll(async () => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await app?.close();
+    await handle?.close();
+    if (db) await admin.unsafe(`drop database if exists ${db.name} with (force)`).catch(() => undefined);
+    await admin.end({ timeout: 2 });
+  });
+
+  it('code issue: three per ten seconds per address', async () => {
+    for (let i = 0; i < 3; i++) {
+      expect((await c.requestCode({ client_id: 'tagave-cli' }, '10.1.0.1')).statusCode).toBe(200);
+    }
+    expect((await c.requestCode({ client_id: 'tagave-cli' }, '10.1.0.1')).statusCode).toBe(429);
+    // another address is not held up
+    expect((await c.requestCode({ client_id: 'tagave-cli' }, '10.1.0.2')).statusCode).toBe(200);
+  });
+
+  it('approve and deny: ten decisions per person, from any address', async () => {
+    const person = await createTestUser(handle, { role: 'listener', name: 'Decider' });
+    for (let i = 0; i < DEVICE_DECISIONS_PER_PERSON; i++) {
+      const ip = `10.2.0.${i + 1}`;
+      const res = i % 2 === 0 ? await c.approve(person, 'NOSUCHCD', ip) : await c.deny(person, 'NOSUCHCD', ip);
+      expect(res.statusCode, `try ${i + 1}`).toBe(400);
+    }
+    expect((await c.approve(person, 'NOSUCHCD', '10.2.1.1')).statusCode).toBe(429);
+    expect((await c.deny(person, 'NOSUCHCD', '10.2.1.2')).statusCode).toBe(429);
+    // someone else is not held up
+    expect((await c.deny(owner, 'NOSUCHCD', '10.2.1.3')).statusCode).toBe(400);
+  });
+
+  it('faster than the interval: slow_down', async () => {
+    const code = await c.newCode();
+    expect((await c.poll(code.device_code)).json().error).toBe('authorization_pending');
+    expect((await c.poll(code.device_code)).json().error).toBe('slow_down');
+  });
+
+  it('polling every 5 s for the whole 10 minutes is never limited, and ends with the token', async () => {
+    const code = await c.newCode('tagave on patient');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    let polls = 0;
+    for (let t = 0; t <= 590_000; t += 5_000) {
+      vi.setSystemTime(start + t);
+      const res = await c.poll(code.device_code);
+      polls++;
+      expect(res.statusCode, `poll at ${t / 1000}s`).toBe(400);
+      expect(res.json().error, `poll at ${t / 1000}s`).toBe('authorization_pending');
+    }
+    expect(polls).toBe(119);
+
+    vi.setSystemTime(start + 592_000);
+    expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
+    const [session] = await sql<Array<{ id: string }>>`
+      select id from auth_sessions where user_id = ${owner.userId} and client_kind = 'browser' order by created_at limit 1`;
+    // the owner re-verifies just now (fake clock)
+    await sql`insert into auth_step_ups (session_id, user_id, method, verified_at) values (${session!.id}, ${owner.userId}, 'password', ${new Date()})
+              on conflict (session_id) do update set verified_at = excluded.verified_at`;
+    const ok = await c.approve(owner, code.user_code);
+    expect(ok.statusCode, ok.body).toBe(200);
+
+    vi.setSystemTime(start + 595_000);
+    const res = await c.poll(code.device_code);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().access_token).toEqual(expect.any(String));
+  }, 120_000);
 });

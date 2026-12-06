@@ -52,7 +52,7 @@ export async function stepUpMethods(sql: postgres.Sql, userId: string, passkeysU
 /** When this session last proved its owner: the later of its sign-in and its last re-verification. */
 export async function lastVerifiedAt(sql: postgres.Sql, sessionId: string): Promise<Date | null> {
   const [row] = await sql<Array<{ at: Date | null }>>`
-    select greatest(s.created_at, su.verified_at) as at
+    select greatest(case when s.client_kind = 'terminal' then null else s.created_at end, su.verified_at) as at
       from auth_sessions s left join auth_step_ups su on su.session_id = s.id
      where s.id = ${sessionId}`;
   return row?.at ? new Date(row.at) : null;

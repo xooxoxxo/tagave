@@ -8,6 +8,7 @@ import {
   type AuthHandle,
 } from '@tagave/auth';
 import { enforceRoutePermission } from '../permissions/guard.js';
+import { ApiError } from './errorHandler.js';
 import { slideTerminalSession, terminalSlideDue } from '../lib/terminalSessions.js';
 
 declare module 'fastify' {
@@ -15,6 +16,8 @@ declare module 'fastify' {
     user?: SessionUser | undefined;
     /** The Better Auth session id (auth_sessions.id). */
     sessionId?: string | undefined;
+    /** What kind of client holds that session: a browser (cookie) or a terminal (bearer). */
+    clientKind?: 'browser' | 'terminal' | undefined;
   }
 }
 
@@ -70,8 +73,64 @@ function hasSessionCookie(request: FastifyRequest): boolean {
 }
 
 /** `Authorization: Bearer <session token>`, as the tagave CLI sends it. */
-function hasBearer(request: FastifyRequest): boolean {
+export function hasBearer(request: FastifyRequest): boolean {
   return /^Bearer\s+\S+$/i.test(request.headers.authorization ?? '');
+}
+
+/** The session row's token a bearer names: the raw token, or the signed cookie value (`token.signature`). */
+export function bearerSessionToken(request: FastifyRequest): string | null {
+  const m = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? '');
+  if (!m) return null;
+  let value = m[1]!;
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    // kept as sent
+  }
+  return value.split('.')[0] || null;
+}
+
+export const COOKIE_AND_BEARER = 'Send a session cookie or a bearer token, not both.';
+
+/** A request may carry one session: a cookie (browser) or a bearer (terminal). */
+export function refuseCookieAndBearer(request: FastifyRequest): void {
+  if (hasSessionCookie(request) && hasBearer(request)) throw new ApiError(400, 'Bad Request', COOKIE_AND_BEARER);
+}
+
+/**
+ * The path as sent, before the query. A path with `.` or `..` segments, a
+ * doubled slash or a backslash is not the path it reaches once resolved
+ * (new URL), so Better Auth's routes refuse it outright.
+ */
+export function rawPath(url: string): string {
+  const q = url.indexOf('?');
+  return q < 0 ? url : url.slice(0, q);
+}
+
+export function isCanonicalPath(path: string): boolean {
+  if (path.includes('//')) return false;
+  try {
+    return new URL(path, 'http://x').pathname === path;
+  } catch {
+    return false;
+  }
+}
+
+/** Root onRequest hook: /api/auth/* only on its canonical path (400 otherwise). */
+export async function refuseUncanonicalAuthPath(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> {
+  const path = rawPath(request.url);
+  if (isCanonicalPath(path)) return;
+  let resolved = path;
+  try {
+    resolved = new URL(path, 'http://x').pathname;
+  } catch {
+    // unparseable: refused below when it claims to be an auth path
+  }
+  const lower = (p: string) => p.toLowerCase().replace(/\/+/g, '/');
+  if (lower(path).startsWith('/api/auth') || lower(resolved).startsWith('/api/auth')) {
+    await reply.status(400).send({ status: 400, title: 'Bad Request', detail: 'Use the canonical path.' });
+    return reply;
+  }
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -147,24 +206,32 @@ export async function bridgeLegacySession(request: FastifyRequest, reply: Fastif
 export async function resolveSession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   request.user = undefined;
   request.sessionId = undefined;
-  if (!hasSessionCookie(request) && !hasBearer(request)) return;
+  request.clientKind = undefined;
+  refuseCookieAndBearer(request);
+  const bearer = hasBearer(request);
+  if (!hasSessionCookie(request) && !bearer) return;
   const { auth } = getAuthHandle();
   const { headers, response } = await auth.api.getSession({
     headers: fromNodeHeaders(request.headers),
     returnHeaders: true,
   });
-  forwardSetCookies(reply, headers);
   if (!response) return;
+  const kind = (response.session as { clientKind?: unknown }).clientKind === 'terminal' ? 'terminal' : 'browser';
+  // A bearer is a terminal's; a browser's session token sent as one is not accepted.
+  if (bearer && kind !== 'terminal') return;
+  // a terminal gets no cookie
+  if (!bearer) forwardSetCookies(reply, headers);
   // Turned off or removed: their sessions are deleted at that moment; this
   // covers a session that raced the change.
   const u = response.user as { disabledAt?: unknown; removedAt?: unknown };
   if (u.disabledAt || u.removedAt) return;
   request.sessionId = response.session.id;
+  request.clientKind = kind;
   request.user = toSessionUser(response.user);
   // A terminal's session lasts a year from its last use, moved at most once a
   // day; the kind and the end come with the session (no query for browsers).
-  const s = response.session as { clientKind?: unknown; expiresAt: Date | string };
-  if (s.clientKind === 'terminal' && terminalSlideDue(s.expiresAt)) {
+  const s = response.session as { expiresAt: Date | string };
+  if (kind === 'terminal' && terminalSlideDue(s.expiresAt)) {
     await slideTerminalSession(getAuthHandle().sql, response.session.id);
   }
 }
@@ -183,6 +250,7 @@ export async function setClientIpHeader(request: FastifyRequest): Promise<void> 
 }
 
 export async function authMiddleware(fastify: FastifyInstance) {
+  fastify.addHook('onRequest', refuseUncanonicalAuthPath);
   fastify.addHook('onRequest', setClientIpHeader);
   fastify.addHook('onRequest', bridgeLegacySession);
   fastify.addHook('onRequest', async (request, reply) => {

@@ -8,12 +8,15 @@
  *   POST /api/auth/device/deny     { userCode }                                  the browser refuses
  *   POST /api/auth/device/token    { grant_type, device_code, client_id }        the terminal polls
  *
- * Here: the step-up guard on approval, the terminal's name (kept on the code,
- * shown when it is claimed, copied onto the session), the session marked as
- * a terminal's, and the audit rows.
+ * Here: the one guard on approve and deny, the terminal's name (kept on the
+ * code, shown when it is claimed, copied onto the session), the session
+ * marked as a terminal's, and the audit rows.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { getAuthHandle, resolveSession } from '../../middleware/auth.js';
+import { ApiError } from '../../middleware/errorHandler.js';
+import { requirePermission } from '../../permissions/guard.js';
+import { RateLimiter, RateLimitError } from '../../lib/rateLimit.js';
 import { markTerminalSession, terminalName, TERMINAL_SESSION_MS } from '../../lib/terminalSessions.js';
 import { requireFreshStepUp } from './stepUp.js';
 
@@ -31,6 +34,19 @@ export function isDevicePath(subPath: string): boolean {
   return DEVICE_SUBPATHS.has(subPath);
 }
 
+/** Approvals and denials per person, whatever address they come from. */
+export const DEVICE_DECISIONS_PER_PERSON = 10;
+const DEVICE_DECISIONS_WINDOW_MS = 15 * 60 * 1000;
+const decisions = new RateLimiter(DEVICE_DECISIONS_PER_PERSON, DEVICE_DECISIONS_WINDOW_MS);
+
+/** Tests only. */
+export function resetDeviceDecisionLimits(): void {
+  decisions.reset();
+}
+
+/** Expired codes kept this long, so a terminal still polling hears expired_token rather than invalid_grant. */
+const EXPIRED_CODE_GRACE = '1 minute';
+
 /** The fields of a JSON or form body (empty when it is neither). */
 export function bodyFields(body: string | undefined, contentType: string | undefined): Record<string, unknown> {
   if (!body) return {};
@@ -46,13 +62,19 @@ export function bodyFields(body: string | undefined, contentType: string | undef
 }
 
 /**
- * Before Better Auth sees approve or deny: who is asking (the catch-all skips
- * the session hook), and for approval a sign-in or re-verification from the
- * last five minutes (403 Step-up required).
+ * The one guard on approve and deny, on the canonical sub-path: a browser's
+ * cookie session (a terminal never approves a terminal), a person who may
+ * play, at most ten decisions per person in fifteen minutes, and for approval
+ * a sign-in or re-verification from the last five minutes.
  */
-export async function devicePreHandler(request: FastifyRequest, reply: FastifyReply, subPath: string): Promise<void> {
+export async function deviceGuard(request: FastifyRequest, reply: FastifyReply, subPath: string): Promise<void> {
   if (request.method !== 'POST' || (subPath !== DEVICE_PATHS.approve && subPath !== DEVICE_PATHS.deny)) return;
   await resolveSession(request, reply);
+  if (!request.user) throw new ApiError(401, 'Unauthorized', 'Authentication required');
+  if (request.clientKind !== 'browser') throw new ApiError(403, 'Forbidden', 'Approve a sign-in on tagave in a browser.');
+  const user = requirePermission(request, 'player.use');
+  const key = `user:${user.id}`;
+  if (!decisions.allow(key)) throw new RateLimitError(decisions.retryAfterS(key), 'Too many tries. Wait 15 minutes and try again.');
   if (subPath === DEVICE_PATHS.approve) await requireFreshStepUp(request);
 }
 
@@ -62,29 +84,38 @@ export interface DeviceRefusal {
   body: { error: string; error_description: string };
 }
 
-/** What the request carries that the answer needs (the name, the code). */
+/** The code a request names, as stored. */
+interface CodeRow {
+  id: string;
+  user_id: string | null;
+  client_name: string | null;
+}
+
+/** What the request carries that the answer needs (the code, its name). */
 export interface DeviceRequest {
   subPath: string;
   fields: Record<string, unknown>;
+  code: CodeRow | null;
   clientName: string | null;
 }
 
-const USER_CODE_MATCH = `upper(regexp_replace($1, '[^a-zA-Z0-9]', '', 'g'))`;
-
-async function nameByUserCode(userCode: unknown): Promise<string | null> {
+async function codeByUserCode(userCode: unknown): Promise<CodeRow | null> {
   if (typeof userCode !== 'string' || !userCode) return null;
-  const rows = await getAuthHandle().sql.unsafe<Array<{ client_name: string | null }>>(
-    `select client_name from auth_device_codes where user_code = $1 or user_code = ${USER_CODE_MATCH} limit 1`,
+  // Better Auth matches the code as typed, then without dashes or spaces, upper case
+  const rows = await getAuthHandle().sql.unsafe<CodeRow[]>(
+    `select id, user_id, client_name from auth_device_codes
+      where user_code = $1 or user_code = upper(regexp_replace($1, '[^a-zA-Z0-9]', '', 'g'))
+      order by (user_code = $1) desc limit 1`,
     [userCode],
   );
-  return rows[0]?.client_name ?? null;
+  return rows[0] ?? null;
 }
 
-async function nameByDeviceCode(deviceCode: unknown): Promise<string | null> {
+async function codeByDeviceCode(deviceCode: unknown): Promise<CodeRow | null> {
   if (typeof deviceCode !== 'string' || !deviceCode) return null;
-  const [row] = await getAuthHandle().sql<Array<{ client_name: string | null }>>`
-    select client_name from auth_device_codes where device_code = ${deviceCode}`;
-  return row?.client_name ?? null;
+  const [row] = await getAuthHandle().sql<CodeRow[]>`
+    select id, user_id, client_name from auth_device_codes where device_code = ${deviceCode}`;
+  return row ?? null;
 }
 
 /** Read the request; a code bound to someone up front (`user_id`) is refused. */
@@ -103,16 +134,26 @@ export async function readDeviceRequest(
       if (fields.user_id !== undefined && fields.user_id !== '') {
         return { status: 400, body: { error: 'invalid_request', error_description: 'user_id is not accepted' } };
       }
-      return { subPath, fields, clientName: terminalName(fields.client_name) };
-    case DEVICE_PATHS.token:
-      return { subPath, fields, clientName: await nameByDeviceCode(fields.device_code) };
-    case DEVICE_PATHS.verify:
-      return { subPath, fields, clientName: await nameByUserCode(fields.user_code) };
+      return { subPath, fields, code: null, clientName: terminalName(fields.client_name) };
+    case DEVICE_PATHS.token: {
+      const code = await codeByDeviceCode(fields.device_code);
+      return { subPath, fields, code, clientName: code?.client_name ?? null };
+    }
+    case DEVICE_PATHS.verify: {
+      const code = await codeByUserCode(fields.user_code);
+      return { subPath, fields, code, clientName: code?.client_name ?? null };
+    }
     case DEVICE_PATHS.approve:
-    case DEVICE_PATHS.deny:
-      return { subPath, fields, clientName: await nameByUserCode(fields.userCode) };
+    case DEVICE_PATHS.deny: {
+      const code = await codeByUserCode(fields.userCode);
+      // claimed by someone else: Better Auth refuses it too; never forwarded
+      if (code?.user_id && request.user && code.user_id !== request.user.id) {
+        return { status: 403, body: { error: 'access_denied', error_description: 'This code belongs to another person.' } };
+      }
+      return { subPath, fields, code, clientName: code?.client_name ?? null };
+    }
     default:
-      return { subPath, fields, clientName: null };
+      return { subPath, fields, code: null, clientName: null };
   }
 }
 
@@ -139,8 +180,8 @@ export async function finishDeviceResponse(request: FastifyRequest, req: DeviceR
       if (typeof out.device_code === 'string') {
         await sql`update auth_device_codes set client_name = ${req.clientName} where device_code = ${out.device_code}`;
       }
-      // codes nobody took (each one lives ten minutes)
-      await sql`delete from auth_device_codes where expires_at < now() - interval '1 day'`;
+      // codes nobody took
+      await sql`delete from auth_device_codes where expires_at < now() - ${EXPIRED_CODE_GRACE}::interval`;
       return text;
     }
     case DEVICE_PATHS.token: {
@@ -165,9 +206,10 @@ export async function finishDeviceResponse(request: FastifyRequest, req: DeviceR
     case DEVICE_PATHS.deny: {
       const action = req.subPath === DEVICE_PATHS.approve ? 'device_auth.approved' : 'device_auth.denied';
       const userId = request.user?.id ?? null;
-      await sql`insert into audit_log (library_id, actor_user_id, action, subject_type, payload)
-                values (null, ${userId}, ${action}, 'device_code', ${JSON.stringify({ clientName: req.clientName })}::text::jsonb)`;
-      request.log.info({ event: `auth.${action}`, userId }, action);
+      await sql`insert into audit_log (library_id, actor_user_id, action, subject_type, subject_id, payload)
+                values (null, ${userId}, ${action}, 'device_code', ${req.code?.id ?? null},
+                        ${JSON.stringify({ clientName: req.clientName })}::text::jsonb)`;
+      request.log.info({ event: `auth.${action}`, userId, codeId: req.code?.id }, action);
       return text;
     }
     default:

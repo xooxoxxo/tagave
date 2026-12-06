@@ -1,7 +1,9 @@
 /**
  * Bearer sessions: /api/v1 accepts `Authorization: Bearer <session token>`
- * (what the tagave CLI sends) as well as the session cookie. The Subsonic
- * gateway keeps its own sign-in and never reads the header.
+ * (what the tagave CLI sends) as well as the session cookie, but only for a
+ * terminal's session (device sign-in); a browser's token as a bearer is
+ * refused, and so is a request with both. Session answers never carry the
+ * token. The Subsonic gateway keeps its own sign-in and never reads the header.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
@@ -9,6 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AuthHandle } from '@tagave/auth';
 import { TEST_PUBLIC_URL, buildAuthApp, cookieJar, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 import { createSubsonicGatewayRoutes } from '../extensions/subsonicGateway.js';
+import { markTerminalSession } from '../../lib/terminalSessions.js';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -34,10 +37,13 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   let app: FastifyInstance;
   let sql: postgres.Sql;
   let userId = '';
-  /** The session cookie's value, as Better Auth's bearer plugin hands it out (set-auth-token). */
+  /** A terminal session's signed cookie value (what Better Auth's bearer plugin also accepts). */
   let signedToken = '';
-  /** The session row's own token. */
+  /** The terminal session row's own token. */
   let rawToken = '';
+  /** The browser session (password sign-in at setup): its cookie and its row's token. */
+  let browserCookie = '';
+  let browserToken = '';
   const savedEnv: Record<string, string | undefined> = {};
 
   const me = (authorization: string) =>
@@ -61,9 +67,23 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     const jar = cookieJar(res.headers['set-cookie']);
     const name = Object.keys(jar).find((n) => n.endsWith('session_token'));
     expect(name).toBeDefined();
-    signedToken = decodeURIComponent(jar[name!]!);
+    browserCookie = `${name}=${jar[name!]}`;
     const [row] = await sql<{ token: string }[]>`select token from auth_sessions where user_id = ${userId}`;
-    rawToken = row!.token;
+    browserToken = row!.token;
+
+    // a second sign-in, made a terminal's session the way /device/token does
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-in/email',
+      headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json' },
+      payload: { email: owner.email, password: owner.password },
+    });
+    expect(second.statusCode).toBe(200);
+    const jar2 = cookieJar(second.headers['set-cookie']);
+    signedToken = decodeURIComponent(jar2[name!]!);
+    rawToken = signedToken.split('.')[0]!;
+    const [terminal] = await sql<{ id: string }[]>`select id from auth_sessions where token = ${rawToken}`;
+    await markTerminalSession(sql, terminal!.id, 'tagave on test');
   });
 
   afterAll(async () => {
@@ -101,6 +121,40 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     expect(cookieJar(res.headers['set-cookie'])).not.toEqual({});
     expect(res.headers['set-auth-token']).toBeUndefined();
     expect(String(res.headers['access-control-expose-headers'] ?? '')).not.toMatch(/set-auth-token/i);
+  });
+
+  it('a password sign-in\'s token used as a bearer is 401', async () => {
+    expect((await me(`Bearer ${browserToken}`)).statusCode).toBe(401);
+    const signed = decodeURIComponent(browserCookie.slice(browserCookie.indexOf('=') + 1));
+    expect((await me(`Bearer ${signed}`)).statusCode).toBe(401);
+    // nor on Better Auth's own routes
+    const res = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${browserToken}` } });
+    expect(res.statusCode).toBe(401);
+    // a terminal's bearer works there
+    const ok = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${rawToken}` } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().user).toMatchObject({ id: userId });
+  });
+
+  it('a cookie and a bearer together are 400', async () => {
+    const both = { cookie: browserCookie, authorization: `Bearer ${rawToken}` };
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: both })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: both })).statusCode).toBe(400);
+  });
+
+  it('get-session and list-sessions never carry a session token', async () => {
+    for (const headers of [{ cookie: browserCookie }, { authorization: `Bearer ${rawToken}` }]) {
+      for (const path of ['/api/auth/get-session', '/api/auth/list-sessions']) {
+        const res = await app.inject({ method: 'GET', url: path, headers });
+        expect(res.statusCode, path).toBe(200);
+        const body = res.json() as { session?: Record<string, unknown> } | Array<Record<string, unknown>>;
+        const sessions = Array.isArray(body) ? body : [body.session!];
+        expect(sessions.length, path).toBeGreaterThan(0);
+        for (const s of sessions) expect(s, path).not.toHaveProperty('token');
+        expect(res.body).not.toContain(rawToken);
+        expect(res.body).not.toContain(browserToken);
+      }
+    }
   });
 
   it('bad bearer is 401', async () => {
