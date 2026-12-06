@@ -1,0 +1,82 @@
+//! Commands sent from the control side to the render callback.
+
+use crate::time::At;
+
+/// One of the two decks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeckId {
+    A,
+    B,
+}
+
+impl DeckId {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            DeckId::A => 0,
+            DeckId::B => 1,
+        }
+    }
+
+    pub(crate) const ALL: [DeckId; 2] = [DeckId::A, DeckId::B];
+}
+
+/// A command for one deck. See the crate docs for the ramp rules.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DeckCmd {
+    /// Play. `ramp: true` fades in over 10 ms; the gapless handover uses
+    /// `ramp: false` so the first frame plays at full level.
+    Start { ramp: bool },
+    /// Ramp out over 10 ms, then hold the position.
+    Pause,
+    /// Ramp out over 10 ms, then unload the source (it leaves on the drop
+    /// queue; the feeder sees its consumer abandoned).
+    Stop,
+    /// Ramp out over 10 ms, jump to `frame` (source frames), ramp back in
+    /// when the first frame of the new position arrives.
+    Seek { frame: u64 },
+    /// Deck level in dB, applied on the stamped frame without a ramp.
+    Level { db: f32 },
+    /// Move the fade gain from its current value to `to` over `frames`.
+    /// `frames: 0` sets it at once.
+    Fade { to: f32, frames: u32, curve: Curve },
+    /// Playback rate: source frames per output frame, pitch kept. Exactly
+    /// 1.0 bypasses the stretcher. Clamped to `0.25..=4.0`.
+    Rate { ratio: f64 },
+}
+
+/// The shape of a fade.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Curve {
+    Linear,
+    /// `sin(t·π/2)`: pairs with `EqualPowerOut` for a constant-power crossfade.
+    EqualPowerIn,
+    /// `cos(t·π/2)`.
+    EqualPowerOut,
+}
+
+/// What the callback receives on the command ring.
+pub(crate) struct Msg {
+    pub at: At,
+    pub target: Target,
+    pub op: Op,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Target {
+    Deck(DeckId),
+    Master,
+}
+
+/// A command as the callback applies it: seeks already carry their generation
+/// and loads carry the prepared source.
+pub(crate) enum Op {
+    Start { ramp: bool },
+    Pause,
+    Stop,
+    Seek { generation: u64 },
+    Level { gain: f32 },
+    Fade { to: f32, frames: u32, curve: Curve },
+    Rate { ratio: f64 },
+    Load(crate::deck::LoadedSource),
+    Volume { linear: f32 },
+}
