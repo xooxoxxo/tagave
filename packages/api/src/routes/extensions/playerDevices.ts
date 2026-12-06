@@ -14,7 +14,8 @@
  *   POST   /api/v1/me/player/command            to another device of the person's (404 when it is not online)
  *   POST   /api/v1/me/player/handoff            play a queue on another device of the person's: the queue is written
  *                                               (mode play, that device) and a transfer command sent; 404 and no
- *                                               change when it is not online
+ *                                               change when it is already offline at the check (a device that leaves
+ *                                               between the check and the write still gets the queue: logged)
  *
  * Everything is per person: a stream hears only its person's devices, and a
  * command reaches only their own.
@@ -183,8 +184,10 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
     if (!presence.hasDevice(user.id, h.deviceId)) throw new ApiError(404, 'Not Found', 'That device is not online');
     const index = Math.min(h.index, h.items.length - 1);
     const saved = await writeQueue(getSql(), user.id, { items: h.items, context: h.context, index, positionMs: h.positionMs, deviceId: h.deviceId, mode: 'play' });
-    // mode play always writes; this is only a guard
-    if (!saved.ok) throw new ApiError(409, 'Conflict', 'The queue changed on another device.');
+    // mode play always writes (its upsert has no condition), so saved.ok is always true here
+    if (!saved.ok) throw new Error('writeQueue refused a play');
+    // the device left between the check and the write: the queue names it anyway (any device can take it back)
+    if (!presence.hasDevice(user.id, h.deviceId)) request.log.warn({ deviceId: h.deviceId, revision: saved.revision }, 'player handoff: the device went offline during the handoff');
     await presence.publish({ t: 'queue', userId: user.id, queue: { deviceId: saved.deviceId, revision: saved.revision, mode: 'play' } });
     await presence.publish({
       t: 'command',

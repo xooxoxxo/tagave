@@ -21,7 +21,7 @@
  */
 import { lazy, Suspense, useRef, useState, type FormEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Button, ChevronRightIcon, DevicesIcon, Menu, TextField, embossClassName, type EmbossPlace, type MenuItem } from '../../ui/primitives';
+import { Button, DevicesIcon, Menu, TerminalIcon, TextField, embossClassName, type EmbossPlace, type MenuItem } from '../../ui/primitives';
 import { castLine, castProblem, chooseCastDevice, useCastStore, type CastState } from './cast';
 import { choosableDevices, remoteDevice, renameDevice, transferTo, useDevicesStore } from './devices';
 import { defaultDeviceName } from './deviceIdentity';
@@ -71,14 +71,19 @@ function castItems(cast: DevicesKeyViewProps['cast'], onCast: (() => void) | und
   return [{ key: 'cast', label: line ?? name, ...(problem === 'needs-https' ? { hint: 'Needs https' } : {}), ...(cast.state !== 'off' ? { checked: true } : {}), ...select, separated: true }];
 }
 
-/** One menu row per device: its name (a terminal's after the prompt glyph), "This device" under this one, a tick on the one that plays. */
+/**
+ * One menu row per device: its name, a tick on the one that plays, and a hint
+ * under it: "This device" for this one, "Terminal" for the tagave CLI (whose
+ * name also carries the terminal glyph; the glyph is hidden from screen
+ * readers, the hint is read).
+ */
 export function deviceMenuItems(devices: readonly DeviceChoice[], onChoose: (id: string) => void): MenuItem[] {
   return devices.map((d): MenuItem => ({
     key: d.id,
     label: d.kind === 'terminal'
-      ? <span className={styles.terminal}><ChevronRightIcon />{d.name}</span>
+      ? <span className={styles.terminal}><TerminalIcon />{d.name}</span>
       : d.name,
-    ...(d.here ? { hint: 'This device' } : {}),
+    ...(d.here ? { hint: 'This device' } : d.kind === 'terminal' ? { hint: 'Terminal' } : {}),
     checked: d.playing,
     onSelect: () => onChoose(d.id),
   }));

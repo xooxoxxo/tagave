@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DeviceStripView, DevicesKeyView, deviceMenuItems, type DevicesKeyViewProps } from './DevicesKey';
-import { ChevronRightIcon } from '../../ui/primitives';
+import { TerminalIcon } from '../../ui/primitives';
 import { defaultDeviceName, deviceName, resetDeviceIdentity, setDeviceName } from './deviceIdentity';
 
 describe('device names', () => {
@@ -60,8 +60,9 @@ describe('the device key and strip', () => {
     expect(html).toContain('aria-haspopup="menu"');
   });
 
-  it('marks a terminal in the menu with the prompt glyph; a browser has none', () => {
-    const glyph = renderToStaticMarkup(<ChevronRightIcon />);
+  it('marks a terminal in the menu with the terminal glyph and a Terminal hint; a browser has neither', () => {
+    const glyph = renderToStaticMarkup(<TerminalIcon />);
+    expect(glyph).toContain('aria-hidden="true"');
     const items = deviceMenuItems([
       { id: 'mac', name: 'Chrome on Mac', here: true, playing: false },
       { id: 'studio', name: 'tagave on studio', here: false, playing: true, kind: 'terminal' },
@@ -71,5 +72,7 @@ describe('the device key and strip', () => {
     expect(label(1)).toContain('tagave on studio');
     expect(label(0)).not.toContain('<svg');
     expect(label(0)).toContain('Chrome on Mac');
+    expect(items[1]!.hint).toBe('Terminal');
+    expect(items[0]!.hint).toBe('This device');
   });
 });

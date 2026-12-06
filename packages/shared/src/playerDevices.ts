@@ -119,7 +119,8 @@ export const PLAYER_EVENTS_CHANNEL = 'tagave_player';
 /**
  * POST /api/v1/me/player/handoff: `deviceId` (online) plays these items from
  * `index` at `positionMs`. The queue is written in mode play with that device,
- * then a transfer command reaches it; nothing changes when it is not online.
+ * then a transfer command reaches it; nothing changes when it is already
+ * offline when the server checks.
  */
 export const playerHandoffSchema = queueStateSchema
   .pick({ context: true, positionMs: true })

@@ -85,7 +85,7 @@
   }
 }
 
-/* A terminal (the tagave CLI) in the devices menu: the prompt glyph before its name. */
+/* A terminal (the tagave CLI) in the devices menu: the terminal glyph before its name. */
 .terminal {
   display: inline-flex;
   align-items: center;
