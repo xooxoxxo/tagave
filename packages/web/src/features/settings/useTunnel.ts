@@ -1,0 +1,158 @@
+/**
+ * Settings › Remote access. The updater turns the tunnel on and off as a
+ * run, so the page polls: every two seconds while one runs (the app
+ * restarts during the run, so a failed poll keeps the last answer), every
+ * minute otherwise. Once the owner's session ends at the switch (the cookie
+ * of the old address no longer counts), polling stops and the page says
+ * where to sign in next.
+ *
+ * The token goes from the form straight into one request. It is never kept
+ * in the query cache, a mutation's variables, browser storage or a log, so
+ * `useTunnelAction` is a plain call and not a react-query mutation.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { normalizeTunnelAddress, tunnelTokenFrom, type TunnelRun, type TunnelView } from '@tagave/shared';
+import { api } from '../../lib/api/api';
+
+export const tunnelKey = ['tunnel'] as const;
+
+export type TunnelActionInput =
+  | { action: 'enable'; publicUrl: string; token?: string; playerLocalOnly: boolean }
+  | { action: 'disable'; publicUrl: string; deleteToken: boolean };
+
+type ErrorLike = { status?: number; title?: string; detail?: string; field?: string } | null | undefined;
+
+const statusOf = (err: unknown) => (err as ErrorLike)?.status;
+
+/** The step ids from which the app runs on the run's address: the old session may end. */
+const AFTER_SWITCH = new Set(['switch', 'verify', 'confirm', 'stop']);
+
+/**
+ * The address to sign in at when a poll answers 401 after the run reached
+ * its switch step (the app restarted on the new address); null otherwise.
+ */
+export function signedOutAddress(data: TunnelView | undefined, error: unknown): string | null {
+  if (statusOf(error) !== 401) return null;
+  const run = data?.run;
+  if (!run || run.status !== 'running') return null;
+  const reached = run.steps.some((s) => AFTER_SWITCH.has(s.id) && s.status !== 'pending' && s.status !== 'skipped');
+  return reached ? run.publicUrl : null;
+}
+
+/** How often to ask again: 2 s while a run runs (or the app restarts under one), a minute otherwise, never once signed out after the switch. */
+export function tunnelPollMs(data: TunnelView | undefined, error: unknown): number | false {
+  if (signedOutAddress(data, error)) return false;
+  if (data?.run?.status === 'running') return 2000;
+  return 60_000;
+}
+
+export function useTunnel(enabled = true) {
+  return useQuery({
+    queryKey: tunnelKey,
+    queryFn: () => api.get<TunnelView>('/tunnel'),
+    enabled,
+    retry: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => tunnelPollMs(query.state.data, query.state.error),
+  });
+}
+
+/** "Player port on this computer only" starts checked when the player's port is bound to this computer, or not bound at all (R6). */
+export function playerLocalDefault(playerBind: string | null | undefined): boolean {
+  const bind = (playerBind ?? '').trim();
+  return bind === '' || bind === '127.0.0.1' || bind === 'localhost' || bind === '::1';
+}
+
+/** The POST body: the address normalised, the token alone (the last word of a pasted command), left out when empty. */
+export function tunnelBody(input: TunnelActionInput): Record<string, unknown> {
+  const publicUrl = normalizeTunnelAddress(input.publicUrl);
+  if (input.action === 'disable') return { publicUrl, deleteToken: input.deleteToken };
+  const token = input.token?.trim() ? tunnelTokenFrom(input.token) : '';
+  return { publicUrl, ...(token ? { token } : {}), playerLocalOnly: input.playerLocalOnly };
+}
+
+type Post = (path: string, body: unknown) => Promise<{ run: TunnelRun }>;
+
+export function postTunnelAction(input: TunnelActionInput, post: Post = (path, body) => api.post<{ run: TunnelRun }>(path, body)): Promise<{ run: TunnelRun }> {
+  return post(`/tunnel/${input.action}`, tunnelBody(input));
+}
+
+/** Start a run. Not a react-query mutation: its variables (the token) would stay in the mutation cache. */
+export function useTunnelAction() {
+  const queryClient = useQueryClient();
+  const [isPending, setPending] = useState(false);
+  const mutateAsync = useCallback(async (input: TunnelActionInput) => {
+    setPending(true);
+    try {
+      const res = await postTunnelAction(input);
+      queryClient.setQueryData<TunnelView>(tunnelKey, (prev) => (prev ? { ...prev, run: res.run } : prev));
+      void queryClient.invalidateQueries({ queryKey: tunnelKey });
+      return res;
+    } finally {
+      setPending(false);
+    }
+  }, [queryClient]);
+  return { mutateAsync, isPending };
+}
+
+/** A refusal as the page shows it: under its field (a 400 naming one), else beside Turn on. */
+export function tunnelError(err: unknown): { field: 'publicUrl' | 'token' | null; text: string } {
+  const e = err as ErrorLike;
+  const detail = e?.detail?.trim() ?? '';
+  if (e?.status === 400 && (e.field === 'publicUrl' || e.field === 'token')) return { field: e.field, text: detail || 'Not valid' };
+  if (e?.title && e.title !== 'Conflict' && e.title !== 'Bad Request' && e.title !== 'Bad Gateway' && detail) return { field: null, text: `${e.title}: ${detail}` };
+  return { field: null, text: detail || e?.title || 'The tunnel could not be changed.' };
+}
+
+function originOf(raw: string): string | null {
+  try {
+    return new URL(raw.trim().toLowerCase()).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a turn-off run that waits for a sign-in (R3) stands from this page:
+ * 'return' at the return address (the page confirms), 'tunnel' anywhere
+ * else (the page says where to sign in); null when no run waits.
+ */
+export function confirmAt(view: TunnelView | undefined, origin: string): 'tunnel' | 'return' | null {
+  const run = view?.run;
+  if (!run || run.action !== 'disable' || run.status !== 'running' || !run.confirmBy) return null;
+  if (run.steps.find((s) => s.id === 'confirm')?.status !== 'running') return null;
+  return originOf(origin) === originOf(run.publicUrl) ? 'return' : 'tunnel';
+}
+
+/** The run to confirm from this page now, once: null when none waits here or it was sent already. */
+export function shouldAutoConfirm(view: TunnelView | undefined, origin: string, sent: string | null): string | null {
+  if (confirmAt(view, origin) !== 'return') return null;
+  const id = view!.run!.id;
+  return id === sent ? null : id;
+}
+
+/** At the return address, signed in: confirm the turn-off by itself (R3). */
+export function useAutoConfirm(view: TunnelView | undefined, origin: string): string | null {
+  const queryClient = useQueryClient();
+  const sent = useRef<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    // each poll's answer is looked at: a 409 (not at confirm yet) is tried again on the next
+    const runId = shouldAutoConfirm(view, origin, sent.current);
+    if (!runId) return;
+    sent.current = runId;
+    setError(null);
+    api.post<{ run: TunnelRun }>('/tunnel/confirm', { runId }).then(
+      ({ run }) => {
+        queryClient.setQueryData<TunnelView>(tunnelKey, (prev) => (prev ? { ...prev, run } : prev));
+        void queryClient.invalidateQueries({ queryKey: tunnelKey });
+      },
+      (err) => {
+        if (statusOf(err) === 409) sent.current = null;
+        else setError(tunnelError(err).text);
+      },
+    );
+  }, [view, origin, queryClient]);
+  return error;
+}

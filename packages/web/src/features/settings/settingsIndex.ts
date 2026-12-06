@@ -86,6 +86,10 @@ export const SETTINGS_INDEX: readonly IndexEntry[] = [
   ...entries('server', 'modules', [
     'Integrations', 'Contact', 'Discogs token', 'AcoustID key', 'Fingerprinting', 'Discogs IDs',
   ]),
+  // SettingsRemoteAccessPage
+  ...entries('server', 'remote-access', [
+    'Remote access', 'Tunnel', 'Cloudflare', 'Tunnel token', 'Public address',
+  ]),
   // SettingsBackupsPage
   ...entries('server', 'backups', [
     'Scheduled backups', 'Before update', 'Manual', 'Before restore',

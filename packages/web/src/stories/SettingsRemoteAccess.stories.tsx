@@ -1,0 +1,85 @@
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { RemoteAccessView, TurnOffDialog, turnOffInitial } from '../features/settings/SettingsRemoteAccessPage';
+import { NotAvailable } from '../ui/primitives/NotAvailable';
+import shell from '../features/settings/SettingsPage.module.css';
+import { HOME, NOT_CONNECTED_VIEW, NOW, OFF_VIEW, ON_VIEW, PUBLIC, tunnelRun } from './tunnelFixtures';
+
+const noop = () => undefined;
+const PHONE = { tags: ['phone'], globals: { viewport: { value: 'phone' } } };
+
+const meta = {
+  title: 'Settings/Remote access',
+  component: RemoteAccessView,
+  args: { view: OFF_VIEW, origin: HOME, now: NOW, onEnable: noop, onTurnOff: noop, onDismiss: noop, onEdit: noop },
+  parameters: {
+    docs: {
+      description: {
+        component: 'Settings › Remote access (the owner’s): a Cloudflare Tunnel turned on and off by the updater. Off: the Cloudflare steps, the address and token, what changes, Turn on. On: the connection, the address, the token’s date, Replace token, Change address, Turn off. A run shows its steps, and where to sign in next once the session ends at the switch.',
+      },
+    },
+  },
+  decorators: [(Story) => (
+    <div style={{ maxWidth: 1000, padding: 24 }}>
+      <header className={shell.header}><h1 className={shell.title}>Remote access</h1></header>
+      <Story />
+    </div>
+  )],
+} satisfies Meta<typeof RemoteAccessView>;
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+const typed = { initial: { address: PUBLIC } };
+const everyone = { ...OFF_VIEW, phonePeople: 2, passkeyOnlyPeople: 1, oidc: true, openJoining: true };
+
+/** Off: the guide and an empty form. */
+export const Off: Story = {};
+export const OffPhone: Story = { ...PHONE };
+/** The address typed: the route line, and the Changes list with the http lines, phone apps and open joining. */
+export const Changes: Story = { args: { ...typed, view: everyone } };
+export const ChangesPhone: Story = { ...PHONE, args: { ...typed, view: everyone } };
+/** Over https at the old address: no http lines. */
+export const ChangesOverHttps: Story = { args: { ...typed, origin: 'https://old.example.com', view: { ...OFF_VIEW, publicUrl: 'https://old.example.com' } } };
+/** The player is off: no player port choice. */
+export const PlayerOff: Story = { args: { view: { ...OFF_VIEW, playerOn: false } } };
+/** A 400 naming the token, under Tunnel token. */
+export const TokenRefused: Story = { args: { ...typed, errors: { token: 'Paste the tunnel token or the install command from Cloudflare' } } };
+/** The sign-in guard (409), beside Turn on. */
+export const GuardRefused: Story = { args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
+export const GuardRefusedPhone: Story = { ...PHONE, args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
+
+/** Turning on, at Check the address answers. */
+export const Running: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };
+export const RunningPhone: Story = { ...PHONE, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };
+/** The session ended at the switch (a 401): where to sign in next. */
+export const SignedOutAfterSwitch: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, signedOut: PUBLIC } };
+export const SignedOutAfterSwitchPhone: Story = { ...PHONE, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, signedOut: PUBLIC } };
+/** Turning off, still at the tunnel address: sign in at the return address in time. */
+export const ConfirmAtTunnel: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
+export const ConfirmAtTunnelPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
+/** Turning off, signed in at the return address: the page confirms by itself. */
+export const ConfirmAtReturn: Story = { args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'stop') } } };
+/** A run that rolled back, with Done. */
+export const RolledBack: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back', `${PUBLIC} reaches another server`) } } };
+
+/** On and connected. */
+export const OnConnected: Story = { args: { origin: PUBLIC, view: ON_VIEW } };
+export const OnConnectedPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: ON_VIEW } };
+export const OnNotConnected: Story = { args: { origin: PUBLIC, view: NOT_CONNECTED_VIEW } };
+/** On, just turned on here: the run that did it, with Done. */
+export const OnAfterRun: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('enable', 'verify', 'succeeded') } } };
+export const ReplaceToken: Story = { args: { origin: PUBLIC, view: ON_VIEW, editing: 'token' } };
+export const ChangeAddress: Story = { args: { origin: PUBLIC, view: ON_VIEW, editing: 'address', initial: { address: 'https://tunes.example.com' } } };
+export const ChangeAddressPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: ON_VIEW, editing: 'address', initial: { address: 'https://tunes.example.com' } } };
+
+/** Turn off's confirmation: the address after (the one from before the tunnel), and the token kept. */
+export const TurnOff: Story = { tags: ['shot-viewport'], render: () => <TurnOffDialog initial={turnOffInitial(ON_VIEW)} onResult={noop} /> };
+
+/** No updater: the Cloudflare steps and the installer's commands. */
+export const NoUpdater: Story = { args: { view: { ...OFF_VIEW, updater: false } } };
+export const NoUpdaterPhone: Story = { ...PHONE, args: { view: { ...OFF_VIEW, updater: false } } };
+/** An updater older than the tunnel. */
+export const OldUpdater: Story = { args: { view: { ...OFF_VIEW, updater: 'old', problem: 'the updater here is older than the tunnel; update tagave first' } } };
+/** The updater does not answer: the run is unknown. */
+export const Unreachable: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, updater: 'unreachable', problem: 'the updater does not answer' } } };
+/** Anyone but the owner (the api answers 403). */
+export const NonOwner: Story = { render: () => <NotAvailable inline /> };

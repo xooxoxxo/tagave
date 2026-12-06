@@ -17,7 +17,7 @@ describe('settingsNav', () => {
   });
 
   it('the owner sees the spec order', () => {
-    expect(values('owner')).toEqual(['library', 'tag-writing', 'follow-rules', 'people', 'modules', 'backups', 'updates', 'status']);
+    expect(values('owner')).toEqual(['library', 'tag-writing', 'follow-rules', 'people', 'modules', 'remote-access', 'backups', 'updates', 'status']);
   });
 
   it('Genre mapping and Background activity are Library care\'s', () => {
