@@ -1,18 +1,16 @@
 /**
  * /device: a terminal (the tagave CLI) asks to sign in to this account with
- * a device code. Presentational only: the page (S5) owns the requests and
- * passes the step in. Two directions are drawn for the owner to pick from:
+ * a device code. Presentational only: DeviceApprovePage owns the requests
+ * (useDeviceApproval) and passes the step in.
  *
- * - A: two steps in the consent card. Enter the code, then confirm it.
- * - B: one step. A prefilled code goes straight to the confirm view, with
- *   the code as the large line; manual entry sits behind "Different code".
- *
- * Both show the terminal name as the terminal sent it, ask the person to
- * check the code against the terminal, and say the terminal gets this
- * account's access.
+ * One step, code first: a prefilled code goes straight to the confirm view,
+ * with the code as the large line; manual entry sits behind "Different code".
+ * It shows the terminal name as the terminal sent it, asks the person to
+ * check the code against the terminal, and says the terminal gets this
+ * account's access. Inside another site's frame it offers nothing to approve.
  */
 import type { ReactNode } from 'react';
-import { Button, Input, TextField } from '../../ui/primitives';
+import { Button, Input } from '../../ui/primitives';
 import styles from './DeviceApprove.module.css';
 
 export interface DeviceRequestView {
@@ -42,8 +40,10 @@ export interface DeviceApproveProps {
   onContinue?: () => void;
   onDecide?: (decision: 'approve' | 'deny') => void;
   onSignIn?: () => void;
-  /** B only: leave the prefilled code for manual entry. */
+  /** Leave the prefilled code for manual entry. */
   onDifferentCode?: () => void;
+  /** Shown inside another page's frame: no buttons, only a notice (clickjacking). */
+  framed?: boolean;
 }
 
 const noop = () => undefined;
@@ -85,85 +85,16 @@ function Decide({ pending, onDecide }: { pending: DevicePending; onDecide: (d: '
   );
 }
 
-/** Direction A: the consent card, code first, then a confirm step. */
-export function DeviceApproveA({ state, pending = null, error = null, onCodeChange = noop, onContinue = noop, onDecide = noop, onSignIn = noop }: DeviceApproveProps) {
-  switch (state.step) {
-    case 'enter':
-      return (
-        <>
-          <h1 className={styles.title}>Connect a terminal</h1>
-          <form className={styles.form} onSubmit={(e) => { e.preventDefault(); onContinue(); }}>
-            <TextField
-              label="Code"
-              className={styles.codeInput}
-              value={state.code}
-              onChange={(e) => onCodeChange(e.target.value)}
-              placeholder="XXXX-XXXX"
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              error={state.error ?? undefined}
-            />
-            <Button type="submit" loading={pending === 'continue'} disabled={!state.code.trim()}>Continue</Button>
-          </form>
-        </>
-      );
-    case 'confirm':
-      return (
-        <>
-          <h1 className={styles.title}>Approve this terminal?</h1>
-          <Facts
-            rows={[
-              { label: 'App', value: state.request.clientName },
-              { label: 'Terminal', sub: 'Name it sent', value: state.request.terminalName },
-              { label: 'Code', value: <span className={styles.mono}>{state.request.userCode}</span> },
-              { label: 'Signs in as', value: state.account },
-              { label: 'Access', value: 'Same as yours' },
-            ]}
-          />
-          <p className={styles.note}>Check this code matches the one in your terminal.</p>
-          <ErrorLine error={error} />
-          <Decide pending={pending} onDecide={onDecide} />
-        </>
-      );
-    case 'approved':
-      return (
-        <>
-          <h1 className={styles.title}>Terminal approved</h1>
-          <Facts rows={[{ label: 'Terminal', value: state.terminalName }]} />
-          <p className={styles.note}>Go back to the terminal.</p>
-        </>
-      );
-    case 'denied':
-      return (
-        <>
-          <h1 className={styles.title}>Denied</h1>
-          <Facts rows={[{ label: 'Terminal', value: state.terminalName }]} />
-        </>
-      );
-    case 'expired':
-      return (
-        <>
-          <h1 className={styles.title}>Code expired</h1>
-          <Facts rows={[{ label: 'Code', value: <span className={styles.mono}>{state.code}</span> }]} />
-          <p className={styles.note}>Run <code className={styles.mono}>tagave login</code> again.</p>
-        </>
-      );
-    case 'signed-out':
-      return (
-        <>
-          <h1 className={styles.title}>Sign in to approve</h1>
-          {state.code && <Facts rows={[{ label: 'Code', value: <span className={styles.mono}>{state.code}</span> }]} />}
-          <div className={styles.actions}>
-            <Button onClick={onSignIn}>Sign in</Button>
-          </div>
-        </>
-      );
+/** The page's one card: the code is the large line, entry behind "Different code". */
+export function DeviceApprove({ state, pending = null, error = null, onCodeChange = noop, onContinue = noop, onDecide = noop, onSignIn = noop, onDifferentCode = noop, framed = false }: DeviceApproveProps) {
+  if (framed) {
+    return (
+      <div className={styles.centre}>
+        <h1 className={styles.eyebrow}>Terminal sign-in</h1>
+        <p className={styles.error} role="alert">Shown inside another site. Open tagave directly.</p>
+      </div>
+    );
   }
-}
-
-/** Direction B: one step; the code is the large line, entry behind "Different code". */
-export function DeviceApproveB({ state, pending = null, error = null, onCodeChange = noop, onContinue = noop, onDecide = noop, onSignIn = noop, onDifferentCode = noop }: DeviceApproveProps) {
   switch (state.step) {
     case 'enter':
       return (
@@ -189,7 +120,7 @@ export function DeviceApproveB({ state, pending = null, error = null, onCodeChan
     case 'confirm':
       return (
         <>
-          <div className={styles.centre}>
+          <div className={`${styles.centre} ${styles.lead}`}>
             <h1 className={styles.eyebrow}>Approve terminal</h1>
             <p className={styles.bigCode} aria-label={`Code ${state.request.userCode}`}>{state.request.userCode}</p>
             <p className={styles.match}>Same code as in your terminal?</p>

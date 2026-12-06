@@ -1,0 +1,241 @@
+/**
+ * The /device flow: claim the code for the signed-in person
+ * (GET /api/auth/device?user_code=), then approve or deny it
+ * (POST /api/auth/device/approve|deny, { userCode }). Approving needs a fresh
+ * step-up: the server answers 403 "Step-up required" and useStepUpAction
+ * asks the person to confirm it is them, then sends the approval again.
+ *
+ * The flow is a small store (createDeviceApproval) so it runs without a DOM
+ * in tests; useDeviceApproval wires it to React and the step-up dialog.
+ */
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useStepUpAction } from '../settings/users/useStepUpAction';
+import type { DevicePending, DeviceStep } from './DeviceApprove';
+import { displayUserCode, forgetDeviceCode, isUserCode, normaliseUserCode } from './deviceCode';
+
+/** GET /api/auth/device: client_id and client_name only for the person who claimed the code. */
+export interface DeviceClaim {
+  user_code: string;
+  status: 'pending' | 'approved' | 'denied';
+  client_id?: string;
+  client_name?: string | null;
+}
+
+export interface DeviceApi {
+  claim: (userCode: string) => Promise<DeviceClaim>;
+  decide: (userCode: string, decision: 'approve' | 'deny') => Promise<unknown>;
+}
+
+/** useStepUpAction's run. */
+export type StepUpRun = <T>(action: string, fn: () => Promise<T>) => Promise<T | undefined>;
+
+/** A failed /api/auth answer: Better Auth's { error, error_description } or tagave's problem details, with the status. */
+export interface DeviceApiError {
+  status: number;
+  title?: string;
+  detail?: string;
+  error?: string;
+  error_description?: string;
+  message?: string;
+}
+
+async function authRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`/api/auth${path}`, { ...init, credentials: 'include' });
+  const text = await res.text();
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = text ? JSON.parse(text) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {
+    /* not JSON */
+  }
+  if (!res.ok) throw { ...body, status: res.status } as DeviceApiError;
+  return body as T;
+}
+
+export const deviceApi: DeviceApi = {
+  claim: (userCode) => authRequest<DeviceClaim>(`/device?user_code=${encodeURIComponent(userCode)}`),
+  decide: (userCode, decision) =>
+    authRequest(`/device/${decision}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userCode }),
+    }),
+};
+
+/** The client a code was asked for, by its id. */
+const CLIENT_NAMES: Record<string, string> = { 'tagave-cli': 'tagave CLI' };
+
+const GENERIC = 'That did not work. Try again.';
+const NO_SUCH_CODE = 'No such code.';
+const SOMEONE_ELSE = 'This code belongs to another person.';
+
+function asError(err: unknown): DeviceApiError | null {
+  return err && typeof err === 'object' && typeof (err as { status?: unknown }).status === 'number' ? (err as DeviceApiError) : null;
+}
+
+function isExpired(err: unknown): boolean {
+  return asError(err)?.error === 'expired_token';
+}
+
+function isUnknownCode(err: unknown): boolean {
+  const e = asError(err);
+  return e?.status === 400 && e.error === 'invalid_request' && /invalid user code/i.test(e.error_description ?? '');
+}
+
+function messageOf(err: unknown): string {
+  const e = asError(err);
+  if (!e) return GENERIC;
+  if (e.error === 'invalid_request' && /already processed/i.test(e.error_description ?? '')) return 'This code was already answered.';
+  if (e.error === 'access_denied') return e.error_description ?? SOMEONE_ELSE;
+  return e.detail ?? e.error_description ?? e.message ?? GENERIC;
+}
+
+export interface DeviceApprovalState {
+  step: DeviceStep;
+  pending: DevicePending;
+  error: string | null;
+}
+
+export interface DeviceApproval {
+  getState: () => DeviceApprovalState;
+  subscribe: (listener: () => void) => () => void;
+  /** The code from the link (or none): claim it, else ask for one. */
+  start: (code: string | undefined) => Promise<void>;
+  setCode: (code: string) => void;
+  /** Continue on the entry form. */
+  submit: () => Promise<void>;
+  decide: (decision: 'approve' | 'deny') => Promise<void>;
+  differentCode: () => void;
+}
+
+export function createDeviceApproval(deps: {
+  api: DeviceApi;
+  run: StepUpRun;
+  /** The signed-in person, as "Signs in as" shows them. */
+  account: () => string;
+  framed: boolean;
+}): DeviceApproval {
+  let state: DeviceApprovalState = { step: { step: 'enter', code: '' }, pending: null, error: null };
+  const listeners = new Set<() => void>();
+  const set = (next: Partial<DeviceApprovalState>) => {
+    state = { ...state, ...next };
+    for (const l of listeners) l();
+  };
+  // the code being decided on (normalised) and the terminal's name
+  let current: { code: string; terminalName: string } | null = null;
+
+  const claim = async (input: string) => {
+    const code = normaliseUserCode(input);
+    if (!isUserCode(code)) {
+      set({ step: { step: 'enter', code: input, error: NO_SUCH_CODE }, pending: null, error: null });
+      return;
+    }
+    if (deps.framed) return;
+    set({ pending: 'continue', error: null });
+    try {
+      const res = await deps.api.claim(code);
+      if (res.client_id === undefined) {
+        // Better Auth names the client only to the person who claimed the code
+        set({ step: { step: 'enter', code: displayUserCode(code), error: SOMEONE_ELSE }, pending: null });
+        return;
+      }
+      const terminalName = res.client_name?.trim() || CLIENT_NAMES[res.client_id] || res.client_id;
+      current = { code, terminalName };
+      if (res.status === 'approved' || res.status === 'denied') {
+        forgetDeviceCode();
+        set({ step: { step: res.status, terminalName }, pending: null });
+        return;
+      }
+      set({
+        step: {
+          step: 'confirm',
+          account: deps.account(),
+          request: { userCode: displayUserCode(code), clientName: CLIENT_NAMES[res.client_id] ?? res.client_id, terminalName },
+        },
+        pending: null,
+      });
+    } catch (err) {
+      if (isExpired(err)) {
+        forgetDeviceCode();
+        set({ step: { step: 'expired', code: displayUserCode(code) }, pending: null });
+      } else if (isUnknownCode(err)) {
+        forgetDeviceCode();
+        set({ step: { step: 'enter', code: displayUserCode(code), error: NO_SUCH_CODE }, pending: null });
+      } else {
+        set({ step: { step: 'enter', code: displayUserCode(code), error: messageOf(err) }, pending: null });
+      }
+    }
+  };
+
+  return {
+    getState: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start: async (code) => {
+      current = null;
+      if (code === undefined || code.trim() === '') {
+        set({ step: { step: 'enter', code: '' }, pending: null, error: null });
+        return;
+      }
+      await claim(code);
+    },
+    setCode: (code) => {
+      if (state.step.step === 'enter') set({ step: { step: 'enter', code } });
+    },
+    submit: async () => {
+      if (state.step.step !== 'enter' || state.pending) return;
+      await claim(state.step.code);
+    },
+    decide: async (decision) => {
+      if (deps.framed || !current || state.step.step !== 'confirm' || state.pending) return;
+      const { code, terminalName } = current;
+      set({ pending: decision, error: null });
+      try {
+        const send = () => deps.api.decide(code, decision);
+        const done = decision === 'approve' ? await deps.run(`Approve ${terminalName}`, send) : await send();
+        if (done === undefined && decision === 'approve') {
+          // the step-up dialog was closed: nothing was sent
+          set({ pending: null });
+          return;
+        }
+        forgetDeviceCode();
+        set({ step: { step: decision === 'approve' ? 'approved' : 'denied', terminalName }, pending: null });
+      } catch (err) {
+        if (isExpired(err)) {
+          forgetDeviceCode();
+          set({ step: { step: 'expired', code: displayUserCode(code) }, pending: null });
+        } else {
+          set({ pending: null, error: messageOf(err) });
+        }
+      }
+    },
+    differentCode: () => {
+      current = null;
+      set({ step: { step: 'enter', code: '' }, pending: null, error: null });
+    },
+  };
+}
+
+/**
+ * The flow for the page: claims `code` once a person is signed in (never
+ * inside a frame), and renders the step-up dialog when approving asks for it.
+ */
+export function useDeviceApproval({ code, account, framed }: { code: string | undefined; account: string | null; framed: boolean }): {
+  state: DeviceApprovalState;
+  flow: DeviceApproval;
+  dialog: ReactNode;
+} {
+  const { run, dialog } = useStepUpAction();
+  const accountRef = useRef(account ?? '');
+  accountRef.current = account ?? '';
+  const [flow] = useState(() => createDeviceApproval({ api: deviceApi, run, account: () => accountRef.current, framed }));
+  const state = useSyncExternalStore(flow.subscribe, flow.getState, flow.getState);
+  const signedIn = account !== null;
+  useEffect(() => {
+    if (signedIn && !framed) void flow.start(code);
+  }, [flow, code, signedIn, framed]);
+  return { state, flow, dialog };
+}

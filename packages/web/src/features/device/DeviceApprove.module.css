@@ -19,11 +19,6 @@
   min-width: 0;
 }
 
-.title {
-  margin-bottom: var(--space-md);
-  overflow-wrap: anywhere;
-}
-
 /* label / value pairs, hairline-divided */
 .facts {
   margin: 0 0 var(--space-lg);
@@ -70,12 +65,6 @@
   letter-spacing: 0.06em;
 }
 
-.note {
-  font-size: var(--font-size-sm);
-  color: var(--ink-2);
-  margin-bottom: var(--space-lg);
-}
-
 .error {
   background-color: var(--surface-danger);
   border: 1px solid var(--error);
@@ -92,12 +81,6 @@
   gap: var(--space-lg);
 }
 
-.codeInput {
-  font: var(--type-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -108,7 +91,7 @@
   flex: 1 1 160px;
 }
 
-/* Direction B: the code is the page's one large line */
+/* the code is the page's one large line */
 .centre {
   text-align: center;
 }
@@ -160,6 +143,12 @@
 
 .spaced {
   margin-top: var(--space-lg);
+}
+
+/* the heading block above the rows: the gap a heading keeps from its row group
+   (SettingsGroup's row-gap); its own last line keeps no margin of its own */
+.centre.lead {
+  margin-bottom: var(--space-md);
 }
 
 .different {
