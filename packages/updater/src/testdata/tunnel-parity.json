@@ -1,0 +1,19 @@
+{
+  "source": "scripts/test-installer.sh: install-tagave.sh enable-tunnel --yes --no-start --public-url https://music.example.com on a role-all install opened at https://nas.tail.ts.net, as uid:gid 4321:4321",
+  "before": {
+    "COMPOSE_PROFILES": "app,files",
+    "PUBLIC_URL": "https://nas.tail.ts.net",
+    "ALLOWED_ORIGINS": "http://localhost:3100",
+    "ALLOW_INSECURE_HTTP": "true"
+  },
+  "input": { "publicUrl": "https://music.example.com", "tunnelUser": "4321:4321", "playerLocalOnly": true },
+  "after": {
+    "COMPOSE_PROFILES": "app,files,tunnel",
+    "PUBLIC_URL": "https://music.example.com",
+    "ALLOWED_ORIGINS": "http://localhost:3100,https://nas.tail.ts.net",
+    "TAGAVE_TUNNEL_URL": "http://tunnel:2000",
+    "TAGAVE_TUNNEL_USER": "4321:4321",
+    "TAGAVE_PLAYER_BIND": "127.0.0.1",
+    "ALLOW_INSECURE_HTTP": "false"
+  }
+}

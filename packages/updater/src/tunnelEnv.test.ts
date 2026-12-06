@@ -1,0 +1,145 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import * as shared from '@tagave/shared/tunnel';
+import { envGet } from './envFile.js';
+import {
+  TUNNEL_ADDRESS_RE,
+  TUNNEL_BACK_ADDRESS_RE,
+  TUNNEL_KEYS,
+  TUNNEL_TOKEN_RE,
+  mergeOrigins,
+  normalizeTunnelAddress,
+  tunnelConnectEnv,
+  tunnelOffEnv,
+  tunnelOnEnv,
+  tunnelTokenFrom,
+} from './tunnelEnv.js';
+
+interface Parity {
+  before: Record<string, string>;
+  input: { publicUrl: string; tunnelUser: string; playerLocalOnly: boolean };
+  after: Record<string, string>;
+}
+const parity = JSON.parse(readFileSync(new URL('./testdata/tunnel-parity.json', import.meta.url), 'utf8')) as Parity;
+
+const envOf = (keys: Record<string, string>) => Object.entries(keys).map(([k, v]) => `${k}=${v}\n`).join('');
+const keysOf = (env: string) => Object.fromEntries(TUNNEL_KEYS.map((k) => [k, envGet(env, k)]));
+
+describe('mergeOrigins (merge_origins in install-tagave.sh)', () => {
+  it('lists each origin once, in order, without the excluded one, empty ones or trailing slashes', () => {
+    expect(mergeOrigins('https://music.example.com', 'http://localhost:3100,,https://Music.Example.com/', 'https://nas.tail.ts.net'))
+      .toBe('http://localhost:3100,https://nas.tail.ts.net');
+    expect(mergeOrigins('', ' HTTP://LOCALHOST:3100/ , http://localhost:3100', '')).toBe('http://localhost:3100');
+    expect(mergeOrigins('HTTPS://NAS.tail.ts.net/', 'https://nas.tail.ts.net,https://a.example.com//')).toBe('https://a.example.com');
+    expect(mergeOrigins('x', '', '')).toBe('');
+  });
+});
+
+describe('tunnelOnEnv', () => {
+  it('writes what enable-tunnel --yes --no-start writes (testdata/tunnel-parity.json)', () => {
+    const out = tunnelOnEnv(envOf(parity.before), parity.input);
+    expect(keysOf(out)).toEqual(Object.fromEntries(TUNNEL_KEYS.map((k) => [k, parity.after[k] ?? null])));
+  });
+
+  it('changes nothing when run again on its own output', () => {
+    const once = tunnelOnEnv(envOf(parity.before), parity.input);
+    const twice = tunnelOnEnv(once, parity.input);
+    expect(twice).toBe(once);
+    expect(envGet(twice, 'COMPOSE_PROFILES')!.split(',').filter((p) => p === 'tunnel')).toHaveLength(1);
+  });
+
+  it('drops an old http address from the origins and keeps it as the address to go back to', () => {
+    const env = 'COMPOSE_PROFILES=app,player\nPUBLIC_URL=http://192.168.1.10:3100\nALLOWED_ORIGINS=http://192.168.1.10:3100,http://localhost:3100\n';
+    const out = tunnelOnEnv(env, { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true });
+    expect(envGet(out, 'ALLOWED_ORIGINS')).toBe('http://localhost:3100');
+    expect(envGet(out, 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.10:3100');
+    expect(envGet(out, 'PUBLIC_URL')).toBe('https://music.example.com');
+    expect(envGet(out, 'COMPOSE_PROFILES')).toBe('app,player,tunnel');
+    expect(envGet(out, 'TAGAVE_TUNNEL_USER')).toBe('');
+  });
+
+  it('keeps an address to go back to that is already set, and records none when the address stays', () => {
+    const env = 'PUBLIC_URL=https://old.example.com\nTAGAVE_PRE_TUNNEL_URL=http://192.168.1.10:3100\n';
+    const moved = tunnelOnEnv(env, { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true });
+    expect(envGet(moved, 'TAGAVE_PRE_TUNNEL_URL')).toBe('http://192.168.1.10:3100');
+    expect(envGet(moved, 'ALLOWED_ORIGINS')).toBe('https://old.example.com');
+    const same = tunnelOnEnv('PUBLIC_URL=https://music.example.com\n', { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true });
+    expect(envGet(same, 'TAGAVE_PRE_TUNNEL_URL')).toBeNull();
+  });
+
+  it('publishes the player on the network when not local only (as --keep-player-port)', () => {
+    const o = { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: false };
+    expect(envGet(tunnelOnEnv('TAGAVE_PLAYER_BIND=127.0.0.1\n', o), 'TAGAVE_PLAYER_BIND')).toBe('');
+    expect(envGet(tunnelOnEnv('PUBLIC_URL=http://h:3100\n', o), 'TAGAVE_PLAYER_BIND')).toBe('');
+    expect(envGet(tunnelOnEnv('TAGAVE_PLAYER_BIND=192.168.1.10\n', o), 'TAGAVE_PLAYER_BIND')).toBe('192.168.1.10');
+    expect(envGet(tunnelOnEnv('TAGAVE_PLAYER_BIND=\n', { ...o, playerLocalOnly: true }), 'TAGAVE_PLAYER_BIND')).toBe('127.0.0.1');
+  });
+
+  it('normalises the address and refuses one with a path', () => {
+    const out = tunnelOnEnv('', { publicUrl: ' HTTPS://Music.Example.com/ ', tunnelUser: '', playerLocalOnly: true });
+    expect(envGet(out, 'PUBLIC_URL')).toBe('https://music.example.com');
+    expect(() => tunnelOnEnv('', { publicUrl: 'https://x.com/tagave', tunnelUser: '', playerLocalOnly: true })).toThrow();
+    expect(() => tunnelOnEnv('', { publicUrl: 'http://x.com', tunnelUser: '', playerLocalOnly: true })).toThrow();
+  });
+});
+
+describe('tunnelConnectEnv', () => {
+  it('adds only the profile, the tunnel URL and its user', () => {
+    const env = 'COMPOSE_PROFILES=app,player\nPUBLIC_URL=http://192.168.1.10:3100\n';
+    const out = tunnelConnectEnv(env, '0:0');
+    expect(out).toBe('COMPOSE_PROFILES=app,player,tunnel\nPUBLIC_URL=http://192.168.1.10:3100\nTAGAVE_TUNNEL_URL=http://tunnel:2000\nTAGAVE_TUNNEL_USER=0:0\n');
+    expect(tunnelConnectEnv(out, '0:0')).toBe(out);
+  });
+});
+
+describe('tunnelOffEnv', () => {
+  it('takes the profile out, goes back to the given address and keeps the tunnel address as an origin', () => {
+    const on = tunnelOnEnv(envOf({ COMPOSE_PROFILES: 'app,player', PUBLIC_URL: 'http://192.168.1.10:3100' }), {
+      publicUrl: 'https://music.example.com',
+      tunnelUser: '',
+      playerLocalOnly: true,
+    });
+    const out = tunnelOffEnv(on, 'HTTP://192.168.1.10:3100/');
+    expect(envGet(out, 'COMPOSE_PROFILES')).toBe('app,player');
+    expect(envGet(out, 'PUBLIC_URL')).toBe('http://192.168.1.10:3100');
+    expect(envGet(out, 'ALLOWED_ORIGINS')).toBe('https://music.example.com');
+    // as disable-tunnel: the app must not look for a tunnel that is gone
+    expect(envGet(out, 'TAGAVE_TUNNEL_URL')).toBe('');
+    for (const k of ['TAGAVE_TUNNEL_USER', 'TAGAVE_PLAYER_BIND', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PRE_TUNNEL_URL']) {
+      expect(envGet(out, k)).toBe(envGet(on, k));
+    }
+  });
+
+  it('refuses an address with a path', () => {
+    expect(() => tunnelOffEnv('COMPOSE_PROFILES=app,tunnel\n', 'http://h:3100/x')).toThrow();
+  });
+});
+
+describe('the copies of the shared tunnel rules', () => {
+  const addresses = [
+    'https://music.example.com', ' HTTPS://Music.Example.com/ ', 'https://x.com/tagave', 'http://192.168.1.10:3100',
+    'http://192.168.1.10:3100/', 'https://h:8443', 'ftp://h', '', 'https://', 'https://a_b.com', 'HTTP://LOCALHOST:3100//',
+  ];
+  it('normalise and check addresses as @tagave/shared/tunnel does', () => {
+    for (const raw of addresses) {
+      expect(normalizeTunnelAddress(raw)).toBe(shared.normalizeTunnelAddress(raw));
+      const n = normalizeTunnelAddress(raw);
+      expect(TUNNEL_ADDRESS_RE.test(n)).toBe(shared.TUNNEL_ADDRESS_RE.test(n));
+      expect(TUNNEL_BACK_ADDRESS_RE.test(n)).toBe(shared.tunnelDisableSchema.safeParse({ publicUrl: raw, deleteToken: false }).success);
+    }
+    expect(TUNNEL_ADDRESS_RE.source).toBe(shared.TUNNEL_ADDRESS_RE.source);
+  });
+
+  it('take the token from pasted text as @tagave/shared/tunnel does', () => {
+    const pasted = [
+      'sudo cloudflared service install eyJhIjoib2ZmbGluZXRlc3QifQ==\r\n', 'eyJhIjoib2ZmbGluZXRlc3QifQ==', '  abc\tdef  ', '', 'short',
+      'eyJ!notatoken-but-long-enough', 'a_b-c+d/e=fghijklmnopqrst',
+    ];
+    for (const raw of pasted) {
+      expect(tunnelTokenFrom(raw)).toBe(shared.tunnelTokenFrom(raw));
+      const t = tunnelTokenFrom(raw);
+      expect(TUNNEL_TOKEN_RE.test(t)).toBe(shared.TUNNEL_TOKEN_RE.test(t));
+    }
+    expect(TUNNEL_TOKEN_RE.source).toBe(shared.TUNNEL_TOKEN_RE.source);
+  });
+});
