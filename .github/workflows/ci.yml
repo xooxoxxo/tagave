@@ -819,6 +819,7 @@ jobs:
   # step skipped. Tags and manual runs always run it.
   cli:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     permissions:
       contents: read
@@ -850,7 +851,7 @@ jobs:
         if: steps.changes.outputs.cli != 'false'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
 
-      # Installs the channel and components named in cli/rust-toolchain.toml.
+      # Installs the release and components named in cli/rust-toolchain.toml.
       - name: Rust toolchain
         if: steps.changes.outputs.cli != 'false'
         working-directory: cli

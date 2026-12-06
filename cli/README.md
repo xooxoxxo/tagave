@@ -1,10 +1,10 @@
 # tagave CLI
 
+The tagave CLI ships with its first release.
+
 Play music from your tagave server in a terminal.
 
 ## Install
-
-Coming with the first release.
 
 Homebrew (macOS, Linux):
 
@@ -38,7 +38,7 @@ tagave
 
 ## Build from source
 
-Needs Rust (stable), CMake, and on Linux the ALSA headers (`libasound2-dev`).
+Needs Rust (rustup installs the release named in `rust-toolchain.toml`), CMake, and on Linux the ALSA headers (`libasound2-dev`).
 
 ```sh
 cd cli

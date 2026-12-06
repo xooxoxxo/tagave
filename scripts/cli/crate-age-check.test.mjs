@@ -1,5 +1,5 @@
 // Tests for crate-age-check.mjs. No framework beyond node:test:
-//   node --test scripts/cli/
+//   node --test 'scripts/cli/*.test.mjs'
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,14 +69,22 @@ function fakeFetch(ages, { status = 200 } = {}) {
   return fn;
 }
 
-function run(lockText, fetchFn) {
+function allowFile(entries) {
+  const p = join(dir, `allow-${Math.random().toString(36).slice(2)}.json`);
+  writeFileSync(p, JSON.stringify(entries));
+  return p;
+}
+
+function run(lockText, fetchFn, opts = {}) {
   const out = [];
   const err = [];
   const code = main({
     lockPath: lockFile(lockText),
+    allowPath: allowFile(opts.allow ?? []),
     fetchFn,
     now: NOW,
     delayMs: 0,
+    ...opts.main,
     log: (s) => out.push(s),
     error: (s) => err.push(s),
   });
@@ -139,5 +147,119 @@ describe('main', () => {
   test('a missing lockfile exits 2', async () => {
     const code = await main({ lockPath: join(dir, 'nope.lock'), fetchFn: fakeFetch({}), delayMs: 0, log() {}, error() {} });
     assert.equal(code, 2);
+  });
+
+  test('a lockfile with no crates.io packages exits 2 instead of passing', async () => {
+    for (const text of ['', 'version = 4\n\n[[package]]\nname = "tagave"\nversion = "0.1.0"\n']) {
+      const fetchFn = fakeFetch({});
+      const r = await run(text, fetchFn);
+      assert.equal(r.code, 2);
+      assert.match(r.err, /no crates\.io packages/);
+      assert.equal(fetchFn.calls.length, 0);
+    }
+  });
+
+  for (const bad of [Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+    test(`--min-days ${bad} exits 2`, async () => {
+      const r = await run(LOCK, fakeFetch({ 'fresh@1.2.3': 2, 'old@0.9.0': 400 }), { main: { minDays: bad } });
+      assert.equal(r.code, 2);
+      assert.match(r.err, /min-days/);
+    });
+  }
+
+  test('a non-JSON crates.io answer exits 2', async () => {
+    const r = await run(LOCK, async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } }));
+    assert.equal(r.code, 2);
+    assert.match(r.err, /crates\.io/);
+  });
+
+  test('each request carries a timeout signal', async () => {
+    const fetchFn = fakeFetch({ 'fresh@1.2.3': 30, 'old@0.9.0': 30 });
+    await run(LOCK, fetchFn);
+    for (const c of fetchFn.calls) assert.ok(c.init.signal instanceof AbortSignal);
+  });
+
+  test('a timed-out request exits 2', async () => {
+    const r = await run(LOCK, async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    });
+    assert.equal(r.code, 2);
+    assert.match(r.err, /timeout/i);
+  });
+
+  test('the same crate at two versions is checked at each version', async () => {
+    const lock = `${LOCK}
+[[package]]
+name = "fresh"
+version = "2.0.0"
+source = "${CRATES_IO}"
+`;
+    const fetchFn = fakeFetch({ 'fresh@1.2.3': 30, 'old@0.9.0': 30, 'fresh@2.0.0': 1 });
+    const r = await run(lock, fetchFn);
+    assert.equal(fetchFn.calls.length, 3);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /fresh 2\.0\.0/);
+    assert.doesNotMatch(r.err, /fresh 1\.2\.3/);
+  });
+
+  test('a crate from another source is never asked about', async () => {
+    const fetchFn = fakeFetch({ 'fresh@1.2.3': 30, 'old@0.9.0': 30 });
+    const r = await run(LOCK, fetchFn);
+    assert.equal(r.code, 0);
+    assert.ok(fetchFn.calls.every((c) => !c.url.includes('from-git')));
+  });
+});
+
+describe('security-fix exceptions (crate-age-allow.json)', () => {
+  const ages = { 'fresh@1.2.3': 2, 'old@0.9.0': 400 };
+  const entry = { name: 'fresh', version: '1.2.3', advisory: 'RUSTSEC-2026-9999', until: '2026-12-08' };
+
+  test('an allowed crate passes while until has not passed', async () => {
+    const r = await run(LOCK, fakeFetch(ages), { allow: [entry] });
+    assert.equal(r.code, 0);
+    assert.match(r.out, /fresh 1\.2\.3.*RUSTSEC-2026-9999/);
+  });
+
+  test('until is inclusive: the entry still holds on that day', async () => {
+    const r = await run(LOCK, fakeFetch(ages), {
+      allow: [{ ...entry, until: '2026-12-06' }],
+      main: { now: Date.parse('2026-12-06T23:00:00Z') },
+    });
+    assert.equal(r.code, 0);
+  });
+
+  test('an expired entry is ignored', async () => {
+    const r = await run(LOCK, fakeFetch(ages), { allow: [{ ...entry, until: '2026-12-05' }] });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /fresh 1\.2\.3/);
+  });
+
+  test('an entry for another version does not apply', async () => {
+    const r = await run(LOCK, fakeFetch(ages), { allow: [{ ...entry, version: '1.2.2' }] });
+    assert.equal(r.code, 1);
+  });
+
+  test('an entry with no advisory exits 2', async () => {
+    const { advisory: _, ...noAdvisory } = entry;
+    const r = await run(LOCK, fakeFetch(ages), { allow: [noAdvisory] });
+    assert.equal(r.code, 2);
+    assert.match(r.err, /advisory/);
+  });
+
+  test('an entry with a bad until exits 2', async () => {
+    const r = await run(LOCK, fakeFetch(ages), { allow: [{ ...entry, until: 'soon' }] });
+    assert.equal(r.code, 2);
+    assert.match(r.err, /until/);
+  });
+
+  test('an allow file that is not an array exits 2', async () => {
+    const r = await run(LOCK, fakeFetch(ages), { allow: { fresh: '1.2.3' } });
+    assert.equal(r.code, 2);
+  });
+
+  test('the shipped allow file is an empty array', async () => {
+    const { readFileSync } = await import('node:fs');
+    const shipped = JSON.parse(readFileSync(new URL('./crate-age-allow.json', import.meta.url), 'utf8'));
+    assert.deepEqual(shipped, []);
   });
 });
