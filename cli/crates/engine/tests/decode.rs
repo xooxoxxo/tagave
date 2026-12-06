@@ -365,32 +365,6 @@ fn seek_lands_in_phase_in_every_format() {
 // Stretch
 
 #[test]
-fn stretch_at_one_is_bit_identical_and_delayed() {
-    let mut s = Stretch::new(RATE);
-    let lat = s.latency_frames();
-    assert!(lat > 0, "the stretcher has latency");
-    let n = lat * 3 + 777;
-    let input: Vec<f32> = (0..n * 2)
-        .map(|i| ((i as f32 * 0.37).sin() * 0.9) + (i % 7) as f32 * 1e-3)
-        .collect();
-    let mut output = vec![1.0f32; n * 2];
-    for (inp, out) in input.chunks(512 * 2).zip(output.chunks_mut(512 * 2)) {
-        s.process(inp, out, 1.0);
-    }
-    assert!(
-        output[..lat * 2].iter().all(|&v| v == 0.0),
-        "leading silence"
-    );
-    for k in 0..(n - lat) * 2 {
-        assert_eq!(
-            output[lat * 2 + k].to_bits(),
-            input[k].to_bits(),
-            "sample {k}"
-        );
-    }
-}
-
-#[test]
 fn stretch_keeps_pitch() {
     let mut s = Stretch::new(RATE);
     let ratio = 1.03;
@@ -408,7 +382,7 @@ fn stretch_keeps_pitch() {
             .flat_map(|i| [sine(i), sine(i)])
             .collect();
         read += need;
-        s.process(&input, &mut block_out, ratio);
+        s.process(&input, &mut block_out);
         out.extend_from_slice(&block_out);
     }
     let l = left(&out);
@@ -421,41 +395,317 @@ fn stretch_keeps_pitch() {
     );
 }
 
-#[test]
-fn deck_at_rate_one_after_stretching_stays_aligned() {
-    // Playing in stretch mode, a return to exactly 1.0 does not ramp out: the
-    // stretcher's delayed bypass takes over at the same latency.
-    let mut out = OfflineOutput::new(RATE);
-    let (engine, _events) = Engine::new(Box::new(out.clone())).unwrap();
-    let wav = ramp_wav(RATE, 3 * RATE);
+/// A float stereo WAV of `frames` frames from `f(frame) -> (left, right)`.
+fn wav_of(rate: u32, frames: u32, f: impl Fn(u32) -> (f32, f32)) -> Vec<u8> {
+    let mut w = ramp_wav(rate, frames);
+    let head = w.len() - frames as usize * 8;
+    for i in 0..frames {
+        let (l, r) = f(i);
+        let at = head + i as usize * 8;
+        w[at..at + 4].copy_from_slice(&l.to_le_bytes());
+        w[at + 4..at + 8].copy_from_slice(&r.to_le_bytes());
+    }
+    w
+}
+
+/// Channel `ramp` (0 left, 1 right) holds frame/1e5, the other `other`.
+fn ramp_on(rate: u32, frames: u32, ramp: usize, other: f32) -> Vec<u8> {
+    wav_of(rate, frames, |i| {
+        let v = i as f32 / 100_000.0;
+        if ramp == 0 { (v, other) } else { (other, v) }
+    })
+}
+
+/// A 1 kHz carrier whose level steps between 0.1 and 0.5 every 2400 frames
+/// (raised-cosine edges of 240 frames); rising edges are centred on
+/// multiples of 4800.
+fn steps(i: u32) -> f32 {
+    let p = f64::from(i % 4800);
+    let ramp = |x: f64| 0.5 - 0.5 * (std::f64::consts::PI * x / 240.0).cos();
+    let level = if p < 120.0 {
+        0.1 + 0.4 * ramp(p + 120.0)
+    } else if p < 2280.0 {
+        0.5
+    } else if p < 2520.0 {
+        0.5 - 0.4 * ramp(p - 2280.0)
+    } else if p > 4680.0 {
+        0.1 + 0.4 * ramp(p - 4680.0)
+    } else {
+        0.1
+    };
+    (level * (f64::from(i) * std::f64::consts::TAU * 1000.0 / 48_000.0).sin()) as f32
+}
+
+/// Output frames where the level of `s` rises through 0.3 (96-frame RMS).
+fn rises(s: &[f32]) -> Vec<f64> {
+    let env: Vec<f64> = (0..s.len().saturating_sub(96))
+        .map(|k| {
+            let e: f64 = s[k..k + 96].iter().map(|v| f64::from(*v).powi(2)).sum();
+            (e / 96.0).sqrt() * std::f64::consts::SQRT_2
+        })
+        .collect();
+    env.windows(2)
+        .enumerate()
+        .filter(|(_, w)| w[0] < 0.3 && w[1] >= 0.3)
+        .map(|(k, _)| k as f64 + 48.0)
+        .collect()
+}
+
+/// How far (source frames) each level edge in `s` is from its source edge,
+/// when output frame `start + k` plays source frame `k · ratio`.
+fn edge_offsets(s: &[f32], start: usize, ratio: f64) -> Vec<f64> {
+    rises(&s[start..])
+        .into_iter()
+        .map(|x| {
+            let src = x * ratio;
+            src - (src / 4800.0).round() * 4800.0
+        })
+        .collect()
+}
+
+fn load_wav(engine: &Engine, deck: DeckId, wav: Vec<u8>) {
     let (src, _) = open_source(Box::new(Cursor::new(wav)), "wav", RATE, 4.0).unwrap();
-    wait_ready(&src, 100_000);
-    engine.load(DeckId::A, src).unwrap();
+    wait_ready(
+        &src,
+        100_000
+            .min(src.total_frames().unwrap_or(0) as usize)
+            .max(20_000),
+    );
+    engine.load(deck, src).unwrap();
+}
+
+/// Channel `ch` scaled back to source frames.
+fn frames_of(buf: &[f32], ch: usize) -> Vec<f64> {
+    buf.iter()
+        .skip(ch)
+        .step_by(2)
+        .map(|&v| f64::from(v) * 100_000.0)
+        .collect()
+}
+
+/// The median of `xs`.
+fn median(mut xs: Vec<f64>) -> f64 {
+    xs.sort_by(f64::total_cmp);
+    xs[xs.len() / 2]
+}
+
+#[test]
+fn rate_change_and_back_is_continuous() {
+    // Left: a ramp (source frame / 1e5). Right: a 440 Hz sine at 0.5.
+    // Played at 1.0, then 1.05 from output frame 12 000, then 1.0 from
+    // 36 000.
+    let mut out = OfflineOutput::new(RATE);
+    let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
+    let sine =
+        |i: u32| (f64::from(i) * std::f64::consts::TAU * 440.0 / 48_000.0).sin() as f32 * 0.5;
+    load_wav(
+        &engine,
+        DeckId::A,
+        wav_of(RATE, 3 * RATE, |i| (i as f32 / 100_000.0, sine(i))),
+    );
     engine
-        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.01 })
+        .send(DeckId::A, At::Sample(0), DeckCmd::Start { ramp: false })
         .unwrap();
     engine
-        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .send(DeckId::A, At::Sample(12_000), DeckCmd::Rate { ratio: 1.05 })
         .unwrap();
     engine
-        .send(DeckId::A, At::Sample(24_000), DeckCmd::Rate { ratio: 1.0 })
+        .send(DeckId::A, At::Sample(36_000), DeckCmd::Rate { ratio: 1.0 })
         .unwrap();
     let mut buf = Vec::new();
-    for _ in 0..90 {
+    for _ in 0..100 {
         buf.extend(out.render(512));
     }
-    // The right channel is a constant 0.5: a ramp-out would dip it.
+    let ev = drain(&mut events);
+    assert!(
+        !ev.iter().any(|e| matches!(e, EngineEvent::Underrun { .. })),
+        "{ev:?}"
+    );
+    let l = frames_of(&buf, 0);
     let r: Vec<f32> = buf.iter().skip(1).step_by(2).copied().collect();
-    let lat = Stretch::new(RATE).latency_frames();
-    let dip = r[lat + 2000..].iter().fold(1.0f32, |m, &v| m.min(v));
-    assert!(dip > 0.45, "the deck ramped around the switch: {dip}");
-    // After the switch the output is the source, delayed and bit-exact.
-    let l = left(&buf);
-    let end = l.len() - 1;
-    for k in end - 2000..end {
-        let d = f64::from(l[k + 1]) * 100_000.0 - f64::from(l[k]) * 100_000.0;
-        assert!((d - 1.0).abs() < 0.01, "frame {k}: step {d}");
+    let n = l.len();
+
+    // Ramp channel. Direct before the first switch and after the fade back:
+    // exactly the source frame. Through stretch mode the vocoder renders
+    // the ramp (pure DC and near-DC) as overlapping grains, a sawtooth of
+    // up to ±45 frames; the bound on any step is 60 frames (6e-4 of full
+    // scale, -64 dBFS): no jump beyond the vocoder's own.
+    for (k, v) in l.iter().enumerate().take(12_000) {
+        assert!((v - k as f64).abs() < 0.01, "frame {k}: {v}");
     }
+    let back = 12_000.0 + 24_000.0 * 1.05 - 36_000.0;
+    for (k, v) in l.iter().enumerate().skip(36_000 + 256) {
+        assert!((v - (k as f64 + back)).abs() < 0.01, "frame {k}: {v}");
+    }
+    let worst = (1..n)
+        .map(|k| (l[k] - l[k - 1] - 1.0).abs())
+        .fold(0.0, f64::max);
+    assert!(worst <= 60.0, "ramp step off by {worst} frames");
+
+    // Sine channel: no click and no hole at either switch. The largest
+    // sample step stays within 5% of the sine's own; the level (480-frame
+    // RMS) stays within 2 dB.
+    let own = max_step(&r[2_000..10_000]);
+    let level = rms(&r[2_000..10_000]);
+    for at in [12_000usize, 36_000] {
+        let step = max_step(&r[at - 512..at + 1024]);
+        assert!(step <= own * 1.05, "step {step} at {at} vs {own}");
+        for w in (at - 480..at + 1024).step_by(48) {
+            let db = 20.0 * (rms(&r[w..w + 480]) / level).log10();
+            assert!(db.abs() <= 2.0, "level {db:.2} dB at {w}");
+        }
+    }
+}
+
+#[test]
+fn stretched_and_direct_decks_stay_aligned() {
+    // The same level-stepped carrier on deck A (left, at 1.05) and deck B
+    // (right, at 1.0), both started at output frame 4800. A's level edges
+    // must sit where A's read head says, as B's do: within 1 ms (48
+    // frames) of B's offset (the envelope follower's own bias is common).
+    let mut out = OfflineOutput::new(RATE);
+    let (engine, _events) = Engine::new(Box::new(out.clone())).unwrap();
+    load_wav(
+        &engine,
+        DeckId::A,
+        wav_of(RATE, 2 * RATE, |i| (steps(i), 0.0)),
+    );
+    load_wav(
+        &engine,
+        DeckId::B,
+        wav_of(RATE, 2 * RATE, |i| (0.0, steps(i))),
+    );
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.05 })
+        .unwrap();
+    for d in [DeckId::A, DeckId::B] {
+        engine
+            .send(d, At::Sample(4800), DeckCmd::Start { ramp: false })
+            .unwrap();
+    }
+    let mut buf = Vec::new();
+    for _ in 0..80 {
+        buf.extend(out.render(512));
+    }
+    let a = edge_offsets(&left(&buf), 4800, 1.05);
+    let r: Vec<f32> = buf.iter().skip(1).step_by(2).copied().collect();
+    let b = edge_offsets(&r, 4800, 1.0);
+    assert!(a.len() >= 6 && b.len() >= 6, "{a:?} {b:?}");
+    let bias = median(b.clone());
+    assert!(bias.abs() <= 16.0, "direct deck edges {b:?}");
+    for off in &a {
+        assert!(
+            (off - bias).abs() <= 48.0,
+            "stretched deck edges {a:?} vs {bias}"
+        );
+    }
+}
+
+#[test]
+fn stretched_positions_report_the_audible_frame() {
+    // At 1.05, every Position event names the frame playing at its time:
+    // checked against the level edges heard (each edge is a known source
+    // frame), within 1 ms.
+    let mut out = OfflineOutput::new(RATE);
+    let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
+    load_wav(
+        &engine,
+        DeckId::A,
+        wav_of(RATE, 2 * RATE, |i| (steps(i), 0.0)),
+    );
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.05 })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(0), DeckCmd::Start { ramp: false })
+        .unwrap();
+    let mut buf = Vec::new();
+    for _ in 0..80 {
+        buf.extend(out.render(512));
+    }
+    let pos: Vec<(f64, f64)> = drain(&mut events)
+        .into_iter()
+        .filter_map(|e| match e {
+            EngineEvent::Position { frame, at, .. } => Some((at as f64, frame as f64)),
+            _ => None,
+        })
+        .collect();
+    assert!(pos.len() >= 5, "{pos:?}");
+    let edges = rises(&left(&buf));
+    let mut checked = 0;
+    for x in edges {
+        // The position at output frame x, between the two events around it.
+        let Some(w) = pos.windows(2).find(|w| w[0].0 <= x && x < w[1].0) else {
+            continue;
+        };
+        let t = (x - w[0].0) / (w[1].0 - w[0].0);
+        let p = w[0].1 + t * (w[1].1 - w[0].1);
+        let edge = (p / 4800.0).round() * 4800.0;
+        assert!((p - edge).abs() <= 56.0, "edge heard at {x}: position {p}");
+        checked += 1;
+    }
+    assert!(checked >= 4, "{checked} edges checked");
+}
+
+#[test]
+fn gapless_at_1_05_plays_the_tail_and_ends_on_time() {
+    // Deck A plays 24 000 frames of the level-stepped carrier at 1.05; deck
+    // B (a ramp on the right) is stamped to start where A should end:
+    // 24 000 / 1.05 output frames after A's start.
+    let mut out = OfflineOutput::new(RATE);
+    let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
+    let n = 24_000u32;
+    load_wav(&engine, DeckId::A, wav_of(RATE, n, |i| (steps(i), 0.0)));
+    load_wav(&engine, DeckId::B, ramp_on(RATE, RATE, 1, 0.0));
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.05 })
+        .unwrap();
+    let start = 4800u64;
+    // Output frame k plays source frame 1.05·k: the last is k < n / 1.05.
+    let end = start + (f64::from(n) / 1.05).ceil() as u64;
+    engine
+        .send(DeckId::A, At::Sample(start), DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Sample(end), DeckCmd::Start { ramp: false })
+        .unwrap();
+    let mut buf = Vec::new();
+    for _ in 0..80 {
+        buf.extend(out.render(512));
+    }
+    let ev = drain(&mut events);
+    let ended = ev
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::Ended {
+                deck: DeckId::A,
+                at,
+            } => Some(*at),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no end: {ev:?}"));
+    assert_eq!(ended, end);
+    let b = frames_of(&buf, 1);
+    // No tail cut: source frames 21 720..23 880 are the carrier at 0.1, and
+    // they play up to the end (the last 120 source frames rise toward 0.3).
+    // Nothing of A plays after it.
+    let a = left(&buf);
+    let e = end as usize;
+    let tail = rms(&a[e - 1800..e - 150]) * std::f32::consts::SQRT_2;
+    assert!((tail - 0.1).abs() <= 0.02, "level before the end {tail}");
+    let last = rms(&a[e - 100..e]) * std::f32::consts::SQRT_2;
+    assert!(last >= 0.1, "the end was cut: {last}");
+    assert!(
+        a[e..e + 2000].iter().all(|v| *v == 0.0),
+        "A plays past its end"
+    );
+    // B starts on its stamp.
+    assert_eq!(b[end as usize - 1], 0.0);
+    assert!(
+        (b[end as usize + 1] - 1.0).abs() < 1e-3,
+        "{}",
+        b[end as usize + 1]
+    );
 }
 
 // ---------------------------------------------------------------------------

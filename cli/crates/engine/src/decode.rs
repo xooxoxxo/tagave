@@ -155,7 +155,8 @@ fn codecs() -> &'static CodecRegistry {
 
 /// Opens `reader` and starts its decode thread. `hint` is a file extension
 /// or a MIME type; it helps the probe, the content decides. The source is
-/// written at `out_rate`, with `read_ahead_s` seconds of ring.
+/// written at `out_rate`, with `read_ahead_s` seconds of ring (at least 0.5 s,
+/// room for a stretch pre-roll).
 ///
 /// Errors while decoding later end the stream early: the deck gets the end
 /// mark and sends `Ended`.
@@ -243,7 +244,9 @@ fn prepare(
         .time_base
         .or_else(|| TimeBase::try_from_recip(rate))
         .ok_or_else(|| DecodeError::Unsupported("no time base".into()))?;
-    let capacity = ((read_ahead_s.max(0.1) * out_rate as f32) as usize).max(4096);
+    // At least half a second: a deck entering stretch mode takes a pre-roll
+    // of up to 0.3 s (`Stretch::preroll_frames` at the top ratio) at once.
+    let capacity = ((read_ahead_s.max(0.5) * out_rate as f32) as usize).max(4096);
     let (src, feeder) = DeckSource::new(capacity, None);
     let manual = manual.unwrap_or_default();
     // The libopus adapter drops the Ogg pre-skip from the first packet by

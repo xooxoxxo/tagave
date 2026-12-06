@@ -54,18 +54,29 @@
 //!
 //! # Direct and stretch mode
 //!
-//! A deck starts in direct mode: it reads the source with no latency, so a
-//! stamped command lands on its exact frame. The first ratio other than 1.0
-//! puts it in stretch mode, which runs everything through
-//! [`Stretch`] and so plays `latency_frames()` late.
+//! At a ratio of exactly 1.0 a deck is in direct mode: it reads the source
+//! with no latency, so a stamped command lands on its exact frame. Any other
+//! ratio puts it in stretch mode, which runs the source through [`Stretch`].
 //!
-//! - Entering stretch mode while playing ramps out and back in (the
-//!   stretcher starts empty).
-//! - Inside stretch mode the ratio may change, through 1.0 too, with no
-//!   ramp: at exactly 1.0 the stretcher's delayed bypass plays, lined up with
-//!   the stretched path.
-//! - The deck goes back to direct mode only at a silent boundary: a seek, a
-//!   load, or `Rate { ratio: 1.0 }` while paused.
+//! The stretcher is pre-rolled, never left to play late: when stretch mode
+//! starts (a ratio change, a seek, a load, an underrun), the deck takes
+//! [`Stretch::preroll_frames`] frames from the read head and primes the
+//! stretcher with them, so its next output frame is the read head. Those
+//! frames are inside the stretcher but not heard yet; the deck keeps every
+//! frame it took in a history ring, and tracks the audible source frame
+//! (`heard`) apart from the read head.
+//!
+//! - Positions in stretch mode report the audible frame.
+//! - Entering stretch mode while playing keeps playing direct until the ring
+//!   holds a pre-roll's worth, then crossfades (`FADE` frames) into the
+//!   stretched output.
+//! - Ratio changes inside stretch mode apply at once.
+//! - Back to 1.0 while playing crossfades into direct output, which then
+//!   replays the history from the audible frame before reading the ring, so
+//!   no frame is skipped or played twice.
+//! - When the source ends in stretch mode, the deck feeds the stretcher
+//!   `input_latency` frames of silence and then flushes it, and sends
+//!   `Ended` when the audible frame reaches the end.
 //!
 //! # Real-time rules
 //!
@@ -293,15 +304,83 @@ pub(crate) struct LoadedSource {
     rate: u32,
     stretch: Stretch,
     stretch_in: Box<[f32]>,
+    /// Pre-roll input, `preroll_frames(MAX_RATIO)` frames.
+    pre: Box<[f32]>,
+    /// The flushed tail, `output_latency` frames.
+    tail: Box<[f32]>,
+    hist: History,
 }
 
 impl LoadedSource {
     pub fn new(src: DeckSource, rate: u32) -> Self {
+        let stretch = Stretch::new(rate);
+        let pre = stretch.preroll_frames(MAX_RATIO);
+        let tail = stretch.output_latency();
         Self {
             src,
             rate,
-            stretch: Stretch::new(rate),
+            stretch,
             stretch_in: vec![0.0; STRETCH_IN_FRAMES * 2].into_boxed_slice(),
+            pre: vec![0.0; pre * 2].into_boxed_slice(),
+            tail: vec![0.0; tail * 2].into_boxed_slice(),
+            hist: History::new(pre + STRETCH_IN_FRAMES + MAX_CHUNK),
+        }
+    }
+}
+
+/// The last frames taken from the ring, oldest overwritten first. The newest
+/// frame is the one just before the reader's position.
+struct History {
+    buf: Box<[f32]>,
+    /// Next frame to write.
+    w: usize,
+    /// Frames stored (at most the capacity).
+    len: usize,
+}
+
+impl History {
+    fn new(frames: usize) -> Self {
+        Self {
+            buf: vec![0.0; frames * 2].into_boxed_slice(),
+            w: 0,
+            len: 0,
+        }
+    }
+
+    fn cap(&self) -> usize {
+        self.buf.len() / 2
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn push(&mut self, frames: &[f32]) {
+        let cap = self.cap();
+        for f in frames.as_chunks::<2>().0 {
+            self.buf[self.w * 2] = f[0];
+            self.buf[self.w * 2 + 1] = f[1];
+            self.w = (self.w + 1) % cap;
+        }
+        self.len = (self.len + frames.len() / 2).min(cap);
+    }
+
+    /// The frame `back` frames before the newest's successor (1 = newest).
+    fn frame(&self, back: usize) -> Option<[f32; 2]> {
+        if back == 0 || back > self.len {
+            return None;
+        }
+        let cap = self.cap();
+        let i = (self.w + cap - back) % cap;
+        Some([self.buf[i * 2], self.buf[i * 2 + 1]])
+    }
+
+    /// Copies `n` frames starting `back` frames before the end into `dst`.
+    fn copy(&self, back: usize, dst: &mut [f32], n: usize) {
+        for k in 0..n {
+            let f = self.frame(back - k).unwrap_or([0.0; 2]);
+            dst[k * 2] = f[0];
+            dst[k * 2 + 1] = f[1];
         }
     }
 }
@@ -473,8 +552,58 @@ struct AfterOut {
     then: Then,
 }
 
-/// One deck as the callback owns it. Chain: stretch (bypassed at exactly
-/// 1.0) → level → fade gain → transport ramp.
+/// Crossfade length between direct and stretched output, in frames.
+const FADE: usize = 256;
+
+/// How the deck reads its source: direct, or through the pre-rolled
+/// stretcher (see the module docs).
+#[derive(Default)]
+struct Flow {
+    /// In stretch mode (the ratio is not 1.0, or a fade back to direct runs).
+    stretching: bool,
+    /// The stretcher holds a pre-roll: its next output is `heard`.
+    primed: bool,
+    /// Play direct while waiting to prime (the deck was audible in direct
+    /// mode when the ratio changed); crossfade in once primed.
+    bridge: bool,
+    frac: f64,
+    /// The source frame the next stretched output frame plays.
+    heard: f64,
+    /// Frames of history to play before reading the ring again.
+    replay: usize,
+    /// The source ended at this frame; the stretcher's tail is playing.
+    end_at: Option<u64>,
+    /// Silence still to feed before the flush.
+    zeros_left: usize,
+    flushed: bool,
+    tail_pos: usize,
+    /// Crossfade frames left, and its direction.
+    fade_left: usize,
+    fade_to_direct: bool,
+}
+
+impl Flow {
+    /// Back to an empty state for a new position: stretch mode if `ratio`
+    /// asks for it, unprimed.
+    fn restart(&mut self, ratio: f64) {
+        *self = Flow {
+            stretching: ratio != 1.0,
+            ..Flow::default()
+        };
+    }
+
+    /// The source frame the listener hears next.
+    fn position(&self, reader: &Reader) -> u64 {
+        if self.stretching && self.primed {
+            self.heard.round().max(0.0) as u64
+        } else {
+            reader.position.saturating_sub(self.replay as u64)
+        }
+    }
+}
+
+/// One deck as the callback owns it. Chain: direct or pre-rolled stretch →
+/// level → fade gain → transport ramp.
 pub(crate) struct Deck {
     id: DeckId,
     src: Option<LoadedSource>,
@@ -485,9 +614,7 @@ pub(crate) struct Deck {
     level: f32,
     fade: Fade,
     ratio: f64,
-    /// In stretch mode (see the module docs); always true when `ratio != 1.0`.
-    stretching: bool,
-    frac: f64,
+    flow: Flow,
     /// Inside a dry spell that was reported.
     underrun: bool,
     /// Ramp in when data next arrives (after a seek or an underrun).
@@ -512,8 +639,7 @@ impl Deck {
             level: 1.0,
             fade: Fade::new(1.0),
             ratio: 1.0,
-            stretching: false,
-            frac: 0.0,
+            flow: Flow::default(),
             underrun: false,
             gap: false,
             last_position: None,
@@ -629,14 +755,31 @@ impl Deck {
             return;
         }
         let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
-        if self.after.is_some() || (self.playing && !self.stretching && ratio != 1.0) {
-            // Entering stretch mode is not seamless (the stretcher starts
-            // empty): ramp around it. A ratio for a ramp already running
-            // waits for its end too.
+        if self.after.is_some() {
+            // A ratio for a ramp already running waits for its end.
             self.ramp_out(None, None, Some(ratio), ctx);
         } else if self.playing {
-            // Direct at 1.0, or inside stretch mode: both paths line up.
             self.ratio = ratio;
+            let f = &mut self.flow;
+            if ratio != 1.0 {
+                if !f.stretching {
+                    // Keep playing direct until the pre-roll is ready.
+                    f.stretching = true;
+                    f.primed = false;
+                    f.bridge = true;
+                } else if f.fade_to_direct {
+                    f.fade_left = 0;
+                    f.fade_to_direct = false;
+                }
+            } else if f.stretching {
+                if f.primed {
+                    f.fade_left = FADE;
+                    f.fade_to_direct = true;
+                } else {
+                    f.stretching = false;
+                    f.bridge = false;
+                }
+            }
         } else {
             self.set_ratio(ratio);
         }
@@ -645,15 +788,17 @@ impl Deck {
     /// Sets the ratio at a silent moment, choosing the mode: direct at
     /// exactly 1.0, stretch otherwise.
     fn set_ratio(&mut self, ratio: f64) {
-        let stretching = ratio != 1.0;
-        if stretching != self.stretching {
-            if let Some(src) = self.src.as_mut() {
-                src.stretch.reset();
-            }
-            self.frac = 0.0;
-        }
-        self.stretching = stretching;
         self.ratio = ratio;
+        let f = &mut self.flow;
+        if f.stretching && f.primed && ratio == 1.0 {
+            to_direct(f, &self.reader, self.src.as_mut());
+        } else if f.stretching != (ratio != 1.0) {
+            f.stretching = ratio != 1.0;
+            f.primed = false;
+            f.bridge = false;
+        }
+        f.fade_left = 0;
+        f.fade_to_direct = false;
     }
 
     /// Switches the reader to seek `generation`. The stretcher holds input
@@ -661,13 +806,11 @@ impl Deck {
     /// direct mode.
     fn begin_seek(&mut self, generation: u64) {
         self.reader.begin(generation);
-        if self.stretching {
-            if let Some(src) = self.src.as_mut() {
-                src.stretch.reset();
-            }
-            self.frac = 0.0;
+        self.flow.restart(self.ratio);
+        if let Some(src) = self.src.as_mut() {
+            src.stretch.reset();
+            src.hist.clear();
         }
-        self.stretching = self.ratio != 1.0;
     }
 
     fn load(&mut self, src: LoadedSource, epoch: u64, ctx: &mut Ctx) {
@@ -687,8 +830,7 @@ impl Deck {
         self.after = None;
         self.underrun = false;
         self.gap = false;
-        self.frac = 0.0;
-        self.stretching = self.ratio != 1.0;
+        self.flow.restart(self.ratio);
         self.last_position = None;
     }
 
@@ -782,20 +924,16 @@ impl Deck {
             }
             let Some(src) = self.src.as_mut() else { break };
             let seg = &mut out[i * 2..(i + m) * 2];
-            let (got, end) = if !self.stretching {
-                self.reader.read(&mut src.src, seg, m, ctx, self.id)
-            } else {
-                read_stretched(
-                    &mut self.reader,
-                    src,
-                    seg,
-                    m,
-                    self.ratio,
-                    &mut self.frac,
-                    ctx,
-                    self.id,
-                )
-            };
+            let (got, end, priming) = fill(
+                &mut self.flow,
+                &mut self.reader,
+                src,
+                seg,
+                m,
+                self.ratio,
+                ctx,
+                self.id,
+            );
 
             if got > 0 {
                 if self.gap {
@@ -807,7 +945,9 @@ impl Deck {
                 }
                 self.underrun = false;
             }
-            if got < m && !end && self.reader.acked {
+            if got < m && !end && priming {
+                self.gap = true;
+            } else if got < m && !end && self.reader.acked {
                 if !self.underrun {
                     self.underrun = true;
                     ctx.emit(EngineEvent::Underrun { deck: self.id });
@@ -863,7 +1003,7 @@ impl Deck {
         {
             ctx.emit(EngineEvent::Position {
                 deck: self.id,
-                frame: self.reader.position,
+                frame: self.flow.position(&self.reader),
                 at: now,
             });
             self.last_position = Some(now);
@@ -871,31 +1011,264 @@ impl Deck {
     }
 }
 
-/// The stretch path: reads `m * ratio` source frames and stretches them to
-/// `m` output frames (at exactly 1.0, the stretcher's delayed bypass). The
-/// output count it reports is approximate when the source ran dry.
+/// Takes `n` frames from the read head: history still to replay first, then
+/// the ring (recorded in the history). Returns the frames taken and whether
+/// the source has ended.
 #[allow(clippy::too_many_arguments)]
-fn read_stretched(
+fn take(
+    reader: &mut Reader,
+    src: &mut DeckSource,
+    hist: &mut History,
+    replay: &mut usize,
+    dst: &mut [f32],
+    n: usize,
+    ctx: &mut Ctx,
+    deck: DeckId,
+) -> (usize, bool) {
+    let r = (*replay).min(n);
+    if r > 0 {
+        hist.copy(*replay, dst, r);
+        *replay -= r;
+    }
+    if r == n {
+        return (n, false);
+    }
+    let (got, end) = reader.read(src, &mut dst[r * 2..n * 2], n - r, ctx, deck);
+    hist.push(&dst[r * 2..(r + got) * 2]);
+    (r + got, end)
+}
+
+/// Leaves stretch mode at the audible frame: the frames the stretcher held
+/// are replayed from the history.
+fn to_direct(f: &mut Flow, reader: &Reader, src: Option<&mut LoadedSource>) {
+    let heard = f.heard.round().max(0.0) as u64;
+    let replay = reader.position.saturating_sub(heard) as usize;
+    let end_at = f.end_at;
+    *f = Flow::default();
+    if let Some(src) = src {
+        f.replay = replay.min(src.hist.len);
+        src.stretch.reset();
+    }
+    if let Some(e) = end_at {
+        // The ring is spent: what is left is in the history.
+        f.replay = f.replay.min(e.saturating_sub(heard) as usize);
+    }
+}
+
+/// True when a pre-roll's worth of frames can be taken now: the history to
+/// replay plus the ring hold it, or the source ends before it.
+fn can_prime(f: &Flow, reader: &mut Reader, src: &mut DeckSource, frames: usize) -> bool {
+    if f.replay + src.samples.slots() / 2 >= frames || reader.at_end {
+        return true;
+    }
+    if let Some(t) = src.total_frames
+        && t.saturating_sub(reader.position) as usize <= src.samples.slots() / 2
+    {
+        return true;
+    }
+    // An end mark of this generation already queued.
+    let k = src.marks.slots();
+    match src.marks.read_chunk(k) {
+        Ok(chunk) => {
+            let (a, b) = chunk.as_slices();
+            let g = reader.generation;
+            // Dropped without commit: nothing is consumed.
+            a.iter().chain(b).any(|m| m.end && m.generation == g)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Renders `m` frames of the deck's source into `seg`. Returns the frames
+/// rendered, whether the source ended, and whether the deck is waiting to
+/// prime the stretcher (silent, not an underrun).
+#[allow(clippy::too_many_arguments)]
+fn fill(
+    f: &mut Flow,
     reader: &mut Reader,
     src: &mut LoadedSource,
     seg: &mut [f32],
     m: usize,
     ratio: f64,
-    frac: &mut f64,
+    ctx: &mut Ctx,
+    deck: DeckId,
+) -> (usize, bool, bool) {
+    if f.stretching && !f.primed {
+        // Settle first so a pending seek's mark is taken before measuring.
+        if matches!(reader.settle(&mut src.src, ctx, deck), Head::Dry) && !reader.acked {
+            return (0, false, f.bridge);
+        }
+        let d = src.stretch.preroll_frames(ratio).min(src.pre.len() / 2);
+        if can_prime(f, reader, &mut src.src, d) {
+            f.heard = (reader.position - f.replay as u64) as f64;
+            let pre = &mut src.pre[..d * 2];
+            let (got, end) = take(
+                reader,
+                &mut src.src,
+                &mut src.hist,
+                &mut f.replay,
+                pre,
+                d,
+                ctx,
+                deck,
+            );
+            pre[got * 2..].fill(0.0);
+            src.stretch.preroll(pre, ratio);
+            f.primed = true;
+            f.frac = 0.0;
+            if end {
+                start_tail(f, reader, src, d - got);
+            }
+            if f.bridge {
+                f.bridge = false;
+                f.fade_left = FADE;
+                f.fade_to_direct = false;
+            }
+        } else if !f.bridge {
+            return (0, false, true);
+        }
+    }
+    if !f.stretching || !f.primed {
+        let (got, end) = take(
+            reader,
+            &mut src.src,
+            &mut src.hist,
+            &mut f.replay,
+            seg,
+            m,
+            ctx,
+            deck,
+        );
+        return (got, end, false);
+    }
+    let first = f.heard.round().max(0.0) as u64;
+    let (got, end) = stretched(f, reader, src, seg, m, ratio, ctx, deck);
+    if f.fade_left > 0 || f.fade_to_direct {
+        crossfade(f, reader, src, seg, got, first);
+    }
+    if f.fade_to_direct && f.fade_left == 0 && !end {
+        to_direct(f, reader, Some(src));
+    }
+    (got, end, false)
+}
+
+/// The source ended in stretch mode: feed silence for the input latency
+/// (minus `zeros` already fed), then flush.
+fn start_tail(f: &mut Flow, reader: &Reader, src: &LoadedSource, zeros: usize) {
+    f.end_at = Some(reader.position);
+    f.zeros_left = src.stretch.input_latency().saturating_sub(zeros);
+    f.flushed = false;
+    f.tail_pos = 0;
+}
+
+/// Stretches `m` output frames from the read head at `ratio`.
+#[allow(clippy::too_many_arguments)]
+fn stretched(
+    f: &mut Flow,
+    reader: &mut Reader,
+    src: &mut LoadedSource,
+    seg: &mut [f32],
+    m: usize,
+    ratio: f64,
     ctx: &mut Ctx,
     deck: DeckId,
 ) -> (usize, bool) {
-    let want = *frac + m as f64 * ratio;
-    let need = (want.floor() as usize).min(STRETCH_IN_FRAMES);
-    *frac = (want - need as f64).clamp(0.0, 1.0);
-    let input = &mut src.stretch_in[..need * 2];
-    let (got, end) = reader.read(&mut src.src, input, need, ctx, deck);
-    input[got * 2..].fill(0.0);
-    src.stretch.process(input, seg, ratio);
-    let out = if got == need {
-        m
+    let heard0 = f.heard;
+    if f.end_at.is_none() {
+        let want = f.frac + m as f64 * ratio;
+        let need = (want.floor() as usize).min(STRETCH_IN_FRAMES);
+        f.frac = (want - need as f64).clamp(0.0, 1.0);
+        let input = &mut src.stretch_in[..need * 2];
+        let (got, end) = take(
+            reader,
+            &mut src.src,
+            &mut src.hist,
+            &mut f.replay,
+            input,
+            need,
+            ctx,
+            deck,
+        );
+        input[got * 2..].fill(0.0);
+        src.stretch.process(input, seg);
+        f.heard += m as f64 * ratio;
+        if end {
+            start_tail(f, reader, src, need - got);
+        } else if got < need {
+            // Underrun: this output is still real (the stretcher plays a
+            // pre-roll behind the read head), but the silence fed after it
+            // is not. Rewind to the audible frame and prime again.
+            let heard = f.heard.round().max(0.0) as u64;
+            f.replay = (reader.position.saturating_sub(heard) as usize).min(src.hist.len);
+            f.primed = false;
+            f.bridge = false;
+            f.fade_left = 0;
+            src.stretch.reset();
+        }
     } else {
-        ((got as f64 / ratio) as usize).min(m)
-    };
-    (out, end)
+        // The tail: silence through the input latency, then the flush.
+        let mut k = 0;
+        while k < m {
+            if f.zeros_left > 0 {
+                let want = f.frac + (m - k) as f64 * ratio;
+                let need = (want.floor() as usize).min(STRETCH_IN_FRAMES);
+                f.frac = (want - need as f64).clamp(0.0, 1.0);
+                let input = &mut src.stretch_in[..need * 2];
+                input.fill(0.0);
+                src.stretch.process(input, &mut seg[k * 2..m * 2]);
+                f.zeros_left = f.zeros_left.saturating_sub(need);
+                k = m;
+            } else {
+                if !f.flushed {
+                    src.stretch.flush(&mut src.tail);
+                    f.flushed = true;
+                    f.tail_pos = 0;
+                }
+                let have = src.tail.len() / 2 - f.tail_pos;
+                let c = (m - k).min(have);
+                seg[k * 2..(k + c) * 2]
+                    .copy_from_slice(&src.tail[f.tail_pos * 2..(f.tail_pos + c) * 2]);
+                f.tail_pos += c;
+                seg[(k + c) * 2..m * 2].fill(0.0);
+                k = m;
+            }
+        }
+        f.heard += m as f64 * ratio;
+    }
+    match f.end_at {
+        Some(e) if f.heard >= e as f64 => {
+            let left = ((e as f64 - heard0) / ratio).ceil().max(0.0) as usize;
+            let got = left.min(m);
+            seg[got * 2..].fill(0.0);
+            f.heard = e as f64;
+            (got, true)
+        }
+        _ => (m, false),
+    }
+}
+
+/// Mixes direct output (from the history, from source frame `first`) with
+/// the stretched output in `seg` over the running crossfade.
+fn crossfade(
+    f: &mut Flow,
+    reader: &Reader,
+    src: &LoadedSource,
+    seg: &mut [f32],
+    n: usize,
+    first: u64,
+) {
+    for (k, frame) in seg.as_chunks_mut::<2>().0[..n].iter_mut().enumerate() {
+        let w = if f.fade_left == 0 {
+            1.0
+        } else {
+            ((FADE - f.fade_left) as f32 + 0.5) / FADE as f32
+        };
+        // The stretched weight rises into stretch mode, falls out of it.
+        let ws = if f.fade_to_direct { 1.0 - w } else { w };
+        let back = reader.position.saturating_sub(first + k as u64) as usize;
+        let d = src.hist.frame(back).unwrap_or(*frame);
+        frame[0] = frame[0] * ws + d[0] * (1.0 - ws);
+        frame[1] = frame[1] * ws + d[1] * (1.0 - ws);
+        f.fade_left = f.fade_left.saturating_sub(1);
+    }
 }

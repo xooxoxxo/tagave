@@ -611,8 +611,10 @@ fn render_does_not_allocate() {
     engine
         .send(DeckId::A, At::Sample(1500), DeckCmd::Seek { frame: 5000 })
         .unwrap();
-    // Back to exactly 1.0 while playing in stretch mode: the stretcher's
-    // delayed bypass takes over, no ramp.
+    // Back to exactly 1.0 while playing in stretch mode: a crossfade into
+    // direct output, which replays the frames the stretcher held. Deck A
+    // enters stretch mode while playing at 4000 (pre-roll, crossfade) and
+    // runs into its end (silence, flush).
     engine
         .send(DeckId::B, At::Sample(2000), DeckCmd::Rate { ratio: 1.0 })
         .unwrap();
