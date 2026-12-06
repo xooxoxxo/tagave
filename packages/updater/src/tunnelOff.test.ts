@@ -130,6 +130,7 @@ describe('tunnel turn off', () => {
     fake: ReturnType<typeof fakeDocker>,
     input: { deleteToken: boolean; publicUrl?: string; confirmAfterMs?: number | null; confirmCalls?: number },
     health: TunnelBaseDeps['app']['health'] = async () => ({ ok: true, detail: 'ok' }),
+    extra: Partial<TunnelBaseDeps> = {},
   ) => {
     let t = Date.parse('2026-12-06T10:00:00Z');
     const now = () => new Date(t);
@@ -155,6 +156,7 @@ describe('tunnel turn off', () => {
       now,
       sleep,
       chown: async (p, uid, gid) => { chowns.push([relative(dir, p), uid, gid]); },
+      ...extra,
     };
     const run = newTunnelRun('off1', 'disable', input.publicUrl ?? BACK, now());
     const op = new TunnelOffOperation(deps, run, { deleteToken: input.deleteToken });
@@ -308,18 +310,27 @@ describe('tunnel turn off', () => {
     const fake = fakeDocker();
     const snapPath = join(dir, '.updater', 'tunnel-snapshot.json');
     const texts: string[] = [];
-    const docker: typeof fake.docker = async (args, opts) => {
+    const grab = async () => {
       const text = await readFile(snapPath, 'utf8').catch(() => null);
       if (text !== null) texts.push(text);
+    };
+    const docker: typeof fake.docker = async (args, opts) => {
+      await grab();
       return fake.docker(args, opts);
     };
-    const run = await turnOff({ ...fake, docker }, { deleteToken: true });
+    // every save too: the stop's last lines come after its last docker call
+    const run = await start({ ...fake, docker }, { deleteToken: true }, undefined, { save: async (r) => { saved.push(r); await grab(); } }).op.execute();
     expect(run.status).toBe('succeeded');
     expect(texts.length).toBeGreaterThan(0);
     const first = JSON.parse(texts[0]!) as Record<string, unknown>;
-    expect(first).toMatchObject({ runId: 'off1', action: 'disable', env: ENV_ON, deleteToken: true, done: ['preflight'] });
+    expect(first).toMatchObject({ runId: 'off1', action: 'disable', env: ENV_ON, deleteToken: true });
+    // nothing done but preflight when it is first on disk
+    expect((first['done'] as string[]).filter((d) => d !== 'preflight')).toEqual([]);
     expect((await stat(snapPath).catch(() => null))).toBeNull();
-    expect(JSON.parse(texts.at(-1)!)['done']).toEqual(expect.arrayContaining(['preflight', 'switch', 'confirm']));
+    const dones = texts.map((t) => (JSON.parse(t) as { done: string[] }).done);
+    expect(dones.at(-1)).toEqual(['preflight', 'switch', 'confirm', 'stopped', 'stop']);
+    // 'stopped' is on disk before the token goes
+    expect(dones.some((d) => d.includes('stopped'))).toBe(true);
     for (const t of texts) expect(t).not.toContain(TOKEN);
   });
 

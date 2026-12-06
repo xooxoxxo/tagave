@@ -34,7 +34,7 @@
 import * as nodeFs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TunnelRun } from '@tagave/shared/tunnel';
-import { envGet, writeFileAtomic } from './envFile.js';
+import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, hasProfile, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export const RESTARTED_DURING_TUNNEL = 'The updater restarted during the run';
@@ -63,7 +63,11 @@ export class TunnelRecovery extends TunnelRunBase {
   async execute(): Promise<TunnelRun> {
     const cut = this.run.steps.find((s) => s.status === 'running');
     this.log('error', `the updater restarted in the middle of this run${cut ? ` (at "${cut.label}")` : ''}`);
-    const stopped = this.run.action === 'disable' && this.snap.done.includes('stopped');
+    // The stop writes .env without the profile only once cloudflared is gone: read from disk too,
+    // as a restart may come between that write and its note.
+    const onDisk = (await readText(this.envPath).catch(() => null)) ?? '';
+    const stopped = this.run.action === 'disable'
+      && (this.snap.done.includes('stopped') || (this.snap.done.includes('confirm') && !hasProfile(onDisk, 'tunnel')));
     if (cut) this.end(cut.id, stopped ? 'done' : 'failed');
     for (const s of this.run.steps) if (s.status === 'pending' && s.id !== 'rollback') s.status = 'skipped';
     try {
@@ -131,8 +135,13 @@ export class TunnelRecovery extends TunnelRunBase {
       this.log('info', `the new token stays in ${TOKEN_FILE} (Cloudflare may refuse the old one already)`);
     } else if (this.snap.token.existed) {
       // The same file as before the run: its owner and mode came along.
-      await nodeFs.rename(this.bakPath, this.tokenPath);
-      this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
+      if (await exists(this.bakPath)) {
+        await nodeFs.rename(this.bakPath, this.tokenPath);
+        this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
+      } else {
+        // The run's own roll back put it back before the restart.
+        this.log('info', `${TOKEN_FILE} is already the old token (no ${TOKEN_BAK} left)`);
+      }
     } else {
       await unlinkIfThere(this.tokenPath);
       this.log('info', `removed the new ${TOKEN_FILE}`);

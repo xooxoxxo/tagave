@@ -1988,7 +1988,8 @@ describe('updater HTTP API', () => {
     });
 
     it('a running tunnel.json without a snapshot reads failed after a start', async () => {
-      await writeState(TUNNEL_FILE, tunnelRun({ startedAt: new Date(Date.now() - 2 * 3600_000).toISOString() }));
+      // started a moment ago: any running run without a snapshot was cut off, however young
+      await writeState(TUNNEL_FILE, tunnelRun({ startedAt: new Date().toISOString() }));
       const s = tmake();
       await s.load();
       await s.idle();
@@ -1996,6 +1997,24 @@ describe('updater HTTP API', () => {
       expect(run).toMatchObject({ status: 'failed', reason: 'The updater restarted during the run. Press Turn on again.' });
       expect(run.finishedAt).not.toBeNull();
       expect((await s.startRepair('owner')).ok).toBe(true);
+    });
+
+    it('a run that began while a start awaited the lock is seen before the claim is taken', async () => {
+      let open!: () => void;
+      let gated = new Promise<void>((r) => { open = r; });
+      const lock = { acquire: async () => { await gated; return { ok: true as const, release: async () => undefined }; } } as unknown as RepairLock;
+      const s = tmake({ lock });
+      const pending = new Promise<TunnelRun>(() => {});
+      for (const [field, error] of [['tunnelActive', 'the tunnel is being turned on'], ['active', 'an update is already running']] as const) {
+        const starting = s.startRepair('owner');
+        await new Promise((r) => setTimeout(r, 10));
+        (s as unknown as Record<string, unknown>)[field] = pending;
+        open();
+        expect(await starting).toEqual({ ok: false, status: 409, error });
+        (s as unknown as Record<string, unknown>)[field] = null;
+        gated = new Promise<void>((r) => { open = r; });
+      }
+      expect(s['claimed']).toBeNull();
     });
 
     describe('after a restart, from the snapshot', () => {
@@ -2010,11 +2029,11 @@ describe('updater HTTP API', () => {
         }
         return run;
       };
-      const loadWith = async (run: TunnelRun, snap: unknown, env: string) => {
+      const loadWith = async (run: TunnelRun, snap: unknown, env: string, over: Partial<UpdaterOptions> = {}) => {
         await writeFile(join(dir, '.env'), env);
         await writeState(TUNNEL_FILE, run);
         await writeState(SNAPSHOT, snap);
-        const s = tmake();
+        const s = tmake(over);
         await s.load();
         return s;
       };
@@ -2118,6 +2137,85 @@ describe('updater HTTP API', () => {
         expect(await readFile(join(dir, '.env'), 'utf8')).toBe(ENV_ON);
         expect(fake.calls.map((c) => c.join(' '))).toContain('compose up -d app player');
         expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run' });
+      });
+
+      const SWITCHED = 'TAGAVE_ROLE=all\nTAGAVE_VERSION=0.7.0\nCOMPOSE_PROJECT_NAME=tagave\nCOMPOSE_PROFILES=app,player,tunnel\nPUBLIC_URL=http://192.168.1.10:3100\nTAGAVE_TUNNEL_URL=http://tunnel:2000\nAPP_SECRET=s\n';
+      const STOPPED = 'TAGAVE_ROLE=all\nTAGAVE_VERSION=0.7.0\nCOMPOSE_PROJECT_NAME=tagave\nCOMPOSE_PROFILES=app,player\nPUBLIC_URL=http://192.168.1.10:3100\nTAGAVE_TUNNEL_URL=\nAPP_SECRET=s\n';
+      const offRun = (step: string) => atStep(newTunnelRun('t1', 'disable', 'http://192.168.1.10:3100', new Date()), step);
+      const offSnap = (done: string[], deleteToken = false) => snapshot({ action: 'disable', env: ENV_ON, running: ['app', 'player', 'tunnel'], done, lastStep: done.at(-1), deleteToken });
+      const withToken = async () => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
+      };
+
+      it('a turn-off cut off in the stop after the sign-in keeps the return address: cloudflared started again, .env kept, failed', async () => {
+        await withToken();
+        const s = await loadWith(offRun('stop'), offSnap(['preflight', 'switch', 'confirm']), SWITCHED);
+        await s.idle();
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(SWITCHED);
+        expect(tunnelCalls.map((c) => c.join(' '))).toEqual(['compose --profile tunnel up -d --no-deps tunnel']);
+        expect(fake.calls.some((c) => c[0] === 'compose' && c[1] === 'up')).toBe(false);
+        const run = await readRun();
+        expect(run.status).toBe('failed');
+        expect(run.reason).toBe('The updater restarted during the run. tagave answers at http://192.168.1.10:3100; cloudflared was started again, and .env still has the tunnel profile');
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+        expect(await exists(join(dir, SNAPSHOT))).toBe(false);
+      });
+
+      it("a turn-off with 'stopped' noted only had the token delete left: done when asked, succeeded", async () => {
+        await withToken();
+        await writeFile(join(dir, 'secrets', '.tunnel-token.bak'), `${TOKEN}\n`, { mode: 0o600 });
+        const s = await loadWith(offRun('stop'), offSnap(['preflight', 'switch', 'confirm', 'stopped'], true), STOPPED);
+        await s.idle();
+        expect(await exists(tokenPath())).toBe(false);
+        expect(await exists(join(dir, 'secrets', '.tunnel-token.bak'))).toBe(false);
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(STOPPED);
+        expect(tunnelCalls).toEqual([]);
+        const run = await readRun();
+        expect(run).toMatchObject({ status: 'succeeded', reason: null });
+        expect(run.steps.find((x) => x.id === 'stop')!.status).toBe('done');
+      });
+
+      it("a restart between the stop's .env write and its note reads .env: no cloudflared started, succeeded, the token kept when not asked", async () => {
+        await withToken();
+        const s = await loadWith(offRun('stop'), offSnap(['preflight', 'switch', 'confirm']), STOPPED);
+        await s.idle();
+        expect(tunnelCalls).toEqual([]);
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(STOPPED);
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+        expect(await readRun()).toMatchObject({ status: 'succeeded', reason: null });
+      });
+
+      it('a first enable over a saved token, its own roll back already put the old token back (.bak gone): rolled_back, not rollback_failed', async () => {
+        await withToken();
+        const uid = process.getuid?.() ?? 0;
+        const gid = process.getgid?.() ?? 0;
+        const s = await loadWith(atStep(tunnelRun(), 'rollback'), snapshot({ token: { existed: true, mode: 0o600, uid, gid }, done: ['preflight', 'token', 'swapping', 'token swapped', 'connect', 'reach'], lastStep: 'reach' }), ENV_OFF);
+        await s.idle();
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run' });
+      });
+
+      it('waits for a live holder of .updater/repair.lock (one warning), and touches nothing until it lets go', async () => {
+        const held = await new RepairLock({ installDir: dir }).acquire('repair');
+        expect(held.ok).toBe(true);
+        const warnings: string[] = [];
+        const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ done: ['preflight', 'token'] }), ENV_ON, {
+          tunnel: { lockWaitMs: 20, lockRetryMs: 10, chown: async () => undefined },
+          log: (level, m) => { if (level === 'warn') warnings.push(m); },
+        });
+        await vi.waitFor(() => expect(warnings.some((w) => w.includes('repair.lock is held'))).toBe(true));
+        // well past the warning: still waiting, nothing touched
+        await new Promise((r) => setTimeout(r, 100));
+        expect(warnings.filter((w) => w.includes('repair.lock is held'))).toHaveLength(1);
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(ENV_ON);
+        expect(tunnelCalls).toEqual([]);
+        expect((await readRun()).status).toBe('running');
+        expect(await s.startRepair('owner')).toEqual({ ok: false, status: 409, error: 'the tunnel is being turned on' });
+        if (held.ok) await held.release();
+        await s.idle();
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(ENV_OFF);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back' });
       });
 
       it('the snapshot and the saved run never hold the token', async () => {

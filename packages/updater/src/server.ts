@@ -236,9 +236,10 @@ export interface UpdaterOptions {
   /**
    * Tunnel runs: limits (default 60 s for cloudflared and the address, the
    * update's health limit and poll), how long a cut-off run's recovery waits
-   * for the lock (default 120 s), and chown(2) (tests record it).
+   * for the lock before it warns (default 120 s; it keeps waiting) and how
+   * often it asks (default 2 s), and chown(2) (tests record it).
    */
-  tunnel?: { config?: Partial<TunnelConfig>; lockWaitMs?: number; chown?: TunnelBaseDeps['chown'] };
+  tunnel?: { config?: Partial<TunnelConfig>; lockWaitMs?: number; lockRetryMs?: number; chown?: TunnelBaseDeps['chown'] };
 }
 
 /** What the service needs of the music healer (music-heal.ts). */
@@ -419,9 +420,10 @@ export class UpdaterService {
     void this.readServices();
     await this.loadModuleRun();
     await this.loadUpdateRun();
-    await this.loadRepair();
-    // Before any run is accepted: a cut-off tunnel run holds the slot from here until it is put back.
+    // Before any run is accepted (a waiting repair's watcher too): a cut-off
+    // tunnel run holds the slot from here until it is put back.
     await this.loadTunnelRun();
+    await this.loadRepair();
     const tunnel = this.tunnelActive;
     this.resuming = (async () => {
       // A repair of a stuck update waits for the tunnel's recovery (or resumed wait) to end.
@@ -510,20 +512,23 @@ export class UpdaterService {
   }
 
   /**
-   * The lock for a recovery: the dead process's own lock goes stale after
-   * 90 s and is taken over then; a lock another process keeps holding past
-   * lockWaitMs is not waited for any longer (the run must be put back).
+   * The lock for a recovery. A dead holder's lock goes stale after 90 s and
+   * RepairLock takes it over; one still held is a live process's (the
+   * installer's repair, whose app wait alone is 600 s), so the recovery waits
+   * for it however long it takes, with one warning after lockWaitMs.
    */
   private async tunnelLock(): Promise<Release> {
-    const end = Date.now() + (this.opts.tunnel?.lockWaitMs ?? TUNNEL_LOCK_WAIT_MS);
+    const warnAt = Date.now() + (this.opts.tunnel?.lockWaitMs ?? TUNNEL_LOCK_WAIT_MS);
+    const retryMs = this.opts.tunnel?.lockRetryMs ?? TUNNEL_LOCK_RETRY_MS;
+    let warned = false;
     for (;;) {
       const got = await this.lockParts('repair');
       if (typeof got === 'function') return got;
-      if (Date.now() >= end) {
-        this.warn(`.updater/repair.lock stays held (${got}): putting back the cut-off tunnel run without it`, {});
-        return async () => undefined;
+      if (!warned && Date.now() >= warnAt) {
+        warned = true;
+        this.warn(`.updater/repair.lock is held (${got}): the cut-off tunnel run is put back once it is free`, {});
       }
-      await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(TUNNEL_LOCK_RETRY_MS, Math.max(1, end - Date.now()))).unref?.(); });
+      await new Promise<void>((resolve) => { setTimeout(resolve, retryMs).unref?.(); });
     }
   }
 
@@ -736,7 +741,11 @@ export class UpdaterService {
     // No await from here on: the checks and the claim are one step. The
     // healer sets attempting() with no await after its busy() (moving())
     // read either, so of a start and a self-heal attempt exactly one goes.
+    // Runs that began during this claim's awaits (a tunnel recovery, an update, a module run) count too.
     const refused = this.claimed ? this.claimedRefusal(this.claimed)
+      : this.tunnelActive ? this.claimedRefusal('tunnel')
+      : this.active ? this.claimedRefusal('update')
+      : this.moduleActive ? this.claimedRefusal('module')
       : this.healer?.attempting() ? { ok: false as const, status: 409, error: HEALING_ERROR }
       : null;
     if (refused) {
