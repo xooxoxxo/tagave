@@ -138,6 +138,28 @@ describe('signed out', () => {
     expect(signInTarget()).toEqual({ to: '/' });
   });
 
+  it('the remembered code is used once: back on /device signed in, it is forgotten', async () => {
+    authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, { signedIn: false, signedOut: true });
+    expect(rememberedDeviceCode()).toBe('WDJBMJHT');
+    // App sends the signed-in person back; the page starts on the code in the address
+    const { c } = flow({ claim: [{ user_code: 'WDJBMJHT', status: 'pending' }] });
+    await c.start('WDJBMJHT');
+    expect(rememberedDeviceCode()).toBeNull();
+    // whatever the claim said (here: someone else's code), a fresh load of Home stays there
+    expect(authRedirect({ pathname: '/', search: {} }, { signedIn: true, signedOut: false, firstLoad: true })).toBeNull();
+    // and a later sign-in goes to the normal target
+    expect(authRedirect({ pathname: '/login', search: {} }, { signedIn: true, signedOut: false })).toEqual({ to: '/' });
+  });
+
+  it('inside a frame, a signed-out /device remembers nothing, and the framed page forgets nothing', async () => {
+    expect(authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, { signedIn: false, signedOut: true, framed: true })).toEqual({ to: '/login' });
+    expect(rememberedDeviceCode()).toBeNull();
+    rememberDeviceCode('WDJBMJHT');
+    const { c } = flow({ claim: [claimed()] }, { framed: true });
+    await c.start('WDJBMJHT');
+    expect(rememberedDeviceCode()).toBe('WDJBMJHT');
+  });
+
   it('shows the code and a Sign in button while the redirect happens', () => {
     const html = page({ state: { step: 'signed-out', code: 'WDJB-MJHT' } });
     expect(html).toContain('WDJB-MJHT');
@@ -201,7 +223,8 @@ describe('approve', () => {
     const { c, calls, opened } = flow({ claim: [claimed()], approve: [STEP_UP, { success: true }] });
     await c.start('WDJBMJHT');
     await c.decide('approve');
-    expect(opened).toEqual(['Approve tagave on studio']);
+    // named by the code, never by the terminal's self-chosen name
+    expect(opened).toEqual(['Approve terminal WDJB-MJHT']);
     expect(calls.filter(([k]) => k === 'approve')).toEqual([
       ['approve', 'WDJBMJHT'],
       ['approve', 'WDJBMJHT'],
@@ -249,6 +272,39 @@ describe('approve', () => {
     await c.start('WDJBMJHT');
     await c.decide('approve');
     expect(c.getState()).toMatchObject({ step: { step: 'confirm' }, pending: null, error: 'Too many tries. Wait 15 minutes and try again.' });
+  });
+
+  it('a session gone under the page (401) asks to sign in again', async () => {
+    const { c } = flow({ claim: [claimed()], approve: [{ status: 401, error: 'unauthorized', error_description: 'Authentication required' }] });
+    await c.start('WDJBMJHT');
+    await c.decide('approve');
+    expect(c.getState().step).toEqual({ step: 'signed-out', code: 'WDJB-MJHT' });
+    const { c: c2 } = flow({ claim: [{ status: 401, title: 'Unauthorized' }] });
+    await c2.start('WDJBMJHT');
+    expect(c2.getState().step).toEqual({ step: 'signed-out', code: 'WDJB-MJHT' });
+  });
+
+  it('shows fixed lines only, never the server text', async () => {
+    const cases: Array<[unknown, string]> = [
+      [{ status: 429, title: 'Too Many Requests', detail: 'rate limit exceeded, retry in 899s' }, 'Too many tries. Wait 15 minutes and try again.'],
+      [{ status: 403, error: 'access_denied', error_description: 'You are not authorized to approve this device authorization' }, 'This code belongs to another person.'],
+      [{ status: 403, title: 'Forbidden', detail: 'Approve a sign-in on tagave in a browser.' }, 'Approve a sign-in on tagave in a browser.'],
+      [{ status: 403, title: 'Forbidden', detail: 'Missing permission player.use <b>x</b>' }, 'That did not work. Try again.'],
+      [{ status: 400, error: 'invalid_request', error_description: 'Device code already processed' }, 'This code was already answered.'],
+      [{ status: 400, error: 'invalid_request', error_description: 'Device code has not been claimed by a verifying session; call `GET /device`' }, 'That did not work. Try again.'],
+      [{ status: 500, title: 'Internal Server Error', detail: 'stack trace here' }, 'That did not work. Try again.'],
+      [new TypeError('Failed to fetch'), 'That did not work. Try again.'],
+    ];
+    for (const [err, line] of cases) {
+      const { c } = flow({ claim: [claimed()], approve: [err] });
+      await c.start('WDJBMJHT');
+      await c.decide('approve');
+      expect(c.getState().error, JSON.stringify(err)).toBe(line);
+    }
+    // a claim that fails the same way says the same
+    const { c } = flow({ claim: [{ status: 503, detail: 'upstream said hi' }] });
+    await c.start('WDJBMJHT');
+    expect(c.getState().step).toEqual({ step: 'enter', code: 'WDJB-MJHT', error: 'That did not work. Try again.' });
   });
 
   it('forgets the remembered code once decided', async () => {

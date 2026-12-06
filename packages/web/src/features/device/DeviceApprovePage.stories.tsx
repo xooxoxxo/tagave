@@ -21,7 +21,7 @@ function Page({ stepUp = false, ...props }: DeviceApproveProps & { stepUp?: bool
       <DeviceShell>
         <DeviceApprove {...props} />
       </DeviceShell>
-      {stepUp && <StepUpDialog action={`Approve ${request.terminalName}`} methods={['passkey', 'totp']} onDone={() => undefined} onCancel={() => undefined} />}
+      {stepUp && <StepUpDialog action={`Approve terminal ${request.userCode}`} methods={['passkey', 'totp']} onDone={() => undefined} onCancel={() => undefined} />}
     </>
   );
 }

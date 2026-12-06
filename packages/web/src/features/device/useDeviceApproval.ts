@@ -66,9 +66,13 @@ export const deviceApi: DeviceApi = {
 /** The client a code was asked for, by its id. */
 const CLIENT_NAMES: Record<string, string> = { 'tagave-cli': 'tagave CLI' };
 
+// Every line the page shows is one of these: never the server's or a library's own text.
 const GENERIC = 'That did not work. Try again.';
 const NO_SUCH_CODE = 'No such code.';
 const SOMEONE_ELSE = 'This code belongs to another person.';
+const ALREADY_ANSWERED = 'This code was already answered.';
+const TOO_MANY = 'Too many tries. Wait 15 minutes and try again.';
+const IN_A_BROWSER = 'Approve a sign-in on tagave in a browser.';
 
 function asError(err: unknown): DeviceApiError | null {
   return err && typeof err === 'object' && typeof (err as { status?: unknown }).status === 'number' ? (err as DeviceApiError) : null;
@@ -83,12 +87,20 @@ function isUnknownCode(err: unknown): boolean {
   return e?.status === 400 && e.error === 'invalid_request' && /invalid user code/i.test(e.error_description ?? '');
 }
 
-function messageOf(err: unknown): string {
+function isSignedOut(err: unknown): boolean {
+  return asError(err)?.status === 401;
+}
+
+/** A fixed line for a failed request, chosen by status and error code. */
+export function deviceErrorLine(err: unknown): string {
   const e = asError(err);
   if (!e) return GENERIC;
-  if (e.error === 'invalid_request' && /already processed/i.test(e.error_description ?? '')) return 'This code was already answered.';
-  if (e.error === 'access_denied') return e.error_description ?? SOMEONE_ELSE;
-  return e.detail ?? e.error_description ?? e.message ?? GENERIC;
+  if (e.status === 429) return TOO_MANY;
+  if (e.status === 403 && e.error === 'access_denied') return SOMEONE_ELSE;
+  // the API's guard: a terminal's session never approves a terminal
+  if (e.status === 403 && e.detail === IN_A_BROWSER) return IN_A_BROWSER;
+  if (e.status === 400 && e.error === 'invalid_request' && /already processed/i.test(e.error_description ?? '')) return ALREADY_ANSWERED;
+  return GENERIC;
 }
 
 export interface DeviceApprovalState {
@@ -143,7 +155,6 @@ export function createDeviceApproval(deps: {
       const terminalName = res.client_name?.trim() || CLIENT_NAMES[res.client_id] || res.client_id;
       current = { code, terminalName };
       if (res.status === 'approved' || res.status === 'denied') {
-        forgetDeviceCode();
         set({ step: { step: res.status, terminalName }, pending: null });
         return;
       }
@@ -157,13 +168,13 @@ export function createDeviceApproval(deps: {
       });
     } catch (err) {
       if (isExpired(err)) {
-        forgetDeviceCode();
         set({ step: { step: 'expired', code: displayUserCode(code) }, pending: null });
       } else if (isUnknownCode(err)) {
-        forgetDeviceCode();
         set({ step: { step: 'enter', code: displayUserCode(code), error: NO_SUCH_CODE }, pending: null });
+      } else if (isSignedOut(err)) {
+        set({ step: { step: 'signed-out', code: displayUserCode(code) }, pending: null });
       } else {
-        set({ step: { step: 'enter', code: displayUserCode(code), error: messageOf(err) }, pending: null });
+        set({ step: { step: 'enter', code: displayUserCode(code), error: deviceErrorLine(err) }, pending: null });
       }
     }
   };
@@ -176,6 +187,9 @@ export function createDeviceApproval(deps: {
     },
     start: async (code) => {
       current = null;
+      // back on /device signed in: the code is in the address now, so the
+      // remembered one has done its job (a later sign-in or load of Home stays put)
+      if (!deps.framed) forgetDeviceCode();
       if (code === undefined || code.trim() === '') {
         set({ step: { step: 'enter', code: '' }, pending: null, error: null });
         return;
@@ -195,7 +209,8 @@ export function createDeviceApproval(deps: {
       set({ pending: decision, error: null });
       try {
         const send = () => deps.api.decide(code, decision);
-        const done = decision === 'approve' ? await deps.run(`Approve ${terminalName}`, send) : await send();
+        // the dialog names the code, never the terminal's self-chosen name
+        const done = decision === 'approve' ? await deps.run(`Approve terminal ${displayUserCode(code)}`, send) : await send();
         if (done === undefined && decision === 'approve') {
           // the step-up dialog was closed: nothing was sent
           set({ pending: null });
@@ -205,10 +220,11 @@ export function createDeviceApproval(deps: {
         set({ step: { step: decision === 'approve' ? 'approved' : 'denied', terminalName }, pending: null });
       } catch (err) {
         if (isExpired(err)) {
-          forgetDeviceCode();
           set({ step: { step: 'expired', code: displayUserCode(code) }, pending: null });
+        } else if (isSignedOut(err)) {
+          set({ step: { step: 'signed-out', code: displayUserCode(code) }, pending: null });
         } else {
-          set({ pending: null, error: messageOf(err) });
+          set({ pending: null, error: deviceErrorLine(err) });
         }
       }
     },

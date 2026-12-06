@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useMe } from '../../lib/auth/useAuth';
+import { isFramed } from '../../lib/framed';
 import { authRedirect } from './authRedirect';
 import styles from './App.module.css';
 
@@ -15,7 +16,7 @@ export function App() {
   useEffect(() => {
     // Handle authentication routing
     if (isLoading) return;
-    const target = authRedirect({ pathname: location.pathname, search: location.search }, { signedIn: Boolean(user), signedOut: isError, firstLoad: firstLoad.current });
+    const target = authRedirect({ pathname: location.pathname, search: location.search }, { signedIn: Boolean(user), signedOut: isError, firstLoad: firstLoad.current, framed: isFramed() });
     firstLoad.current = false;
     if (target) navigate(target);
   }, [user, isLoading, isError, location.pathname, location.search, navigate]);

@@ -13,7 +13,7 @@ export type AuthTarget = SignInTarget | { to: '/login' } | { to: '/onboarding' }
 
 export function authRedirect(
   location: { pathname: string; search: unknown },
-  auth: { signedIn: boolean; signedOut: boolean; firstLoad?: boolean },
+  auth: { signedIn: boolean; signedOut: boolean; firstLoad?: boolean; framed?: boolean },
 ): AuthTarget | null {
   const { pathname } = location;
   const search = (location.search ?? {}) as Record<string, unknown>;
@@ -23,7 +23,8 @@ export function authRedirect(
 
   if (auth.signedOut && !isAuthPage && !isInvitePage) {
     if (pathname === '/connect/consent') rememberConsentRequest(search['request']);
-    if (pathname === '/device') rememberDeviceCode(search['user_code']);
+    // inside another site's frame a code is never carried through sign-in
+    if (pathname === '/device' && !auth.framed) rememberDeviceCode(search['user_code']);
     return { to: '/login' };
   }
   if (auth.signedIn && isAuthPage) {

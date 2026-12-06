@@ -6,8 +6,9 @@
  */
 import { useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { useMe } from '../../lib/auth/useAuth';
-import { isFramed } from '../onboarding/ConnectConsentPage';
+import { useQueryClient } from '@tanstack/react-query';
+import { AUTH_QUERY_KEY, useMe } from '../../lib/auth/useAuth';
+import { isFramed } from '../../lib/framed';
 import { DeviceApprove, DeviceShell } from './DeviceApprove';
 import { displayUserCode, rememberDeviceCode } from './deviceCode';
 import { useDeviceApproval } from './useDeviceApproval';
@@ -19,16 +20,18 @@ export function DeviceApprovePage() {
   const [framed] = useState(isFramed);
   const { state, flow, dialog } = useDeviceApproval({ code, account: user ? user.email : null, framed });
 
+  const queryClient = useQueryClient();
+  const signIn = () => {
+    if (!framed) rememberDeviceCode(code);
+    // the session ended under the page (401): ask again, and App sends to /login once it is gone
+    if (user) void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
+    else void navigate({ to: '/login' });
+  };
+
   if (!user && !framed) {
     return (
       <DeviceShell>
-        <DeviceApprove
-          state={{ step: 'signed-out', code: code ? displayUserCode(code) : null }}
-          onSignIn={() => {
-            rememberDeviceCode(code);
-            void navigate({ to: '/login' });
-          }}
-        />
+        <DeviceApprove state={{ step: 'signed-out', code: code ? displayUserCode(code) : null }} onSignIn={signIn} />
       </DeviceShell>
     );
   }
@@ -44,6 +47,7 @@ export function DeviceApprovePage() {
           onContinue={() => void flow.submit()}
           onDecide={(d) => void flow.decide(d)}
           onDifferentCode={flow.differentCode}
+          onSignIn={signIn}
         />
       </DeviceShell>
       {dialog}
