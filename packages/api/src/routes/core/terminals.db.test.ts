@@ -1,0 +1,268 @@
+/**
+ * Terminals (GET /api/v1/me/terminals, DELETE /api/v1/me/terminals/:id):
+ * each person sees and signs out only their own terminal sessions, made
+ * through the real device grant. A signed-out terminal's event stream
+ * (GET /me/player/events) closes at its next ping.
+ */
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import type { FastifyInstance } from 'fastify';
+import type { AuthHandle } from '@tagave/auth';
+import type { TerminalSessionView } from '@tagave/shared';
+import { TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
+import { createTestUser, type TestUser } from '../../testkit/users.js';
+import { deviceClient } from '../../testkit/deviceClient.js';
+import { createTerminalRoutes } from './terminals.js';
+import { createPlayerDeviceRoutes, EVENTS_PING_MS } from '../extensions/playerDevices.js';
+
+vi.mock('../../boss.js', () => ({ getBoss: async () => ({ send: async () => 'job' }) }));
+
+const url = process.env.TEST_DATABASE_URL;
+
+interface Stream {
+  frames: string[];
+  ended: Promise<void>;
+  isEnded: () => boolean;
+  next: (type: string) => Promise<unknown>;
+  close: () => void;
+}
+
+/** An open event stream with these headers; collects the frames it hears. */
+function openStream(port: number, headers: Record<string, string>): Promise<Stream> {
+  return new Promise((resolve, reject) => {
+    const frames: string[] = [];
+    const events: Array<{ type: string; data: unknown; taken: boolean }> = [];
+    const waiters: Array<{ type: string; resolve: (d: unknown) => void }> = [];
+    let ended = false;
+    let buf = '';
+    let onEnd = () => {};
+    const endedP = new Promise<void>((r) => { onEnd = r; });
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/v1/me/player/events', headers }, (res) => {
+      if (res.statusCode !== 200) { reject(new Error(`status ${res.statusCode}`)); return; }
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        buf += chunk;
+        let i: number;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          frames.push(frame);
+          const type = /^event: (.+)$/m.exec(frame)?.[1];
+          const data = /^data: (.+)$/m.exec(frame)?.[1];
+          if (!type || !data) continue;
+          const e = { type, data: JSON.parse(data) as unknown, taken: false };
+          events.push(e);
+          const w = waiters.find((x) => x.type === type);
+          if (w) { waiters.splice(waiters.indexOf(w), 1); e.taken = true; w.resolve(e.data); }
+        }
+      });
+      const done = () => { ended = true; onEnd(); };
+      res.on('end', done);
+      res.on('close', done);
+      resolve({
+        frames,
+        ended: endedP,
+        isEnded: () => ended,
+        // the first event of this type not yet taken
+        next: (type) => new Promise((r, j) => {
+          const seen = events.find((e) => e.type === type && !e.taken);
+          if (seen) { seen.taken = true; r(seen.data); return; }
+          waiters.push({ type, resolve: r });
+          setTimeout(() => j(new Error(`no ${type} event`)), 3000);
+        }),
+        close: () => req.destroy(),
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+describe.skipIf(!url)('terminals (integration)', () => {
+  let admin: postgres.Sql;
+  let db: { url: string; name: string };
+  let handle: AuthHandle;
+  let app: FastifyInstance;
+  let sql: postgres.Sql;
+  let port = 0;
+  let ada: TestUser;
+  let bea: TestUser;
+  const c = deviceClient(() => app, () => sql);
+
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+  const cookie = (u: TestUser) => ({ origin: TEST_PUBLIC_URL, cookie: u.cookie });
+  const list = (headers: Record<string, string>) => app.inject({ method: 'GET', url: '/api/v1/me/terminals', headers });
+  const revoke = (id: string, headers: Record<string, string>) =>
+    app.inject({ method: 'DELETE', url: `/api/v1/me/terminals/${id}`, headers });
+  const sessionId = async (token: string) =>
+    (await sql<Array<{ id: string }>>`select id from auth_sessions where token = ${token}`)[0]?.id;
+
+  beforeAll(async () => {
+    admin = postgres(url!, { max: 1, onnotice: () => undefined });
+    db = await createScratchDb(url!, admin);
+    await migrateAll(db.url);
+    const { initDb } = await import('../../db.js');
+    await initDb(db.url);
+    handle = testAuth(db.url);
+    sql = handle.sql;
+    app = await buildAuthApp(handle, async (instance) => {
+      await instance.register(createTerminalRoutes, { prefix: '/api/v1' });
+      await instance.register(createPlayerDeviceRoutes, { prefix: '/api/v1' });
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    port = (app.server.address() as AddressInfo).port;
+    ada = await createTestUser(handle, { role: 'owner', name: 'Ada Terminals' });
+    bea = await createTestUser(handle, { role: 'listener', name: 'Bea Terminals' });
+  }, 60_000);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    const { closeDb } = await import('../../db.js');
+    await closeDb(2);
+    await handle?.close();
+    if (db) await admin.unsafe(`drop database if exists ${db.name} with (force)`).catch(() => undefined);
+    await admin.end({ timeout: 2 });
+  });
+
+  it('lists only the caller’s terminals, never browsers, newest use first', async () => {
+    const studio = await c.signInTerminal(ada, 'tagave on studio');
+    const laptop = await c.signInTerminal(ada, 'tagave on laptop');
+    await c.signInTerminal(bea, 'tagave on bea');
+    // studio was used last
+    await sql`update auth_sessions set updated_at = now() + interval '1 minute' where token = ${studio}`;
+
+    const res = await list(bearer(laptop));
+    expect(res.statusCode, res.body).toBe(200);
+    const { terminals } = res.json() as { terminals: TerminalSessionView[] };
+    expect(terminals.map((t) => [t.name, t.current])).toEqual([['tagave on studio', false], ['tagave on laptop', true]]);
+    expect(terminals[0]!.id).toBe(await sessionId(studio));
+    for (const t of terminals) {
+      expect(Object.keys(t).sort()).toEqual(['createdAt', 'current', 'id', 'lastSeenAt', 'name']);
+      expect(new Date(t.createdAt).toISOString()).toBe(t.createdAt);
+      expect(new Date(t.lastSeenAt).toISOString()).toBe(t.lastSeenAt);
+    }
+
+    // from a browser: the same terminals, none of them current
+    const fromBrowser = (await list(cookie(ada))).json() as { terminals: TerminalSessionView[] };
+    expect(fromBrowser.terminals.map((t) => [t.name, t.current])).toEqual([['tagave on studio', false], ['tagave on laptop', false]]);
+
+    // Bea sees only hers
+    const beas = (await list(cookie(bea))).json() as { terminals: TerminalSessionView[] };
+    expect(beas.terminals.map((t) => t.name)).toEqual(['tagave on bea']);
+
+    // signed out: 401
+    expect((await app.inject({ method: 'GET', url: '/api/v1/me/terminals' })).statusCode).toBe(401);
+  });
+
+  it('delete: the session is gone, its token is 401, and the audit row is written', async () => {
+    const token = await c.signInTerminal(ada, 'tagave on gone');
+    const id = (await sessionId(token))!;
+    expect((await c.me(token)).statusCode).toBe(200);
+
+    const res = await revoke(id, cookie(ada));
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(await sessionId(token)).toBeUndefined();
+    expect((await c.me(token)).statusCode).toBe(401);
+
+    const audit = await sql<Array<{ actor_user_id: string; subject_type: string; payload: { clientName: string } }>>`
+      select actor_user_id, subject_type, payload from audit_log where action = 'device_session.revoked' and subject_id = ${id}`;
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ actor_user_id: ada.userId, subject_type: 'auth_session', payload: { clientName: 'tagave on gone' } });
+
+    // a second time: 404
+    expect((await revoke(id, cookie(ada))).statusCode).toBe(404);
+  });
+
+  it('another person’s terminal, a browser session, or a bad id: 404, nothing deleted', async () => {
+    const beaToken = await c.signInTerminal(bea, 'tagave on bea two');
+    const beaId = (await sessionId(beaToken))!;
+    expect((await revoke(beaId, cookie(ada))).statusCode).toBe(404);
+    expect(await sessionId(beaToken)).toBe(beaId);
+    expect((await c.me(beaToken)).statusCode).toBe(200);
+
+    const [browserRow] = await sql<Array<{ id: string }>>`
+      select id from auth_sessions where user_id = ${ada.userId} and client_kind = 'browser' limit 1`;
+    expect((await revoke(browserRow!.id, cookie(ada))).statusCode).toBe(404);
+    expect((await list(cookie(ada))).statusCode).toBe(200);
+
+    expect((await revoke('not-a-uuid', cookie(ada))).statusCode).toBe(404);
+    expect((await sql`select 1 from audit_log where action = 'device_session.revoked' and subject_id = ${beaId}`)).toHaveLength(0);
+  });
+
+  it('current: signs out the caller’s own terminal; from a browser it is 404', async () => {
+    const token = await c.signInTerminal(ada, 'tagave on self');
+    const other = await c.signInTerminal(ada, 'tagave on other');
+    const id = (await sessionId(token))!;
+
+    const res = await revoke('current', bearer(token));
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(await sessionId(token)).toBeUndefined();
+    expect((await c.me(token)).statusCode).toBe(401);
+    // the other terminal stays signed in
+    expect((await c.me(other)).statusCode).toBe(200);
+    expect((await sql`select 1 from audit_log where action = 'device_session.revoked' and subject_id = ${id}`)).toHaveLength(1);
+
+    // a browser has no terminal session of its own
+    expect((await revoke('current', cookie(ada))).statusCode).toBe(404);
+    expect((await list(cookie(ada))).statusCode).toBe(200);
+  });
+
+  it('a signed-out terminal’s event stream closes at its next ping; another session’s stream keeps going', async () => {
+    const token = await c.signInTerminal(ada, 'tagave on stream');
+    const id = (await sessionId(token))!;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+
+    const terminal = await openStream(port, bearer(token));
+    const browser = await openStream(port, { cookie: ada.cookie });
+    try {
+      await terminal.next('devices');
+      await browser.next('devices');
+
+      // a ping while the session is good: both stay open
+      vi.advanceTimersByTime(EVENTS_PING_MS);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(terminal.isEnded()).toBe(false);
+      expect(terminal.frames).toContain(': ping');
+
+      expect((await revoke(id, cookie(ada))).statusCode).toBe(200);
+      vi.advanceTimersByTime(EVENTS_PING_MS);
+      await Promise.race([terminal.ended, new Promise((_, j) => setTimeout(() => j(new Error('stream still open')), 3000))]);
+      expect(terminal.isEnded()).toBe(true);
+
+      // the browser's stream is still open and still hears its person's devices
+      expect(browser.isEnded()).toBe(false);
+      const heard = browser.next('devices');
+      const put = await app.inject({
+        method: 'PUT', url: '/api/v1/me/player/device', headers: { ...cookie(ada), 'content-type': 'application/json' },
+        payload: { deviceId: 'mac-after', name: 'Chrome on Mac', track: null, index: -1, positionMs: 0, playing: false, blocked: false, volume: 1, hidden: false, casting: null },
+      });
+      expect(put.statusCode, put.body).toBe(200);
+      expect(((await heard) as { devices: Array<{ deviceId: string }> }).devices.map((d) => d.deviceId)).toContain('mac-after');
+    } finally {
+      terminal.close();
+      browser.close();
+    }
+  });
+
+  it('an expired session’s stream closes at its next ping', async () => {
+    const token = await c.signInTerminal(ada, 'tagave on expiring');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const terminal = await openStream(port, bearer(token));
+    try {
+      await terminal.next('devices');
+      await sql`update auth_sessions set expires_at = now() - interval '1 second' where token = ${token}`;
+      vi.advanceTimersByTime(EVENTS_PING_MS);
+      await Promise.race([terminal.ended, new Promise((_, j) => setTimeout(() => j(new Error('stream still open')), 3000))]);
+      expect(terminal.isEnded()).toBe(true);
+    } finally {
+      terminal.close();
+    }
+  });
+});

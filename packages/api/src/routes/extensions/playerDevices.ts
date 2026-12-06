@@ -6,7 +6,9 @@
  *   GET    /api/v1/me/player/events             server-sent events for the signed-in person (the session cookie):
  *                                               hello, then devices (now and on every change), queue (the queue was
  *                                               written), command (for one of their devices). A comment every 15 s
- *                                               keeps proxies open; the browser reconnects by itself.
+ *                                               keeps proxies open; the browser reconnects by itself. At each
+ *                                               comment the session is checked: signed out, expired, or its
+ *                                               person turned off or removed, and the stream ends.
  *   PUT    /api/v1/me/player/device             this device's state (its heartbeat)
  *   DELETE /api/v1/me/player/device/:deviceId   this device closed
  *   POST   /api/v1/me/player/command            to another device of the person's (404 when it is not online)
@@ -18,10 +20,21 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { playerCommandSchema, playerDeviceIdSchema, playerDeviceStateSchema } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getSql } from '../../db.js';
+import { getAuthHandle } from '../../middleware/auth.js';
 import { permission, requirePlayer } from '../../lib/playerAccess.js';
 import { connectPresenceBus, playerPresence } from '../../lib/playerPresence.js';
 
 export const EVENTS_PING_MS = 15_000;
+
+/** The session still signs its person in: it exists, has not expired, and the person is active. */
+export async function sessionStillValid(sessionId: string): Promise<boolean> {
+  const { sql } = getAuthHandle();
+  const rows = await sql`
+    select 1 from auth_sessions s join users u on u.id = s.user_id
+     where s.id = ${sessionId} and s.expires_at > now() and u.disabled_at is null and u.removed_at is null`;
+  return rows.length > 0;
+}
+
 /** PUT /me/player/device per person: about 4 a second, with a burst of 8 (the heartbeats of a few tabs plus their changes). */
 export const DEVICE_RATE_PER_SEC = 4;
 export const DEVICE_BURST = 8;
@@ -51,15 +64,19 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
 
   fastify.get('/me/player/events', permission('player.use'), async (request: FastifyRequest, reply: FastifyReply) => {
     const user = requirePlayer(request);
+    const sessionId = request.sessionId;
     // the stream may close while the bus and the queue's row are read: nothing is left behind then
     let closed = false;
     let cleanup = () => {};
+    let finish = () => {};
     const ended = new Promise<void>((resolve) => {
-      request.raw.on('close', () => {
+      finish = () => {
+        if (closed) return;
         closed = true;
         cleanup();
         resolve();
-      });
+      };
+      request.raw.on('close', finish);
     });
     await ready();
     const presence = playerPresence();
@@ -87,7 +104,20 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
       // one stream too many for this person: the oldest ends
       close: () => { try { reply.raw.end(); } catch { /* gone */ } },
     });
-    const ping = setInterval(() => write(': ping\n\n'), EVENTS_PING_MS);
+    const ping = setInterval(() => {
+      write(': ping\n\n');
+      if (!sessionId) return;
+      // signed out (Settings, `tagave logout`), expired, or the person turned off: the stream ends
+      sessionStillValid(sessionId).then(
+        (valid) => {
+          if (valid || closed) return;
+          finish();
+          try { reply.raw.end(); } catch { /* gone */ }
+        },
+        // the database did not answer: the next ping asks again
+        (err) => request.log.warn({ err }, 'player events: session check failed'),
+      );
+    }, EVENTS_PING_MS);
     cleanup = () => {
       clearInterval(ping);
       unsubscribe();

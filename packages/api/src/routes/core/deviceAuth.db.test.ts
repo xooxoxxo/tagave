@@ -14,6 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import { createAuth, lastVerifiedAt, readAuthEnv, type AuthHandle } from '@tagave/auth';
 import { TEST_APP_SECRET, TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 import { createTestUser, type TestUser } from '../../testkit/users.js';
+import { deviceClient as client } from '../../testkit/deviceClient.js';
 import { changeUser } from '../../lib/users.js';
 import { createSimilarArtistsRoutes } from '../music/similarArtists.js';
 import { STEP_UP_REQUIRED } from './stepUp.js';
@@ -21,7 +22,6 @@ import { resetDeviceDecisionLimits, DEVICE_DECISIONS_PER_PERSON } from './device
 
 const url = process.env.TEST_DATABASE_URL;
 
-const GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The title the web app's step-up hook waits for (web/src/features/settings/users/useStepUpAction.tsx). */
 const WEB_STEP_UP_TITLE = 'Step-up required';
@@ -33,59 +33,6 @@ const PLAYER_ENV = {
   APP_SECRET: 'test-app-secret-'.padEnd(48, 'g'),
   ALLOW_INSECURE_HTTP: 'true',
 } as const;
-
-interface CodeResponse {
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  verification_uri_complete: string;
-  expires_in: number;
-  interval: number;
-}
-
-/** The calls a test makes, against one app. */
-function client(app: () => FastifyInstance, sql: () => postgres.Sql) {
-  const json = { 'content-type': 'application/json' };
-  const browser = (u: TestUser) => ({ ...json, origin: TEST_PUBLIC_URL, cookie: u.cookie });
-  const at = (ip?: string) => (ip ? { remoteAddress: ip } : {});
-  const c = {
-    requestCode: (payload: object, ip?: string) =>
-      app().inject({ method: 'POST', url: '/api/auth/device/code', headers: json, payload, ...at(ip) }),
-    claim: (u: TestUser, userCode: string) =>
-      app().inject({ method: 'GET', url: `/api/auth/device?user_code=${encodeURIComponent(userCode)}`, headers: { origin: TEST_PUBLIC_URL, cookie: u.cookie } }),
-    approve: (u: TestUser, userCode: string, ip?: string) =>
-      app().inject({ method: 'POST', url: '/api/auth/device/approve', headers: browser(u), payload: { userCode }, ...at(ip) }),
-    deny: (u: TestUser, userCode: string, ip?: string) =>
-      app().inject({ method: 'POST', url: '/api/auth/device/deny', headers: browser(u), payload: { userCode }, ...at(ip) }),
-    poll: (deviceCode: string, clientId = 'tagave-cli') =>
-      app().inject({ method: 'POST', url: '/api/auth/device/token', headers: json, payload: { grant_type: GRANT, device_code: deviceCode, client_id: clientId } }),
-    /** `u` re-verifies now (an explicit step-up on each browser session), so approval never leans on sign-in age. */
-    freshen: async (u: TestUser) => {
-      await sql()`insert into auth_step_ups (session_id, user_id, method, verified_at)
-                  select id, user_id, 'password', now() from auth_sessions where user_id = ${u.userId} and client_kind = 'browser'
-                  on conflict (session_id) do update set verified_at = excluded.verified_at`;
-    },
-    me: (token: string) =>
-      app().inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${token}` } }),
-    async newCode(clientName?: string): Promise<CodeResponse> {
-      const res = await c.requestCode({ client_id: 'tagave-cli', ...(clientName !== undefined ? { client_name: clientName } : {}) });
-      expect(res.statusCode, res.body).toBe(200);
-      return res.json() as CodeResponse;
-    },
-    /** code → claim → approve → token, as `u`; returns the access token. */
-    async signInTerminal(u: TestUser, clientName?: string): Promise<string> {
-      const code = await c.newCode(clientName);
-      expect((await c.claim(u, code.user_code)).statusCode).toBe(200);
-      await c.freshen(u);
-      const ok = await c.approve(u, code.user_code);
-      expect(ok.statusCode, ok.body).toBe(200);
-      const res = await c.poll(code.device_code);
-      expect(res.statusCode, res.body).toBe(200);
-      return (res.json() as { access_token: string }).access_token;
-    },
-  };
-  return c;
-}
 
 /** One request over a real socket, the path sent exactly as given. */
 function raw(port: number, method: string, path: string, headers: Record<string, string>, body?: object): Promise<{ status: number; body: string }> {

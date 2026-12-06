@@ -48,6 +48,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /api/v1/auth/oidc/link': 'self',
   'DELETE /api/v1/auth/oidc/link': 'self',
   'DELETE /api/v1/auth/trusted-devices/:id': 'self',
+  'GET /api/v1/me/terminals': 'self',
+  'DELETE /api/v1/me/terminals/:id': 'self',
   'GET /api/v1/version': 'self',
   // The consent page: any signed-in person approves or denies a link to their own account.
   'GET /api/v1/connect/requests/:id': 'self',
