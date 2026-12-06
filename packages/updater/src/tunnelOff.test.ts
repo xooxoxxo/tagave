@@ -102,6 +102,9 @@ async function filesUnder(dir: string): Promise<string[]> {
   return out;
 }
 
+/** M2: every ending that leaves the tunnel profile on ends with the way out. */
+const WAY_OUT_RE = /To finish turning the tunnel off, in the install folder run \.\/install-tagave\.sh disable-tunnel$/;
+
 describe('tunnel turn off', () => {
   let dir: string;
   let saved: TunnelRun[];
@@ -390,6 +393,8 @@ describe('tunnel turn off', () => {
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
     expect(fake.running()).toBe(true);
     expect(fake.lines().at(-1)).toBe('compose --profile tunnel up -d --no-deps tunnel');
+    // M2: the tunnel profile stays on, so the reason names the way out
+    expect(run.reason).toMatch(WAY_OUT_RE);
   });
 
   it('disable: cloudflared cannot be started again after a failed stop → failed, .env stays switched, the reason says so', async () => {
@@ -404,6 +409,8 @@ describe('tunnel turn off', () => {
     expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
     expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+    // M2: the tunnel profile stays on, so the reason names the way out
+    expect(run.reason).toMatch(WAY_OUT_RE);
   });
 
   it('disable: the tunnel is off → failed in preflight, nothing sent', async () => {
@@ -507,6 +514,8 @@ describe('tunnel turn off', () => {
     expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
     expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
     expect(fake.running()).toBe(true);
+    // M2: the tunnel profile stays on, so the reason names the way out
+    expect(run.reason).toMatch(WAY_OUT_RE);
   });
 
   it('disable: no tunnel service but a leftover container that cannot be removed, after the sign-in → failed, .env stays switched, says it cannot start one', async () => {
@@ -525,6 +534,8 @@ describe('tunnel turn off', () => {
     expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
     expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+    // M2: the tunnel profile stays on, so the reason names the way out
+    expect(run.reason).toMatch(WAY_OUT_RE);
   });
 
   it('disable: docker rm of a leftover fails partway → started again with compose, failed, .env stays switched', async () => {
@@ -539,6 +550,8 @@ describe('tunnel turn off', () => {
     expect(envGet(e, 'COMPOSE_PROFILES')).toBe('app,files,updater,player,tunnel');
     expect(envGet(e, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
     expect(fake.lines().filter((x) => x === 'compose up -d app player')).toHaveLength(1);
+    // M2: the tunnel profile stays on, so the reason names the way out
+    expect(run.reason).toMatch(WAY_OUT_RE);
   });
 });
 

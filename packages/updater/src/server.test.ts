@@ -2078,7 +2078,8 @@ describe('updater HTTP API', () => {
         expect(await readFile(tokenPath(), 'utf8')).toBe(`${NEW_TOKEN}\n`);
         expect(await exists(join(dir, 'secrets', '.tunnel-token.bak'))).toBe(false);
         expect(tunnelCalls.map((c) => c.join(' '))).toContain('compose --profile tunnel up -d --no-deps --force-recreate tunnel');
-        expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run' });
+        // M3: the ending says the new token stayed
+        expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run. The new token is kept.' });
       });
 
       it('cut off before the swap: the .new file goes, the old token stays with its owner', async () => {
@@ -2157,9 +2158,28 @@ describe('updater HTTP API', () => {
         expect(fake.calls.some((c) => c[0] === 'compose' && c[1] === 'up')).toBe(false);
         const run = await readRun();
         expect(run.status).toBe('failed');
-        expect(run.reason).toBe('The updater restarted during the run. tagave answers at http://192.168.1.10:3100; cloudflared was started again, and .env still has the tunnel profile');
+        expect(run.reason).toBe('The updater restarted during the run. tagave answers at http://192.168.1.10:3100; cloudflared was started again, and .env still has the tunnel profile. To finish turning the tunnel off, in the install folder run ./install-tagave.sh disable-tunnel');
         expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
         expect(await exists(join(dir, SNAPSHOT))).toBe(false);
+      });
+
+      // T9: an .env that cannot be read says nothing about the stop: the token is never deleted on a guess
+      it('a turn-off cut off in the stop with no readable .env: not taken for stopped, the token kept, failed with the way out', async () => {
+        await withToken();
+        await writeFile(join(dir, 'secrets', '.tunnel-token.bak'), `${TOKEN}\n`, { mode: 0o600 });
+        await writeState(TUNNEL_FILE, offRun('stop'));
+        await writeState(SNAPSHOT, offSnap(['preflight', 'switch', 'confirm'], true));
+        // a folder where .env should be: unreadable (EISDIR)
+        await rm(join(dir, '.env'), { force: true });
+        await mkdir(join(dir, '.env'));
+        const s = tmake();
+        await s.load();
+        await s.idle();
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+        const run = await readRun();
+        expect(run.status).toBe('failed');
+        expect(run.steps.find((x) => x.id === 'stop')!.status).toBe('failed');
+        expect(run.reason).toMatch(/^The updater restarted during the run\. tagave answers at http:\/\/192\.168\.1\.10:3100;.*To finish turning the tunnel off, in the install folder run \.\/install-tagave\.sh disable-tunnel$/);
       });
 
       it("a turn-off with 'stopped' noted only had the token delete left: done when asked, succeeded", async () => {

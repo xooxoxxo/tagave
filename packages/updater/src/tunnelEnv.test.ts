@@ -2,11 +2,13 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as shared from '@tagave/shared/tunnel';
 import { envGet, envSet } from './envFile.js';
+import * as base from './tunnelBase.js';
 import {
   TUNNEL_ADDRESS_RE,
   TUNNEL_BACK_ADDRESS_RE,
   TUNNEL_KEYS,
   TUNNEL_TOKEN_RE,
+  hasProfile,
   mergeOrigins,
   normalizeTunnelAddress,
   tunnelConnectEnv,
@@ -218,5 +220,20 @@ describe('the copies of the shared tunnel rules', () => {
       expect(TUNNEL_TOKEN_RE.test(t)).toBe(shared.TUNNEL_TOKEN_RE.test(t));
     }
     expect(TUNNEL_TOKEN_RE.source).toBe(shared.TUNNEL_TOKEN_RE.source);
+  });
+});
+
+// M9: one hasProfile, which reads a profile list with spaces in it
+describe('hasProfile', () => {
+  it('trims each profile, and tunnelBase uses the same one', () => {
+    expect(hasProfile('COMPOSE_PROFILES=app, tunnel\n', 'tunnel')).toBe(true);
+    expect(hasProfile('COMPOSE_PROFILES=app,tunnels\n', 'tunnel')).toBe(false);
+    expect(hasProfile('', 'tunnel')).toBe(false);
+    expect(base.hasProfile).toBe(hasProfile);
+  });
+
+  it('turning on does not add the profile twice when it is listed with a space', () => {
+    const env = 'COMPOSE_PROFILES=app, tunnel\nPUBLIC_URL=https://music.example.com\n';
+    expect(envGet(tunnelConnectEnv(env, ''), 'COMPOSE_PROFILES')).toBe('app, tunnel');
   });
 });

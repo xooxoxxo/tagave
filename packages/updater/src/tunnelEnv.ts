@@ -60,8 +60,9 @@ export function mergeOrigins(exclude: string, ...lists: string[]): string {
   return [...seen].join(',');
 }
 
-function hasProfile(env: string, profile: string): boolean {
-  return (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').includes(profile);
+/** COMPOSE_PROFILES in `env` lists `profile` (each entry trimmed). The one copy: tunnelBase.ts re-exports it. */
+export function hasProfile(env: string, profile: string): boolean {
+  return (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').map((p) => p.trim()).includes(profile);
 }
 
 function withTunnelProfile(env: string): string {

@@ -624,7 +624,22 @@ describe('tunnel turn on', () => {
       expect(fake.lines()).not.toContain('compose --profile tunnel rm --stop --force tunnel');
       await expect(stat(join(dir, 'secrets', '.tunnel-token.bak'))).rejects.toThrow();
       await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
+      // M3: the ending says the run did not put everything back
+      expect(run.reason).toMatch(/\. The new token is kept\.$/);
     });
+
+    // I3: Settings sends playerLocalOnly false for a bind that is not loopback (empty included)
+    for (const [name, bind] of [['empty', 'TAGAVE_PLAYER_BIND=\n'], ['absent', '']] as const) {
+      it(`replace token with the player's bind ${name}: no app setting changes, the app not restarted`, async () => {
+        await writeFile(join(dir, '.env'), ENV_ON.replace('TAGAVE_PLAYER_BIND=127.0.0.1\n', bind));
+        const fake = fakeDocker();
+        const run = await turnOn(fake, { token: TOKEN, playerLocalOnly: false });
+        expect(run.status).toBe('succeeded');
+        expect(envGet(await env(), 'TAGAVE_PLAYER_BIND') ?? '').toBe('');
+        expect(fake.lines().some((l) => l.startsWith('compose up -d app'))).toBe(false);
+        expect(run.log.some((l) => l.message.includes('no restart'))).toBe(true);
+      });
+    }
 
     it('the snapshot: written mode 600 before the first change, never a token, the swap noted; gone once the run ended', async () => {
       const fake = fakeDocker();

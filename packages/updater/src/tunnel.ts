@@ -61,7 +61,7 @@ import { envGet, envSet, readText, writeFileAtomic } from './envFile.js';
 import { digestFor, pinnedRef, type VerifiedRelease } from './release.js';
 import { pullVerified } from './modules.js';
 import { mkdirKeepingOwner } from './safe-write.js';
-import { CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
+import { CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NEW_TOKEN, andThen, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
 import { TUNNEL_ADDRESS_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, tunnelConnectEnv, tunnelOnEnv, tunnelTokenFrom } from './tunnelEnv.js';
 
 export interface TunnelDeps extends TunnelBaseDeps {
@@ -389,7 +389,8 @@ export class TunnelOperation extends TunnelRunBase {
     const next = this.pinned(tunnelOnEnv(before, { publicUrl: this.run.publicUrl, tunnelUser: this.tunnelUser(), playerLocalOnly: this.input.playerLocalOnly }));
     await writeFileAtomic(this.envPath, next, false);
     this.log('info', `PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')}, TAGAVE_PLAYER_BIND=${envGet(next, 'TAGAVE_PLAYER_BIND')}, ALLOW_INSECURE_HTTP=false in .env`);
-    if (APP_KEYS.every((k) => envGet(before, k) === envGet(next, k))) {
+    // Unset and empty read the same to compose (${KEY:-}): writing an empty key is no change.
+    if (APP_KEYS.every((k) => (envGet(before, k) ?? '') === (envGet(next, k) ?? ''))) {
       this.log('info', "tagave's address and settings are unchanged: no restart");
       return;
     }
@@ -475,7 +476,8 @@ export class TunnelOperation extends TunnelRunBase {
       await this.restartAppAgain();
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
-      this.run.reason = this.scrub(reason);
+      // Not everything is as it was: the ending says so (the page shows it).
+      this.run.reason = this.scrub(keptNew ? andThen(reason, KEPT_NEW_TOKEN) : reason);
       this.log('warn', keptNew ? "rolled back: tagave's address is as before; the tunnel stays on, with the new token" : `rolled back: the tunnel is ${this.wasOn ? 'on' : 'off'} as before`);
     } catch (err) {
       const message = (err as Error).message;

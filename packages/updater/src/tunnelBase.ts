@@ -11,12 +11,11 @@ import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { UpdateLogLine } from '@tagave/shared/updater';
 import type { TUNNEL_DISABLE_STEPS, TUNNEL_ENABLE_STEPS, TunnelRun, TunnelStep, TunnelStepId } from '@tagave/shared/tunnel';
-import { envGet } from './envFile.js';
 import { ReleaseRefused } from './release.js';
 import { mkdirKeepingOwner } from './safe-write.js';
 import type { AppProbe, CommandResult, Runner } from './runner.js';
 import { redact } from './redact.js';
-import { TUNNEL_TOKEN_RE, normalizeTunnelAddress } from './tunnelEnv.js';
+import { TUNNEL_TOKEN_RE, hasProfile, normalizeTunnelAddress } from './tunnelEnv.js';
 
 export interface TunnelConfig {
   /** How long the app may take to answer healthy after a restart (600 s). */
@@ -140,8 +139,17 @@ export function tail(text: string, lines = 6): string {
   return text.trim().split('\n').slice(-lines).join(' | ');
 }
 
-export function hasProfile(env: string, profile: string): boolean {
-  return (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').map((p) => p.trim()).includes(profile);
+export { hasProfile };
+
+/** The way out an ending names whenever it leaves the tunnel profile on in .env after a failed turn-off. */
+export const WAY_OUT = 'To finish turning the tunnel off, in the install folder run ./install-tagave.sh disable-tunnel';
+
+/** Appended to the reason of a roll back that keeps the new token (R4): not everything is as it was. */
+export const KEPT_NEW_TOKEN = 'The new token is kept.';
+
+/** `reason`, then one more sentence (`extra` ends with its own full stop). */
+export function andThen(reason: string, extra: string): string {
+  return `${reason.replace(/[.\s]+$/, '')}. ${extra}`;
 }
 
 /** Writes `content` through a temp file in the same folder, mode 600, then renames it over `path`. */

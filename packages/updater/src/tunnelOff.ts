@@ -47,7 +47,7 @@ import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
-import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, hasProfile, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
+import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, WAY_OUT, hasProfile, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export interface TunnelOffInput {
   /** Delete secrets/tunnel-token too, once cloudflared is gone. */
@@ -262,7 +262,8 @@ export class TunnelOffOperation extends TunnelRunBase {
    * address is proven, so .env stays as the switch wrote it (going back to the
    * tunnel's https address could leave no way to sign in). cloudflared is
    * started again when this run stopped it, so the profile-on .env still holds;
-   * the token is kept. The run ends `failed`.
+   * the token is kept. The run ends `failed`. Every ending that leaves the
+   * tunnel profile on in .env names the way out (WAY_OUT).
    */
   private async stopFailed(cause: string): Promise<void> {
     const at = `tagave answers at ${this.run.publicUrl}`;
@@ -270,14 +271,14 @@ export class TunnelOffOperation extends TunnelRunBase {
     if (this.stopEnvWritten) {
       reason = `${at} and cloudflared is removed, but ${cause}`;
     } else if (this.removedUndeclared) {
-      reason = `${at}; cloudflared could not be removed: ${cause}. ${this.cannotRestart}`;
+      reason = `${at}; cloudflared could not be removed: ${cause}. ${this.cannotRestart}. ${WAY_OUT}`;
     } else if (this.tunnelStopped) {
       const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
       reason = up.code === 0
-        ? `${at}; cloudflared could not be removed: ${cause}. cloudflared was started again; .env still has the tunnel profile`
-        : `${at}; cloudflared could not be removed: ${cause}. cloudflared could not be started again either (${tail(up.stderr, 3)}). In the install folder, run ./install-tagave.sh disable-tunnel`;
+        ? `${at}; cloudflared could not be removed: ${cause}. cloudflared was started again; .env still has the tunnel profile. ${WAY_OUT}`
+        : `${at}; cloudflared could not be removed: ${cause}. cloudflared could not be started again either (${tail(up.stderr, 3)}). ${WAY_OUT}`;
     } else {
-      reason = `${at}; cloudflared could not be removed: ${cause}`;
+      reason = `${at}; cloudflared could not be removed: ${cause}. ${WAY_OUT}`;
     }
     this.end('rollback', 'skipped');
     this.run.status = 'failed';
