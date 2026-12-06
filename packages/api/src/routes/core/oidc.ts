@@ -27,7 +27,6 @@ import {
   OIDC_PROVIDER_ID,
   OidcConfigError,
   discoverOidc,
-  fromNodeHeaders,
   hasLocalWayIn,
   hashInviteToken,
   oidcRedirectUri,
@@ -49,7 +48,7 @@ import {
   type OidcTestResult,
 } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { forwardSetCookies, getAuthHandle } from '../../middleware/auth.js';
+import { authRequestHeaders, forwardSetCookies, getAuthHandle } from '../../middleware/auth.js';
 import { requirePermission } from '../../permissions/guard.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 import { requireFreshStepUp } from './stepUp.js';
@@ -130,7 +129,7 @@ async function signInStart(request: FastifyRequest, reply: FastifyReply, flow: O
         disableRedirect: true,
         additionalData: { ...flow },
       },
-      headers: fromNodeHeaders(request.headers),
+      headers: authRequestHeaders(request),
       returnHeaders: true,
     });
     forwardSetCookies(reply, res.headers);
@@ -160,7 +159,7 @@ async function linkStart(
         additionalData: { ...flow },
         ...(additionalParams ? { additionalParams } : {}),
       },
-      headers: fromNodeHeaders(request.headers),
+      headers: authRequestHeaders(request),
       returnHeaders: true,
     });
     forwardSetCookies(reply, res.headers);

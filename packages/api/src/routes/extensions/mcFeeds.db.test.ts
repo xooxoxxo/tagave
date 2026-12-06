@@ -707,7 +707,9 @@ describe.skipIf(!adminUrl)('music connections feeds (integration)', () => {
     target.inject({ method: 'GET', url: '/mc/v1/identity?limit=1', remoteAddress: ip, headers: { authorization: `Bearer ${t}`, ...(xff ? { 'x-forwarded-for': xff } : {}) } });
 
   it('a malformed token, or one that already missed, is 401 without a lookup and is not counted', async () => {
-    for (const t of ['short', 'x'.repeat(201), `${'a'.repeat(40)} b`, `${'a'.repeat(40)}%`]) expect((await from(app, '10.9.8.1', t)).statusCode).toBe(401);
+    for (const t of ['short', 'x'.repeat(201)]) expect((await from(app, '10.9.8.1', t)).statusCode).toBe(401);
+    // not `Bearer <b64token>` at all: refused before any route (middleware/auth.ts parseAuthorization)
+    for (const t of [`${'a'.repeat(40)} b`, `${'a'.repeat(40)}%`]) expect((await from(app, '10.9.8.1', t)).statusCode).toBe(400);
     expect((await from(app, '10.9.8.1', bogus('once'))).statusCode).toBe(401);
     // a repeat never reaches the limit: well past it, still 401
     for (let i = 0; i < FAILED_LOOKUPS_PER_MINUTE + 5; i++) expect((await from(app, '10.9.8.1', bogus('once'))).statusCode).toBe(401);

@@ -72,24 +72,95 @@ function hasSessionCookie(request: FastifyRequest): boolean {
   return sessionCookieNames().some((n) => Boolean(request.cookies[n]));
 }
 
-/** `Authorization: Bearer <session token>`, as the tagave CLI sends it. */
+/**
+ * The one reading of `Authorization` every route and Better Auth share.
+ *
+ *   bearer     exactly `Bearer <token>`, the token in the b64token alphabet
+ *              (RFC 6750; session tokens, their signed form, MC feed tokens)
+ *   malformed  anything else that starts like a bearer (any case, any
+ *              spacing, trailing bytes such as U+00A0, a second header):
+ *              refused with 400 before any route runs. Better Auth's bearer
+ *              plugin reads `bearer ` loosely and trims, so a looser header
+ *              must never reach it.
+ *   other      some other scheme (Basic for connect); none: no header
+ */
+export type AuthorizationParse =
+  | { kind: 'none' }
+  | { kind: 'bearer'; token: string }
+  | { kind: 'malformed' }
+  | { kind: 'other' };
+
+const BEARERISH = /^\s*bearer(?![^\s])/i;
+const STRICT_BEARER = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/;
+
+function authorizationValues(request: FastifyRequest): string[] {
+  const raw = request.raw?.rawHeaders;
+  const values: string[] = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i]!.toLowerCase() === 'authorization') values.push(raw[i + 1]!);
+  }
+  const header = request.headers.authorization;
+  if (values.length === 0 && typeof header === 'string') values.push(header);
+  return values;
+}
+
+export function parseAuthorization(request: FastifyRequest): AuthorizationParse {
+  const values = authorizationValues(request);
+  if (values.length === 0) return { kind: 'none' };
+  const bearerish = values.some((v) => BEARERISH.test(v));
+  if (values.length > 1) return bearerish ? { kind: 'malformed' } : { kind: 'other' };
+  const m = STRICT_BEARER.exec(values[0]!);
+  // what Node made of the header must be the very same string
+  if (m && request.headers.authorization === values[0]) return { kind: 'bearer', token: m[1]! };
+  return bearerish ? { kind: 'malformed' } : { kind: 'other' };
+}
+
+/** `Authorization: Bearer <session token>`, as the tagave CLI sends it (the strict form only). */
 export function hasBearer(request: FastifyRequest): boolean {
-  return /^Bearer\s+\S+$/i.test(request.headers.authorization ?? '');
+  return parseAuthorization(request).kind === 'bearer';
 }
 
 /** The session row's token a bearer names: the raw token, or the signed cookie value (`token.signature`). */
 export function bearerSessionToken(request: FastifyRequest): string | null {
-  const m = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? '');
-  if (!m) return null;
-  let value = m[1]!;
-  try {
-    value = decodeURIComponent(value);
-  } catch {
-    // kept as sent
-  }
+  const p = parseAuthorization(request);
+  if (p.kind !== 'bearer') return null;
   // the signed form is `token.signature`; the signature is after the last dot
-  const dot = value.lastIndexOf('.');
-  return (dot < 0 ? value : value.slice(0, dot)) || null;
+  const dot = p.token.lastIndexOf('.');
+  return (dot < 0 ? p.token : p.token.slice(0, dot)) || null;
+}
+
+/**
+ * The request's headers for Better Auth, with `Authorization` rebuilt from
+ * the strict parse (`Bearer <token>`) or dropped: the client's own header is
+ * never handed on as sent.
+ */
+export function authRequestHeaders(request: FastifyRequest): Headers {
+  const headers = fromNodeHeaders(request.headers);
+  canonicalAuthorization(request, headers);
+  return headers;
+}
+
+export function canonicalAuthorization(request: FastifyRequest, headers: Headers): void {
+  const p = parseAuthorization(request);
+  headers.delete('authorization');
+  if (p.kind === 'bearer') headers.set('authorization', `Bearer ${p.token}`);
+}
+
+export const MALFORMED_AUTHORIZATION = 'Send exactly one Authorization header: Bearer <token>.';
+
+/**
+ * Root onRequest hook: a header that starts like a bearer but is not exactly
+ * `Bearer <token>` is 400 on every route; on /api/auth/* any scheme other
+ * than a bearer is 400 too.
+ */
+export async function refuseMalformedAuthorization(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> {
+  const p = parseAuthorization(request);
+  if (p.kind === 'none' || p.kind === 'bearer') return;
+  const onAuth = rawPath(request.url).toLowerCase().startsWith('/api/auth');
+  if (p.kind === 'malformed' || onAuth) {
+    await reply.status(400).send({ status: 400, title: 'Bad Request', detail: MALFORMED_AUTHORIZATION });
+    return reply;
+  }
 }
 
 export const COOKIE_AND_BEARER = 'Send a session cookie or a bearer token, not both.';
@@ -214,7 +285,7 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
   if (!hasSessionCookie(request) && !bearer) return;
   const { auth } = getAuthHandle();
   const { headers, response } = await auth.api.getSession({
-    headers: fromNodeHeaders(request.headers),
+    headers: authRequestHeaders(request),
     returnHeaders: true,
   });
   if (!response) return;
@@ -253,6 +324,7 @@ export async function setClientIpHeader(request: FastifyRequest): Promise<void> 
 
 export async function authMiddleware(fastify: FastifyInstance) {
   fastify.addHook('onRequest', refuseUncanonicalAuthPath);
+  fastify.addHook('onRequest', refuseMalformedAuthorization);
   fastify.addHook('onRequest', setClientIpHeader);
   fastify.addHook('onRequest', bridgeLegacySession);
   fastify.addHook('onRequest', async (request, reply) => {

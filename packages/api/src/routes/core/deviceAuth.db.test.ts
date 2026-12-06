@@ -7,7 +7,7 @@
  * real socket: inject normalises the path).
  */
 import { request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
@@ -103,6 +103,29 @@ function raw(port: number, method: string, path: string, headers: Record<string,
     req.on('error', reject);
     if (data) req.write(data);
     req.end();
+  });
+}
+
+/** One GET written byte for byte (header lines as given); the status code and the Set-Cookie lines back. */
+function rawBytes(port: number, path: string, headerLines: Buffer[]): Promise<{ status: number; setCookie: string[] }> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(port, '127.0.0.1', () => {
+      sock.write(Buffer.concat([
+        Buffer.from(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: ${TEST_PUBLIC_URL}\r\n`),
+        ...headerLines.map((l) => Buffer.concat([l, Buffer.from('\r\n')])),
+        Buffer.from('Connection: close\r\n\r\n'),
+      ]));
+    });
+    const chunks: Buffer[] = [];
+    sock.on('data', (d: Buffer) => chunks.push(d));
+    sock.on('error', reject);
+    sock.on('close', () => {
+      const head = Buffer.concat(chunks).toString('latin1').split('\r\n\r\n')[0]!.split('\r\n');
+      resolve({
+        status: Number(head[0]!.split(' ')[1]),
+        setCookie: head.filter((l) => /^set-cookie:/i.test(l)),
+      });
+    });
   });
 }
 
@@ -433,6 +456,42 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
       const out = await raw(port, 'POST', '/api/auth/sign-out', { origin: TEST_PUBLIC_URL, ...bearer }, {});
       expect(out.status, out.body).toBe(200);
       expect(await sql`select 1 from auth_sessions where token = ${token}`).toHaveLength(0);
+    });
+
+    it('a bearer that is not exactly `Bearer <token>` is 400 everywhere, before Better Auth reads it', async () => {
+      const token = await c.signInTerminal(owner, 'tagave on padded');
+      const line = (v: string | Buffer) => Buffer.concat([Buffer.from('Authorization: '), Buffer.isBuffer(v) ? v : Buffer.from(v, 'latin1')]);
+      const variants: Array<[string, Buffer[]]> = [
+        ['trailing 0xA0', [line(Buffer.concat([Buffer.from(`Bearer ${token}`), Buffer.from([0xa0])]))]],
+        ['tab after the scheme', [line(`Bearer\t${token}`)]],
+        ['lower case, two spaces', [line(`bearer  ${token}`)]],
+        ['lower case', [line(`bearer ${token}`)]],
+        ['sent twice', [line(`Bearer ${token}`), line(`Bearer ${token}`)]],
+      ];
+      for (const [name, lines] of variants) {
+        for (const path of ['/api/auth/passkey/generate-register-options', '/api/v1/auth/me']) {
+          const res = await rawBytes(port, path, lines);
+          expect(res.status, `${name} ${path}`).toBe(400);
+        }
+        // with a cookie as well: 400, and no cookie issued
+        for (const path of ['/api/auth/get-session', '/api/v1/auth/me']) {
+          const res = await rawBytes(port, path, [...lines, Buffer.from(`Cookie: ${owner.cookie}`)]);
+          expect(res.status, `${name} + cookie ${path}`).toBe(400);
+          expect(res.setCookie, `${name} + cookie ${path}`).toEqual([]);
+        }
+      }
+      // Node drops a leading tab before the value: what reaches the gate is the exact form, gated as such
+      const leadingTab = [line(`\tBearer ${token}`)];
+      expect((await rawBytes(port, '/api/auth/passkey/generate-register-options', leadingTab)).status).toBe(403);
+      expect((await rawBytes(port, '/api/v1/auth/me', leadingTab)).status).toBe(200);
+
+      // another scheme: 400 on /api/auth, left to the route elsewhere
+      expect((await rawBytes(port, '/api/auth/get-session', [line('Basic dXNlcjpwdw==')])).status).toBe(400);
+      expect((await rawBytes(port, '/api/v1/auth/me', [line('Basic dXNlcjpwdw==')])).status).toBe(401);
+
+      // the exact form still works
+      expect((await rawBytes(port, '/api/auth/get-session', [line(`Bearer ${token}`)])).status).toBe(200);
+      expect((await rawBytes(port, '/api/v1/auth/me', [line(`Bearer ${token}`)])).status).toBe(200);
     });
 
     it('anonymous → 401; stale → 403 Step-up required; a terminal bearer → 403; fresh → ok', async () => {

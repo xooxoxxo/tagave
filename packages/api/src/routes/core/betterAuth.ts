@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieNames, type Auth } from '@tagave/auth';
 import {
   bearerSessionToken,
+  canonicalAuthorization,
   forwardSetCookies,
   getAuthHandle,
   hasBearer,
@@ -211,6 +212,8 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         reply.header('retry-after', String(callbackHits.retryAfterS(`ip:${request.ip}`)));
         return reply.status(429).send({ status: 429, title: 'Too Many Requests', detail: 'Too many tries. Wait a minute and try again.' });
       }
+      // the client's Authorization never goes on as sent (middleware/auth.ts parseAuthorization)
+      canonicalAuthorization(request, headers);
       const body = request.method !== 'GET' && typeof request.body === 'string' && request.body.length > 0 ? request.body : undefined;
       headers.delete('content-length');
       // a hit is taken before the try (tries at once cannot all pass) and handed back when it succeeds
