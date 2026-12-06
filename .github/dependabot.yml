@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # The tagave CLI (cli/). Updates wait 5 days after a release, like the
+  # crate age gate in CI.
+  - package-ecosystem: cargo
+    directory: /cli
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5

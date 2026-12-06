@@ -811,3 +811,82 @@ jobs:
           subject-name: ghcr.io/${{ github.repository_owner }}/tagave-updater
           subject-digest: ${{ steps.manifest.outputs.updater }}
           push-to-registry: true
+
+  # The tagave CLI (cli/, Rust): format, lint, tests, cargo deny (licenses,
+  # bans, sources, advisories) and the 5-day crate age gate
+  # (scripts/cli/crate-age-check.mjs). On pull requests and main it runs only
+  # when cli/ or scripts/cli/ changed; otherwise the check passes with every
+  # step skipped. Tags and manual runs always run it.
+  cli:
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
+        id: changes
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        with:
+          filters: |
+            cli:
+              - 'cli/**'
+              - 'scripts/cli/**'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        if: steps.changes.outputs.cli != 'false'
+        with:
+          node-version: 24
+
+      - name: Gate script tests
+        if: steps.changes.outputs.cli != 'false'
+        run: node --test 'scripts/cli/*.test.mjs'
+
+      # cpal links against ALSA on Linux.
+      - name: ALSA headers
+        if: steps.changes.outputs.cli != 'false'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
+
+      # Installs the channel and components named in cli/rust-toolchain.toml.
+      - name: Rust toolchain
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: rustup toolchain install && rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        if: steps.changes.outputs.cli != 'false'
+        with:
+          workspaces: cli -> target
+
+      # Same version as on a laptop; at least 5 days old when chosen.
+      - name: cargo-deny
+        if: steps.changes.outputs.cli != 'false'
+        run: cargo deny --version 2>/dev/null | grep -q ' 0\.22\.2$' || cargo install cargo-deny --locked --version 0.22.2
+
+      - name: cargo fmt
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: cargo test --locked
+
+      - name: cargo deny
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: cargo deny --locked check
+
+      - name: Crate age (5 days)
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: node ../scripts/cli/crate-age-check.mjs
