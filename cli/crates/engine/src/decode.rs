@@ -184,6 +184,18 @@ fn prepare(
     if out_rate == 0 {
         return Err(DecodeError::Setup("no output rate".into()));
     }
+    // An MP4 edit list, read before the probe (Symphonia ignores it): the
+    // fallback when there is no iTunSMPB.
+    let mut reader = reader;
+    let edit_list = if reader.is_seekable() {
+        let el = gapless::read_edit_list(&mut reader);
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| DecodeError::Io(e.to_string()))?;
+        el
+    } else {
+        None
+    };
     let mss = MediaSourceStream::new(reader, Default::default());
     let mut probe_hint = Hint::new();
     let hint = hint.trim();
@@ -220,7 +232,8 @@ fn prepare(
     let manual = format
         .metadata()
         .skip_to_latest()
-        .and_then(gapless::find_itunsmpb);
+        .and_then(gapless::find_itunsmpb)
+        .or_else(|| edit_list.map(|e| e.trim(rate)));
     let trim = manual.unwrap_or(Trim {
         delay: track.delay.unwrap_or(0),
         padding: track.padding.unwrap_or(0),

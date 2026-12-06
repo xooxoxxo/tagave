@@ -149,6 +149,19 @@ fn itunsmpb_removes_delay_and_padding() {
 }
 
 #[test]
+fn edit_list_trims_aac_without_itunsmpb() {
+    // ffmpeg's AAC: no iTunSMPB, an edit list (media_time 1024, one second).
+    let (buf, info, frames) = play("gapless-aac-elst-1.m4a");
+    assert_eq!(info.codec, "aac");
+    assert_eq!((info.delay, info.padding), (1024, 956), "{info:?}");
+    assert_eq!(info.frames, Some(44_100));
+    assert!(frames.abs_diff(48_000) <= 1, "{frames}");
+    let l = left(&buf);
+    assert!(rms(&l[..480]) > 0.05, "head {}", rms(&l[..480]));
+    assert!(rms(&l[47_520..48_000]) > 0.05, "tail");
+}
+
+#[test]
 fn opus_decodes_through_libopus() {
     let (buf, info, frames) = play("sine.opus");
     assert_eq!(info.codec, "opus");
@@ -763,12 +776,15 @@ fn join(l: &[f32], at: usize) -> (f32, f32, f32) {
 
 #[test]
 fn gapless_m4a_boundary_is_continuous() {
-    // Two ALAC tracks cut from one 440 Hz sine at 44.1 kHz, each with the
-    // encoder's iTunSMPB (padding 956), decoded, trimmed, resampled to 48 kHz
-    // and played back to back on two decks. Lossless, so the join must be as
-    // smooth as the sine itself.
+    // Two ALAC tracks cut from one 441.7 Hz sine at 44.1 kHz (not a whole
+    // number of cycles per second, so the cut lands mid-cycle), each with
+    // the encoder's iTunSMPB (padding 956), decoded, trimmed, resampled to
+    // 48 kHz and played back to back on two decks. Lossless, so the join
+    // must be as smooth as the sine itself and in phase across it.
     let (l, at, info) = back_to_back("gapless-alac-1.m4a", "gapless-alac-2.m4a");
     assert_eq!((info.codec.as_str(), info.padding), ("alac", 956));
+    let (_, lag) = sine_fit(&l, at - 4000..at + 4000);
+    assert!(lag.abs() <= 0.05, "lag {lag:.3} frames across the join");
     let (boundary, own, level) = join(&l, at);
     assert!(
         boundary <= own * 1.02,
@@ -777,23 +793,64 @@ fn gapless_m4a_boundary_is_continuous() {
     assert!((level - 1.0).abs() < 0.01, "level at the join {level}");
 }
 
+/// Fits the fixtures' 441.7 Hz sine (phase 0 at output frame 0) to
+/// `l[range]`: its amplitude and its lag in output frames.
+fn sine_fit(l: &[f32], range: std::ops::Range<usize>) -> (f64, f64) {
+    let w = std::f64::consts::TAU * 441.7 / f64::from(RATE);
+    let (mut ss, mut sc, mut cc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for k in range {
+        let (s, c) = ((k as f64 * w).sin(), (k as f64 * w).cos());
+        let y = f64::from(l[k]);
+        ss += s * s;
+        sc += s * c;
+        cc += c * c;
+        ys += y * s;
+        yc += y * c;
+    }
+    let det = ss * cc - sc * sc;
+    let a = (ys * cc - yc * sc) / det;
+    let b = (yc * ss - ys * sc) / det;
+    ((a * a + b * b).sqrt(), b.atan2(a) / w)
+}
+
+/// An AAC pair joins in phase: the sine before the join and well after it
+/// (past the second track's onset) has the lag of the uncut sine, within a
+/// quarter frame; and no 1 ms window around the join drops below half the
+/// level. A missed trim shifts the second track by 1024 or 2112 frames
+/// (a lag of many frames) or leaves a gap of priming silence.
+///
+/// The sample steps at the join itself are not bounded tightly: the cut
+/// starts the second track mid-cycle (441.7 Hz is not a whole number of
+/// cycles per second), and the encoder renders that onset with a few
+/// frames of coding error (afconvert: up to 0.018 for 3 frames; ffmpeg's
+/// AAC at 44 kb/s: up to 0.04 over the first 100 ms).
+fn assert_aac_join(l: &[f32], at: usize) {
+    let (amp, before) = sine_fit(l, at - 4000..at - 200);
+    let (_, after) = sine_fit(l, at + 20_000..at + 40_000);
+    assert!(
+        before.abs() <= 0.25 && after.abs() <= 0.25,
+        "lag {before:.2} frames before the join, {after:.2} after"
+    );
+    for w in (at - 480..at + 480).step_by(24) {
+        let level = rms(&l[w..w + 48]) * std::f32::consts::SQRT_2;
+        assert!(f64::from(level) >= amp * 0.5, "level {level} at {w}");
+    }
+}
+
 #[test]
 fn gapless_aac_boundary_has_no_gap() {
-    // The same cut in AAC (delay 2112, padding 892 from iTunSMPB). AAC is
-    // lossy and each track was encoded from silence, so the first
-    // milliseconds of the second track carry coding error (measured: a
-    // 0.7-frame phase wobble over its first 100 frames, back to 0.1 after).
-    // The join is held to 2.5 times the sine's own step. A missed trim is
-    // far worse: 2112 frames of priming silence, or 892 frames of padding
-    // under the next track.
+    // The cut in AAC by afconvert (delay 2112, padding 892 from iTunSMPB).
     let (l, at, info) = back_to_back("gapless-aac-1.m4a", "gapless-aac-2.m4a");
     assert_eq!((info.delay, info.padding), (2112, 892));
-    let (boundary, own, level) = join(&l, at);
-    assert!(
-        boundary <= own * 2.5,
-        "boundary step {boundary} vs the sine's own {own}"
-    );
-    assert!((level - 1.0).abs() < 0.05, "level at the join {level}");
+    assert_aac_join(&l, at);
+}
+
+#[test]
+fn gapless_aac_edit_list_boundary_has_no_gap() {
+    // The same cut by ffmpeg's AAC encoder, trimmed by its edit list.
+    let (l, at, info) = back_to_back("gapless-aac-elst-1.m4a", "gapless-aac-elst-2.m4a");
+    assert_eq!((info.delay, info.padding), (1024, 956));
+    assert_aac_join(&l, at);
 }
 
 // ---------------------------------------------------------------------------
