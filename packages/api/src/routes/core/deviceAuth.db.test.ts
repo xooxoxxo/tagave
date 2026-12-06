@@ -44,7 +44,7 @@ interface CodeResponse {
 }
 
 /** The calls a test makes, against one app. */
-function client(app: () => FastifyInstance) {
+function client(app: () => FastifyInstance, sql: () => postgres.Sql) {
   const json = { 'content-type': 'application/json' };
   const browser = (u: TestUser) => ({ ...json, origin: TEST_PUBLIC_URL, cookie: u.cookie });
   const at = (ip?: string) => (ip ? { remoteAddress: ip } : {});
@@ -59,6 +59,12 @@ function client(app: () => FastifyInstance) {
       app().inject({ method: 'POST', url: '/api/auth/device/deny', headers: browser(u), payload: { userCode }, ...at(ip) }),
     poll: (deviceCode: string, clientId = 'tagave-cli') =>
       app().inject({ method: 'POST', url: '/api/auth/device/token', headers: json, payload: { grant_type: GRANT, device_code: deviceCode, client_id: clientId } }),
+    /** `u` re-verifies now (an explicit step-up on each browser session), so approval never leans on sign-in age. */
+    freshen: async (u: TestUser) => {
+      await sql()`insert into auth_step_ups (session_id, user_id, method, verified_at)
+                  select id, user_id, 'password', now() from auth_sessions where user_id = ${u.userId} and client_kind = 'browser'
+                  on conflict (session_id) do update set verified_at = excluded.verified_at`;
+    },
     me: (token: string) =>
       app().inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${token}` } }),
     async newCode(clientName?: string): Promise<CodeResponse> {
@@ -70,6 +76,7 @@ function client(app: () => FastifyInstance) {
     async signInTerminal(u: TestUser, clientName?: string): Promise<string> {
       const code = await c.newCode(clientName);
       expect((await c.claim(u, code.user_code)).statusCode).toBe(200);
+      await c.freshen(u);
       const ok = await c.approve(u, code.user_code);
       expect(ok.statusCode, ok.body).toBe(200);
       const res = await c.poll(code.device_code);
@@ -108,7 +115,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
   let owner: TestUser;
   let port = 0;
   const savedEnv: Record<string, string | undefined> = {};
-  const c = client(() => app);
+  const c = client(() => app, () => sql);
 
   const sessionRow = async (token: string) =>
     (await sql<Array<{ id: string; client_kind: string; client_name: string | null; expires_at: Date }>>`
@@ -168,6 +175,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     const seen = await c.claim(owner, code.user_code);
     expect(seen.statusCode).toBe(200);
     expect(seen.json()).toMatchObject({ status: 'pending', client_id: 'tagave-cli', client_name: 'tagave on studio' });
+    await c.freshen(owner);
     expect((await c.approve(owner, code.user_code)).statusCode).toBe(200);
 
     // the next poll comes after the interval
@@ -299,6 +307,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     const person = await createTestUser(handle, { role: 'listener', name: 'Off Before Token' });
     const code = await c.newCode('tagave on late');
     expect((await c.claim(person, code.user_code)).statusCode).toBe(200);
+    await c.freshen(person);
     expect((await c.approve(person, code.user_code)).statusCode).toBe(200);
     await changeUser(sql, owner.userId, person.userId, { disabled: true });
     const res = await c.poll(code.device_code);
@@ -312,6 +321,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     const person = await createTestUser(handle, { role: 'listener', name: 'Raced' });
     const code = await c.newCode();
     expect((await c.claim(person, code.user_code)).statusCode).toBe(200);
+    await c.freshen(person);
     expect((await c.approve(person, code.user_code)).statusCode).toBe(200);
     // the account goes off without the sign-out sweep (a race)
     await sql`update users set disabled_at = now() where id = ${person.userId}`;
@@ -329,6 +339,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     const [noRow] = await sql<Array<{ id: string }>>`select id from auth_device_codes where device_code = ${no.device_code}`;
     expect((await c.claim(auditor, yes.user_code)).statusCode).toBe(200);
     expect((await c.claim(auditor, no.user_code)).statusCode).toBe(200);
+    await c.freshen(auditor);
     expect((await c.approve(auditor, yes.user_code)).statusCode).toBe(200);
     expect((await c.deny(auditor, no.user_code)).statusCode).toBe(200);
     const rows = await sql<Array<{ action: string; subject_type: string; subject_id: string; payload: { clientName?: string } }>>`
@@ -360,8 +371,10 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     });
 
     it('a browser sign-in still counts as a verification', async () => {
+      // a new sign-in with no re-verification on record
+      const fresh = await createTestUser(handle, { role: 'listener', name: 'Just Signed In' });
       const [row] = await sql<Array<{ id: string; created_at: Date }>>`
-        select id, created_at from auth_sessions where user_id = ${owner.userId} and client_kind = 'browser' order by created_at limit 1`;
+        select id, created_at from auth_sessions where user_id = ${fresh.userId} and client_kind = 'browser'`;
       expect((await lastVerifiedAt(sql, row!.id))!.getTime()).toBe(row!.created_at.getTime());
     });
   });
@@ -388,6 +401,40 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
       expect(await sql`select 1 from audit_log where subject_id = ${row!.id}`).toHaveLength(0);
     });
 
+    it('a terminal bearer reaches only get-session and sign-out on /api/auth', async () => {
+      const token = await c.signInTerminal(owner, 'tagave on narrow');
+      const bearer = { authorization: `Bearer ${token}` };
+      const code = await c.newCode();
+      const refused: Array<[string, string, object | undefined]> = [
+        ['GET', '/api/auth/passkey/generate-register-options', undefined],
+        ['POST', '/api/auth/passkey/verify-registration', { response: {} }],
+        ['POST', '/api/auth/passkey/delete-passkey', { id: 'x' }],
+        ['POST', '/api/auth/two-factor/enable', { password: 'x' }],
+        ['POST', '/api/auth/change-password', { currentPassword: 'x', newPassword: 'y'.repeat(12) }],
+        ['POST', '/api/auth/update-user', { name: 'Taken Over' }],
+        ['POST', '/api/auth/revoke-other-sessions', {}],
+        ['GET', '/api/auth/list-sessions', undefined],
+        ['GET', `/api/auth/device?user_code=${code.user_code}`, undefined],
+      ];
+      for (const [method, path, body] of refused) {
+        const res = await raw(port, method, path, { origin: TEST_PUBLIC_URL, ...bearer }, body);
+        expect(res.status, `${method} ${path}`).toBe(403);
+      }
+      // the code was not claimed, the name not changed
+      const [row] = await sql<Array<{ user_id: string | null }>>`select user_id from auth_device_codes where device_code = ${code.device_code}`;
+      expect(row!.user_id).toBeNull();
+      const [person] = await sql<Array<{ display_name: string }>>`select display_name from users where id = ${owner.userId}`;
+      expect(person!.display_name).toBe('Ada Owner');
+
+      const session = await raw(port, 'GET', '/api/auth/get-session', bearer);
+      expect(session.status).toBe(200);
+      expect(JSON.parse(session.body).user).toMatchObject({ id: owner.userId });
+
+      const out = await raw(port, 'POST', '/api/auth/sign-out', { origin: TEST_PUBLIC_URL, ...bearer }, {});
+      expect(out.status, out.body).toBe(200);
+      expect(await sql`select 1 from auth_sessions where token = ${token}`).toHaveLength(0);
+    });
+
     it('anonymous → 401; stale → 403 Step-up required; a terminal bearer → 403; fresh → ok', async () => {
       const code = await c.newCode();
       expect((await c.claim(owner, code.user_code)).statusCode).toBe(200);
@@ -410,6 +457,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
       const [pending] = await sql<Array<{ status: string }>>`select status from auth_device_codes where device_code = ${code.device_code}`;
       expect(pending!.status).toBe('pending');
 
+      await c.freshen(owner);
       const ok = await post('/api/auth/device/approve', { cookie: owner.cookie }, code.user_code);
       expect(ok.status, ok.body).toBe(200);
       const [approved] = await sql<Array<{ status: string }>>`select status from auth_device_codes where device_code = ${code.device_code}`;
@@ -426,7 +474,7 @@ describe.skipIf(!url)('device-code sign-in with the rate limiter on (integration
   let sql: postgres.Sql;
   let owner: TestUser;
   const savedEnv: Record<string, string | undefined> = {};
-  const c = client(() => app);
+  const c = client(() => app, () => sql);
 
   beforeAll(async () => {
     for (const [k, v] of Object.entries(PLAYER_ENV)) {
@@ -477,6 +525,7 @@ describe.skipIf(!url)('device-code sign-in with the rate limiter on (integration
 
   it('approve and deny: ten decisions per person, from any address', async () => {
     const person = await createTestUser(handle, { role: 'listener', name: 'Decider' });
+    await c.freshen(person);
     for (let i = 0; i < DEVICE_DECISIONS_PER_PERSON; i++) {
       const ip = `10.2.0.${i + 1}`;
       const res = i % 2 === 0 ? await c.approve(person, 'NOSUCHCD', ip) : await c.deny(person, 'NOSUCHCD', ip);
@@ -486,6 +535,17 @@ describe.skipIf(!url)('device-code sign-in with the rate limiter on (integration
     expect((await c.deny(person, 'NOSUCHCD', '10.2.1.2')).statusCode).toBe(429);
     // someone else is not held up
     expect((await c.deny(owner, 'NOSUCHCD', '10.2.1.3')).statusCode).toBe(400);
+  });
+
+  it('a stale approval (403) does not use up a try', async () => {
+    const stale = await createTestUser(handle, { role: 'listener', name: 'Stale Decider' });
+    await sql`update auth_sessions set created_at = now() - interval '10 minutes' where user_id = ${stale.userId}`;
+    for (let i = 0; i < DEVICE_DECISIONS_PER_PERSON + 2; i++) {
+      const res = await c.approve(stale, 'NOSUCHCD', `10.3.0.${i + 1}`);
+      expect(res.statusCode, `try ${i + 1}`).toBe(403);
+    }
+    await c.freshen(stale);
+    expect((await c.approve(stale, 'NOSUCHCD', '10.3.1.1')).statusCode).toBe(400);
   });
 
   it('faster than the interval: slow_down', async () => {

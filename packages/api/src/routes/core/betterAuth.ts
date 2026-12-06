@@ -92,6 +92,9 @@ async function isTerminalToken(token: string | null): Promise<boolean> {
   return row?.kind === 'terminal';
 }
 
+/** What a terminal's bearer may reach on /api/auth/*; device code and token need no session. */
+export const TERMINAL_ALLOWED: ReadonlySet<string> = new Set(['GET /get-session', 'POST /sign-out']);
+
 const SESSION_ANSWERS: ReadonlySet<string> = new Set(['/get-session', '/list-sessions']);
 
 /**
@@ -214,8 +217,16 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       const subPath = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '');
       // A bearer is a terminal's session, never a browser's, and never beside a cookie.
       refuseCookieAndBearer(request);
-      if (hasBearer(request) && !(await isTerminalToken(bearerSessionToken(request)))) {
-        return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
+      if (hasBearer(request)) {
+        if (!(await isTerminalToken(bearerSessionToken(request)))) {
+          return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
+        }
+        // A terminal reads its session and signs out; account changes
+        // (passkeys, two-factor, password, profile, other sessions) and
+        // claiming codes happen in a browser.
+        if (!TERMINAL_ALLOWED.has(`${request.method} ${subPath}`)) {
+          return reply.status(403).send({ status: 403, title: 'Forbidden', detail: 'Not available to a terminal session' });
+        }
       }
       await deviceGuard(request, reply, subPath);
       const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);

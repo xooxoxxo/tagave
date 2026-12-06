@@ -87,7 +87,9 @@ export function bearerSessionToken(request: FastifyRequest): string | null {
   } catch {
     // kept as sent
   }
-  return value.split('.')[0] || null;
+  // the signed form is `token.signature`; the signature is after the last dot
+  const dot = value.lastIndexOf('.');
+  return (dot < 0 ? value : value.slice(0, dot)) || null;
 }
 
 export const COOKIE_AND_BEARER = 'Send a session cookie or a bearer token, not both.';

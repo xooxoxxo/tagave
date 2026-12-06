@@ -73,9 +73,10 @@ export async function deviceGuard(request: FastifyRequest, reply: FastifyReply, 
   if (!request.user) throw new ApiError(401, 'Unauthorized', 'Authentication required');
   if (request.clientKind !== 'browser') throw new ApiError(403, 'Forbidden', 'Approve a sign-in on tagave in a browser.');
   const user = requirePermission(request, 'player.use');
+  // step-up first: a stale session's 403 does not use up a try
+  if (subPath === DEVICE_PATHS.approve) await requireFreshStepUp(request);
   const key = `user:${user.id}`;
   if (!decisions.allow(key)) throw new RateLimitError(decisions.retryAfterS(key), 'Too many tries. Wait 15 minutes and try again.');
-  if (subPath === DEVICE_PATHS.approve) await requireFreshStepUp(request);
 }
 
 /** A refusal in RFC 8628's shape, before Better Auth is asked. */

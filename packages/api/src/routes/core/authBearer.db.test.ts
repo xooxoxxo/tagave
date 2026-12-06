@@ -143,17 +143,21 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   });
 
   it('get-session and list-sessions never carry a session token', async () => {
-    for (const headers of [{ cookie: browserCookie }, { authorization: `Bearer ${rawToken}` }]) {
-      for (const path of ['/api/auth/get-session', '/api/auth/list-sessions']) {
-        const res = await app.inject({ method: 'GET', url: path, headers });
-        expect(res.statusCode, path).toBe(200);
-        const body = res.json() as { session?: Record<string, unknown> } | Array<Record<string, unknown>>;
-        const sessions = Array.isArray(body) ? body : [body.session!];
-        expect(sessions.length, path).toBeGreaterThan(0);
-        for (const s of sessions) expect(s, path).not.toHaveProperty('token');
-        expect(res.body).not.toContain(rawToken);
-        expect(res.body).not.toContain(browserToken);
-      }
+    const cases: Array<[Record<string, string>, string]> = [
+      [{ cookie: browserCookie }, '/api/auth/get-session'],
+      [{ cookie: browserCookie }, '/api/auth/list-sessions'],
+      // a terminal reaches get-session only (deviceAuth.db.test.ts covers the rest)
+      [{ authorization: `Bearer ${rawToken}` }, '/api/auth/get-session'],
+    ];
+    for (const [headers, path] of cases) {
+      const res = await app.inject({ method: 'GET', url: path, headers });
+      expect(res.statusCode, path).toBe(200);
+      const body = res.json() as { session?: Record<string, unknown> } | Array<Record<string, unknown>>;
+      const sessions = Array.isArray(body) ? body : [body.session!];
+      expect(sessions.length, path).toBeGreaterThan(0);
+      for (const s of sessions) expect(s, path).not.toHaveProperty('token');
+      expect(res.body).not.toContain(rawToken);
+      expect(res.body).not.toContain(browserToken);
     }
   });
 
