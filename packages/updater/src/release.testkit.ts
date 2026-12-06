@@ -85,6 +85,7 @@ export function testManifest(version: string, overrides: Partial<ReleaseManifest
       updater: tagave('updater', 'c', ['updater']),
       postgres: { ref: 'postgres:16', env: 'TAGAVE_DIGEST_POSTGRES', index: digest('d'), platforms: { 'linux/amd64': digest('d1'), 'linux/arm64': digest('d2') }, services: ['postgres'] },
       player: { ref: 'deluan/navidrome:0.64.0', env: 'TAGAVE_DIGEST_PLAYER', index: digest('e'), platforms: { 'linux/amd64': digest('e1'), 'linux/arm64': digest('e2') }, services: ['player'] },
+      tunnel: { ref: 'cloudflare/cloudflared:2026.10.7', env: 'TAGAVE_DIGEST_TUNNEL', index: digest('7'), platforms: { 'linux/amd64': digest('71'), 'linux/arm64': digest('72') }, services: ['tunnel'] },
       dummy: { ref: 'example.test/tagave-dummy:1.0', env: null, index: null, platforms: { 'linux/amd64': digest('f1'), 'linux/arm64': digest('f2') }, services: [] },
     },
     modules: structuredClone([PLAYER_MODULE, DUMMY_MODULE]),
