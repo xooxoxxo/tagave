@@ -132,27 +132,64 @@ export function shouldAutoConfirm(view: TunnelView | undefined, origin: string, 
   return id === sent ? null : id;
 }
 
-/** At the return address, signed in: confirm the turn-off by itself (R3). */
+/** How many times a confirm answered 409 is sent before the page says why, and how long it waits between. */
+export const CONFIRM_ATTEMPTS = 5;
+export const CONFIRM_RETRY_MS = 3000;
+
+type ConfirmPost = (runId: string) => Promise<{ run: TunnelRun }>;
+
+/**
+ * Confirms the run, sending again on a 409 (the run is not at confirm yet,
+ * or the updater restarts) up to `attempts` times, `waitMs` apart; any
+ * other refusal, or the last 409, is thrown.
+ */
+export async function confirmWithRetry(
+  runId: string,
+  post: ConfirmPost = (id) => api.post<{ run: TunnelRun }>('/tunnel/confirm', { runId: id }),
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+  attempts = CONFIRM_ATTEMPTS,
+  waitMs = CONFIRM_RETRY_MS,
+): Promise<{ run: TunnelRun }> {
+  for (let n = 1; ; n++) {
+    try {
+      return await post(runId);
+    } catch (err) {
+      if (statusOf(err) !== 409 || n >= attempts) throw err;
+      await wait(waitMs);
+    }
+  }
+}
+
+/** At the return address, signed in: confirm the turn-off by itself (R3), once per run; why it failed, else null. */
 export function useAutoConfirm(view: TunnelView | undefined, origin: string): string | null {
   const queryClient = useQueryClient();
   const sent = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    // each poll's answer is looked at: a 409 (not at confirm yet) is tried again on the next
     const runId = shouldAutoConfirm(view, origin, sent.current);
     if (!runId) return;
     sent.current = runId;
     setError(null);
-    api.post<{ run: TunnelRun }>('/tunnel/confirm', { runId }).then(
+    confirmWithRetry(runId).then(
       ({ run }) => {
         queryClient.setQueryData<TunnelView>(tunnelKey, (prev) => (prev ? { ...prev, run } : prev));
         void queryClient.invalidateQueries({ queryKey: tunnelKey });
       },
-      (err) => {
-        if (statusOf(err) === 409) sent.current = null;
-        else setError(tunnelError(err).text);
-      },
+      (err) => setError(tunnelError(err).text),
     );
   }, [view, origin, queryClient]);
   return error;
+}
+
+/** The deadline last seen for a run: a poll that failed (the session ended) leaves it as it was. */
+export function rememberConfirmBy(seen: { runId: string; confirmBy: string } | null, run: TunnelRun | null): { runId: string; confirmBy: string } | null {
+  if (!run) return seen;
+  if (run.confirmBy) return { runId: run.id, confirmBy: run.confirmBy };
+  return seen?.runId === run.id ? seen : null;
+}
+
+export function useLastConfirmBy(run: TunnelRun | null): string | null {
+  const seen = useRef<{ runId: string; confirmBy: string } | null>(null);
+  seen.current = rememberConfirmBy(seen.current, run);
+  return seen.current?.runId === run?.id ? seen.current?.confirmBy ?? null : null;
 }

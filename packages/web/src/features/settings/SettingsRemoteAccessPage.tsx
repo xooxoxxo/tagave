@@ -18,7 +18,7 @@ import {
   type TunnelRun, type TunnelView,
 } from '@tagave/shared';
 import {
-  Badge, Banner, Button, ConfirmDialog, SettingsGroup, SettingsRow, TextField, buttonClassName, sentence, type BadgeTone,
+  Badge, Banner, Button, ConfirmDialog, SegmentedControl, SettingsGroup, SettingsRow, TextField, buttonClassName, sentence, type BadgeTone,
 } from '../../ui/primitives';
 import { buttonLabelClassName } from '../../ui/primitives/Button';
 import { NotAvailable } from '../../ui/primitives/NotAvailable';
@@ -27,7 +27,7 @@ import { copyText } from '../albums/detail/AlbumFolders';
 import { RunLog, StepList, clock, useNow } from './InAppUpdate';
 import { useStepUpAction } from './users/useStepUpAction';
 import {
-  playerLocalDefault, signedOutAddress, tunnelBody, tunnelError, confirmAt, useAutoConfirm, useTunnel, useTunnelAction,
+  playerLocalDefault, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt, useAutoConfirm, useTunnel, useTunnelAction,
   type TunnelActionInput,
 } from './useTunnel';
 import runStyles from './InAppUpdate.module.css';
@@ -89,6 +89,18 @@ export function tunnelChanges({ view, address, origin, newToken }: { view: Tunne
 
 /* ---------- the form ---------- */
 
+const OFF_ON = [{ value: 'off' as const, label: 'Off' }, { value: 'on' as const, label: 'On' }];
+
+/** A choice on this page: its label, then Off | On (Settings' one control shape, never a checkbox). */
+export function OffOn({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className={styles.choice}>
+      <span className={styles.choiceLabel} aria-hidden="true">{label}</span>
+      <SegmentedControl size="sm" label={label} value={on ? 'on' : 'off'} onChange={(v) => onChange(v === 'on')} options={OFF_ON} />
+    </div>
+  );
+}
+
 export interface FormState { address: string; token: string; playerLocalOnly: boolean }
 export type FormMode = 'new' | 'token' | 'address';
 export type FieldErrors = Partial<Record<'publicUrl' | 'token', string>>;
@@ -120,6 +132,8 @@ export function submitForm(form: FormState, view: TunnelView, mode: FormMode): {
 
 function CopyValue({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   return (
     <Button
       size="sm"
@@ -128,7 +142,8 @@ function CopyValue({ text, label = 'Copy' }: { text: string; label?: string }) {
         void copyText(text).then((ok) => {
           if (!ok) return;
           setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = setTimeout(() => setCopied(false), 1500);
         });
       }}
     >
@@ -218,8 +233,15 @@ function TunnelForm({ view, origin, mode, initial, errors = {}, refusal = null, 
   }));
   const [local, setLocal] = useState<FieldErrors>({});
   const tokenRef = useRef<HTMLInputElement>(null);
-  // the token leaves nothing behind when the form goes away
-  useEffect(() => () => { if (tokenRef.current) tokenRef.current.value = ''; }, []);
+  const addressRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // Replace token, Change address: the field they open takes the focus
+    if (mode === 'token') tokenRef.current?.focus();
+    if (mode === 'address') addressRef.current?.focus();
+    // the token leaves nothing behind when the form goes away
+    const input = tokenRef.current;
+    return () => { if (input) input.value = ''; };
+  }, [mode]);
 
   const typed = held ?? form.address;
   const setAddress = onAddress ?? ((a: string) => setForm((f) => ({ ...f, address: a })));
@@ -239,6 +261,7 @@ function TunnelForm({ view, origin, mode, initial, errors = {}, refusal = null, 
     <form className={styles.form} onSubmit={submit} noValidate>
       {mode !== 'token' && (
         <TextField
+          ref={addressRef}
           label="Address"
           type="url"
           inputMode="url"
@@ -255,7 +278,7 @@ function TunnelForm({ view, origin, mode, initial, errors = {}, refusal = null, 
           ref={tokenRef}
           label="Tunnel token"
           type="password"
-          autoComplete="off"
+          autoComplete="new-password"
           autoCapitalize="off"
           spellCheck={false}
           value={form.token}
@@ -264,10 +287,7 @@ function TunnelForm({ view, origin, mode, initial, errors = {}, refusal = null, 
         />
       )}
       {mode === 'new' && view.playerOn && (
-        <label className={styles.check}>
-          <input type="checkbox" checked={form.playerLocalOnly} onChange={(e) => setForm((f) => ({ ...f, playerLocalOnly: e.target.checked }))} />
-          <span>Player port on this computer only</span>
-        </label>
+        <OffOn label="Player port on this computer only" on={form.playerLocalOnly} onChange={(on) => setForm((f) => ({ ...f, playerLocalOnly: on }))} />
       )}
       <Changes lines={lines} />
       <div className={styles.actions}>
@@ -334,10 +354,7 @@ export function TurnOffFields({ value, error, onChange }: { value: TurnOffValue;
         error={error ?? undefined}
         onChange={(e) => onChange({ ...value, address: e.target.value })}
       />
-      <label className={styles.check}>
-        <input type="checkbox" checked={value.deleteToken} onChange={(e) => onChange({ ...value, deleteToken: e.target.checked })} />
-        <span>Delete the saved token</span>
-      </label>
+      <OffOn label="Delete the saved token" on={value.deleteToken} onChange={(on) => onChange({ ...value, deleteToken: on })} />
     </div>
   );
 }
@@ -393,11 +410,13 @@ function AddressLink({ href }: { href: string }) {
   return <a className={buttonClassName({ variant: 'secondary', className: styles.addressLink })} href={href}><span className={buttonLabelClassName}>{href}</span></a>;
 }
 
-export function TunnelRunView({ run, origin, now, signedOut = null, confirmError = null, onDismiss }: {
+export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = null, confirmError = null, onDismiss }: {
   run: TunnelRun;
   origin: string;
   now: number;
   signedOut?: string | null;
+  /** The last sign-in deadline seen for this run (polls stop once the session ends). */
+  confirmBy?: string | null;
   confirmError?: string | null;
   onDismiss: () => void;
 }) {
@@ -405,11 +424,14 @@ export function TunnelRunView({ run, origin, now, signedOut = null, confirmError
   const head = runHead(run);
   const end = run.finishedAt ? Date.parse(run.finishedAt) : now;
   const at = confirmAt({ run } as TunnelView, origin);
-  const left = run.confirmBy ? Date.parse(run.confirmBy) - now : 0;
+  const deadline = run.confirmBy ?? confirmBy;
+  const left = deadline ? clock(Math.max(0, Date.parse(deadline) - now)) : null;
+  // R3: turning off, the session at the tunnel address ends at the switch; the run waits for a sign-in at the return address
+  const returnSignIn = signedOut && run.action === 'disable' ? signedOut : at === 'tunnel' ? run.publicUrl : null;
   return (
-    <div className={`${runStyles.run} ${styles.run}`} aria-live="polite">
+    <div className={`${runStyles.run} ${styles.run}`}>
       <div className={`${runStyles.runHead} ${runStyles[`tone-${head.tone}`] ?? ''}`}>
-        <div>
+        <div aria-live="polite">
           <p className={runStyles.runTitle}>{head.title}</p>
           {/* the sign-in below says what the run waits for */}
           {head.body && !signedOut && at !== 'tunnel' && <p className={runStyles.runBody}>{head.body}</p>}
@@ -418,18 +440,18 @@ export function TunnelRunView({ run, origin, now, signedOut = null, confirmError
       </div>
       <StepList run={run} {...(running ? { now } : {})} />
       <RunLog log={run.log} />
-      {signedOut ? (
+      {returnSignIn ? (
         <div className={styles.next}>
-          <p className={styles.nextText}>Next: sign in at</p>
-          <AddressLink href={signedOut} />
-        </div>
-      ) : at === 'tunnel' && (
-        <div className={styles.next}>
-          <p className={styles.nextText}>{`Sign in at ${run.publicUrl} within 10 minutes`}</p>
+          <p className={styles.nextText} role="status">{`Sign in at ${returnSignIn} within 10 minutes`}</p>
           <div className={styles.nextRow}>
-            <AddressLink href={run.publicUrl} />
-            <span className={styles.left} aria-live="off">{`${clock(Math.max(0, left))} left`}</span>
+            <AddressLink href={returnSignIn} />
+            {left && <span className={styles.left}>{`${left} left`}</span>}
           </div>
+        </div>
+      ) : signedOut && (
+        <div className={styles.next}>
+          <p className={styles.nextText} role="status">Next: sign in at</p>
+          <AddressLink href={signedOut} />
         </div>
       )}
       {confirmError && <p className={styles.error} role="alert">{confirmError}</p>}
@@ -463,6 +485,8 @@ export interface RemoteAccessViewProps {
   now: number;
   /** The address to sign in at after the session ended at the switch. */
   signedOut?: string | null;
+  /** The last sign-in deadline seen for the run (kept once polls stop). */
+  confirmBy?: string | null;
   /** The run Done was pressed on. */
   dismissed?: string | null;
   /** On: the field Replace token or Change address opened. */
@@ -515,9 +539,11 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
   const run = view.run && view.run.id !== dismissed ? view.run : null;
   const running = run?.status === 'running';
   const runView = run && (
-    <TunnelRunView run={run} origin={origin} now={now} signedOut={signedOut} confirmError={p.confirmError ?? null} onDismiss={() => p.onDismiss(run.id)} />
+    <TunnelRunView run={run} origin={origin} now={now} signedOut={signedOut} confirmBy={p.confirmBy ?? null} confirmError={p.confirmError ?? null} onDismiss={() => p.onDismiss(run.id)} />
   );
-  const example = view.publicUrl && TUNNEL_ADDRESS_RE.test(view.publicUrl) ? view.publicUrl : EXAMPLE;
+  // the installer's command needs an address: the tunnel's when there is one, else the example; the guide shows only a real one
+  const known = view.publicUrl && TUNNEL_ADDRESS_RE.test(view.publicUrl) ? view.publicUrl : '';
+  const example = known || EXAMPLE;
 
   let body: ReactNode;
   if (view.updater === 'unreachable') {
@@ -532,7 +558,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
   } else if (view.updater !== true) {
     body = <>
       {view.updater === 'old' && <Banner tone="warning">Update tagave to set the tunnel here</Banner>}
-      <CloudflareGuide address={example} />
+      <CloudflareGuide address={known} />
       <Commands address={example} />
     </>;
   } else if (running) {
@@ -601,6 +627,7 @@ export function SettingsRemoteAccessPage() {
   const { data, error, isLoading } = useTunnel();
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   const signedOut = signedOutAddress(data, error);
+  const confirmBy = useLastConfirmBy(data?.run ?? null);
   const confirmError = useAutoConfirm(data, origin);
   const action = useTunnelAction();
   const { run: stepUp, dialog } = useStepUpAction();
@@ -610,7 +637,8 @@ export function SettingsRemoteAccessPage() {
   const [turnOff, setTurnOff] = useState<TurnOffValue | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(() => readDismissed());
   const running = data?.run?.status === 'running';
-  const now = useNow(running && !signedOut);
+  // the clock stops once signed out, but for a turn-off's time left at the return address
+  const now = useNow(running && (!signedOut || data?.run?.action === 'disable'));
 
   if (isLoading) return <p className={styles.quiet}>Loading…</p>;
   if (!data) {
@@ -642,6 +670,7 @@ export function SettingsRemoteAccessPage() {
         origin={origin}
         now={now}
         signedOut={signedOut}
+        confirmBy={confirmBy}
         dismissed={dismissed}
         editing={editing}
         errors={errors}

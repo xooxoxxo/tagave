@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useState } from 'react';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { RemoteAccessView, TurnOffDialog, turnOffInitial } from '../features/settings/SettingsRemoteAccessPage';
 import { NotAvailable } from '../ui/primitives/NotAvailable';
 import shell from '../features/settings/SettingsPage.module.css';
@@ -57,7 +59,10 @@ export const SignedOutAfterSwitchPhone: Story = { ...PHONE, args: { view: { ...O
 export const ConfirmAtTunnel: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
 export const ConfirmAtTunnelPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
 /** Turning off, signed in at the return address: the page confirms by itself. */
-export const ConfirmAtReturn: Story = { args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'stop') } } };
+export const ConfirmAtReturn: Story = { args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
+/** Turning off: the session at the tunnel address ended at the switch (a 401); the deadline was seen before it. */
+export const SignedOutTurningOff: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'switch') }, signedOut: HOME, confirmBy: new Date(NOW + 9 * 60_000 + 12_000).toISOString() } };
+export const SignedOutTurningOffPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'switch') }, signedOut: HOME } };
 /** A run that rolled back, with Done. */
 export const RolledBack: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back', `${PUBLIC} reaches another server`) } } };
 
@@ -83,3 +88,40 @@ export const OldUpdater: Story = { args: { view: { ...OFF_VIEW, updater: 'old', 
 export const Unreachable: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, updater: 'unreachable', problem: 'the updater does not answer' } } };
 /** Anyone but the owner (the api answers 403). */
 export const NonOwner: Story = { render: () => <NotAvailable inline /> };
+
+const TOKEN = 'eyJhIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwIn0=';
+
+/** Turn on empties the token field, whatever happens to the request. */
+export const TokenClearedAfterSubmit: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.type(await canvas.findByLabelText('Address'), PUBLIC);
+    const token = canvas.getByLabelText('Tunnel token') as HTMLInputElement;
+    await userEvent.type(token, TOKEN);
+    await expect(token.value).toBe(TOKEN);
+    await userEvent.click(canvas.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect((canvas.getByLabelText('Tunnel token') as HTMLInputElement).value).toBe(''));
+  },
+};
+
+function ReplaceTokenFlow() {
+  const [editing, setEditing] = useState<'token' | 'address' | null>(null);
+  return <RemoteAccessView view={ON_VIEW} origin={PUBLIC} now={NOW} editing={editing} onEdit={setEditing} onEnable={noop} onTurnOff={noop} onDismiss={noop} />;
+}
+
+/** Replace token focuses the field; Cancel takes the form away and the token with it. */
+export const TokenClearedOnCancel: Story = {
+  render: () => <ReplaceTokenFlow />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole('button', { name: 'Replace token' }));
+    const token = canvas.getByLabelText('Tunnel token') as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(token));
+    await userEvent.type(token, TOKEN);
+    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
+    await expect(canvas.queryByLabelText('Tunnel token')).toBeNull();
+    await expect(token.value).toBe('');
+    await userEvent.click(canvas.getByRole('button', { name: 'Replace token' }));
+    await expect((canvas.getByLabelText('Tunnel token') as HTMLInputElement).value).toBe('');
+  },
+};

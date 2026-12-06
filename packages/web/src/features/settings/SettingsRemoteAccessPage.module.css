@@ -14,13 +14,13 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-xs) var(--space-sm);
+  gap: var(--space-xs) 0;
   margin: 0;
   color: var(--ink-2);
   font-size: var(--font-size-sm);
 }
 
-.statusAddress::before { content: '· '; color: var(--ink-3); }
+.statusAddress::before { content: '·'; margin: 0 0.5em; color: var(--ink-3); }
 .statusAddress { overflow-wrap: anywhere; min-width: 0; }
 
 .quiet { color: var(--ink-3); }
@@ -112,6 +112,8 @@
   border-radius: var(--r-tight);
   background: var(--wash);
   color: var(--ink);
+  flex: none;
+  white-space: nowrap;
 }
 
 /* ---------- the form ---------- */
@@ -124,23 +126,18 @@
   max-width: 30rem;
 }
 
-.check {
+/* a choice: its label, then Off | On */
+.choice {
   display: flex;
   align-items: center;
-  gap: var(--space-sm);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
   min-height: 44px;
-  color: var(--ink);
-  font-size: var(--font-size-base);
-  cursor: pointer;
+  min-width: 0;
 }
 
-.check input {
-  width: 1.125rem;
-  height: 1.125rem;
-  margin: 0;
-  flex: none;
-  accent-color: var(--accent);
-}
+.choiceLabel { color: var(--ink); font-size: var(--font-size-sm); font-weight: 500; }
 
 .changes {
   display: flex;
@@ -259,6 +256,10 @@
   .stepTitle { line-height: 1.75rem; }
   .route { grid-template-columns: 5.75rem minmax(0, 1fr); column-gap: var(--space-sm); }
   .form { max-width: none; }
+  /* the Service URL's Copy may wrap under it: the label stays level with the URL */
+  .route { align-items: start; }
+  .route dt { line-height: 1.75rem; }
+  .route dd { min-height: 1.75rem; display: flex; align-items: center; }
   .primary { width: 100%; }
   .actions > * { flex: 1 1 auto; }
   .addressLink { width: 100%; }

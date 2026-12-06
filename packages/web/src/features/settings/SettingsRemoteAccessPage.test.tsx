@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { TunnelView } from '@tagave/shared';
 import {
-  confirmAt, playerLocalDefault, postTunnelAction, shouldAutoConfirm, signedOutAddress, tunnelBody, tunnelError, tunnelPollMs,
+  CONFIRM_ATTEMPTS, confirmAt, confirmWithRetry, playerLocalDefault, postTunnelAction, rememberConfirmBy, shouldAutoConfirm, signedOutAddress,
+  tunnelBody, tunnelError, tunnelPollMs,
 } from './useTunnel';
 import { RemoteAccessView, TurnOffFields, routeParts, submitForm, tunnelChanges, turnOffInitial, type RemoteAccessViewProps } from './SettingsRemoteAccessPage';
 import { settingsNav } from './settingsSections';
@@ -18,6 +19,15 @@ const TOKEN = 'eyJhIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwIn0=';
 const noop = () => undefined;
 const render = (p: Partial<RemoteAccessViewProps> & { view: TunnelView }) =>
   renderToStaticMarkup(<RemoteAccessView origin={HOME} now={NOW} onEnable={noop} onTurnOff={noop} onDismiss={noop} {...p} />);
+/** The Off | On control named `label`: 'on' or 'off' as checked, null when it is not there. */
+const offOn = (html: string, label: string): 'on' | 'off' | null => {
+  const at = html.indexOf(`role="radiogroup" aria-label="${label}"`);
+  if (at < 0) return null;
+  const radios = [...html.slice(at).matchAll(/<input[^>]*type="radio"[^>]*>/g)].slice(0, 2).map((m) => m[0]);
+  const checked = radios.filter((r) => /checked=""/.test(r));
+  expect(checked, `one checked option in ${label}`).toHaveLength(1);
+  return /value="on"/.test(checked[0]!) ? 'on' : 'off';
+};
 /** The markup of the field whose label is `label`, up to the next field. */
 const field = (html: string, label: string) => {
   const start = html.indexOf(`>${label}<`);
@@ -40,7 +50,7 @@ describe('the tunnel is off', () => {
   it('the token field is a password field, autocomplete off; the address a url field', () => {
     const html = render({ view: OFF_VIEW });
     expect(field(html, 'Tunnel token')).toMatch(/type="password"/);
-    expect(field(html, 'Tunnel token')).toMatch(/autoComplete="off"|autocomplete="off"/);
+    expect(field(html, 'Tunnel token')).toMatch(/autocomplete="new-password"/i);
     expect(field(html, 'Address')).toMatch(/type="url"/);
     expect(html).toContain('>Turn on<');
   });
@@ -63,10 +73,12 @@ describe('the tunnel is off', () => {
     for (const b of ['127.0.0.1', 'localhost', '::1']) expect(playerLocalDefault(b)).toBe(true);
     expect(playerLocalDefault('0.0.0.0')).toBe(false);
     expect(playerLocalDefault('192.168.1.10')).toBe(false);
-    const on = render({ view: OFF_VIEW });
-    expect(on).toMatch(/<input[^>]*type="checkbox"[^>]*checked=""[^>]*>[^<]*Player port on this computer only|Player port on this computer only/);
-    expect(on).toMatch(/type="checkbox"[^>]*checked=""/);
-    expect(render({ view: { ...OFF_VIEW, playerBind: '0.0.0.0' } })).not.toMatch(/type="checkbox"[^>]*checked=""/);
+    const label = 'Player port on this computer only';
+    expect(offOn(render({ view: OFF_VIEW }), label)).toBe('on');
+    expect(offOn(render({ view: { ...OFF_VIEW, playerBind: '127.0.0.1' } }), label)).toBe('on');
+    expect(offOn(render({ view: { ...OFF_VIEW, playerBind: '0.0.0.0' } }), label)).toBe('off');
+    // Settings' Off | On, never a checkbox
+    expect(render({ view: OFF_VIEW })).not.toContain('type="checkbox"');
     expect(render({ view: { ...OFF_VIEW, playerOn: false } })).not.toContain('Player port on this computer only');
   });
 
@@ -180,8 +192,9 @@ describe('the tunnel is on', () => {
     const html = renderToStaticMarkup(<TurnOffFields value={turnOffInitial(ON_VIEW)} error={null} onChange={noop} />);
     expect(html).toContain('Address after');
     expect(html).toContain(`value="${HOME}"`);
-    expect(html).toContain('Delete the saved token');
-    expect(html).not.toMatch(/type="checkbox"[^>]*checked=""/);
+    expect(offOn(html, 'Delete the saved token')).toBe('off');
+    expect(offOn(renderToStaticMarkup(<TurnOffFields value={{ address: HOME, deleteToken: true }} error={null} onChange={noop} />), 'Delete the saved token')).toBe('on');
+    expect(html).not.toContain('type="checkbox"');
   });
 });
 
@@ -223,6 +236,46 @@ describe('a run', () => {
     expect(html).toContain('9:12 left');
   });
 
+  it('turning off, signed out at the tunnel address after the switch: R3’s sign-in, with the time left when the deadline was seen', () => {
+    const run = tunnelRun('disable', 'switch');
+    const view = { ...ON_VIEW, run };
+    expect(signedOutAddress(view, { status: 401 })).toBe(HOME);
+    const unknown = render({ view, origin: PUBLIC, signedOut: HOME });
+    expect(unknown).toContain(`Sign in at ${HOME} within 10 minutes`);
+    expect(unknown).toContain(`href="${HOME}"`);
+    expect(unknown).not.toContain('Next: sign in at');
+    expect(unknown).not.toContain(' left<');
+    const seen = new Date(NOW + 4 * 60_000 + 5_000).toISOString();
+    expect(render({ view, origin: PUBLIC, signedOut: HOME, confirmBy: seen })).toContain('4:05 left');
+  });
+
+  it('the deadline seen last is kept for its run once polls fail', () => {
+    const waiting = tunnelRun('disable', 'confirm');
+    const seen = rememberConfirmBy(null, waiting);
+    expect(seen).toEqual({ runId: waiting.id, confirmBy: waiting.confirmBy });
+    expect(rememberConfirmBy(seen, { ...waiting, confirmBy: null })).toBe(seen);
+    expect(rememberConfirmBy(seen, null)).toBe(seen);
+    expect(rememberConfirmBy(seen, tunnelRun('enable', 'switch'))).toBeNull();
+  });
+
+  it('confirming sends again on a 409, at most a few times, then says why', async () => {
+    const conflict = { status: 409, title: 'Conflict', detail: 'That run is not waiting for a sign-in' };
+    const wait = vi.fn(async () => undefined);
+    const lasting = vi.fn(async () => { throw conflict; });
+    await expect(confirmWithRetry('r1', lasting, wait)).rejects.toBe(conflict);
+    expect(lasting).toHaveBeenCalledTimes(CONFIRM_ATTEMPTS);
+    expect(wait).toHaveBeenCalledTimes(CONFIRM_ATTEMPTS - 1);
+    expect(tunnelError(conflict).text).toBe('That run is not waiting for a sign-in');
+    const done = { run: tunnelRun('disable', 'stop') };
+    const transient = vi.fn().mockRejectedValueOnce(conflict).mockResolvedValueOnce(done);
+    await expect(confirmWithRetry('r1', transient, wait)).resolves.toBe(done);
+    expect(transient).toHaveBeenCalledTimes(2);
+    // anything but a 409 is not sent again
+    const refused = vi.fn(async () => { throw { status: 403, title: 'Forbidden', detail: 'Sign in at http://x to confirm' }; });
+    await expect(confirmWithRetry('r1', refused, wait)).rejects.toMatchObject({ status: 403 });
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
   it('turning off, at the return address: the page confirms by itself, once', () => {
     const view = { ...ON_VIEW, run: tunnelRun('disable', 'confirm') };
     expect(confirmAt(view, HOME)).toBe('return');
@@ -261,6 +314,9 @@ describe('without a usable updater', () => {
     expect(html).toContain('./install-tagave.sh disable-tunnel');
     expect(html).not.toContain('type="password"');
     expect(html).not.toContain('>Turn on<');
+    // no typed address: no Subdomain/Domain made up from the example
+    expect(html).not.toContain('Subdomain');
+    expect(render({ view: { ...ON_VIEW, updater: false } })).toContain('Subdomain');
   });
 
   it('an updater too old for the tunnel: update first, and the commands', () => {
