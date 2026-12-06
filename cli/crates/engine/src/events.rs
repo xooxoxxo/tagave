@@ -30,10 +30,17 @@ pub enum EngineEvent {
     OutputLost,
 }
 
-/// The receiving end of the engine's events. Poll it from a normal thread.
+/// The receiving end of the engine's events.
 ///
-/// Callback events travel on a fixed ring of 1024: a reader that falls that
-/// far behind loses the newest ones (the callback never waits).
+/// Polling only: `try_recv` never blocks and there is no wake-up, so the
+/// owner (the C6 daemon) polls it on a timer, every 10–50 ms.
+///
+/// - Callback events travel on a fixed ring of 1024 that the callback never
+///   waits on. `Position` events stop while fewer than 64 slots are free, so
+///   `Started`, `Ended`, `Underrun` and `SeekDone` always have room unless the
+///   reader stops reading for good.
+/// - `OutputLost` travels on a separate channel and is returned first, so it
+///   can arrive before `Ended` or other events that happened earlier.
 pub struct EventRx {
     pub(crate) rt: rtrb::Consumer<EngineEvent>,
     pub(crate) side: mpsc::Receiver<EngineEvent>,

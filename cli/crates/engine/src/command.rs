@@ -59,6 +59,10 @@ pub(crate) struct Msg {
     pub at: At,
     pub target: Target,
     pub op: Op,
+    /// The output-loss count when the command was sent: starts and fades
+    /// sent before a loss are dropped, so no deck starts by itself after a
+    /// reopen.
+    pub lost: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,13 +74,40 @@ pub(crate) enum Target {
 /// A command as the callback applies it: seeks already carry their generation
 /// and loads carry the prepared source.
 pub(crate) enum Op {
-    Start { ramp: bool },
+    Start {
+        ramp: bool,
+    },
     Pause,
     Stop,
-    Seek { generation: u64 },
-    Level { gain: f32 },
-    Fade { to: f32, frames: u32, curve: Curve },
-    Rate { ratio: f64 },
-    Load(crate::deck::LoadedSource),
-    Volume { linear: f32 },
+    /// `epoch` names the load the seek was issued against; a seek for a
+    /// replaced source is dropped.
+    Seek {
+        generation: u64,
+        epoch: u64,
+    },
+    Level {
+        gain: f32,
+    },
+    Fade {
+        to: f32,
+        frames: u32,
+        curve: Curve,
+    },
+    Rate {
+        ratio: f64,
+    },
+    Load {
+        src: crate::deck::LoadedSource,
+        epoch: u64,
+    },
+    Volume {
+        linear: f32,
+    },
+}
+
+impl Op {
+    /// Starts and fades: dropped when they were sent before an output loss.
+    pub(crate) fn starts_sound(&self) -> bool {
+        matches!(self, Op::Start { .. } | Op::Fade { .. })
+    }
 }

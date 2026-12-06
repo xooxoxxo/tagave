@@ -1,8 +1,19 @@
 //! The render callback: applies stamped commands on their exact frame, runs
 //! both decks, sums them and applies the master volume.
+//!
+//! Commands move from the ring into a fixed table of `PENDING` (256) slots
+//! that holds them until their frame. When the table is full, later commands
+//! stay in the ring (1024 more) until slots free up; when the ring is full
+//! too, `Engine::send` returns `EngineError::CommandQueueFull`. Commands far in
+//! the future therefore occupy slots: keep stamps near the present.
+//!
+//! Order: due commands apply in (time, send order), except that a `Load`
+//! holds back every later-sent command for its deck until it applies (it can
+//! wait a block when the drop queue is full), so a `Start` or `Seek` meant for
+//! the new source never lands on the old one.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use rtrb::Consumer;
 
@@ -22,6 +33,8 @@ pub(crate) struct Shared {
     /// 0 while the output is opening: the callback renders silence.
     pub rate: AtomicU32,
     pub channels: AtomicU32,
+    /// The output came back at another rate: unload both decks.
+    pub reset: AtomicBool,
 }
 
 struct Pending {
@@ -29,6 +42,7 @@ struct Pending {
     seq: u64,
     target: Target,
     op: Op,
+    lost: u32,
 }
 
 /// Everything the callback owns. Built and sized on the control thread;
@@ -49,6 +63,8 @@ pub(crate) struct Renderer {
     now: SampleTime,
     rate: u32,
     ramp_len: u32,
+    /// The output-loss count already handled.
+    seen_lost: u32,
 }
 
 impl Renderer {
@@ -74,6 +90,7 @@ impl Renderer {
             now: 0,
             rate: 0,
             ramp_len,
+            seen_lost: 0,
         }
     }
 
@@ -88,14 +105,20 @@ impl Renderer {
         if rate != self.rate {
             self.rate = rate;
             self.ramp_len = ramp_frames(rate);
+            self.ctx.rate = rate;
             for d in &mut self.decks {
                 d.set_ramp_len(self.ramp_len);
             }
         }
-        if self.flags.pause.swap(false, Ordering::AcqRel) {
+        if self.shared.reset.swap(false, Ordering::AcqRel) {
             for d in &mut self.decks {
-                d.hard_pause(&mut self.ctx);
+                d.hard_unload(&mut self.ctx);
             }
+        }
+        let lost = self.flags.lost_count.load(Ordering::Acquire);
+        if lost != self.seen_lost {
+            self.seen_lost = lost;
+            self.output_lost();
         }
         self.drain();
 
@@ -125,6 +148,10 @@ impl Renderer {
     fn drain(&mut self) {
         while self.pending_len < PENDING {
             let Ok(msg) = self.commands.pop() else { break };
+            if msg.lost != self.seen_lost && msg.op.starts_sound() {
+                // Sent before an output loss: dropped (no heap in these ops).
+                continue;
+            }
             let time = match msg.at {
                 At::Now => self.now,
                 At::Sample(t) => t,
@@ -135,6 +162,7 @@ impl Renderer {
                     seq: self.seq,
                     target: msg.target,
                     op: msg.op,
+                    lost: msg.lost,
                 });
                 self.seq += 1;
                 self.pending_len += 1;
@@ -142,9 +170,35 @@ impl Renderer {
         }
     }
 
+    /// The output failed: pause every deck at once and drop the starts and
+    /// fades queued before the failure. Seeks, stops, loads, levels and rates
+    /// stay: they start no sound, and a dropped seek would leave the deck on a
+    /// generation the feeder has already left.
+    fn output_lost(&mut self) {
+        for d in &mut self.decks {
+            d.hard_pause(&mut self.ctx);
+        }
+        for slot in self.pending.iter_mut() {
+            if slot
+                .as_ref()
+                .is_some_and(|p| p.lost != self.seen_lost && p.op.starts_sound())
+            {
+                *slot = None;
+                self.pending_len -= 1;
+            }
+        }
+    }
+
     /// Applies every command due at or before `t0`, in (time, send order).
+    /// A pending `Load` holds back later-sent commands for its deck.
     fn apply_due(&mut self, t0: SampleTime) {
         loop {
+            let mut first_load = [u64::MAX; 2];
+            for p in self.pending.iter().flatten() {
+                if let (Target::Deck(d), Op::Load { .. }) = (p.target, &p.op) {
+                    first_load[d.index()] = first_load[d.index()].min(p.seq);
+                }
+            }
             let mut best: Option<(usize, SampleTime, u64)> = None;
             for (i, slot) in self.pending.iter().enumerate() {
                 let Some(p) = slot else { continue };
@@ -153,7 +207,10 @@ impl Renderer {
                 }
                 let ready = match p.target {
                     Target::Master => true,
-                    Target::Deck(d) => self.decks[d.index()].can_apply(&p.op, &self.ctx),
+                    Target::Deck(d) => {
+                        p.seq <= first_load[d.index()]
+                            && self.decks[d.index()].can_apply(&p.op, &self.ctx)
+                    }
                 };
                 if ready {
                     best = Some((i, p.time, p.seq));
@@ -212,5 +269,109 @@ impl Renderer {
                 frame[2..].fill(0.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rtrb::{Producer, RingBuffer};
+
+    use super::*;
+    use crate::deck::{DeckSource, LoadedSource, SourceFeeder};
+
+    const RATE: u32 = 48_000;
+
+    /// A renderer whose drop queue holds one source and is emptied only by
+    /// the test.
+    fn renderer() -> (Renderer, Producer<Msg>, Consumer<LoadedSource>) {
+        let shared = Arc::new(Shared::default());
+        shared.rate.store(RATE, Ordering::Release);
+        shared.channels.store(2, Ordering::Release);
+        let (cmd_tx, cmd_rx) = RingBuffer::new(64);
+        let (ev_tx, _ev_rx) = RingBuffer::new(64);
+        let (drop_tx, drop_rx) = RingBuffer::new(1);
+        let ctx = Ctx {
+            events: ev_tx,
+            drop: drop_tx,
+            rate: 0,
+        };
+        let flags = Arc::new(ErrorFlags::default());
+        (Renderer::new(shared, flags, cmd_rx, ctx), cmd_tx, drop_rx)
+    }
+
+    fn dc(level: f32) -> (LoadedSource, SourceFeeder) {
+        let (src, mut feeder) = DeckSource::new(8192, None);
+        feeder.write(&[level; 8192 * 2]);
+        (LoadedSource::new(src, RATE), feeder)
+    }
+
+    fn send(tx: &mut Producer<Msg>, op: Op) {
+        let msg = Msg {
+            at: At::Now,
+            target: Target::Deck(DeckId::A),
+            op,
+            lost: 0,
+        };
+        assert!(tx.push(msg).is_ok());
+    }
+
+    fn render(r: &mut Renderer, frames: usize) -> Vec<f32> {
+        let mut buf = vec![0.0; frames * 2];
+        r.render(&mut buf);
+        buf
+    }
+
+    fn fill_drop_queue(r: &mut Renderer) {
+        let (filler, _) = dc(0.0);
+        assert!(r.ctx.drop.push(filler).is_ok());
+    }
+
+    #[test]
+    fn deferred_load_holds_back_later_commands() {
+        let (mut r, mut tx, mut drops) = renderer();
+        render(&mut r, 64);
+        let (s1, _f1) = dc(1.0);
+        send(&mut tx, Op::Load { src: s1, epoch: 1 });
+        render(&mut r, 64);
+
+        // The drop queue is full: the load of s2 waits, and so must the start
+        // sent after it, or s1 would play.
+        fill_drop_queue(&mut r);
+        let (s2, _f2) = dc(0.5);
+        send(&mut tx, Op::Load { src: s2, epoch: 2 });
+        send(&mut tx, Op::Start { ramp: false });
+        let buf = render(&mut r, 512);
+        assert!(
+            buf.iter().all(|&s| s == 0.0),
+            "a start landed on the old source"
+        );
+
+        assert!(drops.pop().is_ok());
+        let buf = render(&mut r, 512);
+        assert!(buf.iter().all(|&s| s == 0.5), "the new source starts");
+    }
+
+    #[test]
+    fn stop_with_full_drop_queue_retries_the_unload() {
+        let (mut r, mut tx, mut drops) = renderer();
+        render(&mut r, 64);
+        let (s1, f1) = dc(1.0);
+        send(&mut tx, Op::Load { src: s1, epoch: 1 });
+        send(&mut tx, Op::Start { ramp: false });
+        assert!(render(&mut r, 64).iter().all(|&s| s == 1.0));
+
+        fill_drop_queue(&mut r);
+        send(&mut tx, Op::Stop);
+        let buf = render(&mut r, 1024);
+        assert!(buf[960 * 2..].iter().all(|&s| s == 0.0), "ramped out");
+        // A start while the unload waits does nothing: the deck is stopped.
+        send(&mut tx, Op::Start { ramp: false });
+        assert!(render(&mut r, 512).iter().all(|&s| s == 0.0));
+        assert!(!f1.is_abandoned(), "kept while the queue is full");
+
+        drop(drops.pop());
+        render(&mut r, 64);
+        drop(drops.pop());
+        assert!(f1.is_abandoned(), "unloaded on a later block");
     }
 }

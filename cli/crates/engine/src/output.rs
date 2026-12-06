@@ -2,7 +2,7 @@
 //! for tests.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use crate::events::EngineEvent;
@@ -54,15 +54,16 @@ impl std::error::Error for OutputError {}
 pub(crate) struct ErrorFlags {
     /// The output has failed since it was last opened (sticky until reopen).
     pub lost: AtomicBool,
-    /// The callback must pause every deck at its next block.
-    pub pause: AtomicBool,
+    /// Counts failures. The callback pauses every deck when it sees the count
+    /// change, and commands carry the count they were sent under.
+    pub lost_count: AtomicU32,
     /// The last error, for diagnostics.
     pub last: Mutex<Option<OutputError>>,
 }
 
 /// Where an output reports failures after `open` has returned. Each failure
-/// pauses every deck; the first one per open also sends
-/// `EngineEvent::OutputLost`.
+/// pauses every deck and drops the starts and fades that were queued before
+/// it; the first failure per open also sends `EngineEvent::OutputLost`.
 ///
 /// Call it from a normal thread (a device error callback), not from inside
 /// the render closure: it locks and may allocate.
@@ -77,7 +78,7 @@ impl ErrorTx {
         if let Ok(mut last) = self.flags.last.lock() {
             *last = Some(err);
         }
-        self.flags.pause.store(true, Ordering::Release);
+        self.flags.lost_count.fetch_add(1, Ordering::AcqRel);
         if !self.flags.lost.swap(true, Ordering::AcqRel) {
             let _ = self.events.send(EngineEvent::OutputLost);
         }
@@ -87,21 +88,32 @@ impl ErrorTx {
 /// A stereo output that renders only when asked: for tests and for
 /// rendering to a file.
 ///
-/// Clones share the open render closure, so a test keeps one clone and gives
-/// the engine another. (The brief's `OfflineOutput { rate }` literal cannot
-/// work for that reason: build it with [`OfflineOutput::new`].)
+/// Clones share the open render closure and the rate, so a test keeps one
+/// clone and gives the engine another. (The brief's `OfflineOutput { rate }`
+/// literal cannot work for that reason: build it with [`OfflineOutput::new`].)
 #[derive(Clone)]
 pub struct OfflineOutput {
-    pub rate: u32,
+    rate: Arc<AtomicU32>,
     render: Arc<Mutex<Option<RenderFn>>>,
 }
 
 impl OfflineOutput {
     pub fn new(rate: u32) -> Self {
         Self {
-            rate,
+            rate: Arc::new(AtomicU32::new(rate)),
             render: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// The rate the next `open` reports.
+    pub fn rate(&self) -> u32 {
+        self.rate.load(Ordering::Acquire)
+    }
+
+    /// Changes the rate the next `open` reports (a device that comes back at
+    /// another rate).
+    pub fn set_rate(&self, rate: u32) {
+        self.rate.store(rate, Ordering::Release);
     }
 
     /// Renders `frames` stereo frames. Silence while closed.
@@ -124,7 +136,7 @@ impl OfflineOutput {
 impl Output for OfflineOutput {
     fn open(&mut self, render: RenderFn, _errors: ErrorTx) -> Result<u32, OutputError> {
         *self.render.lock().unwrap_or_else(|p| p.into_inner()) = Some(render);
-        Ok(self.rate)
+        Ok(self.rate())
     }
 
     fn close(&mut self) {

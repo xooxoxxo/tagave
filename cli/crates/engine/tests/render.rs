@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use tagave_engine::{
-    At, Curve, DeckCmd, DeckId, DeckSource, Engine, EngineEvent, ErrorTx, EventRx, OfflineOutput,
-    Output, OutputError, RenderFn, SourceFeeder,
+    At, Curve, DeckCmd, DeckId, DeckSource, Engine, EngineError, EngineEvent, ErrorTx, EventRx,
+    OfflineOutput, Output, OutputError, RenderFn, Reopened, SourceFeeder,
 };
 
 // ---------------------------------------------------------------------------
@@ -182,10 +182,14 @@ fn gapless_handover() {
         Some(N),
         Box::new(|i| ((N + i) as f32, (N + i) as f32)),
     );
-    engine.load(DeckId::A, a);
-    engine.load(DeckId::B, b);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(DeckId::B, At::Sample(N), DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Sample(N), DeckCmd::Start { ramp: false })
+        .unwrap();
 
     let buf = render(&mut out, &mut [&mut fa, &mut fb], 2 * N as usize, 300);
     for (k, frame) in buf.chunks(2).enumerate() {
@@ -214,9 +218,13 @@ fn pause_has_no_click() {
     const P: usize = 1000;
     let (engine, _events, mut out) = engine();
     let (a, mut fa) = source(16_384, None, dc());
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(DeckId::A, At::Sample(P as u64), DeckCmd::Pause);
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(P as u64), DeckCmd::Pause)
+        .unwrap();
 
     let l = left(&render(&mut out, &mut [&mut fa], 4000, 256));
     assert!(
@@ -245,13 +253,17 @@ fn seek_ramps_out_and_in() {
     const S: usize = 1000;
     let (engine, mut events, mut out) = engine();
     let (a, mut fa) = source(4096, None, dc());
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(
-        DeckId::A,
-        At::Sample(S as u64),
-        DeckCmd::Seek { frame: 10_000 },
-    );
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(
+            DeckId::A,
+            At::Sample(S as u64),
+            DeckCmd::Seek { frame: 10_000 },
+        )
+        .unwrap();
 
     let l = left(&render(&mut out, &mut [&mut fa], 6000, 256));
     assert!(l[..S].iter().all(|&s| s == 1.0));
@@ -279,13 +291,17 @@ fn seek_beyond_read_ahead() {
     const TARGET: u64 = 200_000;
     let (engine, mut events, mut out) = engine();
     let (a, mut fa) = source(48_000, None, Box::new(|i| ((i + 1) as f32, 1.0)));
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(
-        DeckId::A,
-        At::Sample(S as u64),
-        DeckCmd::Seek { frame: TARGET },
-    );
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(
+            DeckId::A,
+            At::Sample(S as u64),
+            DeckCmd::Seek { frame: TARGET },
+        )
+        .unwrap();
 
     let buf = render(&mut out, &mut [&mut fa], 8000, 256);
     let mut next_new = TARGET + 1;
@@ -317,9 +333,13 @@ fn seek_beyond_read_ahead() {
 fn stamped_command_lands_on_sample() {
     let (engine, _events, mut out) = engine();
     let (a, mut fa) = source(16_384, None, dc());
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(DeckId::A, At::Sample(1000), DeckCmd::Level { db: -6.0 });
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(1000), DeckCmd::Level { db: -6.0 })
+        .unwrap();
 
     let l = left(&render(&mut out, &mut [&mut fa], 2000, 256));
     assert_eq!(l[999], 1.0);
@@ -340,16 +360,20 @@ fn equal_power_crossfade() {
     let (engine, _events, mut out) = engine();
     let (a, mut fa) = source(16_384, None, Box::new(|_| (1.0, 0.0)));
     let (b, mut fb) = source(16_384, None, Box::new(|_| (0.0, 1.0)));
-    engine.load(DeckId::A, a);
-    engine.load(DeckId::B, b);
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
     let silent = DeckCmd::Fade {
         to: 0.0,
         frames: 0,
         curve: Curve::Linear,
     };
-    engine.send(DeckId::B, At::Now, silent);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(DeckId::B, At::Now, DeckCmd::Start { ramp: false });
+    engine.send(DeckId::B, At::Now, silent).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     let out_fade = DeckCmd::Fade {
         to: 0.0,
         frames: F,
@@ -360,8 +384,8 @@ fn equal_power_crossfade() {
         frames: F,
         curve: Curve::EqualPowerIn,
     };
-    engine.send(DeckId::A, At::Sample(T), out_fade);
-    engine.send(DeckId::B, At::Sample(T), in_fade);
+    engine.send(DeckId::A, At::Sample(T), out_fade).unwrap();
+    engine.send(DeckId::B, At::Sample(T), in_fade).unwrap();
 
     let buf = render(&mut out, &mut [&mut fa, &mut fb], 8000, 256);
     let frames: Vec<(f32, f32)> = buf.chunks(2).map(|f| (f[0], f[1])).collect();
@@ -389,8 +413,10 @@ fn underrun_reports_and_recovers() {
         finish: false,
     };
     fa.service();
-    engine.load(DeckId::A, src);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, src).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
 
     let l = left(&render(&mut out, &mut [&mut fa], 3000, 256));
     assert!(l[..1000].iter().all(|&s| s == 1.0));
@@ -420,8 +446,10 @@ fn underrun_reports_and_recovers() {
 fn ended_event() {
     let (engine, mut events, mut out) = engine();
     let (a, mut fa) = source(16_384, Some(3000), dc());
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Sample(500), DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Sample(500), DeckCmd::Start { ramp: false })
+        .unwrap();
     let l = left(&render(&mut out, &mut [&mut fa], 5000, 256));
     assert!(l[3499] == 1.0 && l[3500] == 0.0);
     let ev = drain(&mut events);
@@ -457,8 +485,10 @@ fn ended_event_from_end_mark() {
         finish: true,
     };
     fa.service();
-    engine.load(DeckId::A, src);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, src).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     render(&mut out, &mut [&mut fa], 4000, 256);
     let ev = drain(&mut events);
     assert!(
@@ -478,9 +508,11 @@ fn ended_event_from_end_mark() {
 fn master_volume_ramps() {
     let (engine, _events, mut out) = engine();
     let (a, mut fa) = source(16_384, None, dc());
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.volume(At::Sample(1000), 0.5);
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine.volume(At::Sample(1000), 0.5).unwrap();
     let l = left(&render(&mut out, &mut [&mut fa], 3000, 256));
     assert_eq!(l[999], 1.0);
     assert!(l[1000] < 1.0 && l[1000] > 0.99);
@@ -492,10 +524,16 @@ fn master_volume_ramps() {
 fn rate_one_is_bypass() {
     let (engine, _events, mut out) = engine();
     let (a, mut fa) = source(16_384, None, Box::new(|i| (i as f32, -(i as f32))));
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 2.0 });
-    engine.send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.0 });
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 2.0 })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.0 })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     let buf = render(&mut out, &mut [&mut fa], 6000, 256);
     for (k, f) in buf.chunks(2).enumerate() {
         assert_eq!((f[0], f[1]), (k as f32, -(k as f32)), "frame {k}");
@@ -510,9 +548,13 @@ fn rate_two_reads_twice_as_fast() {
         (s, s)
     });
     let (a, mut fa) = source(16_384, None, sine);
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 2.0 });
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 2.0 })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     let l = left(&render(&mut out, &mut [&mut fa], 48_000, 1024));
 
     let last = drain(&mut events)
@@ -546,22 +588,36 @@ fn render_does_not_allocate() {
     let (a, mut fa) = source(16_384, Some(12_000), dc());
     let (b, mut fb) = source(16_384, None, Box::new(|i| ((i % 100) as f32 / 100.0, 0.5)));
     let (c, mut fc) = source(16_384, None, dc());
-    engine.load(DeckId::A, a);
-    engine.load(DeckId::B, b);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: true });
-    engine.send(DeckId::B, At::Now, DeckCmd::Rate { ratio: 1.5 });
-    engine.send(DeckId::B, At::Now, DeckCmd::Start { ramp: true });
-    engine.send(DeckId::A, At::Sample(700), DeckCmd::Level { db: -3.0 });
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: true })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Rate { ratio: 1.5 })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: true })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(700), DeckCmd::Level { db: -3.0 })
+        .unwrap();
     let fade = DeckCmd::Fade {
         to: 0.2,
         frames: 2000,
         curve: Curve::EqualPowerOut,
     };
-    engine.send(DeckId::A, At::Sample(900), fade);
-    engine.send(DeckId::A, At::Sample(1500), DeckCmd::Seek { frame: 5000 });
-    engine.send(DeckId::B, At::Sample(2500), DeckCmd::Pause);
-    engine.volume(At::Sample(3000), 0.7);
-    engine.send(DeckId::A, At::Sample(4000), DeckCmd::Rate { ratio: 0.8 });
+    engine.send(DeckId::A, At::Sample(900), fade).unwrap();
+    engine
+        .send(DeckId::A, At::Sample(1500), DeckCmd::Seek { frame: 5000 })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Sample(2500), DeckCmd::Pause)
+        .unwrap();
+    engine.volume(At::Sample(3000), 0.7).unwrap();
+    engine
+        .send(DeckId::A, At::Sample(4000), DeckCmd::Rate { ratio: 0.8 })
+        .unwrap();
 
     let mut buf = vec![0.0f32; 512 * 2];
     let mut calls = 0;
@@ -572,9 +628,13 @@ fn render_does_not_allocate() {
     }
     // Replace deck B, then stop it: both old sources must leave on the drop
     // queue, not be freed in the callback.
-    engine.load(DeckId::B, c);
-    engine.send(DeckId::B, At::Now, DeckCmd::Start { ramp: true });
-    engine.send(DeckId::B, At::Sample(engine.now() + 1000), DeckCmd::Stop);
+    engine.load(DeckId::B, c).unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: true })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Sample(engine.now() + 1000), DeckCmd::Stop)
+        .unwrap();
     for _ in 0..20 {
         fa.service();
         fc.service();
@@ -658,8 +718,10 @@ fn output_lost_after_start() {
     let fake = FakeOutput::default();
     let (engine, mut events) = Engine::new(Box::new(fake.clone())).unwrap();
     let (a, mut fa) = source(16_384, None, dc());
-    engine.load(DeckId::A, a);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     let l = left(&fake.render(&mut [&mut fa], 512));
     assert!(l.iter().all(|&s| s == 1.0));
 
@@ -680,10 +742,14 @@ fn output_lost() {
     let (mut engine, mut events) = Engine::new(Box::new(fake.clone())).unwrap();
     let (a, mut fa) = source(16_384, None, Box::new(|_| (1.0, 0.0)));
     let (b, mut fb) = source(16_384, None, Box::new(|_| (0.0, 1.0)));
-    engine.load(DeckId::A, a);
-    engine.load(DeckId::B, b);
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(DeckId::B, At::Now, DeckCmd::Start { ramp: false });
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     let buf = fake.render(&mut [&mut fa, &mut fb], 512);
     assert_eq!((buf[1020], buf[1021]), (1.0, 1.0));
 
@@ -691,13 +757,17 @@ fn output_lost() {
     fake.fail();
     assert!(drain(&mut events).contains(&EngineEvent::OutputLost));
     engine.close_output();
-    engine.reopen_output().expect("reopen");
+    assert!(!engine.reopen_output().expect("reopen").changed);
 
     // Both decks come back paused, with their sources still loaded.
     let buf = fake.render(&mut [&mut fa, &mut fb], 512);
     assert!(buf.iter().all(|&s| s == 0.0), "every deck is paused");
-    engine.send(DeckId::A, At::Now, DeckCmd::Start { ramp: false });
-    engine.send(DeckId::B, At::Now, DeckCmd::Start { ramp: false });
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
     let buf = fake.render(&mut [&mut fa, &mut fb], 512);
     assert_eq!(
         (buf[1020], buf[1021]),
@@ -708,4 +778,289 @@ fn output_lost() {
     // A failure after the reopen is reported again.
     fake.fail();
     assert!(drain(&mut events).contains(&EngineEvent::OutputLost));
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1
+
+fn wait_abandoned(feeds: &[&Feed]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !feeds.iter().all(|f| f.feeder.is_abandoned()) {
+        assert!(std::time::Instant::now() < deadline, "sources never freed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn seek_in_stretch_mode_drops_stale_audio() {
+    // Left carries the material before the seek target, right the material
+    // from it. After the jump the left input is exact silence, so anything
+    // on the left can only be the pre-seek tail held inside the stretcher.
+    const S: usize = 24_000;
+    const TARGET: u64 = 200_000;
+    let (engine, mut events, mut out) = engine();
+    let signal: Gen = Box::new(|i| if i >= TARGET { (0.0, 1.0) } else { (1.0, 0.0) });
+    let (a, mut fa) = source(48_000, None, signal);
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.5 })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(
+            DeckId::A,
+            At::Sample(S as u64),
+            DeckCmd::Seek { frame: TARGET },
+        )
+        .unwrap();
+
+    let buf = render(&mut out, &mut [&mut fa], 48_000, 512);
+    let (l, r): (Vec<f32>, Vec<f32>) = buf.chunks(2).map(|f| (f[0], f[1])).unzip();
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(
+        peak(&l[S - 4800..S]) > 0.5,
+        "the stretcher plays the old position"
+    );
+    let stale = peak(&l[S + RAMP..]);
+    assert!(stale < 1e-3, "pre-seek audio after the seek: {stale}");
+    assert!(peak(&r[S + 8000..]) > 0.5, "the new position plays");
+    let ev = drain(&mut events);
+    assert!(ev.contains(&EngineEvent::SeekDone {
+        deck: DeckId::A,
+        generation: 1
+    }));
+}
+
+#[test]
+fn seek_on_full_queue_errors_without_stall() {
+    let (engine, mut events, mut out) = engine();
+    let (a, mut fa) = source(16_384, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    render(&mut out, &mut [&mut fa], 512, 512);
+
+    let mut sent = 0;
+    while engine
+        .send(DeckId::A, At::Now, DeckCmd::Level { db: 0.0 })
+        .is_ok()
+    {
+        sent += 1;
+        assert!(sent < 10_000, "the queue never filled");
+    }
+    let err = engine.send(DeckId::A, At::Now, DeckCmd::Seek { frame: 9000 });
+    assert!(matches!(err, Err(EngineError::CommandQueueFull)), "{err:?}");
+    assert_eq!(fa.feeder.poll_seek(), None, "the feeder did not move");
+
+    // Drain the queue, then seek for real: the deck follows.
+    render(&mut out, &mut [&mut fa], 8 * 512, 512);
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Seek { frame: 9000 })
+        .unwrap();
+    let l = left(&render(&mut out, &mut [&mut fa], 4096, 512));
+    assert!(
+        l[4000..].iter().all(|&s| s == 1.0),
+        "playing after the seek"
+    );
+    let ev = drain(&mut events);
+    assert!(
+        ev.contains(&EngineEvent::SeekDone {
+            deck: DeckId::A,
+            generation: 1
+        }),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn seek_stamped_before_load_applies_to_new_source() {
+    let (engine, mut events, mut out) = engine();
+    let (a, mut fa) = source(16_384, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    render(&mut out, &mut [&mut fa], 1024, 512);
+
+    // Left/right names the source frame.
+    let (b, mut fb) = source(16_384, None, Box::new(|i| ((i + 1) as f32, 1.0)));
+    engine.load(DeckId::A, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(500), DeckCmd::Seek { frame: 5000 })
+        .unwrap();
+    let buf = render(&mut out, &mut [&mut fb], 4096, 512);
+    let last = &buf[buf.len() - 2..];
+    assert!(last[1] > 0.0, "the deck stalled");
+    let frame = f64::from(last[0]) / f64::from(last[1]);
+    assert!(
+        frame > 5000.0,
+        "played from frame {frame}, not from the seek"
+    );
+    let ev = drain(&mut events);
+    assert!(
+        ev.contains(&EngineEvent::SeekDone {
+            deck: DeckId::A,
+            generation: 1
+        }),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn seek_for_a_replaced_source_is_dropped() {
+    let (engine, _events, mut out) = engine();
+    let (a, mut fa) = source(16_384, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    render(&mut out, &mut [&mut fa], 1024, 512);
+
+    // Issued against source a, due after b replaced it.
+    engine
+        .send(DeckId::A, At::Sample(3000), DeckCmd::Seek { frame: 9000 })
+        .unwrap();
+    let (b, mut fb) = source(16_384, None, dc());
+    engine.load(DeckId::A, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    let l = left(&render(&mut out, &mut [&mut fb], 6000, 512));
+    assert!(
+        l.iter().all(|&s| s == 1.0),
+        "b plays on, untouched by a's seek"
+    );
+}
+
+#[test]
+fn reopen_at_new_rate_unloads_decks() {
+    let (mut engine, mut events, mut out) = engine();
+    let (a, mut fa) = source(16_384, None, dc());
+    let (b, mut fb) = source(16_384, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    render(&mut out, &mut [&mut fa, &mut fb], 1024, 512);
+
+    out.set_rate(44_100);
+    let r = engine.reopen_output().unwrap();
+    assert_eq!(
+        r,
+        Reopened {
+            rate: 44_100,
+            changed: true
+        }
+    );
+    assert_eq!(engine.rate(), 44_100);
+    let buf = render(&mut out, &mut [&mut fa, &mut fb], 1024, 512);
+    assert!(buf.iter().all(|&s| s == 0.0), "old-rate sources are gone");
+    wait_abandoned(&[&fa, &fb]);
+
+    // A start on an empty deck does nothing.
+    drain(&mut events);
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    render(&mut out, &mut [], 512, 512);
+    let ev = drain(&mut events);
+    assert!(
+        !ev.iter().any(|e| matches!(e, EngineEvent::Started { .. })),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn critical_events_survive_a_full_ring() {
+    // Nobody reads events while both decks play long enough to fill the ring
+    // with positions; the end of deck A must still arrive.
+    const END: u64 = 1_300_000;
+    let (engine, mut events, mut out) = engine();
+    let (a, mut fa) = source(65_536, Some(END), dc());
+    let (b, mut fb) = source(65_536, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    let mut buf = vec![0.0f32; 2400 * 2];
+    let mut done = 0u64;
+    while done < END + 48_000 {
+        fa.service();
+        fb.service();
+        out.render_into(&mut buf);
+        done += 2400;
+    }
+    let ev = drain(&mut events);
+    let positions = ev
+        .iter()
+        .filter(|e| matches!(e, EngineEvent::Position { .. }))
+        .count();
+    assert!(
+        positions > 900,
+        "the ring filled with positions: {positions}"
+    );
+    assert!(
+        ev.contains(&EngineEvent::Ended {
+            deck: DeckId::A,
+            at: END
+        }),
+        "Ended was lost"
+    );
+}
+
+#[test]
+fn output_lost_clears_pending_starts() {
+    let fake = FakeOutput::default();
+    let (mut engine, _events) = Engine::new(Box::new(fake.clone())).unwrap();
+    let (a, mut fa) = source(16_384, None, Box::new(|_| (1.0, 0.0)));
+    let (b, mut fb) = source(16_384, None, Box::new(|_| (0.0, 1.0)));
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    // Queued before the loss, due after the reopen.
+    engine
+        .send(DeckId::B, At::Sample(3000), DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(
+            DeckId::B,
+            At::Sample(3000),
+            DeckCmd::Fade {
+                to: 0.5,
+                frames: 0,
+                curve: Curve::Linear,
+            },
+        )
+        .unwrap();
+    fake.render(&mut [&mut fa, &mut fb], 512);
+
+    fake.fail();
+    engine.close_output();
+    engine.reopen_output().unwrap();
+    for _ in 0..12 {
+        let buf = fake.render(&mut [&mut fa, &mut fb], 512);
+        assert!(buf.iter().all(|&s| s == 0.0), "a deck started by itself");
+    }
+    // A start sent after the reopen plays, at the untouched fade level.
+    engine
+        .send(DeckId::B, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    let buf = fake.render(&mut [&mut fa, &mut fb], 512);
+    assert_eq!((buf[1020], buf[1021]), (0.0, 1.0));
 }

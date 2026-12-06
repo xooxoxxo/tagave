@@ -39,10 +39,23 @@
 //! runs out (the feeder has already moved on); stamp seeks at or near the
 //! time they are sent.
 //!
+//! Two seeks in quick succession (generations N+1 and N+2) wait for the
+//! later one: the feeder may skip N+1 entirely, so after the first seek
+//! applies the deck stays silent (N+2 frames count as "not yet") until the
+//! second `Seek` applies too. Stamp both at the same time, or only send the
+//! last one.
+//!
+//! A seek carries the load epoch it was issued under. If the deck's source
+//! was replaced before the seek applies, the seek is dropped. A seek sent
+//! after a `Load` always applies after that load.
+//!
+//! In stretch mode the stretcher is reset when the deck switches generation,
+//! so no audio from before the seek is left in it.
+//!
 //! # Real-time rules
 //!
 //! The callback side never allocates or frees: the stretcher and its input
-//! buffer are created when the source is loaded ([`LoadedSource::new`], on
+//! buffer are created when the source is loaded (`LoadedSource::new`, on
 //! the control thread), and a replaced or stopped source leaves on the drop
 //! queue, which a normal thread empties.
 
@@ -64,6 +77,8 @@ pub(crate) const MAX_RATIO: f64 = 4.0;
 const STRETCH_IN_FRAMES: usize = MAX_CHUNK * 4 + 1;
 /// Marks a source can hold: one per feeder write, plus the end mark.
 const MARKS: usize = 1024;
+/// Event-ring slots kept free of position events for the events that matter.
+const POSITION_HEADROOM: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mark {
@@ -254,6 +269,8 @@ impl SourceFeeder {
 /// buffer are allocated here, never in the callback.
 pub(crate) struct LoadedSource {
     src: DeckSource,
+    /// The output rate it was prepared for.
+    rate: u32,
     stretch: Stretch,
     stretch_in: Box<[f32]>,
 }
@@ -262,6 +279,7 @@ impl LoadedSource {
     pub fn new(src: DeckSource, rate: u32) -> Self {
         Self {
             src,
+            rate,
             stretch: Stretch::preset_default(2, rate.max(1)),
             stretch_in: vec![0.0; STRETCH_IN_FRAMES * 2].into_boxed_slice(),
         }
@@ -272,6 +290,8 @@ impl LoadedSource {
 pub(crate) struct Ctx {
     pub events: Producer<EngineEvent>,
     pub drop: Producer<LoadedSource>,
+    /// The current output rate.
+    pub rate: u32,
 }
 
 impl Ctx {
@@ -451,6 +471,11 @@ pub(crate) struct Deck {
     /// Ramp in when data next arrives (after a seek or an underrun).
     gap: bool,
     last_position: Option<SampleTime>,
+    /// The engine's load counter for the current source.
+    epoch: u64,
+    /// A stop or a rate change wants the source gone but the drop queue was
+    /// full: retried every block, silent meanwhile.
+    unload_pending: bool,
 }
 
 impl Deck {
@@ -469,6 +494,8 @@ impl Deck {
             underrun: false,
             gap: false,
             last_position: None,
+            epoch: 0,
+            unload_pending: false,
         }
     }
 
@@ -476,11 +503,12 @@ impl Deck {
         self.transport.set_len(len);
     }
 
-    /// False for a load that would have to free the old source because the
-    /// drop queue is full; the mixer retries it next block.
+    /// False for a load while the drop queue is full (it may have to free the
+    /// old source, or the new one if it was built for another rate); the
+    /// mixer retries it next block.
     pub fn can_apply(&self, op: &Op, ctx: &Ctx) -> bool {
         match op {
-            Op::Load(_) => self.src.is_none() || ctx.drop.slots() > 0,
+            Op::Load { .. } => ctx.drop.slots() > 0,
             _ => true,
         }
     }
@@ -490,16 +518,23 @@ impl Deck {
             Op::Start { ramp } => self.start(ramp, t, ctx),
             Op::Pause => self.ramp_out(Some(Then::Pause), None, None, ctx),
             Op::Stop => self.ramp_out(Some(Then::Stop), None, None, ctx),
-            Op::Seek { generation } => self.ramp_out(None, Some(generation), None, ctx),
+            Op::Seek { generation, epoch } => {
+                if epoch == self.epoch && self.src.is_some() && !self.unload_pending {
+                    self.ramp_out(None, Some(generation), None, ctx);
+                }
+            }
             Op::Level { gain } => self.level = gain,
             Op::Fade { to, frames, curve } => self.fade.start(to, frames, curve),
             Op::Rate { ratio } => self.rate(ratio, ctx),
-            Op::Load(src) => self.load(src, ctx),
+            Op::Load { src, epoch } => self.load(src, epoch, ctx),
             Op::Volume { .. } => {}
         }
     }
 
     fn start(&mut self, ramp: bool, t: SampleTime, ctx: &mut Ctx) {
+        if self.src.is_none() || self.unload_pending {
+            return;
+        }
         if let Some(after) = &mut self.after {
             // Started again while ramping out: keep playing.
             after.then = Then::Play;
@@ -540,7 +575,7 @@ impl Deck {
                 self.set_ratio(r);
             }
             if let Some(g) = seek {
-                self.reader.begin(g);
+                self.begin_seek(g);
             }
             if then == Some(Then::Stop) {
                 self.unload(ctx);
@@ -592,9 +627,29 @@ impl Deck {
         self.ratio = ratio;
     }
 
-    fn load(&mut self, src: LoadedSource, ctx: &mut Ctx) {
+    /// Switches the reader to seek `generation`. The stretcher holds input
+    /// from before the seek, so it starts over.
+    fn begin_seek(&mut self, generation: u64) {
+        self.reader.begin(generation);
+        if self.ratio != 1.0 {
+            if let Some(src) = self.src.as_mut() {
+                src.stretch.reset();
+            }
+            self.frac = 0.0;
+        }
+    }
+
+    fn load(&mut self, src: LoadedSource, epoch: u64, ctx: &mut Ctx) {
+        if src.rate != ctx.rate {
+            // Prepared before the output changed rate: never play it.
+            // Cannot fail: can_apply saw a free slot and only this thread pushes.
+            let _ = ctx.drop.push(src);
+            return;
+        }
         self.unload(ctx);
         self.src = Some(src);
+        self.epoch = epoch;
+        self.unload_pending = false;
         self.reader = Reader::new();
         self.playing = false;
         self.transport.set_silent();
@@ -605,13 +660,22 @@ impl Deck {
         self.last_position = None;
     }
 
-    /// Moves the source to the drop queue. Keeps it if the queue is full.
+    /// Moves the source to the drop queue. If the queue is full, keeps it
+    /// silent and retries every block.
     fn unload(&mut self, ctx: &mut Ctx) {
+        self.unload_pending = false;
         if let Some(old) = self.src.take()
             && let Err(PushError::Full(old)) = ctx.drop.push(old)
         {
             self.src = Some(old);
+            self.unload_pending = true;
         }
+    }
+
+    /// Pauses at once and unloads (the output rate changed).
+    pub fn hard_unload(&mut self, ctx: &mut Ctx) {
+        self.hard_pause(ctx);
+        self.unload(ctx);
     }
 
     fn finish_ramp_out(&mut self, ctx: &mut Ctx) {
@@ -622,7 +686,7 @@ impl Deck {
             self.set_ratio(r);
         }
         if let Some(g) = after.seek {
-            self.reader.begin(g);
+            self.begin_seek(g);
         }
         self.transport.set_silent();
         match after.then {
@@ -658,8 +722,13 @@ impl Deck {
     pub fn render(&mut self, out: &mut [f32], n: usize, t0: SampleTime, ctx: &mut Ctx) {
         let out = &mut out[..n * 2];
         out.fill(0.0);
-        if !self.playing || self.src.is_none() {
-            if let Some(src) = self.src.as_mut() {
+        if self.unload_pending {
+            self.unload(ctx);
+        }
+        if !self.playing || self.src.is_none() || self.unload_pending {
+            if !self.unload_pending
+                && let Some(src) = self.src.as_mut()
+            {
                 // Keep following seeks while paused.
                 self.reader.settle(&mut src.src, ctx, self.id);
             }
@@ -745,10 +814,15 @@ impl Deck {
         }
     }
 
-    /// Sends a position event at most every `interval` frames while playing.
+    /// Sends a position event at most every `interval` frames while playing,
+    /// and only while the event ring has more than `POSITION_HEADROOM` free
+    /// slots, so `Started`, `Ended`, `SeekDone` and `Underrun` always fit.
     pub fn report_position(&mut self, now: SampleTime, interval: u64, ctx: &mut Ctx) {
         if !self.playing || self.src.is_none() {
             self.last_position = None;
+            return;
+        }
+        if ctx.events.slots() <= POSITION_HEADROOM {
             return;
         }
         if self
