@@ -556,6 +556,8 @@ pass "enable-tunnel asks first, keeps the token private, moves the address, keep
 
 # Re-running the installer keeps the tunnel and its settings, and the phone stream limits.
 printf 'TAGAVE_PHONE_MAX_STREAMS=3\nTAGAVE_PHONE_MAX_STREAMS_TOTAL=20\n' >>"$work/tun/.env"
+# Settings › Remote access keeps the address to go back to when the tunnel turns off.
+printf 'TAGAVE_PRE_TUNNEL_URL=http://192.168.1.10:3100\n' >>"$work/tun/.env"
 run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>&1 \
   || { cat "$work/tun-rerun.log" >&2; fail "enable-tunnel, installer re-run"; }
 [ "$(env_value COMPOSE_PROFILES "$work/tun/.env")" = "app,files,tunnel" ] || fail "tunnel: an installer re-run dropped the profile"
@@ -567,6 +569,7 @@ run --role all --dir "$work/tun" --music "$work/music" >"$work/tun-rerun.log" 2>
 [ "$(grep -c '^ALLOWED_ORIGINS=' "$work/tun/.env")" = 1 ] || fail "tunnel: an installer re-run wrote ALLOWED_ORIGINS twice"
 [ "$(env_value TAGAVE_PHONE_MAX_STREAMS "$work/tun/.env")" = "3" ] || fail "an installer re-run reset TAGAVE_PHONE_MAX_STREAMS"
 [ "$(env_value TAGAVE_PHONE_MAX_STREAMS_TOTAL "$work/tun/.env")" = "20" ] || fail "an installer re-run reset TAGAVE_PHONE_MAX_STREAMS_TOTAL"
+[ "$(env_value TAGAVE_PRE_TUNNEL_URL "$work/tun/.env")" = "http://192.168.1.10:3100" ] || fail "an installer re-run dropped TAGAVE_PRE_TUNNEL_URL"
 pass "re-running the installer keeps the tunnel, its settings, the allowed origins and the phone stream limits"
 
 # Origins differ only in case or a trailing slash: one entry each, lower case.
