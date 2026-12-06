@@ -42,6 +42,12 @@
  * The check connector and the .new file are removed whichever way the run
  * ends, and so is .tunnel-token.bak.
  *
+ * Right before its first change the run writes .updater/tunnel-snapshot.json
+ * (tunnelBase.ts): .env, the token file's mode and owner, what runs, and
+ * each step done ('swapping' and 'token swapped' around the swap). An
+ * updater that restarts in the middle puts the install back from it
+ * (tunnelRecover.ts). It goes when the run ends, unless rollback_failed.
+ *
  * Turn off is tunnelOff.ts. tunnelBase.ts holds what both share.
  *
  * The token goes nowhere but its file: not in argv, a log line, the saved
@@ -55,7 +61,7 @@ import { envGet, envSet, readText, writeFileAtomic } from './envFile.js';
 import { digestFor, pinnedRef, type VerifiedRelease } from './release.js';
 import { pullVerified } from './modules.js';
 import { mkdirKeepingOwner } from './safe-write.js';
-import { CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TunnelRunBase, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
+import { CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
 import { TUNNEL_ADDRESS_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, tunnelConnectEnv, tunnelOnEnv, tunnelTokenFrom } from './tunnelEnv.js';
 
 export interface TunnelDeps extends TunnelBaseDeps {
@@ -107,8 +113,7 @@ export function proofFailure(url: string, code: number, otherwise: string): stri
   return otherwise;
 }
 
-/** A pasted token waits here until a check connector has proved it. */
-export const TOKEN_NEW = 'secrets/.tunnel-token.new';
+export { TOKEN_NEW } from './tunnelBase.js';
 
 /** The settings the app (and player) read that the switch may change: a restart only when one did. */
 const APP_KEYS = ['PUBLIC_URL', 'ALLOWED_ORIGINS', 'ALLOW_INSECURE_HTTP', 'TAGAVE_PLAYER_BIND', 'TAGAVE_TUNNEL_URL'] as const;
@@ -197,6 +202,8 @@ export class TunnelOperation extends TunnelRunBase {
     }
 
     await pullVerified(this.deps.docker, this.deps.release.manifest, 'tunnel', this.deps.platform, (l, m) => this.log(l, m), this.deps.config.commandTimeoutMs);
+    // Last, right before the first change: what a restart in the middle puts back.
+    await this.takeSnapshot(env);
   }
 
   /**
@@ -311,6 +318,8 @@ export class TunnelOperation extends TunnelRunBase {
   /** The proved token over secrets/tunnel-token, the old file kept as .tunnel-token.bak until the run ends. */
   private async swapToken(): Promise<void> {
     const bak = join(this.deps.installDir, TOKEN_BAK);
+    // A restart between the renames tells from the .new file whether the swap went through.
+    await this.note('swapping');
     if (this.oldToken) await this.rename(this.tokenPath, bak);
     try {
       await this.rename(this.newPath, this.tokenPath);
@@ -328,6 +337,8 @@ export class TunnelOperation extends TunnelRunBase {
     this.swapped = true;
     this.changedAny = true;
     this.log('info', `${TOKEN_FILE} is the new token now`);
+    // From here a restart keeps the new token, as the roll back does (R4).
+    await this.note('token swapped');
   }
 
   private async connect(): Promise<void> {
@@ -492,6 +503,8 @@ export class TunnelOperation extends TunnelRunBase {
       await this.settle(() => this.dropNewToken());
       // Kept after a roll back that did not finish: the owner may need it to put things back by hand.
       if (this.swapped && this.run.status !== 'rollback_failed') await this.settle(() => this.dropTokenBackup());
+      // Last: until here a restart puts things back from it.
+      await this.settle(() => this.settleSnapshot());
       await this.persist().catch(() => undefined);
     }
   }

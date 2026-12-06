@@ -626,6 +626,46 @@ describe('tunnel turn on', () => {
       await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
     });
 
+    it('the snapshot: written mode 600 before the first change, never a token, the swap noted; gone once the run ended', async () => {
+      const fake = fakeDocker();
+      const snapPath = join(dir, '.updater', 'tunnel-snapshot.json');
+      const seen: Array<{ at: string; text: string; mode: number; tokenFile: string }> = [];
+      const docker: typeof fake.docker = async (args, opts) => {
+        const j = args.join(' ');
+        // before the check connector (nothing swapped yet) and once cloudflared is recreated (after the swap)
+        if (args[0] === 'run' || j === 'compose --profile tunnel up -d --no-deps --force-recreate tunnel') {
+          seen.push({ at: args[0]!, text: await readFile(snapPath, 'utf8'), mode: (await stat(snapPath)).mode & 0o777, tokenFile: await readFile(tokenPath(), 'utf8') });
+        }
+        return fake.docker(args, opts);
+      };
+      const run = await turnOn({ ...fake, docker }, { token: TOKEN });
+      expect(run.status).toBe('succeeded');
+      expect(seen).toHaveLength(2);
+      const [before, after] = seen.map((x) => ({ ...x, snap: JSON.parse(x.text) as Record<string, unknown> }));
+      expect(before!.mode).toBe(0o600);
+      // .env and the old token as they were when the snapshot was taken
+      expect(before!.tokenFile).toBe(`${OLD_TOKEN}\n`);
+      expect(before!.snap).toMatchObject({ runId: 'run1', action: 'enable', env: ENV_ON, running: ['app', 'player', 'tunnel'], deleteToken: false });
+      expect(before!.snap['token']).toMatchObject({ existed: true, mode: 0o600 });
+      expect(before!.snap['done']).toEqual(['preflight', 'token']);
+      expect(after!.snap['done']).toEqual(['preflight', 'token', 'swapping', 'token swapped']);
+      expect(after!.snap['lastStep']).toBe('token swapped');
+      for (const x of seen) {
+        expect(x.text).not.toContain(TOKEN);
+        expect(x.text).not.toContain(OLD_TOKEN);
+      }
+      await expect(stat(snapPath)).rejects.toThrow();
+    });
+
+    it('the snapshot stays after a roll back that did not finish, without a token', async () => {
+      const run = await turnOn(fakeDocker(), { token: TOKEN, publicUrl: 'https://new.example.com' }, async () => ({ ok: false, detail: 'no answer' }));
+      expect(run.status).toBe('rollback_failed');
+      const text = await readFile(join(dir, '.updater', 'tunnel-snapshot.json'), 'utf8');
+      expect(text).not.toContain(TOKEN);
+      expect(text).not.toContain(OLD_TOKEN);
+      expect(JSON.parse(text)).toMatchObject({ env: ENV_ON });
+    });
+
     it('replace token and address, the switch fails: .env and the address back, the new token and the running cloudflared kept', async () => {
       const fake = fakeDocker();
       const NEXT = 'https://tagave.example.org';

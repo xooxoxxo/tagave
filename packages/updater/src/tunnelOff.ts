@@ -32,16 +32,22 @@
  * memory), the app restarted; cloudflared was never stopped. A failure in
  * the stop, after the sign-in, keeps the switched .env (the return address
  * is proven), starts cloudflared again when this run stopped it, keeps the
- * token and ends `failed` (stopFailed). The token is
- * read only when it is to be deleted, kept in memory for the roll back, and
- * masked in everything the run writes.
+ * token and ends `failed` (stopFailed). The token is read only to mask it
+ * in everything the run writes; it is never kept for a roll back: deleting
+ * it is the run's very last act, so nothing after it can need it back.
+ *
+ * Right before the switch the run writes .updater/tunnel-snapshot.json
+ * (tunnelBase.ts), and each step done after it ('stopped' once .env lost
+ * the profile). An updater that restarts while the run waits at confirm,
+ * with time left, resumes the wait (resume()); otherwise tunnelRecover.ts
+ * puts the install back from the snapshot.
  */
 import * as nodeFs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
-import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
+import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, hasProfile, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export interface TunnelOffInput {
   /** Delete secrets/tunnel-token too, once cloudflared is gone. */
@@ -59,15 +65,12 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** .env as the switch wrote it; the stop builds on it. */
   private switchedEnv: string | null = null;
   private tunnelService = true;
-  /** The token file and its owner and mode, read only when it is to be deleted. */
-  private savedToken: { text: string; uid: number; gid: number; mode: number } | null = null;
   // what this run changed, for the roll back
   /** compose was asked to stop cloudflared (it may be down even when that failed): a failure starts it again. */
   private tunnelStopped = false;
   /** A cloudflared compose no longer declares was removed: nothing here can start it again. */
   private removedUndeclared = false;
   private envWritten = false;
-  private tokenDeleted = false;
   /** Set by confirm() while the run waits at confirm; the wait reads it. */
   private confirmed = false;
   /** The stop wrote .env with the profile out. */
@@ -79,12 +82,42 @@ export class TunnelOffOperation extends TunnelRunBase {
   }
 
   async execute(): Promise<TunnelRun> {
-    return this.drive([
+    const run = await this.drive([
       ['preflight', () => this.preflight()],
       ['switch', () => this.switchBack()],
       ['confirm', () => this.waitForSignIn()],
       ['stop', () => this.stop()],
     ]);
+    await this.settleSnapshot();
+    await this.persist();
+    return run;
+  }
+
+  /**
+   * Picks the run up again at confirm after the updater restarted (R6): the
+   * run's saved confirmBy still ahead, .env as the switch wrote it, and the
+   * snapshot holding .env from before. confirm() works again from here; the
+   * stop, the timeout and their endings are the same as in execute().
+   */
+  async resume(snapshot: TunnelSnapshot): Promise<TunnelRun> {
+    this.snapshot = snapshot;
+    this.originalEnv = snapshot.env;
+    this.switchedEnv = (await readText(this.envPath)) ?? tunnelSwitchBackEnv(snapshot.env, this.run.publicUrl);
+    this.envWritten = true;
+    await this.maskSavedToken();
+    // What the switch restarted, for a roll back.
+    this.appRestarted = hasProfile(this.switchedEnv, 'player') ? ['app', 'player'] : ['app'];
+    const svc = await this.compose(['config', '--services'], { quiet: true, timeoutMs: 60_000 });
+    if (svc.code === 0) this.tunnelService = svc.stdout.split('\n').map((s) => s.trim()).includes('tunnel');
+    const deadline = Date.parse(this.run.confirmBy ?? '');
+    this.log('warn', 'the updater restarted while this run waited for a sign-in: waiting again');
+    const run = await this.drive([
+      ['confirm', () => this.waitForSignIn(Number.isFinite(deadline) ? deadline : this.now().getTime())],
+      ['stop', () => this.stop()],
+    ]);
+    await this.settleSnapshot();
+    await this.persist();
+    return run;
   }
 
   /**
@@ -117,15 +150,14 @@ export class TunnelOffOperation extends TunnelRunBase {
     if (svc.code !== 0) this.fail(`docker compose cannot read the configuration: ${tail(svc.stderr)}`);
     this.tunnelService = svc.stdout.split('\n').map((s) => s.trim()).includes('tunnel');
 
-    if (this.input.deleteToken) {
-      const st = await nodeFs.stat(this.tokenPath).catch(() => null);
-      if (st) {
-        // Kept in memory only, so a roll back can write it back; masked from here on.
-        const text = await nodeFs.readFile(this.tokenPath, 'utf8');
-        this.mask(text.trim());
-        this.savedToken = { text, uid: st.uid, gid: st.gid, mode: st.mode & 0o7777 };
-      }
-    }
+    await this.maskSavedToken();
+    // Last, right before the first change: what a restart in the middle puts back.
+    await this.takeSnapshot(env, this.input.deleteToken);
+  }
+
+  /** The saved token, masked in every line from here on (an error could quote it); not kept. */
+  private async maskSavedToken(): Promise<void> {
+    this.mask((await nodeFs.readFile(this.tokenPath, 'utf8').catch(() => '')).trim());
   }
 
   /** Ids of this install's cloudflared containers, by compose's labels (tunnel_containers in install-tagave.sh). */
@@ -149,8 +181,8 @@ export class TunnelOffOperation extends TunnelRunBase {
     this.log('info', `tagave answers healthy at ${this.run.publicUrl}`);
   }
 
-  private async waitForSignIn(): Promise<void> {
-    const deadline = this.now().getTime() + CONFIRM_TIMEOUT_MS;
+  /** `deadline`: a resumed run's saved one; a new wait has 10 minutes. */
+  private async waitForSignIn(deadline = this.now().getTime() + CONFIRM_TIMEOUT_MS): Promise<void> {
     this.run.confirmBy = new Date(deadline).toISOString();
     this.log('info', `waiting for a sign-in at ${this.run.publicUrl} until ${this.run.confirmBy}`);
     await this.persist();
@@ -171,6 +203,8 @@ export class TunnelOffOperation extends TunnelRunBase {
     this.stopEnvWritten = true;
     await writeFileAtomic(this.envPath, next);
     this.log('info', `COMPOSE_PROFILES=${envGet(next, 'COMPOSE_PROFILES')}, TAGAVE_TUNNEL_URL cleared in .env`);
+    // From here a restart finishes the run: cloudflared is gone and .env says so.
+    await this.note('stopped');
     if (!this.input.deleteToken) {
       if (await nodeFs.stat(this.tokenPath).catch(() => null)) {
         this.log('info', `the token stays in ${TOKEN_FILE}, so turning the tunnel on again can reuse it`);
@@ -181,8 +215,7 @@ export class TunnelOffOperation extends TunnelRunBase {
     await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== 'ENOENT') throw err;
     });
-    if (this.savedToken) {
-      this.tokenDeleted = true;
+    if (await nodeFs.stat(this.tokenPath).catch(() => null)) {
       await nodeFs.unlink(this.tokenPath);
       this.log('info', `deleted ${TOKEN_FILE}`);
     }
@@ -216,7 +249,7 @@ export class TunnelOffOperation extends TunnelRunBase {
   // -- endings -------------------------------------------------------------------------
 
   protected changed(): boolean {
-    return this.envWritten || this.tokenDeleted;
+    return this.envWritten;
   }
 
   /** Why cloudflared stays down after a failure, when this install's compose files do not declare it. */
@@ -260,13 +293,6 @@ export class TunnelOffOperation extends TunnelRunBase {
         // From memory, not .env.bak: a failed backup write can leave an older .env.bak there.
         await writeFileAtomic(this.envPath, this.originalEnv!, false);
         this.log('info', 'put back .env as it was');
-      }
-      if (this.tokenDeleted) {
-        const t = this.savedToken!;
-        await writePrivate(this.tokenPath, t.text);
-        await nodeFs.chmod(this.tokenPath, t.mode);
-        await this.chown(this.tokenPath, t.uid, t.gid);
-        this.log('info', `put back ${TOKEN_FILE}`);
       }
       if (this.tunnelStopped) {
         const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);

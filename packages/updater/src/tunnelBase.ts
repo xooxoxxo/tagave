@@ -1,9 +1,10 @@
 /**
  * What a tunnel run does the same way whether it turns the tunnel on
  * (tunnel.ts) or off (tunnelOff.ts): the run and its steps, the log with the
- * run's tokens masked, saving, docker and compose calls, probes from the app
- * container, waits, the app restart, and the step driver. Both operations
- * import this file; it imports neither.
+ * run's tokens masked, saving, the snapshot a restart puts the install back
+ * from (R6), docker and compose calls, probes from the app container, waits,
+ * the app restart, and the step driver. Both operations and the recovery
+ * (tunnelRecover.ts) import this file; it imports none of them.
  */
 import * as nodeFs from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -12,6 +13,7 @@ import type { UpdateLogLine } from '@tagave/shared/updater';
 import type { TUNNEL_DISABLE_STEPS, TUNNEL_ENABLE_STEPS, TunnelRun, TunnelStep, TunnelStepId } from '@tagave/shared/tunnel';
 import { envGet } from './envFile.js';
 import { ReleaseRefused } from './release.js';
+import { mkdirKeepingOwner } from './safe-write.js';
 import type { AppProbe, CommandResult, Runner } from './runner.js';
 import { redact } from './redact.js';
 import { TUNNEL_TOKEN_RE, normalizeTunnelAddress } from './tunnelEnv.js';
@@ -48,6 +50,46 @@ const DISABLE: typeof TUNNEL_DISABLE_STEPS = ['preflight', 'switch', 'confirm', 
 export const CLOUDFLARED_UID = 65532;
 export const TOKEN_FILE = 'secrets/tunnel-token';
 export const TOKEN_BAK = 'secrets/.tunnel-token.bak';
+/** A pasted token waits here until a check connector has proved it. */
+export const TOKEN_NEW = 'secrets/.tunnel-token.new';
+/** What a run needs to be put back after the updater restarted in the middle of it (R6). */
+export const TUNNEL_SNAPSHOT_FILE = '.updater/tunnel-snapshot.json';
+
+/**
+ * Written (mode 600) before a run's first change and after each step, and
+ * deleted once the run ended any way but rollback_failed. Never the token:
+ * only whether its file existed, with its mode and owner.
+ */
+export interface TunnelSnapshot {
+  runId: string;
+  action: 'enable' | 'disable';
+  /** .env before the run. */
+  env: string;
+  /** secrets/tunnel-token before the run. */
+  token: { existed: boolean; mode: number | null; uid: number | null; gid: number | null };
+  /** The services the run may recreate that .env had on before it: app, player, tunnel. */
+  running: string[];
+  /**
+   * The steps the run completed and the points it got past, in order: step
+   * ids, and 'swapping' / 'token swapped' (the token swap began / is done:
+   * the new token stays) and 'stopped' (turn off wrote .env without the profile).
+   */
+  done: string[];
+  /** The last entry of `done`. */
+  lastStep: string;
+  /** Turn off: delete the token once cloudflared is gone. */
+  deleteToken: boolean;
+}
+
+/** The snapshot on disk, or null when there is none or it cannot be read. */
+export async function readTunnelSnapshot(installDir: string): Promise<TunnelSnapshot | null> {
+  try {
+    const raw = JSON.parse(await nodeFs.readFile(join(installDir, TUNNEL_SNAPSHOT_FILE), 'utf8')) as TunnelSnapshot;
+    return typeof raw.runId === 'string' && typeof raw.env === 'string' && Array.isArray(raw.done) ? raw : null;
+  } catch {
+    return null;
+  }
+}
 const MAX_LOG_LINES = 400;
 /** The script the app container runs to ask an address (its image has node, not curl). */
 const PROBE_SCRIPT = 'fetch(process.env.TAGAVE_PROBE_URL,{signal:AbortSignal.timeout(5000)}).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))';
@@ -104,7 +146,7 @@ export function hasProfile(env: string, profile: string): boolean {
 
 /** Writes `content` through a temp file in the same folder, mode 600, then renames it over `path`. */
 export async function writePrivate(path: string, content: string): Promise<void> {
-  const tmp = join(dirname(path), `.tunnel-token.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
+  const tmp = join(dirname(path), `.tunnel.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
   const fh = await nodeFs.open(tmp, 'wx', 0o600);
   try {
     try {
@@ -149,6 +191,8 @@ export abstract class TunnelRunBase {
   /** The services this run restarted, for the roll back. */
   protected appRestarted: string[] = [];
   private saving: Promise<void> = Promise.resolve();
+  /** Taken before the run's first change (takeSnapshot); null before. */
+  protected snapshot: TunnelSnapshot | null = null;
 
   constructor(protected readonly base: TunnelBaseDeps, run: TunnelRun) {
     this.run = run;
@@ -219,6 +263,56 @@ export abstract class TunnelRunBase {
     return this.docker(['compose', '--profile', 'tunnel', ...args], opts);
   }
 
+  // -- the snapshot (R6) ------------------------------------------------------------
+
+  private get snapshotPath(): string {
+    return join(this.base.installDir, TUNNEL_SNAPSHOT_FILE);
+  }
+
+  private async writeSnapshot(): Promise<void> {
+    await mkdirKeepingOwner(dirname(this.snapshotPath), 0o700);
+    await writePrivate(this.snapshotPath, `${JSON.stringify(this.snapshot, null, 2)}\n`);
+  }
+
+  /** Before the run's first change: .env as it is, the token file's mode and owner, what runs. A failure ends the run with nothing changed. */
+  protected async takeSnapshot(env: string, deleteToken = false): Promise<void> {
+    const st = await nodeFs.stat(this.tokenPath).catch(() => null);
+    this.snapshot = {
+      runId: this.run.id,
+      action: this.run.action,
+      env,
+      token: st ? { existed: true, mode: st.mode & 0o7777, uid: st.uid, gid: st.gid } : { existed: false, mode: null, uid: null, gid: null },
+      running: ['app', ...(hasProfile(env, 'player') ? ['player'] : []), ...(hasProfile(env, 'tunnel') ? ['tunnel'] : [])],
+      done: [],
+      lastStep: '',
+      deleteToken,
+    };
+    try {
+      await this.writeSnapshot();
+    } catch (err) {
+      this.snapshot = null;
+      this.fail(`could not save ${TUNNEL_SNAPSHOT_FILE}: ${(err as Error).message}`);
+    }
+  }
+
+  /** `point` reached, written down before the run goes on; nothing before the snapshot. */
+  protected async note(point: string): Promise<void> {
+    if (!this.snapshot) return;
+    this.snapshot.done.push(point);
+    this.snapshot.lastStep = point;
+    await this.writeSnapshot();
+  }
+
+  /** Once the run ended any way but rollback_failed (kept then, for the hand repair): the snapshot goes. */
+  protected async settleSnapshot(): Promise<void> {
+    if (this.run.status === 'running' || this.run.status === 'rollback_failed') return;
+    try {
+      await nodeFs.unlink(this.snapshotPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.log('warn', `could not delete ${TUNNEL_SNAPSHOT_FILE}; delete it by hand: ${(err as Error).message}`);
+    }
+  }
+
   // -- probes and waiting ----------------------------------------------------------
 
   /** null when `url` answers 2xx, asked from the app container (tunnel_probe in install-tagave.sh). */
@@ -287,6 +381,7 @@ export abstract class TunnelRunBase {
         current = id;
         this.begin(id);
         this.end(id, (await fn()) ?? 'done');
+        await this.note(id);
       }
       this.end('rollback', 'skipped');
       this.run.status = 'succeeded';

@@ -304,6 +304,50 @@ describe('tunnel turn off', () => {
     expect(op.confirm()).toBe(false);
   });
 
+  it('disable: the snapshot is taken before the switch, says confirm and stopped, never holds the token, and goes at the end', async () => {
+    const fake = fakeDocker();
+    const snapPath = join(dir, '.updater', 'tunnel-snapshot.json');
+    const texts: string[] = [];
+    const docker: typeof fake.docker = async (args, opts) => {
+      const text = await readFile(snapPath, 'utf8').catch(() => null);
+      if (text !== null) texts.push(text);
+      return fake.docker(args, opts);
+    };
+    const run = await turnOff({ ...fake, docker }, { deleteToken: true });
+    expect(run.status).toBe('succeeded');
+    expect(texts.length).toBeGreaterThan(0);
+    const first = JSON.parse(texts[0]!) as Record<string, unknown>;
+    expect(first).toMatchObject({ runId: 'off1', action: 'disable', env: ENV_ON, deleteToken: true, done: ['preflight'] });
+    expect((await stat(snapPath).catch(() => null))).toBeNull();
+    expect(JSON.parse(texts.at(-1)!)['done']).toEqual(expect.arrayContaining(['preflight', 'switch', 'confirm']));
+    for (const t of texts) expect(t).not.toContain(TOKEN);
+  });
+
+  it('disable: resume() at confirm after a restart waits until the saved deadline, and confirm() works again', async () => {
+    const { op, now } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: 4_000 });
+    const switched = ENV_ON.replace(/^PUBLIC_URL=.*$/m, `PUBLIC_URL=${BACK}`);
+    await writeFile(join(dir, '.env'), switched);
+    for (const s of op.run.steps) if (s.id === 'preflight' || s.id === 'switch') s.status = 'done';
+    op.run.steps.find((s) => s.id === 'confirm')!.status = 'running';
+    op.run.confirmBy = new Date(now().getTime() + 60_000).toISOString();
+    const snapshot = { runId: 'off1', action: 'disable' as const, env: ENV_ON, token: { existed: true, mode: 0o600, uid: 0, gid: 0 }, running: ['app', 'player', 'tunnel'], done: ['preflight', 'switch'], lastStep: 'switch', deleteToken: false };
+    const run = await op.resume(snapshot);
+    expect(run.status).toBe('succeeded');
+    expect(statuses(run)).toEqual(['preflight:done', 'switch:done', 'confirm:done', 'stop:done', 'rollback:skipped']);
+    expect(envGet(await env(), 'COMPOSE_PROFILES')).not.toContain('tunnel');
+  });
+
+  it('disable: resume() with nobody signing in by the saved deadline rolls back to the snapshot .env', async () => {
+    const { op, now } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null });
+    await writeFile(join(dir, '.env'), ENV_ON.replace(/^PUBLIC_URL=.*$/m, `PUBLIC_URL=${BACK}`));
+    op.run.steps.find((s) => s.id === 'confirm')!.status = 'running';
+    op.run.confirmBy = new Date(now().getTime() + 6_000).toISOString();
+    const run = await op.resume({ runId: 'off1', action: 'disable', env: ENV_ON, token: { existed: true, mode: 0o600, uid: 0, gid: 0 }, running: ['app', 'tunnel'], done: ['preflight', 'switch'], lastStep: 'switch', deleteToken: false });
+    expect(run.status).toBe('rolled_back');
+    expect(run.reason).toContain(`Nobody signed in at ${BACK}`);
+    expect(await env()).toBe(ENV_ON);
+  });
+
   it('disable: a cloudflared an older compose file left is removed by id', async () => {
     const fake = fakeDocker({ leftover: true });
     const run = await turnOff(fake, { deleteToken: false });
