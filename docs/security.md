@@ -106,6 +106,36 @@ Your settings › Account › **Authenticator app** turns on a second step after
 
 On the code page, **Don't ask for a code on this device for 30 days** remembers that browser. Your settings › Account › **Trusted devices** lists every remembered browser (browser, last use, expiry) and forgets any of them. Turning the authenticator off or changing your password forgets them all.
 
+## Terminal sign-in (tagave CLI)
+
+`tagave login` signs a terminal in with a device code (RFC 8628). The terminal shows a code, you approve it at `/device` in a browser where you are signed in, and the terminal gets its own session.
+
+- **Database:** migration 0107 adds `auth_device_codes` and two columns on `auth_sessions` (`client_kind`, `client_name`). It is additive: an older release ignores them.
+- **Approval:** needs a browser session, the `player.use` permission, and a sign-in or re-verification from the last 5 minutes. The page shows the name the terminal sent. Check that the code matches the one in your terminal.
+- **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its token as `Authorization: Bearer <token>` and never gets a cookie. A terminal never counts as freshly verified, so actions that ask for a step-up refuse it.
+- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie. Passkeys, two-factor, password, profile and other sessions change only in a browser.
+- **Where they are listed:** Your settings › Account › **Trusted devices**, with name, first sign-in and last use (updated at most once an hour).
+- **What ends one:**
+  - **Sign out** on that list;
+  - `tagave logout`;
+  - a password change with **Sign out my other devices** ticked;
+  - turning the person off.
+
+  Each sign-out of a terminal writes `device_session.revoked` to the audit log. Its event stream closes within 15 seconds.
+- **The `Authorization` header:**
+  - `Bearer <token>`, the scheme in any case, one space: a terminal session (or a Music Connections token on `/mc`).
+  - HTTP Basic, or a JWT (a bearer with two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working.
+  - A browser session's token sent as a bearer: 401.
+  - A session cookie and a bearer together: 400.
+  - Any other header that starts like a bearer (two spaces, a tab, trailing bytes, the header twice): 400.
+- **Paths:** a `/api/auth` path that is not canonical (`/./`, `/../`, `//`, `%2e`): 400.
+- **Tokens in answers:** `get-session`, `list-sessions` and the sign-in answers no longer carry `token`. A browser keeps its token in the httpOnly cookie; a terminal gets its token once, from `/device/token`.
+- **Rate limits:**
+  - code issue (`/device/code`): 3 per 10 seconds per address;
+  - approve and deny: 3 per 10 seconds per address, and 10 per person per 15 minutes from any address;
+  - token polling (`/device/token`): every 5 seconds for the code's 10 minutes, `slow_down` when faster; more than 5 calls from one address with no 1-second gap are refused.
+- **Codes:** expire after 10 minutes and are removed when a new code is issued. A request that names `user_id`, or sends a field twice, is 400: a code is always claimed by whoever approves it at `/device`.
+
 ## Sign in with your login service
 
 Any OpenID Connect login service (Zitadel, Authentik, Authelia, Keycloak, Pocket ID) can add a **Sign in with …** button. Set it up in Settings › People › **Sign-in service**; each person links from Your settings › **Account**. The redirect URI:
