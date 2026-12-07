@@ -10,8 +10,10 @@
  *
  *   preflight  role all or app, the tunnel profile on, the address to go
  *              back to given (no fallback), http or https with no path, not
- *              the tunnel's own (compared as origins); compose reads its
- *              configuration. Nothing has changed yet.
+ *              the one tagave already uses (compared as origins); compose
+ *              reads its configuration. A check connector a turn-on left
+ *              (CHECK_LABEL) removed: a sign-in through it would pass for one
+ *              without the tunnel. Nothing else has changed yet.
  *   switch     .env with PUBLIC_URL the return address and the tunnel's
  *              address out of ALLOWED_ORIGINS (tunnelSwitchBackEnv); the
  *              profile stays, so cloudflared keeps running. TAGAVE_TUNNEL_URL
@@ -21,7 +23,7 @@
  *              owner signed in at the return address) on the injected clock.
  *              No sign-in in time rolls back: "Nobody signed in at <address>
  *              within 10 minutes".
- *   stop       a check connector a turn-on left (CHECK_LABEL) removed, then
+ *   stop       check connectors looked for again (a resumed run), then
  *              cloudflared stopped and removed, and none of either left
  *              (remove_tunnel_container in install-tagave.sh); then the
  *              profile out of the .env on disk (tunnelStopEnv), and
@@ -48,7 +50,7 @@ import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TUNNEL_BACK_ADDRESS_RE, originOf, tunnelOffEnv, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
-import { CHECK_LABEL, TOKEN_BAK, TOKEN_FILE, STAYS_STOPPED, TunnelRunBase, WAY_OUT, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
+import { CHECK_LABEL, TOKEN_BAK, TOKEN_FILE, STAYS_STOPPED, TunnelRunBase, WAY_OUT, checkName, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export interface TunnelOffInput {
   /** Delete secrets/tunnel-token too, once cloudflared is gone. */
@@ -154,7 +156,8 @@ export class TunnelOffOperation extends TunnelRunBase {
     if (!TUNNEL_BACK_ADDRESS_RE.test(back) || origin === null) this.fail('the address to go back to must be http or https with no path, like http://192.168.1.10:3100');
     // As a browser compares them: https://host:443 is https://host, and would confirm its own shutdown.
     if (origin === originOf(envGet(env, 'PUBLIC_URL') ?? '')) {
-      this.fail(`${back} is the tunnel's address: pick the one tagave answers at without it, like http://192.168.1.10:3100`);
+      // The tunnel's address, or the return address of a run whose stop failed.
+      this.fail(`tagave already uses ${back}. If it goes through the tunnel, use an address that works without it, like http://192.168.1.10:3100. If not, run ./install-tagave.sh disable-tunnel in the install folder`);
     }
     // A value .env cannot take back must not surface after the sign-in.
     try {
@@ -168,6 +171,7 @@ export class TunnelOffOperation extends TunnelRunBase {
     this.tunnelService = svc.stdout.split('\n').map((s) => s.trim()).includes('tunnel');
 
     await this.maskSavedToken();
+    await this.removeCheckConnectors();
     // Last, right before the first change: what a restart in the middle puts back.
     await this.takeSnapshot(env, { deleteToken: this.input.deleteToken });
   }
@@ -185,7 +189,7 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** Ids of the containers with every one of `labels`. */
   private async containers(...labels: string[]): Promise<string[]> {
     const res = await this.docker(['ps', '-a', '-q', ...labels.flatMap((l) => ['--filter', `label=${l}`])], { quiet: true, timeoutMs: 30_000 });
-    if (res.code !== 0) this.fail(`could not check that cloudflared is gone: ${tail(res.stderr, 3)}`);
+    if (res.code !== 0) this.fail(`could not list the cloudflared containers: ${tail(res.stderr, 3)}`);
     return res.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
   }
 
@@ -247,15 +251,16 @@ export class TunnelOffOperation extends TunnelRunBase {
     }
   }
 
-  /** Check connectors a turn-on could not remove: they serve the public address too. Before cloudflared, so a failure stops nothing. */
+  /** Check connectors a turn-on could not remove: they serve the public address too. Before the switch, and again before cloudflared, so a failure stops nothing. */
   private async removeCheckConnectors(): Promise<void> {
-    const label = `${CHECK_LABEL}=${projectOf(this.originalEnv!)}`;
+    const project = projectOf(this.originalEnv!);
+    const label = `${CHECK_LABEL}=${project}`;
     let ids = await this.containers(label);
     if (!ids.length) return;
     const rm = await this.docker(['rm', '--force', ...ids]);
-    if (rm.code !== 0) this.fail(`docker could not remove the check connector (${tail(rm.stderr, 3)}); remove it with: docker rm --force ${ids.join(' ')}`);
+    if (rm.code !== 0) this.fail(`docker could not remove the check connector ${checkName(project)} (${tail(rm.stderr, 3)}); remove it with: docker rm --force ${ids.join(' ')}`);
     ids = await this.containers(label);
-    if (ids.length) this.fail(`the check connector is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
+    if (ids.length) this.fail(`the check connector ${checkName(project)} is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
     this.log('info', 'removed a check connector an earlier run left');
   }
 

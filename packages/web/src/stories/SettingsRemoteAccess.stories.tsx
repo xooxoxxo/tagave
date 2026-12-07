@@ -95,11 +95,11 @@ export const TurnOff: Story = { tags: ['shot-viewport'], render: () => <TurnOffD
 /** Turn off refused by the api under its address: the dialog again, with what was typed. */
 export const TurnOffRefused: Story = {
   tags: ['shot-viewport'],
-  render: () => <TurnOffDialog initial={{ address: PUBLIC, deleteToken: true }} error="That is the tunnel's address: use the one tagave answers at without it, like http://192.168.1.10:3100" onResult={noop} />,
+  render: () => <TurnOffDialog initial={{ address: PUBLIC, deleteToken: true }} error="tagave already uses that address. If it goes through the tunnel, use one that works without it, like http://192.168.1.10:3100. If not, run ./install-tagave.sh disable-tunnel in the install folder" onResult={noop} />,
   play: async () => {
     const dialog = within(await within(document.body).findByRole('dialog'));
     await expect((dialog.getByLabelText(/Address after/) as HTMLInputElement).value).toBe(PUBLIC);
-    await expect(dialog.getByText(/That is the tunnel's address/)).toBeVisible();
+    await expect(dialog.getByText(/tagave already uses that address/)).toBeVisible();
   },
 };
 /** No way to re-verify at the address after (409), beside Turn off. */

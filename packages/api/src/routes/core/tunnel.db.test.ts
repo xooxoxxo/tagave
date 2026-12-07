@@ -352,7 +352,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     it('the same address: no guard; turn off to it is refused under the field, as an origin', async () => {
       await dropPassword();
       process.env.PUBLIC_URL = TEST_PUBLIC_URL;
-      for (const url of [TEST_PUBLIC_URL, 'http://LOCALHOST:3100/']) expect((await off(url)).json()).toMatchObject({ status: 400, field: 'publicUrl' });
+      for (const url of [TEST_PUBLIC_URL, 'http://LOCALHOST:3100/']) expect((await off(url)).json()).toMatchObject({ status: 400, field: 'publicUrl', detail: expect.stringMatching(/^tagave already uses that address\. .*disable-tunnel/) });
       const url0 = handle.env.publicUrl;
       (handle.env as { publicUrl: typeof url0 }).publicUrl = { origin: 'https://music.example.com', hostname: 'music.example.com', secure: true };
       try {

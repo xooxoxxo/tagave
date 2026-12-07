@@ -540,15 +540,23 @@ describe('tunnel turn off', () => {
   it('disable: going back to the tunnel address itself is refused', async () => {
     const run = await turnOff(fakeDocker(), { deleteToken: false, publicUrl: `${ADDRESS}/` });
     expect(run.status).toBe('failed');
-    expect(run.reason).toMatch(/^.*is the tunnel's address/);
+    expect(run.reason).toBe(`tagave already uses ${ADDRESS}. If it goes through the tunnel, use an address that works without it, like http://192.168.1.10:3100. If not, run ./install-tagave.sh disable-tunnel in the install folder. Nothing was changed.`);
     expect(await env()).toBe(ENV_ON);
+  });
+
+  it('disable: the return address again after a failed stop is refused with the way out', async () => {
+    expect((await turnOff(fakeDocker({ stuck: true }), { deleteToken: false })).status).toBe('failed');
+    expect(envGet(await env(), 'PUBLIC_URL')).toBe(BACK);
+    const run = await turnOff(fakeDocker(), { deleteToken: false });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(/^tagave already uses http:\/\/192\.168\.1\.10:3100\. .*disable-tunnel/);
   });
 
   // Codex r1 #2
   it.each(['https://music.example.com:443', 'HTTPS://Music.Example.com:443/'])('disable: going back to %s, the tunnel address written another way, is refused', async (publicUrl) => {
     const run = await turnOff(fakeDocker(), { deleteToken: true, publicUrl });
     expect(run.status).toBe('failed');
-    expect(run.reason).toMatch(/is the tunnel's address/);
+    expect(run.reason).toMatch(/^tagave already uses /);
     expect(await env()).toBe(ENV_ON);
   });
 
@@ -560,22 +568,39 @@ describe('tunnel turn off', () => {
   });
 
   // Codex r1 #5
-  it('disable: a check connector left by a turn-on is removed and checked gone, even with no cloudflared of compose', async () => {
+  it('disable: a check connector left by a turn-on is removed before the switch, even with no cloudflared of compose', async () => {
     for (const absent of [false, true]) {
       await writeFile(join(dir, '.env'), ENV_ON);
       const fake = fakeDocker({ check: 'left', absent });
       const run = await turnOff(fake, { deleteToken: false });
       expect(run.status).toBe('succeeded');
-      expect(fake.lines()).toContain('rm --force c0ffee0000cc');
+      const l = fake.lines();
+      expect(l.filter((x) => x === 'rm --force c0ffee0000cc')).toHaveLength(1);
+      expect(l.indexOf('rm --force c0ffee0000cc')).toBeLessThan(l.indexOf('compose up -d app player'));
       expect(fake.checkThere()).toBe(false);
     }
   });
 
-  it('disable: a check connector that stays → failed, cloudflared not stopped, the token kept', async () => {
+  // It serves the same tunnel from another address: a sign-in through it would confirm.
+  it('disable: a check connector that stays → failed in preflight naming it, nothing changed', async () => {
     const fake = fakeDocker({ check: 'stuck' });
     const run = await turnOff(fake, { deleteToken: true });
     expect(run.status).toBe('failed');
-    expect(run.reason).toContain('docker rm --force c0ffee0000cc');
+    expect(statuses(run)).toEqual(['preflight:failed', 'switch:skipped', 'confirm:skipped', 'stop:skipped', 'rollback:skipped']);
+    expect(run.reason).toBe('the check connector t1-tunnel-check is still there after removing it; remove it with: docker rm --force c0ffee0000cc. Nothing was changed.');
+    expect(await env()).toBe(ENV_ON);
+    expect(fake.lines().some((l) => l.includes(' up '))).toBe(false);
+    expect(fake.running()).toBe(true);
+    expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+    expect(await readdir(dir)).not.toContain('.updater');
+  });
+
+  it('disable: a resumed run whose check connector stays → failed, cloudflared not stopped, the token kept', async () => {
+    const fake = fakeDocker({ check: 'stuck' });
+    const { op } = start(fake, { deleteToken: true });
+    const run = await op.resume({ runId: 'off1', action: 'disable', env: ENV_ON, token: { existed: true, mode: 0o600, uid: 0, gid: 0 }, tunnelUser: '', running: ['app', 'tunnel'], done: ['preflight', 'switch', 'signed in'], lastStep: 'signed in', deleteToken: true });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toContain('t1-tunnel-check');
     expect(run.reason).toMatch(WAY_OUT_RE);
     expect(fake.running()).toBe(true);
     expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);

@@ -214,7 +214,8 @@ export async function createTunnelRoutes(fastify: FastifyInstance, { tunnelAddre
       return reply.status(400).send({ title: 'Bad Request', status: 400, detail: 'That address has no valid host name or port', field: 'publicUrl' });
     }
     if (action === 'disable' && originOf(parsed.data.publicUrl) === getAuthHandle().env.publicUrl.origin) {
-      return reply.status(400).send({ title: 'Bad Request', status: 400, detail: "That is the tunnel's address: use the one tagave answers at without it, like http://192.168.1.10:3100", field: 'publicUrl' });
+      // The tunnel's address, or the return address of a turn-off whose stop failed.
+      return reply.status(400).send({ title: 'Bad Request', status: 400, detail: 'tagave already uses that address. If it goes through the tunnel, use one that works without it, like http://192.168.1.10:3100. If not, run ./install-tagave.sh disable-tunnel in the install folder', field: 'publicUrl' });
     }
     const base = updaterUrl();
     if (!base) throw new ApiError(409, 'Conflict', NO_UPDATER);
