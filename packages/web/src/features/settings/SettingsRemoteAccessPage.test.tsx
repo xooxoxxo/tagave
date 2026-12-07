@@ -7,10 +7,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { TunnelView } from '@tagave/shared';
 import {
-  CONFIRM_ATTEMPTS, SIGNED_OUT_POLL_MS, confirmAt, confirmWithRetry, playerLocalDefault, postTunnelAction, rememberConfirmBy, shouldAutoConfirm, signedOutAddress,
+  SIGNED_OUT_POLL_MS, confirmAt, confirmUntil, isSignInAgain, playerLocalDefault, postTunnelAction, rememberConfirmBy, signedOutAddress, toConfirm,
   tunnelBody, tunnelError, tunnelPollMs,
 } from './useTunnel';
-import { RemoteAccessView, TurnOffFields, routeParts, submitForm, tunnelChanges, turnOffInitial, type RemoteAccessViewProps } from './SettingsRemoteAccessPage';
+import { RemoteAccessView, TurnOffFields, routeHost, submitForm, tunnelChanges, turnOffAfter, turnOffInitial, type RemoteAccessViewProps } from './SettingsRemoteAccessPage';
 import { settingsNav } from './settingsSections';
 import { searchSettings } from './settingsIndex';
 import { HOME, NOT_CONNECTED_VIEW, NOW, OFF_VIEW, ON_VIEW, PUBLIC, tunnelRun } from '../../stories/tunnelFixtures';
@@ -55,16 +55,13 @@ describe('the tunnel is off', () => {
     expect(html).toContain('>Turn on<');
   });
 
-  it('the route line comes from the address once typed', () => {
-    expect(routeParts('')).toBeNull();
-    expect(routeParts('not an address')).toBeNull();
-    expect(routeParts(' HTTPS://Music.Example.com/ ')).toEqual({ subdomain: 'music', domain: 'example.com' });
-    expect(routeParts('https://example.com')).toEqual({ subdomain: '', domain: 'example.com' });
+  it('the route has one Subdomain + Domain row, the whole host name, once an address is typed', () => {
+    expect(routeHost('')).toBeNull();
+    expect(routeHost('not an address')).toBeNull();
+    expect(routeHost(' HTTPS://Music.Example.com/ ')).toBe('music.example.com');
+    expect(routeHost('https://example.co.uk')).toBe('example.co.uk');
     expect(render({ view: OFF_VIEW })).not.toContain('Subdomain');
-    const html = render({ view: OFF_VIEW, initial: { address: PUBLIC } });
-    expect(html).toContain('Subdomain');
-    expect(html).toMatch(/>music</);
-    expect(html).toMatch(/>example\.com</);
+    expect(render({ view: OFF_VIEW, initial: { address: 'https://tagave.example.co.uk' } })).toMatch(/<dt>Subdomain \+ Domain<\/dt><dd[^>]*>tagave\.example\.co\.uk<\/dd><dt>Path</);
   });
 
   it('Player port on this computer only: only while the player runs, checked when the bind is local (R6)', () => {
@@ -137,6 +134,16 @@ describe('the Changes list', () => {
     expect(all).toContain('Login service: anyone it lets in joins');
   });
 
+  it('the same host name: passkeys stay; the same address: nothing moves', () => {
+    const view = { ...OFF_VIEW, publicUrl: 'http://music.example.com', passkeyOnlyPeople: 1, oidcOnlyPeople: 1, oidc: true };
+    const same = texts(view, 'http://music.example.com').join('\n');
+    expect(same).not.toMatch(/[Pp]asskeys/);
+    expect(same).toMatch(/login service only/);
+    expect(same).toMatch(/redirect URI/);
+    const still = texts({ ...view, publicUrl: `${PUBLIC}:443` }, PUBLIC).join('\n');
+    expect(still).not.toMatch(/tagave's address|[Pp]asskeys|login service only|redirect URI/);
+  });
+
   it('none of the http lines on https, nothing for nobody', () => {
     const https = texts(OFF_VIEW, 'https://old.example.com');
     expect(https.join('\n')).not.toMatch(/Sign-in at|sent over http/);
@@ -177,6 +184,15 @@ describe('the tunnel is on', () => {
     expect(html).not.toContain('Not connected');
   });
 
+  // a turn-off's switch clears what the check asks, while cloudflared still runs
+  it('on with no connection check reads Tunnel on, never Tunnel off', () => {
+    for (const run of [null, tunnelRun('disable', 'confirm')]) {
+      const html = render({ view: { ...ON_VIEW, run, connection: 'off', connectionDetail: null } });
+      expect(html).toContain('Tunnel on');
+      expect(html).not.toContain('Tunnel off');
+    }
+  });
+
   it('Replace token shows only the token field; Change address only the address', () => {
     const token = render({ view: ON_VIEW, origin: PUBLIC, editing: 'token' });
     expect(token).toContain('type="password"');
@@ -214,6 +230,14 @@ describe('the tunnel is on', () => {
     expect(offOn(html, 'Delete the saved token')).toBe('off');
     expect(offOn(renderToStaticMarkup(<TurnOffFields value={{ address: HOME, deleteToken: true }} error={null} onChange={noop} />), 'Delete the saved token')).toBe('on');
     expect(html).not.toContain('type="checkbox"');
+  });
+});
+
+describe('a refused Turn off', () => {
+  it('the api names the address: the dialog opens again with what was typed and why', () => {
+    const typed = { address: PUBLIC, deleteToken: true };
+    expect(turnOffAfter(typed, { field: 'publicUrl', text: "That is the tunnel's address" })).toEqual({ open: typed, error: "That is the tunnel's address", refusal: null });
+    expect(turnOffAfter(typed, { field: null, text: 'Add an authenticator app first: x' })).toEqual({ open: null, error: null, refusal: 'Add an authenticator app first: x' });
   });
 });
 
@@ -287,37 +311,74 @@ describe('a run', () => {
     expect(rememberConfirmBy(seen, tunnelRun('enable', 'switch'))).toBeNull();
   });
 
-  it('confirming sends again on a 409, at most a few times, then says why', async () => {
+  describe('confirming at the return address', () => {
     const conflict = { status: 409, title: 'Conflict', detail: 'That run is not waiting for a sign-in' };
-    const wait = vi.fn(async () => undefined);
-    const lasting = vi.fn(async () => { throw conflict; });
-    await expect(confirmWithRetry('r1', lasting, wait)).rejects.toBe(conflict);
-    expect(lasting).toHaveBeenCalledTimes(CONFIRM_ATTEMPTS);
-    expect(wait).toHaveBeenCalledTimes(CONFIRM_ATTEMPTS - 1);
-    expect(tunnelError(conflict).text).toBe('That run is not waiting for a sign-in');
-    const done = { run: tunnelRun('disable', 'stop') };
-    const transient = vi.fn().mockRejectedValueOnce(conflict).mockResolvedValueOnce(done);
-    await expect(confirmWithRetry('r1', transient, wait)).resolves.toBe(done);
-    expect(transient).toHaveBeenCalledTimes(2);
-    // anything but a 409 is not sent again
-    const refused = vi.fn(async () => { throw { status: 403, title: 'Forbidden', detail: 'Sign in at http://x to confirm' }; });
-    await expect(confirmWithRetry('r1', refused, wait)).rejects.toMatchObject({ status: 403 });
-    expect(refused).toHaveBeenCalledTimes(1);
+    const setup = (minutes: number) => {
+      let t = 0;
+      return { runId: 'r1', deadline: minutes * 60_000, now: () => t, wait: vi.fn(async (ms: number) => { t += ms; }), signal: new AbortController().signal, onRetry: vi.fn() };
+    };
+
+    it('a 409, a 502, 503 or 504 and no answer at all are sent again every 3 s until it works', async () => {
+      const done = { run: tunnelRun('disable', 'stop') };
+      const post = vi.fn().mockResolvedValue(done);
+      for (const err of [conflict, { status: 502 }, { status: 503 }, { status: 504 }, new TypeError('Failed to fetch')]) post.mockRejectedValueOnce(err);
+      const o = setup(10);
+      await expect(confirmUntil({ ...o, post })).resolves.toBe(done);
+      expect(post).toHaveBeenCalledTimes(6);
+      expect(o.wait.mock.calls.map(([ms]) => ms)).toEqual(Array(5).fill(3000));
+      expect(o.onRetry).toHaveBeenCalledWith(conflict);
+    });
+
+    it('at the deadline the last reason is thrown; past it there is still one try', async () => {
+      const post = vi.fn(async () => { throw conflict; });
+      await expect(confirmUntil({ ...setup(1), post })).rejects.toBe(conflict);
+      expect(post).toHaveBeenCalledTimes(20);
+      post.mockClear();
+      await expect(confirmUntil({ ...setup(-1), post })).rejects.toBe(conflict);
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refusal that lasts is not sent again', async () => {
+      for (const status of [400, 401, 403, 500]) {
+        const post = vi.fn(async () => { throw { status }; });
+        await expect(confirmUntil({ ...setup(10), post })).rejects.toEqual({ status });
+        expect(post).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('stops when the page goes away or the run no longer waits', async () => {
+      const stop = new AbortController();
+      const post = vi.fn(async () => { throw conflict; });
+      await expect(confirmUntil({ ...setup(10), post, signal: stop.signal, wait: async () => stop.abort() })).resolves.toBeNull();
+      expect(post).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it('turning off, at the return address: the page confirms by itself, once', () => {
+  it('turning off, at the return address: the page confirms by itself', () => {
     const view = { ...ON_VIEW, run: tunnelRun('disable', 'confirm') };
+    const due = { runId: view.run!.id, confirmBy: view.run!.confirmBy };
     expect(confirmAt(view, HOME)).toBe('return');
-    expect(shouldAutoConfirm(view, HOME, null)).toBe(view.run!.id);
-    expect(shouldAutoConfirm(view, `${HOME}/`, null)).toBe(view.run!.id);
-    expect(shouldAutoConfirm(view, HOME, view.run!.id)).toBeNull();
-    expect(shouldAutoConfirm(view, PUBLIC, null)).toBeNull();
+    expect(toConfirm(view, HOME)).toEqual(due);
+    expect(toConfirm(view, `${HOME}/`)).toEqual(due);
+    expect(toConfirm(view, PUBLIC)).toBeNull();
     // not before the run waits at confirm (the api answers 409 then)
-    expect(shouldAutoConfirm({ ...ON_VIEW, run: tunnelRun('disable', 'switch') }, HOME, null)).toBeNull();
-    expect(shouldAutoConfirm({ ...ON_VIEW, run: tunnelRun('enable', 'switch') }, HOME, null)).toBeNull();
+    expect(toConfirm({ ...ON_VIEW, run: tunnelRun('disable', 'switch') }, HOME)).toBeNull();
+    expect(toConfirm({ ...ON_VIEW, run: tunnelRun('enable', 'switch') }, HOME)).toBeNull();
     const html = render({ view, origin: HOME });
     expect(html).not.toContain('within 10 minutes');
+    expect(html).not.toContain('Sign in again');
     expect(html).toContain('Stop cloudflared');
+  });
+
+  it('a session from before the switch: Sign in again at the address, and one button', () => {
+    const view = { ...ON_VIEW, run: tunnelRun('disable', 'confirm') };
+    const err = { status: 403, title: 'Sign in again', detail: `Sign in again at ${HOME}` };
+    expect(isSignInAgain(err)).toBe(true);
+    expect(isSignInAgain({ status: 403, title: 'Forbidden' })).toBe(false);
+    expect(tunnelError(err).text).toBe(`Sign in again at ${HOME}`);
+    const html = render({ view, origin: HOME, confirmError: `Sign in again at ${HOME}`, onSignInAgain: noop });
+    expect(html).toContain(`>Sign in again at ${HOME}<`);
+    expect(html.match(/>Sign in again</g)).toHaveLength(1);
   });
 
   it('a run that ended shows how, with Done', () => {
@@ -327,15 +388,15 @@ describe('a run', () => {
     expect(html).toContain('>Done<');
   });
 
-  // M3: a roll back that kept the new token, or removed a cloudflared it cannot start again, does not say all is as it was
+  // M3: the run says when a roll back did not put everything back
   it('a roll back that left something changed shows its reason, not "everything is as it was"', () => {
-    const kept = render({ view: { ...ON_VIEW, run: tunnelRun('enable', 'verify', 'rolled_back', 'cloudflared lost its connection to Cloudflare. The new token is kept.') } });
+    const run = { ...tunnelRun('enable', 'verify', 'rolled_back', 'cloudflared lost its connection to Cloudflare. The new token is kept.'), leftChanged: true };
+    const kept = render({ view: { ...ON_VIEW, run } });
     expect(kept).not.toContain('everything is as it was');
     expect(kept).toContain('Turning on the tunnel failed');
     expect(kept).toContain('The new token is kept.');
-    const removed = render({ view: { ...ON_VIEW, run: tunnelRun('disable', 'switch', 'rolled_back', ".env and the token are back, but cloudflared was removed, and this release's compose files cannot start it again. Update tagave, then in the install folder run ./install-tagave.sh enable-tunnel") } });
-    expect(removed).not.toContain('everything is as it was');
-    expect(removed).toContain('cannot start it again');
+    // the field decides, not the words
+    expect(render({ view: { ...ON_VIEW, run: { ...run, leftChanged: false } } })).toContain('everything is as it was');
   });
 });
 

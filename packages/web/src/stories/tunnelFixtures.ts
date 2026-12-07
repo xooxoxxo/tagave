@@ -91,6 +91,7 @@ export function tunnelRun(action: 'enable' | 'disable', current: TunnelStepId | 
     steps,
     log: done.map((s) => ({ at: s.finishedAt!, level: 'info' as const, message: s.label })),
     reason,
+    leftChanged: false,
     confirmBy: action === 'disable' && current === 'confirm' && status === 'running' ? new Date(NOW + 9 * 60_000 + 12_000).toISOString() : null,
   };
 }

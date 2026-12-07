@@ -27,7 +27,7 @@ import { copyText } from '../albums/detail/AlbumFolders';
 import { RunLog, StepList, clock, useNow } from './InAppUpdate';
 import { useStepUpAction } from './users/useStepUpAction';
 import {
-  playerLocalDefault, playerLocalKept, remoteAccessAt, rollbackLeftChanges, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt,
+  originOf, playerLocalDefault, playerLocalKept, remoteAccessAt, signInAgain, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt,
   useAutoConfirm, useTunnel, useTunnelAction, type TunnelActionInput,
 } from './useTunnel';
 import runStyles from './InAppUpdate.module.css';
@@ -57,14 +57,10 @@ function validAddress(raw: string): string | null {
   return TUNNEL_ADDRESS_RE.test(a) ? a : null;
 }
 
-/** Cloudflare's Subdomain and Domain for the address ("" subdomain for a bare domain); null until it is an address. */
-export function routeParts(raw: string): { subdomain: string; domain: string } | null {
+/** The route's host name, whole: where its domain starts depends on the zone ("example.co.uk"). Null until it is an address. */
+export function routeHost(raw: string): string | null {
   const address = validAddress(raw);
-  const host = address ? hostOf(address) : null;
-  if (!host) return null;
-  const labels = host.split('.');
-  if (labels.length < 3) return { subdomain: '', domain: host };
-  return { subdomain: labels[0]!, domain: labels.slice(1).join('.') };
+  return address ? hostOf(address) : null;
 }
 
 /** One line of the Changes list: its words, then a value in mono, then more words. */
@@ -74,12 +70,15 @@ export interface ChangeLine { key: string; before: string; value?: string; after
 export function tunnelChanges({ view, address, origin, newToken }: { view: TunnelView; address: string; origin: string; newToken: boolean }): ChangeLine[] {
   const lines: ChangeLine[] = [];
   const http = isHttp(origin);
-  const moved = address !== view.publicUrl;
+  const current = view.publicUrl ?? origin;
+  const moved = originOf(address) !== originOf(current);
+  // passkeys belong to the host name, so a new scheme or port keeps them
+  const newHost = hostOf(address) !== hostOf(current);
   if (moved) lines.push({ key: 'address', before: "tagave's address: ", value: address });
   if (http) lines.push({ key: 'sign-in', before: 'Sign-in at ', value: origin, after: ': ends' });
-  if (hostOf(address) !== hostOf(origin)) lines.push({ key: 'passkeys', before: 'Passkeys: add again at the new address' });
-  if (view.passkeyOnlyPeople > 0) lines.push({ key: 'passkey-only', before: `${people(view.passkeyOnlyPeople)} ${view.passkeyOnlyPeople === 1 ? 'signs' : 'sign'} in with passkeys only` });
-  if (view.oidcOnlyPeople > 0) lines.push({ key: 'oidc-only', before: `${people(view.oidcOnlyPeople)} ${view.oidcOnlyPeople === 1 ? 'signs' : 'sign'} in through the login service only` });
+  if (newHost) lines.push({ key: 'passkeys', before: 'Passkeys: add again at the new address' });
+  if (newHost && view.passkeyOnlyPeople > 0) lines.push({ key: 'passkey-only', before: `${people(view.passkeyOnlyPeople)} ${view.passkeyOnlyPeople === 1 ? 'signs' : 'sign'} in with passkeys only` });
+  if (moved && view.oidcOnlyPeople > 0) lines.push({ key: 'oidc-only', before: `${people(view.oidcOnlyPeople)} ${view.oidcOnlyPeople === 1 ? 'signs' : 'sign'} in through the login service only` });
   if (view.oidc && moved) lines.push({ key: 'oidc', before: 'Login service redirect URI: ', value: `${address}/api/auth/callback/oidc` });
   if (view.phonePeople > 0) lines.push({ key: 'phone', before: `Phone apps: ${people(view.phonePeople)} can sign in at `, value: address });
   if (view.openJoining) lines.push({ key: 'joining', before: 'Login service: anyone it lets in joins' });
@@ -178,7 +177,7 @@ function Changes({ lines }: { lines: ChangeLine[] }) {
 
 /** Step 1 and 2, in the Cloudflare dashboard. */
 export function CloudflareGuide({ address }: { address: string }) {
-  const route = routeParts(address);
+  const host = routeHost(address);
   return (
     <SettingsGroup title="In Cloudflare">
       <ol className={styles.steps}>
@@ -195,10 +194,7 @@ export function CloudflareGuide({ address }: { address: string }) {
             <p className={styles.stepTitle}>Add the route</p>
             <p className={styles.stepText}>Routes › Add route › Published application.</p>
             <dl className={styles.route}>
-              {route && <>
-                <dt>Subdomain</dt><dd className={route.subdomain ? styles.mono : styles.quiet}>{route.subdomain || 'empty'}</dd>
-                <dt>Domain</dt><dd className={styles.mono}>{route.domain}</dd>
-              </>}
+              {host && <><dt>Subdomain + Domain</dt><dd className={styles.mono}>{host}</dd></>}
               <dt>Path</dt><dd className={styles.quiet}>empty</dd>
               <dt>Service URL</dt>
               <dd className={styles.copyRow}><code className={styles.code}>{SERVICE_URL}</code><CopyValue text={SERVICE_URL} /></dd>
@@ -309,8 +305,12 @@ const CONNECTION: Record<TunnelView['connection'], { label: string; tone: BadgeT
   off: { label: 'Tunnel off', tone: 'neutral' },
 };
 
+/** On with no check to ask (a turn-off clears its address at the switch, while cloudflared still runs): on, and nothing about the connection. */
+const connectionOf = (view: TunnelView): { label: string; tone: BadgeTone } =>
+  view.on && view.connection === 'off' ? { label: 'Tunnel on', tone: 'neutral' } : CONNECTION[view.on ? view.connection : 'off'];
+
 function Connection({ view }: { view: TunnelView }) {
-  const c = CONNECTION[view.connection];
+  const c = connectionOf(view);
   return (
     <span className={styles.connection}>
       <Badge dot tone={c.tone}>{c.label}</Badge>
@@ -321,7 +321,7 @@ function Connection({ view }: { view: TunnelView }) {
 
 /** The status under the title: the dot and the state, then the address. */
 function StatusLine({ view, origin }: { view: TunnelView; origin: string }) {
-  const c = CONNECTION[view.on ? view.connection : 'off'];
+  const c = connectionOf(view);
   return (
     <p className={styles.status}>
       <Badge dot tone={c.tone}>{c.label}</Badge>
@@ -366,9 +366,14 @@ export function turnOffError(value: TurnOffValue): string | null {
   return parsed.success ? null : parsed.error.issues[0]?.message ?? 'Not valid';
 }
 
-export function TurnOffDialog({ initial, onResult }: { initial: TurnOffValue; onResult: (v: TurnOffValue | null) => void }) {
+/** After a refused Turn off: the dialog again with what was typed when the api names the address, else the reason beside Turn off. */
+export function turnOffAfter(value: TurnOffValue, refused: ReturnType<typeof tunnelError>): { open: TurnOffValue | null; error: string | null; refusal: string | null } {
+  return refused.field === 'publicUrl' ? { open: value, error: refused.text, refusal: null } : { open: null, error: null, refusal: refused.text };
+}
+
+export function TurnOffDialog({ initial, error: refused = null, onResult }: { initial: TurnOffValue; error?: string | null; onResult: (v: TurnOffValue | null) => void }) {
   const [value, setValue] = useState(initial);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(refused);
   return (
     <ConfirmDialog
       title="Turn off the tunnel?"
@@ -401,7 +406,7 @@ function runHead(run: TunnelRun): { tone: 'info' | 'ok' | 'warn' | 'error'; titl
     case 'running': return { tone: 'info', title: on ? 'Turning on the tunnel' : 'Turning off the tunnel', body: current ? current.label : 'Starting' };
     case 'succeeded': return { tone: 'ok', title: on ? 'Tunnel on' : 'Tunnel off', ...(run.reason ? { body: reasonText(run.reason) } : {}) };
     // the reason says what stayed changed when not everything is as it was
-    case 'rolled_back': return { tone: 'warn', title: `Turning ${on ? 'on' : 'off'} the tunnel failed${rollbackLeftChanges(run.reason) ? '' : '; everything is as it was'}`, body: reasonText(run.reason) };
+    case 'rolled_back': return { tone: 'warn', title: `Turning ${on ? 'on' : 'off'} the tunnel failed${run.leftChanged ? '' : '; everything is as it was'}`, body: reasonText(run.reason) };
     case 'rollback_failed': return { tone: 'error', title: `Turning ${on ? 'on' : 'off'} the tunnel failed, and so did the roll back`, body: reasonText(run.reason) };
     default: return { tone: 'warn', title: `The tunnel was not turned ${on ? 'on' : 'off'}`, body: reasonText(run.reason) };
   }
@@ -412,7 +417,7 @@ function AddressLink({ address }: { address: string }) {
   return <a className={buttonClassName({ variant: 'secondary', className: styles.addressLink })} href={remoteAccessAt(address)}><span className={buttonLabelClassName}>{address}</span></a>;
 }
 
-export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = null, confirmError = null, onDismiss }: {
+export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = null, confirmError = null, onSignInAgain, onDismiss }: {
   run: TunnelRun;
   origin: string;
   now: number;
@@ -420,6 +425,8 @@ export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = 
   /** The last sign-in deadline seen for this run (polls stop once the session ends). */
   confirmBy?: string | null;
   confirmError?: string | null;
+  /** The session here is older than the switch: Sign in again. */
+  onSignInAgain?: (() => void) | undefined;
   onDismiss: () => void;
 }) {
   const running = run.status === 'running';
@@ -456,7 +463,15 @@ export function TunnelRunView({ run, origin, now, signedOut = null, confirmBy = 
           <AddressLink address={signedOut} />
         </div>
       )}
-      {confirmError && <p className={styles.error} role="alert">{confirmError}</p>}
+      {confirmError && (onSignInAgain ? (
+        <div className={styles.next}>
+          <p className={styles.nextText} role="alert">{confirmError}</p>
+          <div className={styles.nextRow}>
+            <Button variant="secondary" onClick={onSignInAgain}>Sign in again</Button>
+            {left && <span className={styles.left}>{`${left} left`}</span>}
+          </div>
+        </div>
+      ) : <p className={styles.error} role="alert">{confirmError}</p>)}
       {!running && (
         <div className={runStyles.row}>
           <Button size="sm" variant="secondary" onClick={onDismiss}>Done</Button>
@@ -500,6 +515,7 @@ export interface RemoteAccessViewProps {
   refusal?: string | null;
   pending?: boolean;
   confirmError?: string | null;
+  onSignInAgain?: (() => void) | undefined;
   onEnable: (input: TunnelActionInput) => void;
   onEdit?: (field: 'token' | 'address' | null) => void;
   onTurnOff: () => void;
@@ -541,7 +557,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
   const run = view.run && view.run.id !== dismissed ? view.run : null;
   const running = run?.status === 'running';
   const runView = run && (
-    <TunnelRunView run={run} origin={origin} now={now} signedOut={signedOut} confirmBy={p.confirmBy ?? null} confirmError={p.confirmError ?? null} onDismiss={() => p.onDismiss(run.id)} />
+    <TunnelRunView run={run} origin={origin} now={now} signedOut={signedOut} confirmBy={p.confirmBy ?? null} confirmError={p.confirmError ?? null} onSignInAgain={p.onSignInAgain} onDismiss={() => p.onDismiss(run.id)} />
   );
   // the installer's command needs an address: the tunnel's when there is one, else the example; the guide shows only a real one
   const known = view.publicUrl && TUNNEL_ADDRESS_RE.test(view.publicUrl) ? view.publicUrl : '';
@@ -637,6 +653,9 @@ export function SettingsRemoteAccessPage() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [refusal, setRefusal] = useState<string | null>(null);
   const [turnOff, setTurnOff] = useState<TurnOffValue | null>(null);
+  const [turnOffRefused, setTurnOffRefused] = useState<string | null>(null);
+  // what Turn off was sent with, until it goes through
+  const [turnOffTyped, setTurnOffTyped] = useState<TurnOffValue | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(() => readDismissed());
   const running = data?.run?.status === 'running';
   // the clock stops once signed out, but for a turn-off's time left at the return address
@@ -655,12 +674,18 @@ export function SettingsRemoteAccessPage() {
       const res = await stepUp(input.action === 'enable' ? 'Turn on the tunnel' : 'Turn off the tunnel', () => action.mutateAsync(input));
       if (res) {
         setEditing(null);
+        setTurnOffTyped(null);
         writeDismissed('');
         setDismissed(null);
       }
     } catch (err) {
       const e = tunnelError(err);
-      if (e.field) setErrors({ [e.field]: e.text });
+      if (input.action === 'disable') {
+        const after = turnOffAfter({ address: input.publicUrl, deleteToken: input.deleteToken }, e);
+        setTurnOff(after.open);
+        setTurnOffRefused(after.error);
+        setRefusal(after.refusal);
+      } else if (e.field) setErrors({ [e.field]: e.text });
       else setRefusal(e.text);
     }
   };
@@ -678,18 +703,22 @@ export function SettingsRemoteAccessPage() {
         errors={errors}
         refusal={refusal}
         pending={action.isPending}
-        confirmError={confirmError}
+        confirmError={confirmError?.text ?? null}
+        onSignInAgain={confirmError?.signInAgain ? () => void signInAgain() : undefined}
         onEnable={(input) => void go(input)}
         onEdit={(field) => { setEditing(field); setErrors({}); setRefusal(null); }}
-        onTurnOff={() => { setRefusal(null); setTurnOff(turnOffInitial(data)); }}
+        onTurnOff={() => { setRefusal(null); setTurnOffRefused(null); setTurnOff(turnOffTyped ?? turnOffInitial(data)); }}
         onDismiss={(id) => { writeDismissed(id); setDismissed(id); }}
       />
       {turnOff && (
         <TurnOffDialog
           initial={turnOff}
+          error={turnOffRefused}
           onResult={(v) => {
             setTurnOff(null);
-            if (v) void go({ action: 'disable', publicUrl: v.address, deleteToken: v.deleteToken });
+            if (!v) return;
+            setTurnOffTyped(v);
+            void go({ action: 'disable', publicUrl: v.address, deleteToken: v.deleteToken });
           }}
         />
       )}

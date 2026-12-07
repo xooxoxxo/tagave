@@ -7,7 +7,6 @@ import shell from '../features/settings/SettingsPage.module.css';
 import { HOME, NOT_CONNECTED_VIEW, NOW, OFF_VIEW, ON_VIEW, PUBLIC, tunnelRun } from './tunnelFixtures';
 
 const noop = () => undefined;
-const PHONE = { tags: ['phone'], globals: { viewport: { value: 'phone' } } };
 
 const meta = {
   title: 'Settings/Remote access',
@@ -35,10 +34,10 @@ const everyone = { ...OFF_VIEW, phonePeople: 2, passkeyOnlyPeople: 1, oidc: true
 
 /** Off: the guide and an empty form. */
 export const Off: Story = {};
-export const OffPhone: Story = { ...PHONE };
+export const OffPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } } };
 /** The address typed: the route line, and the Changes list with the http lines, phone apps and open joining. */
 export const Changes: Story = { args: { ...typed, view: everyone } };
-export const ChangesPhone: Story = { ...PHONE, args: { ...typed, view: everyone } };
+export const ChangesPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { ...typed, view: everyone } };
 /** Over https at the old address: no http lines. */
 export const ChangesOverHttps: Story = { args: { ...typed, origin: 'https://old.example.com', view: { ...OFF_VIEW, publicUrl: 'https://old.example.com' } } };
 /** The player is off: no player port choice. */
@@ -47,41 +46,58 @@ export const PlayerOff: Story = { args: { view: { ...OFF_VIEW, playerOn: false }
 export const TokenRefused: Story = { args: { ...typed, errors: { token: 'Paste the tunnel token or the install command from Cloudflare' } } };
 /** The sign-in guard (409), beside Turn on. */
 export const GuardRefused: Story = { args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
-export const GuardRefusedPhone: Story = { ...PHONE, args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
+export const GuardRefusedPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
 
 /** Turning on, at Check the address answers. */
 export const Running: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };
-export const RunningPhone: Story = { ...PHONE, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };
+export const RunningPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };
 /** The session ended at the switch (a 401): where to sign in next. */
 export const SignedOutAfterSwitch: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, signedOut: PUBLIC } };
-export const SignedOutAfterSwitchPhone: Story = { ...PHONE, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, signedOut: PUBLIC } };
+export const SignedOutAfterSwitchPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'switch') }, signedOut: PUBLIC } };
 /** Turning off, still at the tunnel address: sign in at the return address in time. */
 export const ConfirmAtTunnel: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
-export const ConfirmAtTunnelPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
+export const ConfirmAtTunnelPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
 /** Turning off, signed in at the return address: the page confirms by itself. */
 export const ConfirmAtReturn: Story = { args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') } } };
+/** At the return address with a session from before the switch: only a new sign-in confirms. */
+export const SignInAgain: Story = { args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') }, confirmError: `Sign in again at ${HOME}`, onSignInAgain: noop } };
+export const SignInAgainPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') }, confirmError: `Sign in again at ${HOME}`, onSignInAgain: noop } };
 /** Turning off: the session at the tunnel address ended at the switch (a 401); the deadline was seen before it. */
 export const SignedOutTurningOff: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'switch') }, signedOut: HOME, confirmBy: new Date(NOW + 9 * 60_000 + 12_000).toISOString() } };
-export const SignedOutTurningOffPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'switch') }, signedOut: HOME } };
+export const SignedOutTurningOffPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('disable', 'switch') }, signedOut: HOME } };
 /** A run that rolled back, with Done. */
 export const RolledBack: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back', `${PUBLIC} reaches another server`) } } };
 
 /** On and connected. */
 export const OnConnected: Story = { args: { origin: PUBLIC, view: ON_VIEW } };
-export const OnConnectedPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: ON_VIEW } };
+export const OnConnectedPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: PUBLIC, view: ON_VIEW } };
 export const OnNotConnected: Story = { args: { origin: PUBLIC, view: NOT_CONNECTED_VIEW } };
 /** On, just turned on here: the run that did it, with Done. */
 export const OnAfterRun: Story = { args: { origin: PUBLIC, view: { ...ON_VIEW, run: tunnelRun('enable', 'verify', 'succeeded') } } };
 export const ReplaceToken: Story = { args: { origin: PUBLIC, view: ON_VIEW, editing: 'token' } };
 export const ChangeAddress: Story = { args: { origin: PUBLIC, view: ON_VIEW, editing: 'address', initial: { address: 'https://tunes.example.com' } } };
-export const ChangeAddressPhone: Story = { ...PHONE, args: { origin: PUBLIC, view: ON_VIEW, editing: 'address', initial: { address: 'https://tunes.example.com' } } };
+export const ChangeAddressPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: PUBLIC, view: ON_VIEW, editing: 'address', initial: { address: 'https://tunes.example.com' } } };
 
 /** Turn off's confirmation: the address after (the one from before the tunnel), and the token kept. */
 export const TurnOff: Story = { tags: ['shot-viewport'], render: () => <TurnOffDialog initial={turnOffInitial(ON_VIEW)} onResult={noop} /> };
 
+/** Turn off refused by the api under its address: the dialog again, with what was typed. */
+export const TurnOffRefused: Story = {
+  tags: ['shot-viewport'],
+  render: () => <TurnOffDialog initial={{ address: PUBLIC, deleteToken: true }} error="That is the tunnel's address: use the one tagave answers at without it, like http://192.168.1.10:3100" onResult={noop} />,
+  play: async () => {
+    const dialog = within(await within(document.body).findByRole('dialog'));
+    await expect((dialog.getByLabelText(/Address after/) as HTMLInputElement).value).toBe(PUBLIC);
+    await expect(dialog.getByText(/That is the tunnel's address/)).toBeVisible();
+  },
+};
+/** No way to re-verify at the address after (409), beside Turn off. */
+export const TurnOffGuardRefused: Story = { args: { origin: PUBLIC, view: ON_VIEW, refusal: `Add an authenticator app first: Your passkeys do not work at ${HOME}, and an account with a passkey cannot confirm with its password.` } };
+export const TurnOffGuardRefusedPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: PUBLIC, view: ON_VIEW, refusal: `Add an authenticator app first: Your passkeys do not work at ${HOME}, and an account with a passkey cannot confirm with its password.` } };
+
 /** No updater: the Cloudflare steps and the installer's commands. */
 export const NoUpdater: Story = { args: { view: { ...OFF_VIEW, updater: false } } };
-export const NoUpdaterPhone: Story = { ...PHONE, args: { view: { ...OFF_VIEW, updater: false } } };
+export const NoUpdaterPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { view: { ...OFF_VIEW, updater: false } } };
 /** An updater older than the tunnel. */
 export const OldUpdater: Story = { args: { view: { ...OFF_VIEW, updater: 'old', problem: 'the updater here is older than the tunnel; update tagave first' } } };
 /** The updater does not answer: the run is unknown. */
