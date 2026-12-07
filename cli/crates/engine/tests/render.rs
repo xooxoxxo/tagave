@@ -1172,6 +1172,7 @@ fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
         (v, v)
     };
     let (a, mut fa) = source(16_384, None, Box::new(sine));
+    let control = a.control();
     engine.load(DeckId::A, a).unwrap();
     engine
         .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.5 })
@@ -1182,13 +1183,9 @@ fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
     engine
         .send(DeckId::A, At::Sample(10_240), DeckCmd::Rate { ratio: 1.05 })
         .unwrap();
-    let start = tagave_engine::preroll_count();
+    let start = control.prerolls();
     render(&mut out, &mut [&mut fa], 512 * 40, 512);
-    assert_eq!(
-        tagave_engine::preroll_count() - start,
-        1,
-        "one pre-roll to start"
-    );
+    assert_eq!(control.prerolls() - start, 1, "one pre-roll to start");
     assert!(
         !drain(&mut events)
             .iter()
@@ -1196,18 +1193,14 @@ fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
     );
 
     // The feeder stalls: the ring (16 384 frames) runs dry within 32 blocks.
-    let dry_from = tagave_engine::preroll_count();
+    let dry_from = control.prerolls();
     let mut buf = vec![0.0f32; 512 * 2];
     let mut calls = 0;
     for _ in 0..80 {
         calls += heap_calls(|| out.render_into(&mut buf));
     }
     assert_eq!(calls, 0, "the render callback touched the heap");
-    assert_eq!(
-        tagave_engine::preroll_count() - dry_from,
-        0,
-        "pre-rolled while dry"
-    );
+    assert_eq!(control.prerolls() - dry_from, 0, "pre-rolled while dry");
     assert!(buf.iter().all(|v| *v == 0.0), "silent while dry");
     let ev = drain(&mut events);
     let underruns = ev
@@ -1224,7 +1217,7 @@ fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
         calls += heap_calls(|| out.render_into(&mut buf));
     }
     assert_eq!(calls, 0, "the render callback touched the heap");
-    assert_eq!(tagave_engine::preroll_count() - dry_from, 0, "trickle");
+    assert_eq!(control.prerolls() - dry_from, 0, "trickle");
     assert!(
         !drain(&mut events)
             .iter()
@@ -1232,9 +1225,9 @@ fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
     );
 
     // The feeder resumes: one pre-roll, then sound, and no new underrun.
-    let resumed = tagave_engine::preroll_count();
+    let resumed = control.prerolls();
     let tail = render(&mut out, &mut [&mut fa], 512 * 40, 512);
-    assert_eq!(tagave_engine::preroll_count() - resumed, 1);
+    assert_eq!(control.prerolls() - resumed, 1);
     let l = left(&tail);
     let rms = (l[10_240..].iter().map(|v| v * v).sum::<f32>() / (l.len() - 10_240) as f32).sqrt();
     assert!((rms - 0.354).abs() < 0.05, "rms {rms} after resuming");
@@ -1243,4 +1236,79 @@ fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
             .iter()
             .any(|e| matches!(e, EngineEvent::Underrun { .. }))
     );
+}
+
+#[test]
+fn a_stretched_deck_waits_once_for_a_seek_stamped_past_its_audio() {
+    // At 1.05 the feeder moves on as soon as a seek is sent, so the deck
+    // runs out of old frames before the seek applies. The ring then fills
+    // with frames of the new position, which must not count as data yet:
+    // one Underrun, no pre-roll until the seek, then clean playback.
+    // (blocks played without refilling before the seek, frames ahead)
+    for (drained, ahead) in [(0, 24_064), (0, 48_128), (28, 2_048)] {
+        let case = format!("{drained} blocks drained, seek {ahead} ahead");
+        let (engine, mut events, mut out) = engine();
+        // Silent up to frame 1 000 000, then a sine: sound after the seek
+        // can only come from the new position.
+        let signal = |i: u64| {
+            let v = (i as f32 * 0.13).sin() * 0.5;
+            if i < 1_000_000 { (0.0, 0.0) } else { (v, v) }
+        };
+        let (a, mut fa) = source(16_384, None, Box::new(signal));
+        let control = a.control();
+        engine.load(DeckId::A, a).unwrap();
+        engine
+            .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.05 })
+            .unwrap();
+        engine
+            .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+            .unwrap();
+        render(&mut out, &mut [&mut fa], 512 * 10, 512);
+        render(&mut out, &mut [], 512 * drained, 512);
+        assert!(
+            !drain(&mut events)
+                .iter()
+                .any(|e| matches!(e, EngineEvent::Underrun { .. })),
+            "{case}: dry too early"
+        );
+        assert_eq!(control.prerolls(), 1, "{case}");
+
+        let seek = DeckCmd::Seek { frame: 1_000_000 };
+        let at = At::Sample(engine.now() + ahead as u64);
+        engine.send(DeckId::A, at, seek).unwrap();
+        let mut buf = vec![0.0f32; 512 * 2];
+        let mut calls = 0;
+        let mut ev = Vec::new();
+        for _ in 0..ahead / 512 {
+            fa.service();
+            calls += heap_calls(|| out.render_into(&mut buf));
+            ev.extend(drain(&mut events));
+        }
+        let underruns = |ev: &[EngineEvent]| {
+            ev.iter()
+                .filter(|e| matches!(e, EngineEvent::Underrun { .. }))
+                .count()
+        };
+        assert_eq!((underruns(&ev), control.prerolls()), (1, 1), "{case}");
+
+        // The seek applies: one pre-roll, sound, no further underrun.
+        let mut l = Vec::new();
+        for _ in 0..40 {
+            fa.service();
+            calls += heap_calls(|| out.render_into(&mut buf));
+            l.extend(left(&buf));
+        }
+        assert_eq!(calls, 0, "{case}: the render callback touched the heap");
+        let ev = drain(&mut events);
+        assert_eq!((underruns(&ev), control.prerolls()), (0, 2), "{case}");
+        let done = ev
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::SeekDone { .. }))
+            .count();
+        assert_eq!(done, 1, "{case}: {ev:?}");
+        for (k, w) in l[2_048..].chunks(512).enumerate() {
+            let rms = (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt();
+            assert!((rms - 0.354).abs() < 0.04, "{case}: rms {rms} in block {k}");
+        }
+    }
 }

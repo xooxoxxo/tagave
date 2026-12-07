@@ -41,6 +41,16 @@ pub enum DeckCmd {
     Fade { to: f32, frames: u32, curve: Curve },
     /// Playback rate: source frames per output frame, pitch kept. Exactly
     /// 1.0 bypasses the stretcher. Clamped to `0.25..=4.0`.
+    ///
+    /// Changing from one ratio to another while the deck is already
+    /// stretching leaves the audio behind the deck's position by
+    /// `output_latency × (current ratio − pre-roll ratio)` source frames
+    /// (ahead when negative). The pre-roll ratio is the one in force when
+    /// the stretcher was last primed: on entering stretch mode, or after a
+    /// seek, a load or an underrun. `output_latency` is 60 ms, so 1.05 to
+    /// 1.10 is 3 ms. The error stays until the next pre-roll and does not
+    /// add up over several changes. `Position` events are off by it, and
+    /// `Ended` comes that much early (late when negative) against the audio.
     Rate { ratio: f64 },
 }
 

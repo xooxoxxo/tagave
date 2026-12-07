@@ -89,6 +89,7 @@
 //! the control thread), and a replaced or stopped source leaves on the drop
 //! queue, which a normal thread empties.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -130,11 +131,20 @@ struct SeekState {
     waiter: Option<std::thread::Thread>,
 }
 
+#[derive(Default)]
+struct SeekShared {
+    /// Never locked by the callback.
+    state: Mutex<SeekState>,
+    /// Stretcher pre-rolls the deck ran on this source. Allocated with the
+    /// source, so the callback only adds to it.
+    prerolls: AtomicU64,
+}
+
 /// The control handle of a source: lets the control side move the feeder.
 /// Cloned out of a [`DeckSource`] before it is loaded.
 #[derive(Clone)]
 pub struct SeekControl {
-    state: Arc<Mutex<SeekState>>,
+    shared: Arc<SeekShared>,
 }
 
 impl SeekControl {
@@ -142,7 +152,7 @@ impl SeekControl {
     /// generation. The deck still needs `DeckCmd::Seek` (which
     /// `Engine::send` turns into this call) to switch to it.
     pub fn seek(&self, frame: u64) -> u64 {
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         s.generation += 1;
         s.frame = frame;
         s.written = 0;
@@ -160,18 +170,24 @@ impl SeekControl {
     /// Frames the feeder has written for the newest generation, played or
     /// not.
     pub fn written(&self) -> u64 {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         s.written
+    }
+
+    /// Stretcher pre-rolls run on this source so far (for tests).
+    #[doc(hidden)]
+    pub fn prerolls(&self) -> u64 {
+        self.shared.prerolls.load(Ordering::Relaxed)
     }
 
     /// (generation, frame) of the newest seek.
     fn current(&self) -> (u64, u64) {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         (s.generation, s.frame)
     }
 
     fn wake(&self) {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(t) = &s.waiter {
             t.unpark();
         }
@@ -203,7 +219,7 @@ impl DeckSource {
         let (sp, sc) = RingBuffer::new(capacity_frames.max(1) * 2);
         let (mp, mc) = RingBuffer::new(MARKS);
         let control = SeekControl {
-            state: Arc::default(),
+            shared: Arc::default(),
         };
         let src = DeckSource {
             samples: sc,
@@ -266,7 +282,12 @@ impl SourceFeeder {
     /// with nothing left to write.
     pub fn wait_for_seek(&self, timeout: std::time::Duration) {
         {
-            let mut s = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut s = self
+                .control
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             if s.generation != self.generation {
                 return;
             }
@@ -275,7 +296,12 @@ impl SourceFeeder {
         if !self.is_abandoned() {
             std::thread::park_timeout(timeout);
         }
-        let mut s = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = self
+            .control
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         s.waiter = None;
     }
 
@@ -305,7 +331,12 @@ impl SourceFeeder {
         // Cannot fail: free_frames() checked the room.
         let _ = self.samples.push_entire_slice(&interleaved[..n * 2]);
         self.position += n as u64;
-        let mut s = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = self
+            .control
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if s.generation == self.generation {
             s.written += n as u64;
         }
@@ -1150,12 +1181,40 @@ fn to_direct(f: &mut Flow, reader: &Reader, src: Option<&mut LoadedSource>) {
     }
 }
 
+/// What the ring holds for `reader`'s generation: the playable frames, and
+/// whether its end mark is queued. Frames written ahead for a later seek do
+/// not count, nor do stale ones still to be discarded.
+fn queued(reader: &Reader, src: &mut DeckSource) -> (usize, bool) {
+    let g = reader.generation;
+    let (mut current, mut stale, mut end) = (0, 0, false);
+    let mut add = |generation: u64, frames: u32| {
+        if generation == g {
+            current += frames as usize;
+        } else if generation < g {
+            stale += frames as usize;
+        }
+    };
+    add(reader.run_generation, reader.run_left);
+    let k = src.marks.slots();
+    if let Ok(chunk) = src.marks.read_chunk(k) {
+        // Dropped without commit: nothing is consumed.
+        let (a, b) = chunk.as_slices();
+        for m in a.iter().chain(b) {
+            add(m.generation, m.frames);
+            end |= m.end && m.generation == g;
+        }
+    }
+    // A mark goes in before its samples: count only what has arrived.
+    let arrived = (src.samples.slots() / 2).saturating_sub(stale);
+    (current.min(arrived), end)
+}
+
 /// True when a pre-roll's worth of frames can be taken now: the history to
 /// replay plus the ring hold it, or the source ends before it. After a dry
 /// rewind (`refill`) the ring must hold new frames: the rest of the
 /// pre-roll beyond the history, plus a block's input.
-fn can_prime(f: &Flow, reader: &mut Reader, src: &mut DeckSource, frames: usize) -> bool {
-    let ring = src.samples.slots() / 2;
+fn can_prime(f: &Flow, reader: &Reader, src: &mut DeckSource, frames: usize) -> bool {
+    let (ring, end) = queued(reader, src);
     let mut want = frames.saturating_sub(f.replay);
     if f.refill {
         // Also a block's input beyond the pre-roll, so a trickling feeder
@@ -1164,25 +1223,8 @@ fn can_prime(f: &Flow, reader: &mut Reader, src: &mut DeckSource, frames: usize)
         let half = src.samples.buffer().capacity() / 4;
         want = (want + STRETCH_IN_FRAMES).min(half.max(want)).max(1);
     }
-    if ring >= want || reader.at_end {
-        return true;
-    }
-    if let Some(t) = src.total_frames
-        && t.saturating_sub(reader.position) as usize <= src.samples.slots() / 2
-    {
-        return true;
-    }
-    // An end mark of this generation already queued.
-    let k = src.marks.slots();
-    match src.marks.read_chunk(k) {
-        Ok(chunk) => {
-            let (a, b) = chunk.as_slices();
-            let g = reader.generation;
-            // Dropped without commit: nothing is consumed.
-            a.iter().chain(b).any(|m| m.end && m.generation == g)
-        }
-        Err(_) => false,
-    }
+    let ends = |t: u64| t.saturating_sub(reader.position) as usize <= ring;
+    ring >= want || end || reader.at_end || src.total_frames.is_some_and(ends)
 }
 
 /// Renders `m` frames of the deck's source into `seg`. Returns the frames
@@ -1220,6 +1262,11 @@ fn fill(
             );
             pre[got * 2..].fill(0.0);
             src.stretch.preroll(pre, ratio);
+            src.src
+                .control
+                .shared
+                .prerolls
+                .fetch_add(1, Ordering::Relaxed);
             f.primed = true;
             f.refill = false;
             f.frac = 0.0;
