@@ -40,6 +40,16 @@ fn refusal(status: u16, detail: &str) -> ResponseTemplate {
     ResponseTemplate::new(status).set_body_json(problem(status, "Refused", detail))
 }
 
+/// Every 401 of the routes the CLI calls: permissions/guard.ts,
+/// lib/playerAccess.ts, routes/core/{auth,terminals,betterAuth}.ts at 742ba956.
+fn signed_out() -> ResponseTemplate {
+    ResponseTemplate::new(401).set_body_json(problem(
+        401,
+        "Unauthorized",
+        "Authentication required",
+    ))
+}
+
 async fn only_request(server: &MockServer) -> Request {
     let mut seen = server.received_requests().await.unwrap();
     assert_eq!(seen.len(), 1);
@@ -192,7 +202,7 @@ async fn an_access_denial_is_not_a_signed_out_session() {
         client(&server).me().await,
         Err(ApiError::Http(403, "Not available".into()))
     );
-    let server = answering(refusal(401, "Authentication required")).await;
+    let server = answering(signed_out()).await;
     assert_eq!(client(&server).me().await, Err(ApiError::Unauthorized));
 }
 
@@ -602,7 +612,7 @@ async fn signing_out() {
     let failed = ApiError::Http(500, "An unexpected error occurred".into());
     for (answer, expected) in [
         (ok(json!({ "ok": true })), Ok(())),
-        (refusal(401, "Authentication required"), Ok(())),
+        (signed_out(), Ok(())),
         // its session went between the check and the delete
         (refusal(404, "No such terminal"), Ok(())),
         (refusal(500, "An unexpected error occurred"), Err(failed)),
@@ -731,5 +741,119 @@ async fn a_long_stream_is_not_cut() {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(50)).await;
         tokio::time::resume();
+    }
+}
+
+/// Runs in a child process of the test below, where the proxy variables are set.
+#[tokio::test]
+#[ignore = "started by the proxy test"]
+async fn proxy_child() {
+    let Ok(base) = std::env::var("TAGAVE_TEST_BASE") else {
+        return;
+    };
+    let answer = Client::new(base.parse().unwrap(), creds())
+        .sign_out_current()
+        .await;
+    println!("answer: {answer:?}");
+}
+
+/// The variables are set on a child process: changing this one's is unsafe
+/// while other tests run.
+#[tokio::test]
+async fn a_proxy_is_used_for_https_only() {
+    let server = answering(refusal(500, "reached tagave")).await;
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = proxy.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let n = socket.read(&mut request).await.unwrap_or(0);
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request[..n]).into_owned());
+            let _ = socket
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n")
+                .await;
+        }
+    });
+    let run = async |base: String| {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["proxy_child", "--exact", "--ignored", "--nocapture"])
+            .env("TAGAVE_TEST_BASE", base);
+        for name in [
+            "http_proxy",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            child.env(name, &proxy_url);
+        }
+        child.env_remove("NO_PROXY").env_remove("no_proxy");
+        let out = tokio::task::spawn_blocking(move || child.output().unwrap())
+            .await
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let out = run(server.uri()).await;
+    assert_eq!(*seen.lock().unwrap(), [""; 0]);
+    assert!(out.contains("reached tagave"), "{out}");
+    only_request(&server).await;
+
+    // the variables do reach the child: https goes through, with nothing readable
+    run("https://music.example".into()).await;
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[0].starts_with("CONNECT music.example:443 "),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|s| !s.contains(TOKEN) && !s.contains(ACCESS_SECRET))
+    );
+}
+
+/// What proxies answer with; tagave's own is in `signing_out`.
+#[tokio::test]
+async fn only_tagaves_own_401_means_signed_out() {
+    let proxies = [
+        ResponseTemplate::new(401),
+        ResponseTemplate::new(401).set_body_raw("<html>", "text/html"),
+        ResponseTemplate::new(401)
+            .set_body_json(json!({ "status": "KO", "message": "Authentication required" })),
+        ResponseTemplate::new(401).set_body_json(json!({ "title": "Unauthorized", "status": 401 })),
+        ResponseTemplate::new(401)
+            .set_body_json(json!({ "title": "Unauthorized", "detail": "Authentication required" })),
+    ];
+    for (i, answer) in proxies.into_iter().enumerate() {
+        let server = answering(answer).await;
+        let out = client(&server).sign_out_current().await;
+        assert!(matches!(out, Err(ApiError::Http(401, _))), "{i}: {out:?}");
+        assert!(
+            matches!(client(&server).me().await, Err(ApiError::Http(401, _))),
+            "{i}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_an_offline_device_is_offline() {
+    let gone = "Route POST:/api/v1/me/player/handoff not found";
+    for (answer, text) in [(refusal(404, gone), gone), (ResponseTemplate::new(404), "")] {
+        let server = answering(answer).await;
+        let expected = ApiError::Http(404, text.into());
+        assert_eq!(
+            client(&server).handoff(&handoff()).await,
+            Err(expected.clone())
+        );
+        assert_eq!(
+            client(&server).command(&command(CommandAction::Play)).await,
+            Err(expected)
+        );
     }
 }

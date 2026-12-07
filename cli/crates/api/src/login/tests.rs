@@ -144,11 +144,68 @@ async fn too_many_requests_is_slow_down() {
     }
 }
 
+/// Only `slow_down` and 429 slow the rest of the polling down.
 #[tokio::test]
-async fn a_server_that_fails_for_a_moment_is_asked_again() {
-    let out = sign_in(code(), vec![ResponseTemplate::new(502), token()]).await;
-    assert!(out.result.is_ok());
-    assert_eq!(out.waits, [5, 10]);
+async fn a_failure_lengthens_one_wait() {
+    let cut_off = ResponseTemplate::new(200)
+        .insert_header("content-length", "50")
+        .set_body_string("{");
+    for failure in [ResponseTemplate::new(502), cut_off] {
+        let pending = refused("authorization_pending");
+        let out = sign_in(code(), vec![failure.clone(), failure, pending, token()]).await;
+        assert!(out.result.is_ok());
+        assert_eq!(out.waits, [5, 10, 10, 5]);
+    }
+}
+
+async fn code_from(answer: Value) -> Result<DeviceCode, ApiError> {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/auth/device/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .mount(&server)
+        .await;
+    let client = Client::new(server.uri().parse().unwrap(), Creds::default());
+    request_code(&client, "x").await
+}
+
+#[tokio::test]
+async fn what_the_terminal_shows_is_clean() {
+    let mut answer = code();
+    answer["user_code"] = json!("WDJB\u{1b}[2J\u{9b}MJHT\n");
+    answer["verification_uri"] = json!("https://music.example/de\u{1b}vice\u{7}");
+    answer["verification_uri_complete"] =
+        json!("https://music.example/device?user_code=\u{9b}WDJB");
+    let code = code_from(answer).await.unwrap();
+    assert_eq!(code.user_code, "WDJB[2JMJHT");
+    assert_eq!(code.verification_uri, "https://music.example/device");
+    assert_eq!(
+        code.verification_uri_complete,
+        "https://music.example/device?user_code=WDJB"
+    );
+}
+
+#[tokio::test]
+async fn only_a_web_address_is_opened() {
+    for field in ["verification_uri", "verification_uri_complete"] {
+        for uri in [
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "vscode://x",
+            "-a Calculator",
+            "/device",
+        ] {
+            let mut answer = code();
+            answer[field] = json!(uri);
+            let refused = code_from(answer).await;
+            assert!(
+                matches!(refused, Err(ApiError::Http(200, _))),
+                "{uri}: {refused:?}"
+            );
+        }
+        let mut answer = code();
+        answer[field] = json!("http://nas.local:8080/device");
+        assert!(code_from(answer).await.is_ok());
+    }
 }
 
 #[tokio::test]

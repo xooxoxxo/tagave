@@ -9,7 +9,7 @@ use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue, RANGE,
     WWW_AUTHENTICATE,
 };
-use reqwest::{Method, Response, StatusCode, Url, redirect};
+use reqwest::{Method, Response, Url, redirect};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -105,16 +105,20 @@ impl Client {
         // these two fail only on an address without a host, where no request works
         let _ = base.set_username("");
         let _ = base.set_password(None);
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .redirect(redirect::Policy::none())
             .referer(false)
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .http2_keep_alive_interval(PING_INTERVAL)
             .http2_keep_alive_timeout(PING_TIMEOUT)
-            .user_agent(concat!("tagave-cli/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(net);
+            .user_agent(concat!("tagave-cli/", env!("CARGO_PKG_VERSION")));
+        // a proxy (http_proxy) reads a plain http request, credentials
+        // included; an https one it only tunnels
+        if base.scheme() != "https" {
+            http = http.no_proxy();
+        }
+        let http = http.build().map_err(net);
         Self(Arc::new(Inner {
             base,
             http,
@@ -434,28 +438,35 @@ impl Client {
             }
             return Ok(response);
         }
-        // tagave's 401 has no www-authenticate here; a proxy's own sign-in does
-        if status == StatusCode::UNAUTHORIZED && !response.headers().contains_key(WWW_AUTHENTICATE)
-        {
-            return Err(ApiError::Unauthorized);
-        }
-        Err(match (status.as_u16(), self.problem(response).await) {
-            (404, Some(detail)) if detail == "The player is not installed on this server" => {
+        let from_proxy = response.headers().contains_key(WWW_AUTHENTICATE);
+        let problem = self.problem(response).await;
+        Err(match (status.as_u16(), problem) {
+            // what every route here answers without a session; a proxy's 401
+            // says nothing about this terminal
+            (401, Some(problem))
+                if !from_proxy
+                    && problem.title == "Unauthorized"
+                    && problem.detail.as_deref() == Some("Authentication required") =>
+            {
+                ApiError::Unauthorized
+            }
+            (404, Some(problem))
+                if problem.detail.as_deref()
+                    == Some("The player is not installed on this server") =>
+            {
                 ApiError::NoPlayer
             }
-            (502, Some(detail)) => ApiError::PlayerServer(detail),
-            (status, detail) => ApiError::Http(status, detail.unwrap_or_default()),
+            (502, Some(problem)) => ApiError::PlayerServer(self.printable(problem)),
+            (status, problem) => {
+                let text = problem.map(|problem| self.printable(problem));
+                ApiError::Http(status, text.unwrap_or_default())
+            }
         })
     }
 
-    /// The line a tagave error (RFC 9457) explains itself with; `None` when
-    /// the answer is not one. Safe to print.
-    async fn problem(&self, mut response: Response) -> Option<String> {
-        #[derive(Deserialize)]
-        struct Problem {
-            title: String,
-            detail: Option<String>,
-        }
+    /// The error as tagave sends it (RFC 9457); `None` when the answer is not one.
+    async fn problem(&self, mut response: Response) -> Option<Problem> {
+        let status = response.status().as_u16();
         let mut body = Vec::new();
         let read = async {
             while let Ok(Some(chunk)) = response.chunk().await {
@@ -467,24 +478,25 @@ impl Client {
         };
         tokio::time::timeout(ERROR_BODY_TIMEOUT, read).await.ok()?;
         let problem: Problem = serde_json::from_slice(&body).ok()?;
+        (problem.status == status).then_some(problem)
+    }
+
+    /// The line an error explains itself with; empty when it holds a secret.
+    fn printable(&self, problem: Problem) -> String {
         let text = problem.detail.unwrap_or(problem.title);
         let creds = &self.0.creds;
-        let secrets = creds
+        let mut secrets = creds
             .token
             .iter()
-            .chain(creds.access.iter().map(|(_, secret)| secret));
-        if secrets
-            .map(|secret| secret.expose())
-            .any(|s| !s.is_empty() && text.contains(s))
-        {
-            return Some(String::new());
+            .chain(creds.access.iter().map(|(_, secret)| secret))
+            .map(|secret| secret.expose());
+        if secrets.any(|secret| !secret.is_empty() && text.contains(secret)) {
+            return String::new();
         }
-        Some(
-            text.chars()
-                .filter(|c| !c.is_control())
-                .take(ERROR_TEXT_MAX)
-                .collect(),
-        )
+        without_controls(&text)
+            .chars()
+            .take(ERROR_TEXT_MAX)
+            .collect()
     }
 
     /// The one place a request leaves from. Returns any answer except an
@@ -555,6 +567,18 @@ impl Client {
     }
 }
 
+#[derive(Deserialize)]
+struct Problem {
+    status: u16,
+    title: String,
+    detail: Option<String>,
+}
+
+/// Text from the server, safe to print on a terminal.
+pub(crate) fn without_controls(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// Where a redirect may go: the configured origin, when that is https.
 fn next_hop(configured: &Url, from: &Url, location: &str) -> Option<Url> {
     let to = from.join(location).ok()?;
@@ -582,7 +606,9 @@ pub(crate) async fn read_json<T: DeserializeOwned>(response: Response) -> Result
 
 fn offline(err: ApiError) -> ApiError {
     match err {
-        ApiError::Http(404, _) => ApiError::DeviceOffline,
+        ApiError::Http(404, detail) if detail == "That device is not online" => {
+            ApiError::DeviceOffline
+        }
         other => other,
     }
 }

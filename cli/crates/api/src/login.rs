@@ -3,13 +3,13 @@
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
+use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::time::Instant;
 
-use crate::client::read_json;
+use crate::client::{read_json, without_controls};
 use crate::{ApiError, Client, Secret};
 
 #[cfg(test)]
@@ -101,6 +101,7 @@ async fn login_with<F: Future<Output = ()>>(
                 interval = interval.saturating_add(STEP);
                 next = interval.max(retry_after);
             }
+            Poll::Failed { retry_after } => next = interval.saturating_add(STEP).max(retry_after),
         }
     }
 }
@@ -124,9 +125,9 @@ async fn request_code(client: &Client, terminal_name: &str) -> Result<DeviceCode
     }
     let answer: Answer = read_json(response).await?;
     Ok(DeviceCode {
-        user_code: answer.user_code,
-        verification_uri: answer.verification_uri,
-        verification_uri_complete: answer.verification_uri_complete,
+        user_code: without_controls(&answer.user_code),
+        verification_uri: web_address(&answer.verification_uri)?,
+        verification_uri_complete: web_address(&answer.verification_uri_complete)?,
         expires_in: Duration::from_secs(answer.expires_in).min(LONGEST),
         device_code: Secret::new(answer.device_code),
         interval: answer
@@ -136,11 +137,26 @@ async fn request_code(client: &Client, terminal_name: &str) -> Result<DeviceCode
     })
 }
 
+/// The person's browser opens it, so nothing but http and https passes.
+fn web_address(uri: &str) -> Result<String, ApiError> {
+    match without_controls(uri).parse::<Url>() {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url.into()),
+        _ => Err(ApiError::Http(
+            200,
+            "the sign-in page is not a web address".into(),
+        )),
+    }
+}
+
 enum Poll {
     Token(Secret),
     Pending,
-    /// Told to slow down, or the server did not answer properly.
+    /// From now on (`slow_down`, 429).
     SlowDown {
+        retry_after: Duration,
+    },
+    /// No proper answer: one longer wait.
+    Failed {
         retry_after: Duration,
     },
 }
@@ -154,32 +170,40 @@ async fn poll(client: &Client, device_code: &Secret) -> Result<Poll, LoginError>
     struct Refusal {
         error: String,
     }
-    let slow_down = |retry_after| Ok(Poll::SlowDown { retry_after });
+    let failed = || {
+        Ok(Poll::Failed {
+            retry_after: Duration::ZERO,
+        })
+    };
     let body =
         json!({ "grant_type": GRANT, "device_code": device_code.expose(), "client_id": CLIENT_ID });
     let response = match client.post_sign_in("/api/auth/device/token", &body).await {
-        Err(ApiError::Net(_)) => return slow_down(Duration::ZERO),
+        Err(ApiError::Net(_)) => return failed(),
         other => other?,
     };
     let status = response.status();
-    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-        return slow_down(retry_after(response.headers()));
+    let retry_after = retry_after(response.headers());
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Ok(Poll::SlowDown { retry_after });
+    }
+    if status.is_server_error() {
+        return Ok(Poll::Failed { retry_after });
     }
     if status.is_success() {
         return match read_json::<Granted>(response).await {
             Ok(granted) => Ok(Poll::Token(Secret::new(granted.access_token))),
-            Err(ApiError::Net(_)) => slow_down(Duration::ZERO),
+            Err(ApiError::Net(_)) => failed(),
             Err(err) => Err(err.into()),
         };
     }
     let refusal: Refusal = match read_json(response).await {
         Ok(refusal) => refusal,
-        Err(ApiError::Net(_)) => return slow_down(Duration::ZERO),
+        Err(ApiError::Net(_)) => return failed(),
         Err(_) => return Err(ApiError::Http(status.as_u16(), String::new()).into()),
     };
     match refusal.error.as_str() {
         "authorization_pending" => Ok(Poll::Pending),
-        "slow_down" => slow_down(Duration::ZERO),
+        "slow_down" => Ok(Poll::SlowDown { retry_after }),
         "access_denied" => Err(LoginError::Denied),
         "expired_token" => Err(LoginError::Expired),
         _ => Err(LoginError::Refused),

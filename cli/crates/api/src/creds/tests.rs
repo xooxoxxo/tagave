@@ -94,8 +94,8 @@ fn the_keychain_holds_the_token_and_the_access_secret() {
             .borrow()
             .contains_key("https://music.example")
     );
-    assert!(!place.file().exists());
     place.store().delete(&home()).unwrap();
+    assert!(!place.file().parent().unwrap().exists());
     assert_eq!(place.store().load(&home()), Ok(Creds::default()));
 }
 
@@ -107,13 +107,11 @@ fn without_a_keychain_a_private_file_holds_both() {
     let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&place.file()), 0o600);
     assert_eq!(mode(place.file().parent().unwrap()), 0o700);
-    // written whole: nothing else is left beside it
-    assert_eq!(
-        fs::read_dir(place.file().parent().unwrap())
-            .unwrap()
-            .count(),
-        1
-    );
+    // written whole: only the lock is left beside it
+    let names = fs::read_dir(place.file().parent().unwrap()).unwrap();
+    let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["credentials", "credentials.lock"]);
     place.store().delete(&home()).unwrap();
     assert!(!place.file().exists());
 }
@@ -137,14 +135,134 @@ fn a_locked_keychain_is_an_error_and_writes_no_file() {
     assert_eq!(place.store().delete(&home()), Err(CredsError::Locked));
 }
 
+fn other() -> Creds {
+    Creds {
+        token: Some(Secret::new("newer.sig")),
+        access: None,
+    }
+}
+
+/// The file is only written while no keychain is reachable, so its entry is
+/// the newer one.
 #[test]
-fn a_locked_keychain_hides_the_file_but_signing_out_empties_it() {
+fn the_file_wins_over_the_keychain() {
+    let place = Place::new(None);
+    place.store().save(&home(), &both()).unwrap();
+    place.vault.fault.set(Some(VaultError::NoBackend));
+    place.store().save(&home(), &other()).unwrap();
+    for fault in [None, Some(VaultError::Locked), Some(VaultError::NoBackend)] {
+        place.vault.fault.set(fault);
+        assert_eq!(place.store().load(&home()), Ok(other()), "{fault:?}");
+    }
+    place.vault.fault.set(None);
+    assert_eq!(place.store().save(&home(), &both()), Ok(Storage::Keychain));
+    assert_eq!(place.store().load(&home()), Ok(both()));
+}
+
+#[test]
+fn a_locked_keychain_keeps_the_file_on_save_and_signing_out_empties_it() {
     let place = Place::new(Some(VaultError::NoBackend));
     place.store().save(&home(), &both()).unwrap();
     place.vault.fault.set(Some(VaultError::Locked));
-    assert_eq!(place.store().load(&home()), Err(CredsError::Locked));
+    assert_eq!(
+        place.store().save(&home(), &other()),
+        Err(CredsError::Locked)
+    );
+    assert_eq!(place.store().load(&home()), Ok(both()));
     assert_eq!(place.store().delete(&home()), Err(CredsError::Locked));
     assert!(!place.file().exists());
+}
+
+/// The old file entry would win on the next load, so it goes first.
+#[test]
+fn a_save_that_cannot_clear_the_file_changes_nothing() {
+    let place = Place::new(Some(VaultError::NoBackend));
+    place.store().save(&home(), &both()).unwrap();
+    place.vault.fault.set(None);
+    let folder = place.file().parent().unwrap().to_path_buf();
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let saved = place.store().save(&home(), &other());
+    mode(0o700);
+    assert!(matches!(saved, Err(CredsError::File(_))), "{saved:?}");
+    assert!(place.vault.entries.borrow().is_empty());
+    assert_eq!(place.store().load(&home()), Ok(both()));
+}
+
+#[test]
+fn writers_at_once_keep_each_others_entries() {
+    let place = Place::new(None);
+    let server = |i: usize| url(&format!("https://music{i}.example"));
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let file = place.file();
+            scope.spawn(move || {
+                let vault = Fake {
+                    fault: Cell::new(Some(VaultError::NoBackend)),
+                    ..Fake::default()
+                };
+                let store = Store {
+                    vault: &vault,
+                    file,
+                };
+                for i in 0..5 {
+                    store.save(&server(writer * 5 + i), &both()).unwrap();
+                }
+            });
+        }
+    });
+    let kept = (0..40)
+        .filter(|i| place.store().load(&server(*i)) == Ok(both()))
+        .count();
+    assert_eq!(kept, 40);
+}
+
+#[test]
+fn the_lock_file_is_private_and_no_symlink() {
+    let place = Place::new(Some(VaultError::NoBackend));
+    let lock = place.file().with_file_name("credentials.lock");
+    place.store().save(&home(), &both()).unwrap();
+    let mode = lock
+        .metadata()
+        .map(|lock| lock.permissions().mode() & 0o777);
+    assert_eq!(mode.ok(), Some(0o600));
+
+    fs::remove_file(&lock).unwrap();
+    let target = place.dir.path().join("target");
+    symlink(&target, &lock).unwrap();
+    assert!(matches!(
+        place.store().save(&home(), &other()),
+        Err(CredsError::File(_))
+    ));
+    assert!(!target.exists());
+    assert_eq!(place.store().load(&home()), Ok(both()));
+}
+
+/// A crash before the rename leaves the new file behind, with a token in it.
+#[test]
+fn a_file_left_by_a_crash_is_removed() {
+    let left = |place: &Place| {
+        let left = place.file().with_file_name(".credentials.new");
+        fs::create_dir_all(left.parent().unwrap()).unwrap();
+        fs::write(&left, "token").unwrap();
+        left
+    };
+    let place = Place::new(Some(VaultError::NoBackend));
+    let file = left(&place);
+    place.store().save(&home(), &both()).unwrap();
+    assert!(!file.exists(), "after a save to the file");
+    assert_eq!(place.store().load(&home()), Ok(both()));
+
+    for fault in [None, Some(VaultError::NoBackend)] {
+        let place = Place::new(fault);
+        let file = left(&place);
+        place.store().delete(&home()).unwrap();
+        assert!(!file.exists(), "after a delete");
+    }
+    let place = Place::new(None);
+    let file = left(&place);
+    place.store().save(&home(), &both()).unwrap();
+    assert!(!file.exists(), "after a save to the keychain");
 }
 
 #[test]

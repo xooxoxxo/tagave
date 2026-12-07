@@ -5,8 +5,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{env, fmt, process};
+use std::{env, fmt};
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -91,13 +90,18 @@ pub fn load_creds(server: &Url) -> Result<Creds, CredsError> {
 }
 
 /// Replaces the credentials for a server. The file is used only when there is
-/// no keychain, never because one is locked.
+/// no keychain, never because one is locked. After an error the new ones are
+/// not saved.
 pub fn save_creds(server: &Url, c: &Creds) -> Result<Storage, CredsError> {
     system()?.save(server, c)
 }
 
 /// Removes the credentials for a server from the keychain and the file. When
 /// the keychain refuses, the file's are still removed.
+///
+/// Where no keychain is reachable (ssh into a Linux desktop), an entry saved
+/// there earlier stays behind. Once its session is signed out the server
+/// refuses it, and the next save or delete with the keychain replaces it.
 pub fn delete_creds(server: &Url) -> Result<(), CredsError> {
     system()?.delete(server)
 }
@@ -226,43 +230,50 @@ struct Store<'a> {
 }
 
 impl Store<'_> {
+    /// The file first: it is written only while no keychain is reachable, and
+    /// a later keychain save clears it, so its entry is the newer one.
     fn load(&self, server: &Url) -> Result<Creds, CredsError> {
         let account = account(server)?;
-        match self.vault.get(&account) {
-            Ok(Some(value)) => {
-                let saved: Saved = serde_json::from_str(&value).map_err(|_| CredsError::Damaged)?;
-                Ok(saved.into())
+        let saved: Saved = if let Some(entry) = self.read()?.remove(&account) {
+            entry.try_into().map_err(|_| CredsError::Damaged)?
+        } else {
+            match self.vault.get(&account) {
+                Ok(Some(value)) => serde_json::from_str(&value).map_err(|_| CredsError::Damaged)?,
+                Ok(None) | Err(VaultError::NoBackend) => return Ok(Creds::default()),
+                Err(err) => return Err(err.into()),
             }
-            // saved before this machine had a keychain, or it has none
-            Ok(None) | Err(VaultError::NoBackend) => match self.read()?.remove(&account) {
-                Some(entry) => {
-                    let saved: Saved = entry.try_into().map_err(|_| CredsError::Damaged)?;
-                    Ok(saved.into())
-                }
-                None => Ok(Creds::default()),
-            },
+        };
+        Ok(saved.into())
+    }
+
+    /// The file's old entry would win over the keychain's new one, so it goes
+    /// first: an error means the new credentials were not saved.
+    fn save(&self, server: &Url, c: &Creds) -> Result<Storage, CredsError> {
+        let account = account(server)?;
+        let saved = Saved::from(c);
+        if self.read()?.contains_key(&account) {
+            // clear it only for a keychain that answers
+            match self.vault.get(&account) {
+                Err(VaultError::NoBackend) => return self.save_to_file(account, saved),
+                Err(VaultError::Locked) => return Err(CredsError::Locked),
+                Ok(_) | Err(VaultError::Damaged) => {}
+            }
+        }
+        self.forget(&account)?;
+        let value = serde_json::to_string(&saved).map_err(|_| CredsError::Damaged)?;
+        match self.vault.set(&account, &value) {
+            Ok(()) => Ok(Storage::Keychain),
+            Err(VaultError::NoBackend) => self.save_to_file(account, saved),
             Err(err) => Err(err.into()),
         }
     }
 
-    fn save(&self, server: &Url, c: &Creds) -> Result<Storage, CredsError> {
-        let account = account(server)?;
-        let saved = Saved::from(c);
-        let value = serde_json::to_string(&saved).map_err(|_| CredsError::Damaged)?;
-        match self.vault.set(&account, &value) {
-            Ok(()) => {
-                self.forget(&account)?;
-                Ok(Storage::Keychain)
-            }
-            Err(VaultError::NoBackend) => {
-                let mut entries = self.read()?;
-                let entry = toml::Value::try_from(saved).map_err(|_| CredsError::Damaged)?;
-                entries.insert(account, entry);
-                self.write(&entries)?;
-                Ok(Storage::File)
-            }
-            Err(err) => Err(err.into()),
-        }
+    fn save_to_file(&self, account: String, saved: Saved) -> Result<Storage, CredsError> {
+        let entry = toml::Value::try_from(saved).map_err(|_| CredsError::Damaged)?;
+        self.change(|entries| {
+            entries.insert(account, entry);
+        })?;
+        Ok(Storage::File)
     }
 
     fn delete(&self, server: &Url) -> Result<(), CredsError> {
@@ -275,16 +286,51 @@ impl Store<'_> {
         }
     }
 
-    /// Takes one server out of the file, and the file away with the last one.
+    /// Takes one server out of the file, if there is a file.
     fn forget(&self, account: &str) -> Result<(), CredsError> {
-        let mut entries = self.read()?;
-        if entries.remove(account).is_none() {
+        let absent = |path: &Path| matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound);
+        if absent(&self.file) && absent(&self.unfinished()) {
             return Ok(());
         }
+        self.change(|entries| {
+            entries.remove(account);
+        })
+    }
+
+    /// Reads, changes and replaces the file while no other process does. The
+    /// lock is a file of its own, because the credentials file is replaced.
+    fn change(&self, edit: impl FnOnce(&mut toml::Table)) -> Result<(), CredsError> {
+        let folder = self.file.parent().unwrap_or(Path::new("/"));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .map_err(file_error)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.file.with_extension("lock"))
+            .map_err(file_error)?;
+        // held until `lock` is dropped
+        lock.lock().map_err(file_error)?;
+
+        // left by a crash, with a token in it: nobody else is writing now
+        remove(&self.unfinished())?;
+        let mut entries = self.read()?;
+        edit(&mut entries);
         if entries.is_empty() {
-            return fs::remove_file(&self.file).map_err(file_error);
+            remove(&self.file)
+        } else {
+            self.write(&entries)
         }
-        self.write(&entries)
+    }
+
+    /// The new file, until it is moved into place.
+    fn unfinished(&self) -> PathBuf {
+        self.file.with_file_name(".credentials.new")
     }
 
     /// Every server in the file; none when there is no file.
@@ -297,9 +343,6 @@ impl Store<'_> {
         match file {
             Ok(mut file) => file.read_to_string(&mut text).map_err(file_error)?,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(toml::Table::new()),
-            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
-                return Err(CredsError::File("is a symlink".into()));
-            }
             Err(err) => return Err(file_error(err)),
         };
         // the parser's message quotes the line
@@ -307,26 +350,16 @@ impl Store<'_> {
             .map_err(|_| CredsError::File("is not valid TOML".into()))
     }
 
-    /// Writes a new private file and moves it into place.
+    /// Writes a new private file and moves it into place. Under the lock.
     fn write(&self, entries: &toml::Table) -> Result<(), CredsError> {
-        let folder = self.file.parent().unwrap_or(Path::new("/"));
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)
-            .map_err(file_error)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let new = folder.join(format!(".credentials.{}.{now}", process::id()));
+        let new = self.unfinished();
         // create_new: fails on anything that is there, a symlink included
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&new);
-        let mut file = file.map_err(file_error)?;
+            .open(&new)
+            .map_err(file_error)?;
         file.write_all(entries.to_string().as_bytes())
             .and_then(|()| file.sync_all())
             .and_then(|()| fs::rename(&new, &self.file))
@@ -337,8 +370,19 @@ impl Store<'_> {
     }
 }
 
+/// Fine when there is none.
+fn remove(path: &Path) -> Result<(), CredsError> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(file_error(err)),
+        _ => Ok(()),
+    }
+}
+
 fn file_error(err: io::Error) -> CredsError {
-    CredsError::File(err.to_string())
+    CredsError::File(match err.raw_os_error() {
+        Some(libc::ELOOP) => "it or its lock file is a symlink".into(),
+        _ => err.to_string(),
+    })
 }
 
 /// The server's origin, `https://music.example`.
