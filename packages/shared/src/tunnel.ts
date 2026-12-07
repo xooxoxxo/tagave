@@ -39,7 +39,7 @@ export interface TunnelRun {
   log: UpdateLogLine[];
   /** Why the run failed or rolled back, in one sentence. */
   reason: string | null;
-  /** A roll back that did not put everything back (it kept the new token); `reason` says what. */
+  /** A roll back that did not put everything back (it kept the new token, or a check connector may still run); `reason` says what. */
   leftChanged: boolean;
   /** While a turn-off run waits at `confirm`: when it gives up and puts the tunnel back. Otherwise null. */
   confirmBy: string | null;
@@ -86,10 +86,12 @@ export interface TunnelView extends Partial<UpdaterTunnel> {
   passkeyOnlyPeople: number;
   /** Other active people with no password who sign in through the login service; it may refuse the new address's callback. */
   oidcOnlyPeople: number;
-  /** Active people with a phone password: phone apps can sign in at the public address. */
+  /** Active people with a phone password on the bundled player: phone apps can sign in at the public address. 0 without that player. */
   phonePeople: number;
-  /** The login service's sign-in button and "Anyone can join" are on: anyone it lets in joins. */
+  /** The login service's sign-in button and joining are on: anyone it lets in joins, or only `joinGroup`. */
   openJoining: boolean;
+  /** The login service's group that may join; null: no limit. */
+  joinGroup: string | null;
   /** Single sign-on is set up; its redirect address must change with the public address. */
   oidc: boolean;
   /** Why the page cannot offer the tunnel now, in one sentence; null when it can. */

@@ -21,6 +21,7 @@
  * answers 404 at /v1/tunnel is too old (`'old'`); one that does not answer
  * is `'unreachable'` (R11).
  */
+import { lookup } from 'node:dns/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { passkeysCanWork, readOidcSettingsView, stepUpMethods } from '@tagave/auth';
 import { checkTunnel } from '@tagave/doctor';
@@ -34,6 +35,7 @@ import { getAuthHandle } from '../../middleware/auth.js';
 import { RELEASE_REFUSED_TITLE, UPDATER_RESTARTING_TITLE, callUpdater, requireOwner, updaterUrl, type CallResult } from './updater.js';
 import { requireReprovedStepUp } from './stepUp.js';
 import { bringRelease } from './modules.js';
+import { backendFor } from '../../lib/player.js';
 
 // Owner only: requireOwner below. With the permission layer these are
 // 'GET /api/v1/tunnel' and 'POST /api/v1/tunnel/:action' → system.manage.
@@ -82,8 +84,10 @@ function refusal(reply: FastifyReply, res: Extract<CallResult<unknown>, { ok: fa
   throw new ApiError(502, 'Bad Gateway', res.error);
 }
 
-/** Active people other than `selfId` with no password, and everyone with a phone password. */
+/** Active people other than `selfId` with no password, and everyone with a phone password on the bundled player (the gateway serves no other). */
 async function people(selfId: string): Promise<Pick<TunnelView, 'passkeyOnlyPeople' | 'oidcOnlyPeople' | 'phonePeople'>> {
+  const player = backendFor({});
+  const playerKey = player?.managed === 'bundled' ? player.key : null;
   const [row] = await getAuthHandle().sql<Array<{ passkey_only: number; oidc_only: number; phone: number }>>`
     with others as (
       select exists (select 1 from auth_accounts a where a.user_id = u.id and a.provider_id = 'credential' and a.password is not null) as password,
@@ -96,7 +100,7 @@ async function people(selfId: string): Promise<Pick<TunnelView, 'passkeyOnlyPeop
            (select count(*)::int from others where not password and oidc) as oidc_only,
            (select count(distinct pu.user_id)::int
               from player_users pu join users u on u.id = pu.user_id
-             where pu.phone_password and pu.state = 'active' and u.disabled_at is null and u.removed_at is null) as phone`;
+             where pu.server_key = ${playerKey} and pu.phone_password and pu.state = 'active' and u.disabled_at is null and u.removed_at is null) as phone`;
   return { passkeyOnlyPeople: row?.passkey_only ?? 0, oidcOnlyPeople: row?.oidc_only ?? 0, phonePeople: row?.phone ?? 0 };
 }
 
@@ -155,7 +159,31 @@ function originOf(raw: string): string | null {
   }
 }
 
-export async function createTunnelRoutes(fastify: FastifyInstance) {
+/** An IP address as one spelling: lower case, no zone, an IPv4-mapped IPv6 one as IPv4. */
+const ip = (raw: string) => raw.toLowerCase().replace(/%.*$/, '').replace(/^::ffff:(?=\d+\.)/, '');
+
+/**
+ * The request came from cloudflared itself: its socket peer (never a
+ * forwarded address) is the compose service `tunnel`. No such name: no
+ * cloudflared runs. Throws a 502, which the page tries again, when Docker's
+ * DNS does not say.
+ */
+async function throughTunnel(request: FastifyRequest, addresses: TunnelAddresses): Promise<boolean> {
+  try {
+    const peer = ip(request.socket.remoteAddress ?? '');
+    return (await addresses()).some((a) => ip(a) === peer);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOTFOUND' || code === 'ENODATA') return false;
+    throw new ApiError(502, 'Bad Gateway', `Could not check how this page reached tagave (${code ?? 'no answer'})`);
+  }
+}
+
+type TunnelAddresses = () => Promise<string[]>;
+const composeTunnel: TunnelAddresses = async () => (await lookup('tunnel', { all: true })).map((a) => a.address);
+
+/** `tunnelAddresses`: the addresses of cloudflared's container (tests). */
+export async function createTunnelRoutes(fastify: FastifyInstance, { tunnelAddresses = composeTunnel }: { tunnelAddresses?: TunnelAddresses } = {}) {
   fastify.get('/tunnel', async (request: FastifyRequest, reply: FastifyReply) => {
     const user = requireOwner(request);
     const base = updaterUrl();
@@ -165,7 +193,7 @@ export async function createTunnelRoutes(fastify: FastifyInstance) {
       people(user.id),
       readOidcSettingsView(getAuthHandle().sql),
     ]);
-    const shared = { ...conn, ...who, oidc: oidcView !== null, openJoining: Boolean(oidcView?.enabled && oidcView.joinEnabled) };
+    const shared = { ...conn, ...who, oidc: oidcView !== null, openJoining: Boolean(oidcView?.enabled && oidcView.joinEnabled), joinGroup: oidcView?.joinGroup || null };
     if (state?.ok) return reply.send({ ...state.body, updater: true, ...shared, problem: null } satisfies TunnelView);
     // R2/R12: no (usable) updater: what the app's own environment says.
     const fromEnv = { on: Boolean(process.env['TAGAVE_TUNNEL_URL']?.trim()), publicUrl: process.env['PUBLIC_URL']?.trim() || null };
@@ -177,7 +205,7 @@ export async function createTunnelRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { action: string } }>('/tunnel/:action', async (request, reply) => {
     const user = requireOwner(request);
     const { action } = request.params;
-    if (action === 'confirm') return confirm(request, reply);
+    if (action === 'confirm') return confirm(request, reply, tunnelAddresses);
     if (action !== 'enable' && action !== 'disable') throw new ApiError(404, 'Not Found', 'No such tunnel action');
 
     const parsed = action === 'enable' ? tunnelEnableSchema.safeParse(request.body ?? {}) : tunnelDisableSchema.safeParse(request.body ?? {});
@@ -208,10 +236,11 @@ export async function createTunnelRoutes(fastify: FastifyInstance) {
 /**
  * R3: the owner signed in at the return address. Only a page there confirms
  * (its Origin header; no guess from the host), with a browser sign-in made
- * after the switch: that is the proof the address works. No step-up, since
- * the sign-in was just made.
+ * after the switch: that is the proof the address works. A return address
+ * that itself goes through the tunnel proves nothing: refused. No step-up,
+ * since the sign-in was just made.
  */
-async function confirm(request: FastifyRequest, reply: FastifyReply) {
+async function confirm(request: FastifyRequest, reply: FastifyReply, tunnelAddresses: TunnelAddresses) {
   const user = requireOwner(request);
   const parsed = tunnelConfirmSchema.safeParse(request.body ?? {});
   if (!parsed.success) return badField(reply, parsed.error);
@@ -224,9 +253,12 @@ async function confirm(request: FastifyRequest, reply: FastifyReply) {
   const switched = run.steps.find((s) => s.id === 'switch')?.finishedAt;
   if (!switched) throw new ApiError(409, 'Conflict', 'That run is not waiting for a sign-in');
   const from = originOf(request.headers.origin ?? '');
-  if (from === null || from !== originOf(run.publicUrl) || !(await newBrowserSignIn(request, switched))) {
-    throw new ApiError(403, 'Sign in again', `Sign in again at ${run.publicUrl}`);
+  const signInAgain = new ApiError(403, 'Sign in again', `Sign in again at ${run.publicUrl}`);
+  if (from === null || from !== originOf(run.publicUrl)) throw signInAgain;
+  if (await throughTunnel(request, tunnelAddresses)) {
+    throw new ApiError(403, 'Forbidden', `${run.publicUrl} goes through the tunnel you are turning off. Use an address that works without it.`);
   }
+  if (!(await newBrowserSignIn(request, switched))) throw signInAgain;
   const res = await callUpdater<{ run: TunnelRun }>(base, 'POST', '/v1/tunnel/confirm', { runId: run.id });
   if (!res.ok) return refusal(reply, res);
   request.log.info({ event: 'tunnel.confirm', userId: user.id, runId: run.id }, 'tunnel turn-off confirmed');

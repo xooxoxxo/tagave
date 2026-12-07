@@ -29,11 +29,13 @@ export interface StepUpDialogProps {
   methods: StepUpMethod[];
   /** The login service's name, for the `oidc` method. */
   oidcName?: string | null | undefined;
+  /** A recent sign-in is not enough: wait for the login service's re-verification itself. */
+  reprove?: boolean;
   onDone: () => void;
   onCancel: () => void;
 }
 
-export function StepUpDialog({ action, methods, oidcName, onDone, onCancel }: StepUpDialogProps) {
+export function StepUpDialog({ action, methods, oidcName, reprove = false, onDone, onCancel }: StepUpDialogProps) {
   const service = oidcName || 'your login service';
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -91,7 +93,7 @@ export function StepUpDialog({ action, methods, oidcName, onDone, onCancel }: St
       : undefined;
     try {
       if (method === 'passkey') await stepUpWithPasskey(ctrl.signal);
-      else if (method === 'oidc') await stepUpWithOidc(ctrl.signal);
+      else if (method === 'oidc') await stepUpWithOidc(ctrl.signal, reprove);
       else if (method === 'totp') await stepUpWithTotp(value, ctrl.signal);
       else await stepUpWithPassword(value, ctrl.signal);
       if (pending.current !== ctrl) return;

@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isLoopbackBind, normalizeTunnelAddress, tunnelTokenFrom, type TunnelRun, type TunnelView } from '@tagave/shared';
 import { api } from '../../lib/api/api';
-import { signOut } from '../../lib/auth/useAuth';
+import { AUTH_QUERY_KEY, signOut } from '../../lib/auth/useAuth';
 import { rememberSignedOutPage } from '../onboarding/connectReturn';
 
 export const tunnelKey = ['tunnel'] as const;
@@ -32,15 +32,39 @@ const statusOf = (err: unknown) => (err as ErrorLike)?.status;
 /** How often a page signed out during a run asks again. */
 export const SIGNED_OUT_POLL_MS = 15_000;
 
+/** How long after a run ended a page at the retired address still says where tagave went. */
+const MOVED_MS = 10 * 60_000;
+
+/**
+ * The address the last run seen moves tagave to, from a page at another one:
+ * while it runs, and for 10 minutes after it succeeded; null otherwise.
+ */
+export function movedAddress(data: TunnelView | undefined, origin: string, now = Date.now()): string | null {
+  const run = data?.run;
+  const here = originOf(origin);
+  if (!run || here === null || here === originOf(run.publicUrl)) return null;
+  const justDone = run.status === 'succeeded' && run.finishedAt !== null && now - Date.parse(run.finishedAt) < MOVED_MS;
+  return run.status === 'running' || justDone ? run.publicUrl : null;
+}
+
 /**
  * The address to sign in at when a poll answers 401 while the last run seen
  * was running, turning on or off: the app restarted on the run's address at
- * the switch (the last good poll may be from before it); null otherwise.
+ * the switch (the last good poll may be from before it), or just after it
+ * succeeded (movedAddress); null otherwise.
  */
-export function signedOutAddress(data: TunnelView | undefined, error: unknown): string | null {
+export function signedOutAddress(data: TunnelView | undefined, error: unknown, origin = '', now = Date.now()): string | null {
   if (statusOf(error) !== 401) return null;
   const run = data?.run;
-  return run && run.status === 'running' ? run.publicUrl : null;
+  return run?.status === 'running' ? run.publicUrl : movedAddress(data, origin, now);
+}
+
+/** A poll that works while /auth/me last failed (a roll back, or the app back up): the session is asked for again, so the shell comes back. */
+export function useSessionBack(polledAt: number): void {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (polledAt && queryClient.getQueryState(AUTH_QUERY_KEY)?.status === 'error') void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
+  }, [polledAt, queryClient]);
 }
 
 /** How often to ask again: 2 s while a run runs (or the app restarts under one), 15 s once signed out under a run, a minute otherwise. */
@@ -105,7 +129,7 @@ export function tunnelError(err: unknown): { field: 'publicUrl' | 'token' | null
   const detail = e?.detail?.trim() ?? '';
   if (e?.status === 400 && (e.field === 'publicUrl' || e.field === 'token')) return { field: e.field, text: detail || 'Not valid' };
   if (isSignInAgain(e)) return { field: null, text: detail };
-  if (e?.title && e.title !== 'Conflict' && e.title !== 'Bad Request' && e.title !== 'Bad Gateway' && detail) return { field: null, text: `${e.title}: ${detail}` };
+  if (e?.title && e.title !== 'Conflict' && e.title !== 'Bad Request' && e.title !== 'Bad Gateway' && e.title !== 'Forbidden' && detail) return { field: null, text: `${e.title}: ${detail}` };
   return { field: null, text: detail || e?.title || 'The tunnel could not be changed.' };
 }
 

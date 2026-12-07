@@ -22,6 +22,7 @@ export const OFF_VIEW: TunnelView = {
   oidcOnlyPeople: 0,
   phonePeople: 0,
   openJoining: false,
+  joinGroup: null,
   oidc: false,
   problem: null,
 };

@@ -6,14 +6,19 @@
  * sign-in comes back to Home in a new page load: the first signed-in answer
  * there goes on to the remembered page, once. Any other signed-in page
  * forgets it: it is reached, or no longer wanted.
+ *
+ * `movedTo`: a tunnel run moves (or just moved) tagave from this address to
+ * that one, so signing in here leads nowhere. Signed out then: Settings ›
+ * Remote access, which says where to sign in.
  */
 import { forgetReturnPath, rememberSignedOutPage, signInTarget, takeOidcReturn, type SignInTarget } from '../../features/onboarding/connectReturn';
+import { REMOTE_ACCESS_PATH } from '../../features/settings/useTunnel';
 
-export type AuthTarget = SignInTarget | { to: '/login' } | { to: '/onboarding' };
+export type AuthTarget = SignInTarget | { to: '/login' } | { to: '/onboarding' } | { to: typeof REMOTE_ACCESS_PATH };
 
 export function authRedirect(
   location: { pathname: string; href: string; search: unknown },
-  auth: { signedIn: boolean; signedOut: boolean },
+  auth: { signedIn: boolean; signedOut: boolean; movedTo?: string | null },
 ): AuthTarget | null {
   const { pathname } = location;
   const isAuthPage = pathname === '/login' || pathname === '/login/2fa' || pathname === '/setup';
@@ -23,6 +28,7 @@ export function authRedirect(
   const oidcReturn = takeOidcReturn();
 
   if (auth.signedOut && !isAuthPage && !isInvitePage) {
+    if (auth.movedTo) return pathname === REMOTE_ACCESS_PATH ? null : { to: REMOTE_ACCESS_PATH };
     rememberSignedOutPage(pathname, location.href, Date.now(), (location.search ?? {}) as { request?: unknown });
     return { to: '/login' };
   }

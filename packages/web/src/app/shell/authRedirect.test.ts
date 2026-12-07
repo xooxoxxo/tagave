@@ -24,9 +24,9 @@ async function load(at: string) {
   });
   await router.load();
   const go = async (to: Parameters<typeof router.navigate>[0]) => { await router.navigate(to); await router.load(); };
-  const shell = async (signedIn: boolean) => {
+  const shell = async (signedIn: boolean, movedTo: string | null = null) => {
     for (let i = 0; i < 5; i++) {
-      const target = authRedirect(router.state.location, { signedIn, signedOut: !signedIn });
+      const target = authRedirect(router.state.location, { signedIn, signedOut: !signedIn, movedTo });
       if (!target) break;
       await go(target as Parameters<typeof router.navigate>[0]);
     }
@@ -94,6 +94,19 @@ describe('authRedirect', () => {
     await (await load(PAGE)).shell(false);
     expectOidcReturn(Date.now() - 11 * 60_000);
     expect(await (await load('/')).shell(true)).toBe('/');
+  });
+
+  it('signed out under a tunnel run at the retired address: Remote access says where to sign in; /login and invites stay', async () => {
+    const to = 'https://music.example.com';
+    const tab = await load(PAGE);
+    expect(await tab.shell(false, to)).toBe(PAGE);
+    expect(rememberedReturnPath()).toBeNull();
+    expect(await (await load('/albums')).shell(false, to)).toBe(PAGE);
+    expect(await (await load('/login')).shell(false, to)).toBe('/login');
+    expect(await (await load('/invite/abc')).shell(false, to)).toBe('/invite/abc');
+    // a roll back brought the session back, or a fresh visit (no run known)
+    expect(await tab.shell(true)).toBe(PAGE);
+    expect(await (await load(PAGE)).shell(false)).toBe('/login');
   });
 
   it('a new account goes to onboarding; an invite link stays, signed in or out', async () => {

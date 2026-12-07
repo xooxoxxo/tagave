@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { tunnelEnableSchema, type TunnelView } from '@tagave/shared';
 import {
-  SIGNED_OUT_POLL_MS, confirmAt, confirmUntil, isSignInAgain, playerLocalDefault, postTunnelAction, rememberConfirmBy, signedOutAddress, toConfirm,
+  SIGNED_OUT_POLL_MS, confirmAt, confirmUntil, isSignInAgain, movedAddress, playerLocalDefault, postTunnelAction, rememberConfirmBy, signedOutAddress, toConfirm,
   tunnelBody, tunnelError, tunnelPollMs,
 } from './useTunnel';
 import { RemoteAccessView, TurnOffFields, routeHost, submitForm, tunnelChanges, turnOffAfter, turnOffInitial, type RemoteAccessViewProps } from './SettingsRemoteAccessPage';
@@ -112,6 +112,29 @@ describe('the tunnel is off', () => {
   });
 });
 
+describe('at the retired address', () => {
+  const running = { ...OFF_VIEW, run: tunnelRun('enable', 'switch') };
+  const ended = { ...ON_VIEW, run: tunnelRun('enable', 'verify', 'succeeded') };
+  const soon = Date.parse(ended.run.finishedAt!) + 60_000;
+
+  it('movedAddress: the run’s address while it runs and for 10 minutes after it succeeded, never at that address itself', () => {
+    expect(movedAddress(running, HOME, NOW)).toBe(PUBLIC);
+    expect(movedAddress(running, `${PUBLIC}:443`, NOW)).toBeNull();
+    expect(movedAddress(ended, HOME, soon)).toBe(PUBLIC);
+    expect(movedAddress(ended, HOME, soon + 10 * 60_000)).toBeNull();
+    expect(movedAddress({ ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back') }, HOME, soon)).toBeNull();
+    expect(movedAddress(undefined, HOME, NOW)).toBeNull();
+    expect(signedOutAddress(ended, { status: 401 }, HOME, soon)).toBe(PUBLIC);
+    expect(signedOutAddress(ended, { status: 502 }, HOME, soon)).toBeNull();
+  });
+
+  it('signed out after the run ended: where to sign in, and nothing that needs a session', () => {
+    const html = render({ view: ended, signedOut: PUBLIC });
+    expect(html).toContain(`href="${PUBLIC}/settings/remote-access"`);
+    expect(html).not.toMatch(/Replace token|Turn off</);
+  });
+});
+
 describe('the Changes list', () => {
   const texts = (view: TunnelView, origin = HOME, playerLocalOnly: boolean | null = true) =>
     tunnelChanges({ view, address: PUBLIC, origin, newToken: true, playerLocalOnly }).map((c) => `${c.before}${c.value ?? ''}${c.after ?? ''}`);
@@ -133,6 +156,9 @@ describe('the Changes list', () => {
     expect(all).toContain('3 people sign in through the login service only');
     expect(all).toContain(`Login service redirect URI: ${PUBLIC}/api/auth/callback/oidc`);
     expect(all).toContain('Login service: anyone it lets in joins');
+    const group = texts({ ...OFF_VIEW, oidc: true, openJoining: true, joinGroup: 'family' });
+    expect(group).toContain('Login service: people in family can join');
+    expect(group.join()).not.toContain('anyone');
   });
 
   it('the player port as it will be, and whether it changes; null: Replace token and Change address', () => {

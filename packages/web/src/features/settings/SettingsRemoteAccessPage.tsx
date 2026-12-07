@@ -28,7 +28,7 @@ import { RunLog, StepList, clock, useNow } from './InAppUpdate';
 import { useStepUpAction } from './users/useStepUpAction';
 import {
   originOf, playerLocalDefault, remoteAccessAt, signInAgain, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt,
-  useAutoConfirm, useTunnel, useTunnelAction, type TunnelActionInput,
+  useAutoConfirm, useSessionBack, useTunnel, useTunnelAction, type TunnelActionInput,
 } from './useTunnel';
 import runStyles from './InAppUpdate.module.css';
 import styles from './SettingsRemoteAccessPage.module.css';
@@ -91,7 +91,7 @@ export function tunnelChanges({ view, address, origin, newToken, playerLocalOnly
   if (moved && view.oidcOnlyPeople > 0) lines.push({ key: 'oidc-only', before: `${people(view.oidcOnlyPeople)} ${view.oidcOnlyPeople === 1 ? 'signs' : 'sign'} in through the login service only` });
   if (view.oidc && moved) lines.push({ key: 'oidc', before: 'Login service redirect URI: ', value: `${address}/api/auth/callback/oidc` });
   if (view.phonePeople > 0) lines.push({ key: 'phone', before: `Phone apps: ${people(view.phonePeople)} can sign in at `, value: address });
-  if (view.openJoining) lines.push({ key: 'joining', before: 'Login service: anyone it lets in joins' });
+  if (view.openJoining) lines.push({ key: 'joining', before: view.joinGroup ? `Login service: people in ${view.joinGroup} can join` : 'Login service: anyone it lets in joins' });
   if (view.playerOn) lines.push({ key: 'player-port', before: playerPort(view.playerBind, playerLocalOnly) });
   if (http && newToken) lines.push({ key: 'token', before: 'Tunnel token: sent over http on your network' });
   return lines;
@@ -590,7 +590,8 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
       <CloudflareGuide address={known} />
       <Commands address={example} />
     </>;
-  } else if (running) {
+  } else if (running || (signedOut && run)) {
+    // signed out, the actions lead nowhere
     body = runView;
   } else if (view.on) {
     body = <>
@@ -653,13 +654,15 @@ function writeDismissed(id: string): void {
 }
 
 export function SettingsRemoteAccessPage() {
-  const { data, error, isLoading } = useTunnel();
+  const { data, error, isLoading, dataUpdatedAt } = useTunnel();
+  useSessionBack(dataUpdatedAt);
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
-  const signedOut = signedOutAddress(data, error);
+  const signedOut = signedOutAddress(data, error, origin);
   const confirmBy = useLastConfirmBy(data?.run ?? null);
   const confirmError = useAutoConfirm(data, origin);
   const action = useTunnelAction();
-  const { run: stepUp, dialog } = useStepUpAction();
+  // the tunnel routes take a re-verification in this session, not a fresh sign-in (R5)
+  const { run: stepUp, dialog } = useStepUpAction({ reprove: true });
   const [editing, setEditing] = useState<'token' | 'address' | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [refusal, setRefusal] = useState<string | null>(null);

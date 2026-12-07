@@ -52,6 +52,8 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
   let tunnelStatus = 200;
   let tunnelBody: UpdaterTunnel;
   let readyStatus = 200;
+  /** The addresses of the compose service `tunnel`, as the confirm route looks them up. */
+  let tunnelAddresses: () => Promise<string[]>;
   let refuse: { status: number; body: Record<string, unknown> } | null = null;
   /** What the stand-in answers at GET /v1/modules (null: 404, an updater that never asks for a manifest). */
   let modulesView: { version: string; verified: boolean; problem: string | null } | null = null;
@@ -115,7 +117,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
 
     const stream = new Writable({ write(chunk, _enc, done) { logs.push(String(chunk)); done(); } });
     app = await buildAuthApp(handle, async (instance) => {
-      await instance.register(createTunnelRoutes, { prefix: '/api/v1' });
+      await instance.register(createTunnelRoutes, { prefix: '/api/v1', tunnelAddresses: () => tunnelAddresses() });
     }, undefined, { logger: { level: 'trace', stream, serializers: { req: requestSerializer } } });
     const setup = await app.inject({ method: 'POST', url: '/api/v1/auth/setup', headers: { origin: TEST_PUBLIC_URL }, payload: { email: EMAIL, password: PASSWORD, displayName: 'Owner', contactString: EMAIL } });
     expect(setup.statusCode).toBe(201);
@@ -126,6 +128,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
   beforeEach(async () => {
     received = [];
     refuse = null;
+    tunnelAddresses = async () => [];
     modulesView = null;
     tunnelStatus = 200;
     readyStatus = 200;
@@ -436,6 +439,28 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
       expect(posts()).toEqual([]);
     });
 
+    // Codex r2: a sign-in through the connector that is about to stop proves nothing
+    it('through the tunnel itself: refused for good, by the socket and not a forwarded address', async () => {
+      const from = (remoteAddress: string, extra: Record<string, string> = {}) =>
+        app.inject({ method: 'POST', url: '/api/v1/tunnel/confirm', remoteAddress, headers: headers(extra), payload: { runId: 'off1' } });
+      tunnelAddresses = async () => ['172.18.0.7', 'fd00:18::7'];
+      for (const peer of ['172.18.0.7', '::ffff:172.18.0.7', '::FFFF:172.18.0.7', 'FD00:18::7']) {
+        const res = await from(peer, { 'x-forwarded-for': '192.168.1.5' });
+        expect(res.json()).toMatchObject({ status: 403, title: 'Forbidden', detail: `${TEST_PUBLIC_URL} goes through the tunnel you are turning off. Use an address that works without it.` });
+      }
+      tunnelAddresses = async () => ['::ffff:172.18.0.7'];
+      expect((await from('172.18.0.7')).statusCode).toBe(403);
+      // Docker did not say: the page tries again
+      tunnelAddresses = async () => { throw Object.assign(new Error('queryA EAI_AGAIN tunnel'), { code: 'EAI_AGAIN' }); };
+      expect((await from('172.18.0.1')).json()).toMatchObject({ status: 502 });
+      expect(posts()).toEqual([]);
+      // no such name: cloudflared is not there
+      tunnelAddresses = async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND tunnel'), { code: 'ENOTFOUND' }); };
+      expect((await from('172.18.0.7')).statusCode).toBe(200);
+      tunnelAddresses = async () => ['172.18.0.7'];
+      expect((await from('172.18.0.1', { 'x-forwarded-for': '172.18.0.7' })).statusCode).toBe(200);
+    });
+
     it('another run, a turn-on run, or one still switching: 409', async () => {
       expect((await post('confirm', { runId: 'other' })).statusCode).toBe(409);
       switchedAt(-60_000, { id: 'on1', action: 'enable' });
@@ -468,7 +493,10 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
       }
       for (const id of [ids.oidc, ids.both]) await handle.sql`insert into auth_accounts (user_id, account_id, provider_id) values (${id}, ${randomUUID()}, 'oidc')`;
       for (const id of [ids.pw, ids.phone]) await handle.sql`insert into auth_accounts (user_id, account_id, provider_id, password) values (${id}, ${randomUUID()}, 'credential', 'hash')`;
+      const PLAYER = { TAGAVE_PLAYER_URL: 'http://player:4533', TAGAVE_PLAYER_USER: 'admin', TAGAVE_PLAYER_PASSWORD: 'x' };
+      Object.assign(process.env, PLAYER);
       await handle.sql`insert into player_users (user_id, server_key, username, password_sealed, source, phone_password, state) values
+        (${ids.oidc}, 'external:old', 'oi', 'x', 'managed', true, 'active'),
         (${ids.phone}, 'bundled', 'ph', 'x', 'managed', true, 'active'),
         (${ids.pw}, 'bundled', 'pw', 'x', 'managed', false, 'active'),
         (${ids.gone}, 'bundled', 'gone', 'x', 'managed', true, 'active')`;
@@ -477,13 +505,19 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
         const view = (await get()).json() as TunnelView;
         expect(view).toMatchObject({
           updater: true, on: true, publicUrl: 'https://music.example.com', tokenSavedAt: '2026-12-06T09:00:00.000Z',
-          connection: 'connected', passkeyOnlyPeople: 1, oidcOnlyPeople: 2, phonePeople: 1, oidc: true, openJoining: true, problem: null,
+          connection: 'connected', passkeyOnlyPeople: 1, oidcOnlyPeople: 2, phonePeople: 1, oidc: true, openJoining: true, joinGroup: null, problem: null,
         });
+        await handle.sql`update auth_oidc_config set join_group = 'family'`;
+        expect((await get()).json()).toMatchObject({ openJoining: true, joinGroup: 'family' });
+        // without the bundled player no phone app signs in here, whatever passwords are kept
+        delete process.env.TAGAVE_PLAYER_URL;
+        expect((await get()).json()).toMatchObject({ phonePeople: 0 });
         readyStatus = 503;
         expect((await get()).json()).toMatchObject({ connection: 'not_connected' });
         await handle.sql`update auth_oidc_config set join_enabled = false`;
         expect((await get()).json()).toMatchObject({ oidc: true, openJoining: false });
       } finally {
+        for (const k of Object.keys(PLAYER)) delete process.env[k];
         await handle.sql`delete from auth_oidc_config`;
         await handle.sql`delete from users where id in ${handle.sql(Object.values(ids))}`;
         await handle.sql`delete from auth_passkeys where user_id = ${ownerId}`;
