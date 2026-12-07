@@ -1,6 +1,6 @@
 //! `schema.json`, for scripts in other languages.
 
-use schemars::SchemaGenerator;
+use schemars::{Schema, SchemaGenerator};
 use serde_json::{Value, json};
 
 use crate::{Command, Event, EventBody, PROTOCOL_VERSION, Reply, Request};
@@ -26,4 +26,14 @@ pub fn schema() -> Value {
         "x-events": events,
         "$defs": types.take_definitions(true),
     })
+}
+
+/// Opens a string enum: the known values stay listed, any other string is
+/// valid too.
+pub(crate) fn open(schema: &mut Schema) {
+    let Some(Value::Array(mut values)) = schema.remove("oneOf") else {
+        panic!("an enum with described values has a oneOf");
+    };
+    values.push(json!({ "description": "Added later.", "type": "string" }));
+    schema.insert("anyOf".into(), values.into());
 }

@@ -17,7 +17,8 @@ pub enum Kind {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Choice {
-    /// The row's number, from 1. In a pick list, what `pick` takes.
+    /// The row's number, from 1. The exact reference is `kind`,
+    /// `id` and `title`, sent as `item`.
     pub n: u32,
     pub kind: Kind,
     /// `None` for an artist known only from tags.
@@ -67,7 +68,8 @@ pub struct TrackView {
     pub year: Option<i32>,
     pub track_no: Option<u32>,
     pub duration_ms: Option<u64>,
-    /// As the server gives it.
+    /// A path on the tagave server, resolved against its URL and fetched with
+    /// the same sign-in: `/api/v1/images/album/<id>`.
     pub cover_url: Option<String>,
 }
 
@@ -82,8 +84,10 @@ pub struct DeviceRef {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DeviceView {
-    /// Its number in the list, from 1. `on` and `devices.send` take it.
+    /// Its number in the list, from 1. `on` and `to` take it, but the numbers
+    /// change as devices come and go.
     pub n: u32,
+    /// `on` and `to` take it as the exact reference.
     pub id: String,
     pub name: String,
     pub online: bool,
@@ -119,7 +123,9 @@ pub struct Queued {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct QueueData {
-    /// 0 when there is no queue.
+    /// Changes when the entries or their order change, not when playback
+    /// moves on. 0 when there is no queue. The `revision` of `queue.remove`,
+    /// `queue.move` and `queue.jump`.
     pub revision: u64,
     /// The entry that plays, -1 for none.
     pub index: i32,

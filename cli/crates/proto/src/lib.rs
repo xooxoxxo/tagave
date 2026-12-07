@@ -13,8 +13,10 @@
 //!   events they don't know, so no type here denies unknown fields.
 //! - A new field needs a default (or is an `Option`), because an older peer
 //!   does not send it.
-//! - New [`ErrorCode`]s and [`TrackReason`]s are allowed: an older reader gets
-//!   `Unknown` and `Other`. [`Kind`] and [`PlayState`] are closed.
+//! - [`ErrorCode`] and [`TrackReason`] are open: an older reader gets `Unknown`
+//!   or `Other` for a value it doesn't know, and `schema.json` allows any
+//!   string. [`Kind`] and [`PlayState`] are closed: readers and the schema
+//!   refuse other values, so a new one needs a new protocol version.
 //!
 //! Positions and durations are milliseconds. Volume is 0 to 100. Queue indexes
 //! start at 0; the numbers people pick from a list (`n`, `pick`) start at 1.
@@ -106,8 +108,12 @@ impl Event {
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
-    /// With `ambiguous`: what the name could mean, best first. Send the
-    /// command again with `pick` set to a choice's `n`.
+    /// With `ambiguous`: what the query could mean, best first. To answer,
+    /// send the command again with the choice's `kind`, `id` and `title` as
+    /// `item`, in place of `kind`, `query`, `pick` and `first`.
+    ///
+    /// `ambiguous` with no choices is about the device name in `on` or `to`.
+    /// Send a device's `id` from `devices.list` instead.
     #[serde(default)]
     pub choices: Vec<Choice>,
 }
@@ -125,19 +131,25 @@ impl ErrorBody {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(transform = schema::open))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     /// The request's `v` is not the daemon's.
     Version,
-    /// The name has several matches; see `choices`.
+    /// The query or the device name has several matches; see
+    /// [`ErrorBody::choices`].
     Ambiguous,
     NotFound,
+    /// The answer to a command that needs the server, `status` included.
+    /// Sent to every subscriber as an `error` event when the sign-in ends.
     NotSignedIn,
     /// The server has no player.
     NoPlayer,
     DeviceOffline,
     /// The tagave server failed or did not answer.
     Server,
+    /// Something else got in first; nothing was done. On a queue command: the
+    /// entries changed since the `revision` sent. Read `queue.list` again.
     Busy,
     /// Unknown command, or arguments that are missing, malformed or out of
     /// range.
@@ -146,6 +158,7 @@ pub enum ErrorCode {
     OutputLost,
     /// A code newer than this reader. Never sent.
     #[serde(other)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     Unknown,
 }
 
@@ -193,7 +206,9 @@ impl Command {
             Value::Object(_) => request.args.clone(),
             _ => return Err(bad(&"args must be an object")),
         };
-        Self::from_value(name, args).map_err(|e| bad(&e))
+        let command = Self::from_value(name, args).map_err(|e| bad(&e))?;
+        command.check().map_err(|why| bad(&why))?;
+        Ok(command)
     }
 }
 

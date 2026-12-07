@@ -248,6 +248,18 @@ fn reply_data_round_trips() {
         json!({"key": "library", "value": null}),
     );
     round_trip(
+        SubscribeData::new(&[EventName::State]),
+        json!({"events": ["state"]}),
+    );
+    assert_eq!(
+        ItemRef::from(&choice()),
+        ItemRef {
+            kind: Kind::Album,
+            id: Some("a1".into()),
+            title: "Blue".into(),
+        }
+    );
+    round_trip(
         OutputsData {
             outputs: vec![OutputView {
                 name: "USB DAC".into(),
@@ -273,19 +285,21 @@ fn every_command_round_trips() {
         on: Some("kitchen".into()),
     };
     let add = |next| QueueAddArgs {
-        kind: Kind::Artist,
+        item: None,
+        kind: Some(Kind::Artist),
         query: words("nina simone"),
         next,
         pick: None,
         first: true,
     };
-    let add_json = |next: bool| json!({"kind": "artist", "query": ["nina", "simone"], "next": next, "pick": null, "first": true});
+    let add_json = |next: bool| json!({"item": null, "kind": "artist", "query": ["nina", "simone"], "next": next, "pick": null, "first": true});
     let on = json!({"on": "kitchen"});
     let cases = [
         ("status", Command::Status(Empty {}), json!({})),
         (
             "play",
             Command::Play(PlayArgs {
+                item: None,
                 kind: Some(Kind::Album),
                 query: words("kind of blue"),
                 shuffle: true,
@@ -293,7 +307,7 @@ fn every_command_round_trips() {
                 pick: Some(3),
                 first: false,
             }),
-            json!({"kind": "album", "query": ["kind", "of", "blue"], "shuffle": true,
+            json!({"item": null, "kind": "album", "query": ["kind", "of", "blue"], "shuffle": true,
                    "on": "kitchen", "pick": 3, "first": false}),
         ),
         ("pause", Command::Pause(target()), on.clone()),
@@ -324,18 +338,26 @@ fn every_command_round_trips() {
             "queue.remove",
             Command::QueueRemove(QueueRemoveArgs {
                 indexes: vec![0, 4],
+                revision: Some(4),
             }),
-            json!({"indexes": [0, 4]}),
+            json!({"indexes": [0, 4], "revision": 4}),
         ),
         (
             "queue.move",
-            Command::QueueMove(QueueMoveArgs { from: 4, to: 0 }),
-            json!({"from": 4, "to": 0}),
+            Command::QueueMove(QueueMoveArgs {
+                from: 4,
+                to: 0,
+                revision: None,
+            }),
+            json!({"from": 4, "to": 0, "revision": null}),
         ),
         (
             "queue.jump",
-            Command::QueueJump(QueueJumpArgs { index: 2 }),
-            json!({"index": 2}),
+            Command::QueueJump(QueueJumpArgs {
+                index: 2,
+                revision: None,
+            }),
+            json!({"index": 2, "revision": null}),
         ),
         ("queue.clear", Command::QueueClear(Empty {}), json!({})),
         (
@@ -380,9 +402,7 @@ fn every_command_round_trips() {
         ("quit", Command::Quit(Empty {}), json!({})),
         (
             "subscribe",
-            Command::Subscribe(SubscribeArgs {
-                events: vec![EventName::State, EventName::Underrun],
-            }),
+            Command::Subscribe(SubscribeArgs::new(&[EventName::State, EventName::Underrun])),
             json!({"events": ["state", "underrun"]}),
         ),
     ];
@@ -591,11 +611,9 @@ fn arguments_may_be_left_out() {
         ))
         .unwrap(),
         Command::QueueAdd(QueueAddArgs {
-            kind: Kind::Track,
+            kind: Some(Kind::Track),
             query: vec!["so what".into()],
-            next: false,
-            pick: None,
-            first: false,
+            ..Default::default()
         })
     );
 }
@@ -651,7 +669,7 @@ fn bad_arguments_are_refused() {
     refused("queue.remove", json!({"indexes": []}));
     refused("queue.remove", json!({"indexes": [-1]}));
     refused("queue.jump", json!({"index": -1}));
-    refused("subscribe", json!({"events": ["state", "beat"]}));
+    refused("subscribe", json!({"events": ["beat"]}));
     refused("subscribe", json!({"events": []}));
 }
 

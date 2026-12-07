@@ -14,7 +14,7 @@
           "$ref": "#/$defs/Kind"
         },
         "n": {
-          "description": "The row's number, from 1. In a pick list, what `pick` takes.",
+          "description": "The row's number, from 1. The exact reference is `kind`,\n`id` and `title`, sent as `item`.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -115,10 +115,11 @@
           "type": "boolean"
         },
         "id": {
+          "description": "`on` and `to` take it as the exact reference.",
           "type": "string"
         },
         "n": {
-          "description": "Its number in the list, from 1. `on` and `devices.send` take it.",
+          "description": "Its number in the list, from 1. `on` and `to` take it, but the numbers\nchange as devices come and go.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -168,7 +169,7 @@
       "properties": {
         "choices": {
           "default": [],
-          "description": "With `ambiguous`: what the name could mean, best first. Send the\ncommand again with `pick` set to a choice's `n`.",
+          "description": "With `ambiguous`: what the query could mean, best first. To answer,\nsend the command again with the choice's `kind`, `id` and `title` as\n`item`, in place of `kind`, `query`, `pick` and `first`.\n\n`ambiguous` with no choices is about the device name in `on` or `to`.\nSend a device's `id` from `devices.list` instead.",
           "items": {
             "$ref": "#/$defs/Choice"
           },
@@ -188,13 +189,11 @@
       "type": "object"
     },
     "ErrorCode": {
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "not_found",
-            "not_signed_in",
-            "device_offline",
-            "busy"
+            "device_offline"
           ],
           "type": "string"
         },
@@ -205,7 +204,12 @@
         },
         {
           "const": "ambiguous",
-          "description": "The name has several matches; see `choices`.",
+          "description": "The query or the device name has several matches; see\n[`ErrorBody::choices`].",
+          "type": "string"
+        },
+        {
+          "const": "not_signed_in",
+          "description": "The answer to a command that needs the server, `status` included.\nSent to every subscriber as an `error` event when the sign-in ends.",
           "type": "string"
         },
         {
@@ -219,6 +223,11 @@
           "type": "string"
         },
         {
+          "const": "busy",
+          "description": "Something else got in first; nothing was done. On a queue command: the\nentries changed since the `revision` sent. Read `queue.list` again.",
+          "type": "string"
+        },
+        {
           "const": "bad_args",
           "description": "Unknown command, or arguments that are missing, malformed or out of\nrange.",
           "type": "string"
@@ -229,8 +238,7 @@
           "type": "string"
         },
         {
-          "const": "unknown",
-          "description": "A code newer than this reader. Never sent.",
+          "description": "Added later.",
           "type": "string"
         }
       ]
@@ -256,18 +264,6 @@
       ],
       "type": "object"
     },
-    "EventName": {
-      "description": "The `event` of an [`Event`](crate::Event), and what `subscribe` takes.",
-      "enum": [
-        "state",
-        "track",
-        "queue",
-        "devices",
-        "underrun",
-        "error"
-      ],
-      "type": "string"
-    },
     "FindArgs": {
       "description": "A loose name to look up, without playing it.",
       "properties": {
@@ -292,6 +288,29 @@
       },
       "required": [
         "query"
+      ],
+      "type": "object"
+    },
+    "ItemRef": {
+      "description": "Exactly one thing to play, as a [`Choice`] showed it.",
+      "properties": {
+        "id": {
+          "description": "May be null only for an artist (one known only from tags). The artist\nis then the one whose name is exactly `title`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title"
       ],
       "type": "object"
     },
@@ -333,12 +352,24 @@
       "type": "object"
     },
     "PlayArgs": {
-      "description": "What to play. With no `query`: resume.",
+      "description": "What to play: an `item`, or a loose name in `query`. With neither, resume;\nthen only `on` may be set.",
       "properties": {
         "first": {
           "default": false,
           "description": "Plays the best match without asking.",
           "type": "boolean"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Not together with `kind`, `query`, `pick` or `first`."
         },
         "kind": {
           "anyOf": [
@@ -354,7 +385,7 @@
         },
         "on": {
           "default": null,
-          "description": "The device to play on: a loose name, its `n` in `devices.list`, or\n`here`. Left out: a query plays on this machine.",
+          "description": "The device to play on. Tried in this order: exactly a device's `id`,\nits `n` in `devices.list`, `here` (this machine), a loose name. Not\nblank. Left out: an item or a query plays on this machine.",
           "type": [
             "string",
             "null"
@@ -362,7 +393,7 @@
         },
         "pick": {
           "default": null,
-          "description": "Plays this choice of an ambiguous name. Wins over `first`.",
+          "description": "Plays this row of what the name matches now. To play a row that was\nshown earlier, send it as `item`. Wins over `first`.",
           "format": "uint32",
           "maximum": 9,
           "minimum": 1,
@@ -423,15 +454,35 @@
       "type": "string"
     },
     "QueueAddArgs": {
-      "description": "What to add to the queue.",
+      "description": "What to add to the queue: an `item`, or a `kind` and a `query`.",
       "properties": {
         "first": {
           "default": false,
           "description": "As in [`PlayArgs::first`].",
           "type": "boolean"
         },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As in [`PlayArgs::item`]."
+        },
         "kind": {
-          "$ref": "#/$defs/Kind"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Kind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "next": {
           "default": false,
@@ -450,18 +501,14 @@
           ]
         },
         "query": {
+          "default": [],
           "description": "The words of a loose name.",
           "items": {
             "type": "string"
           },
-          "minItems": 1,
           "type": "array"
         }
       },
-      "required": [
-        "kind",
-        "query"
-      ],
       "type": "object"
     },
     "QueueData": {
@@ -478,7 +525,7 @@
           "type": "array"
         },
         "revision": {
-          "description": "0 when there is no queue.",
+          "description": "Changes when the entries or their order change, not when playback\nmoves on. 0 when there is no queue. The `revision` of `queue.remove`,\n`queue.move` and `queue.jump`.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -492,9 +539,10 @@
       "type": "object"
     },
     "QueueEvent": {
-      "description": "The queue changed; `queue.list` has its entries.",
+      "description": "The queue's entries changed; `queue.list` has them.",
       "properties": {
         "revision": {
+          "description": "As in [`QueueData::revision`](crate::QueueData::revision).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -511,6 +559,15 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "revision": {
+          "description": "As in [`QueueRemoveArgs::revision`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -524,6 +581,15 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "revision": {
+          "description": "As in [`QueueRemoveArgs::revision`].",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "to": {
           "description": "The entry's index after the move.",
@@ -549,6 +615,15 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "revision": {
+          "description": "The [`QueueData::revision`](crate::QueueData::revision) the indexes\ncome from. If the entries changed since, nothing is done and the answer\nis the error `busy`. Left out: no check.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -690,6 +765,7 @@
     "SeekArgs": {
       "properties": {
         "on": {
+          "default": null,
           "description": "As in [`TargetArgs::on`].",
           "type": [
             "string",
@@ -706,7 +782,7 @@
       "type": "object"
     },
     "SeekTo": {
-      "description": "Milliseconds: `{\"abs\": 90000}` or `{\"rel\": -10000}`.",
+      "description": "Milliseconds, at most 24 hours: `{\"abs\": 90000}` or `{\"rel\": -10000}`.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -714,6 +790,7 @@
           "properties": {
             "abs": {
               "format": "uint64",
+              "maximum": 86400000,
               "minimum": 0,
               "type": "integer"
             }
@@ -729,6 +806,8 @@
           "properties": {
             "rel": {
               "format": "int64",
+              "maximum": 86400000,
+              "minimum": -86400000,
               "type": "integer"
             }
           },
@@ -742,7 +821,7 @@
     "SendArgs": {
       "properties": {
         "to": {
-          "description": "As in [`PlayArgs::on`].",
+          "description": "A device, as in [`PlayArgs::on`].",
           "type": "string"
         }
       },
@@ -806,11 +885,26 @@
     "SubscribeArgs": {
       "properties": {
         "events": {
-          "description": "At least one. An event this daemon does not have is refused.",
+          "description": "[`EventName`]s, at least one that this daemon has. Names it does not\nhave are skipped; the reply lists the others.\n\nWhen the daemon is signed out, every subscriber gets the `error` event\n`not_signed_in`, whether or not it asked for `error`.",
           "items": {
-            "$ref": "#/$defs/EventName"
+            "type": "string"
           },
           "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "type": "object"
+    },
+    "SubscribeData": {
+      "description": "The events this connection now gets.",
+      "properties": {
+        "events": {
+          "items": {
+            "type": "string"
+          },
           "type": "array"
         }
       },
@@ -823,6 +917,7 @@
       "description": "Which device to act on.",
       "properties": {
         "on": {
+          "default": null,
           "description": "As in [`PlayArgs::on`]. Left out: the device that plays.",
           "type": [
             "string",
@@ -861,8 +956,7 @@
       "type": "object"
     },
     "TrackReason": {
-      "description": "Why the track changed.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "next",
@@ -894,8 +988,13 @@
           "const": "other",
           "description": "Anything else, a reason newer than this reader included.",
           "type": "string"
+        },
+        {
+          "description": "Added later.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "Why the track changed."
     },
     "TrackView": {
       "properties": {
@@ -906,7 +1005,7 @@
           "type": "string"
         },
         "cover_url": {
-          "description": "As the server gives it.",
+          "description": "A path on the tagave server, resolved against its URL and fetched with\nthe same sign-in: `/api/v1/images/album/<id>`.",
           "type": [
             "string",
             "null"
@@ -991,6 +1090,7 @@
     "VolumeArgs": {
       "properties": {
         "on": {
+          "default": null,
           "description": "As in [`TargetArgs::on`].",
           "type": [
             "string",
@@ -1175,6 +1275,9 @@
     "subscribe": {
       "args": {
         "$ref": "#/$defs/SubscribeArgs"
+      },
+      "reply": {
+        "$ref": "#/$defs/SubscribeData"
       }
     },
     "toggle": {

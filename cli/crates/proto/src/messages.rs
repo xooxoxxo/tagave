@@ -11,10 +11,12 @@ macro_rules! messages {
         $( $wire:literal => $Variant:ident($Data:ty) $(-> $Reply:ident)?, )+
     ) => {
         $(#[$names_meta])*
-        #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-        #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub enum $Name {
-            $( #[serde(rename = $wire)] $Variant, )+
+            $(
+                #[doc = concat!("`", $wire, "`")]
+                $Variant,
+            )+
         }
 
         impl $Name {

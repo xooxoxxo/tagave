@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
-use crate::{EventName, Kind, percent};
+use crate::{Choice, EventName, Kind, percent};
 
 messages! {
     /// The `cmd` of a [`Request`](crate::Request).
@@ -36,32 +36,62 @@ messages! {
     "config.set" => ConfigSet(ConfigSetArgs),
     "outputs.list" => OutputsList(Empty) -> OutputsData,
     "quit" => Quit(Empty),
-    "subscribe" => Subscribe(SubscribeArgs),
+    "subscribe" => Subscribe(SubscribeArgs) -> SubscribeData,
 }
 
 /// The most choices a pick list holds, so the highest `pick`.
 pub const MAX_CHOICES: u32 = 9;
+
+/// The furthest a seek goes, 24 hours in milliseconds: the server's limit.
+pub const MAX_SEEK_MS: u32 = 24 * 3600 * 1000;
 
 /// No arguments, or no event data, yet. An object, so fields can be added.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Empty {}
 
-/// What to play. With no `query`: resume.
+/// Exactly one thing to play, as a [`Choice`] showed it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ItemRef {
+    pub kind: Kind,
+    /// May be null only for an artist (one known only from tags). The artist
+    /// is then the one whose name is exactly `title`.
+    pub id: Option<String>,
+    pub title: String,
+}
+
+impl From<&Choice> for ItemRef {
+    fn from(choice: &Choice) -> Self {
+        Self {
+            kind: choice.kind,
+            id: choice.id.clone(),
+            title: choice.title.clone(),
+        }
+    }
+}
+
+/// What to play: an `item`, or a loose name in `query`. With neither, resume;
+/// then only `on` may be set.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct PlayArgs {
+    /// Not together with `kind`, `query`, `pick` or `first`.
+    pub item: Option<ItemRef>,
     /// Left out: the best match across albums, artists and playlists.
     pub kind: Option<Kind>,
     /// The words of a loose name.
     #[serde(deserialize_with = "optional_words")]
     pub query: Vec<String>,
     pub shuffle: bool,
-    /// The device to play on: a loose name, its `n` in `devices.list`, or
-    /// `here`. Left out: a query plays on this machine.
+    /// The device to play on. Tried in this order: exactly a device's `id`,
+    /// its `n` in `devices.list`, `here` (this machine), a loose name. Not
+    /// blank. Left out: an item or a query plays on this machine.
+    #[serde(deserialize_with = "device")]
     pub on: Option<String>,
-    /// Plays this choice of an ambiguous name. Wins over `first`.
+    /// Plays this row of what the name matches now. To play a row that was
+    /// shown earlier, send it as `item`. Wins over `first`.
     #[serde(deserialize_with = "pick")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MAX_CHOICES)))]
     pub pick: Option<u32>,
@@ -74,6 +104,7 @@ pub struct PlayArgs {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TargetArgs {
     /// As in [`PlayArgs::on`]. Left out: the device that plays.
+    #[serde(default, deserialize_with = "device")]
     pub on: Option<String>,
 }
 
@@ -82,18 +113,27 @@ pub struct TargetArgs {
 pub struct SeekArgs {
     pub to: SeekTo,
     /// As in [`TargetArgs::on`].
+    #[serde(default, deserialize_with = "device")]
     pub on: Option<String>,
 }
 
-/// Milliseconds: `{"abs": 90000}` or `{"rel": -10000}`.
+/// Milliseconds, at most 24 hours: `{"abs": 90000}` or `{"rel": -10000}`.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SeekTo {
     /// From the start of the track.
-    Abs(u64),
+    Abs(
+        #[serde(deserialize_with = "seek_abs")]
+        #[cfg_attr(feature = "schema", schemars(range(max = MAX_SEEK_MS)))]
+        u64,
+    ),
     /// From the current position.
-    Rel(i64),
+    Rel(
+        #[serde(deserialize_with = "seek_rel")]
+        #[cfg_attr(feature = "schema", schemars(range(min = -i64::from(MAX_SEEK_MS), max = MAX_SEEK_MS)))]
+        i64,
+    ),
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -101,6 +141,7 @@ pub enum SeekTo {
 pub struct VolumeArgs {
     pub to: VolTo,
     /// As in [`TargetArgs::on`].
+    #[serde(default, deserialize_with = "device")]
     pub on: Option<String>,
 }
 
@@ -119,25 +160,25 @@ pub enum VolTo {
     Rel(i8),
 }
 
-/// What to add to the queue.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+/// What to add to the queue: an `item`, or a `kind` and a `query`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
 pub struct QueueAddArgs {
-    pub kind: Kind,
+    /// As in [`PlayArgs::item`].
+    pub item: Option<ItemRef>,
+    pub kind: Option<Kind>,
     /// The words of a loose name.
-    #[serde(deserialize_with = "words")]
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    #[serde(deserialize_with = "optional_words")]
     pub query: Vec<String>,
     /// Plays it next instead of last. `queue.next` always does, whatever this
     /// says.
-    #[serde(default)]
     pub next: bool,
     /// As in [`PlayArgs::pick`].
-    #[serde(default, deserialize_with = "pick")]
+    #[serde(deserialize_with = "pick")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MAX_CHOICES)))]
     pub pick: Option<u32>,
     /// As in [`PlayArgs::first`].
-    #[serde(default)]
     pub first: bool,
 }
 
@@ -148,6 +189,10 @@ pub struct QueueRemoveArgs {
     #[serde(deserialize_with = "non_empty")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub indexes: Vec<u32>,
+    /// The [`QueueData::revision`](crate::QueueData::revision) the indexes
+    /// come from. If the entries changed since, nothing is done and the answer
+    /// is the error `busy`. Left out: no check.
+    pub revision: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,12 +201,16 @@ pub struct QueueMoveArgs {
     pub from: u32,
     /// The entry's index after the move.
     pub to: u32,
+    /// As in [`QueueRemoveArgs::revision`].
+    pub revision: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct QueueJumpArgs {
     pub index: u32,
+    /// As in [`QueueRemoveArgs::revision`].
+    pub revision: Option<u64>,
 }
 
 /// A loose name to look up, without playing it.
@@ -178,7 +227,8 @@ pub struct FindArgs {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SendArgs {
-    /// As in [`PlayArgs::on`].
+    /// A device, as in [`PlayArgs::on`].
+    #[serde(deserialize_with = "some_device")]
     pub to: String,
 }
 
@@ -200,10 +250,89 @@ pub struct ConfigSetArgs {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SubscribeArgs {
-    /// At least one. An event this daemon does not have is refused.
-    #[serde(deserialize_with = "non_empty")]
+    /// [`EventName`]s, at least one that this daemon has. Names it does not
+    /// have are skipped; the reply lists the others.
+    ///
+    /// When the daemon is signed out, every subscriber gets the `error` event
+    /// `not_signed_in`, whether or not it asked for `error`.
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub events: Vec<EventName>,
+    pub events: Vec<String>,
+}
+
+impl SubscribeArgs {
+    pub fn new(events: &[EventName]) -> Self {
+        Self {
+            events: names(events),
+        }
+    }
+
+    /// The events asked for that this daemon has, each once.
+    pub fn accepted(&self) -> Vec<EventName> {
+        let asked = |name: &EventName| self.events.iter().any(|event| event == name.as_str());
+        EventName::ALL.iter().copied().filter(asked).collect()
+    }
+}
+
+/// The events this connection now gets.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SubscribeData {
+    pub events: Vec<String>,
+}
+
+impl SubscribeData {
+    pub fn new(accepted: &[EventName]) -> Self {
+        Self {
+            events: names(accepted),
+        }
+    }
+}
+
+fn names(events: &[EventName]) -> Vec<String> {
+    events.iter().map(|name| name.as_str().into()).collect()
+}
+
+impl Command {
+    /// The rules that span several arguments.
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Play(args) => {
+                let named = args.kind.is_some() || args.pick.is_some() || args.first;
+                match &args.item {
+                    Some(item) => check_item(item, named || !args.query.is_empty()),
+                    None if args.query.is_empty() && (named || args.shuffle) => {
+                        Err("needs an item or a query")
+                    }
+                    None => Ok(()),
+                }
+            }
+            Self::QueueAdd(args) | Self::QueueNext(args) => {
+                let named = args.kind.is_some() || args.pick.is_some() || args.first;
+                match &args.item {
+                    Some(item) => check_item(item, named || !args.query.is_empty()),
+                    None if args.kind.is_none() || args.query.is_empty() => {
+                        Err("needs an item, or a kind and a query")
+                    }
+                    None => Ok(()),
+                }
+            }
+            Self::Subscribe(args) if args.accepted().is_empty() => Err("events: none known"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `named`: the arguments of a loose name are there too.
+fn check_item(item: &ItemRef, named: bool) -> Result<(), &'static str> {
+    if named {
+        return Err("item: not together with kind, query, pick or first");
+    }
+    match &item.id {
+        Some(id) if id.trim().is_empty() => Err("item: blank id"),
+        None if item.kind != Kind::Artist => Err("item: only an artist may have no id"),
+        None if item.title.trim().is_empty() => Err("item: blank title"),
+        _ => Ok(()),
+    }
 }
 
 fn non_empty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
@@ -241,4 +370,36 @@ fn pick<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
         ))),
         _ => Ok(pick),
     }
+}
+
+fn device<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let device = Option::<String>::deserialize(d)?;
+    match device {
+        Some(name) if name.trim().is_empty() => Err(D::Error::custom("device: blank")),
+        _ => Ok(device),
+    }
+}
+
+fn some_device<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    device(d)?.ok_or_else(|| D::Error::custom("device: missing"))
+}
+
+fn seek_abs<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let ms = u64::deserialize(d)?;
+    if ms > u64::from(MAX_SEEK_MS) {
+        return Err(D::Error::custom(format!(
+            "seek: 0 to {MAX_SEEK_MS} ms, got {ms}"
+        )));
+    }
+    Ok(ms)
+}
+
+fn seek_rel<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let ms = i64::deserialize(d)?;
+    if ms.unsigned_abs() > u64::from(MAX_SEEK_MS) {
+        return Err(D::Error::custom(format!(
+            "seek: at most {MAX_SEEK_MS} ms either way, got {ms}"
+        )));
+    }
+    Ok(ms)
 }

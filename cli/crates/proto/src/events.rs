@@ -31,6 +31,7 @@ pub struct TrackEvent {
 /// Why the track changed.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(transform = crate::schema::open))]
 #[serde(rename_all = "snake_case")]
 pub enum TrackReason {
     /// Something new was played.
@@ -48,9 +49,10 @@ pub enum TrackReason {
     Other,
 }
 
-/// The queue changed; `queue.list` has its entries.
+/// The queue's entries changed; `queue.list` has them.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct QueueEvent {
+    /// As in [`QueueData::revision`](crate::QueueData::revision).
     pub revision: u64,
 }
