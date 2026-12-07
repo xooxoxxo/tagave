@@ -56,18 +56,24 @@ export async function deviceCodeByUserCode<T extends postgres.MaybeRow>(sql: pos
   return (rows[0] as T | undefined) ?? null;
 }
 
-export type DeviceDecision = 'done' | 'unknown' | 'expired' | 'decided' | 'unclaimed' | 'someone_else';
+export type DeviceDecision = 'done' | 'unknown' | 'expired' | 'decided' | 'unclaimed' | 'someone_else' | 'signed_out';
 
 /**
  * Approve or deny a code its person claimed: only while it is pending, with
  * the audit row, in one transaction holding the code's row. Of two decisions
- * at once the second finds it decided.
+ * at once the second finds it decided. The person's row is locked first, as
+ * endTerminalSignIns does, and the deciding session must still be there: a
+ * revocation since the session was checked wins.
  */
 export async function decideDeviceCode(
   sql: postgres.Sql,
-  opts: { userId: string; userCode: string; status: 'approved' | 'denied' },
+  opts: { userId: string; sessionId: string; userCode: string; status: 'approved' | 'denied' },
 ): Promise<DeviceDecision> {
   return sql.begin(async (tx): Promise<DeviceDecision> => {
+    await tx`select 1 from users where id = ${opts.userId} for no key update`;
+    const [session] = await tx`
+      select 1 from auth_sessions where id = ${opts.sessionId} and user_id = ${opts.userId} and expires_at > ${new Date()}`;
+    if (!session) return 'signed_out';
     const code = await deviceCodeByUserCode<{ id: string; user_id: string | null; status: string; expires_at: Date; client_name: string | null }>(
       tx, 'id, user_id, status, expires_at, client_name', opts.userCode, true,
     );

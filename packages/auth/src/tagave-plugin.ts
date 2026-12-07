@@ -12,12 +12,13 @@ import { decideDeviceCode, endTerminalSignIns, type DeviceDecision } from './ter
 export const SIGNS_OUT_OTHERS: ReadonlySet<string> = new Set(['/change-password', '/revoke-other-sessions']);
 
 /** A refused device decision, in Better Auth's own words (the /device page reads them). */
-const DECISION_REFUSED: Record<Exclude<DeviceDecision, 'done'>, ['BAD_REQUEST' | 'FORBIDDEN', string, string]> = {
+const DECISION_REFUSED: Record<Exclude<DeviceDecision, 'done'>, ['BAD_REQUEST' | 'FORBIDDEN' | 'UNAUTHORIZED', string, string]> = {
   unknown: ['BAD_REQUEST', 'invalid_request', 'Invalid user code'],
   expired: ['BAD_REQUEST', 'expired_token', 'User code has expired'],
   decided: ['BAD_REQUEST', 'invalid_request', 'Device code already processed'],
   unclaimed: ['BAD_REQUEST', 'invalid_request', 'Device code has not been claimed'],
   someone_else: ['FORBIDDEN', 'access_denied', 'This code belongs to another person.'],
+  signed_out: ['UNAUTHORIZED', 'unauthorized', 'Authentication required'],
 };
 
 /** Deleting this passkey would leave the account no way in (or an owner only the login service). */
@@ -122,7 +123,7 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
             const session = await getSessionFromCtx(ctx);
             if (!session) throw new APIError('UNAUTHORIZED', { error: 'unauthorized', error_description: 'Authentication required' });
             const status = ctx.path === '/device/approve' ? 'approved' : 'denied';
-            const decision = await decideDeviceCode(sql, { userId: session.user.id, userCode, status });
+            const decision = await decideDeviceCode(sql, { userId: session.user.id, sessionId: session.session.id, userCode, status });
             if (decision !== 'done') {
               const [code, error, error_description] = DECISION_REFUSED[decision];
               throw new APIError(code, { error, error_description });

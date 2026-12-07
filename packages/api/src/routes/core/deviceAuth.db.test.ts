@@ -11,7 +11,7 @@ import { connect, type AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
-import { createAuth, deviceCredential, lastVerifiedAt, readAuthEnv, terminalCredential, type AuthHandle } from '@tagave/auth';
+import { createAuth, decideDeviceCode, deviceCredential, lastVerifiedAt, readAuthEnv, terminalCredential, type AuthHandle } from '@tagave/auth';
 import { TEST_APP_SECRET, TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 import { createTestUser, type TestUser } from '../../testkit/users.js';
 import { DEVICE_GRANT, deviceClient as client, rowToken } from '../../testkit/deviceClient.js';
@@ -368,6 +368,46 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
       }
       expect((await status(code.user_code)).status).toBe('pending');
       expect((await c[decision](owner, code.user_code)).statusCode).toBe(200);
+    });
+
+    it.each(['signed out', 'expired', 'someone else’s'])('a session %s since it was checked decides nothing', async (how) => {
+      const person = await createTestUser(handle, { role: 'listener', name: 'Late Decider' });
+      const [session] = await sql<Array<{ id: string }>>`select id from auth_sessions where user_id = ${person.userId}`;
+      let sessionId = session!.id;
+      // a revocation ran, then the claim that had passed its own check landed
+      if (how === 'signed out') await handle.auth.api.setPasswordAndSignIn({ body: { userId: person.userId, password: 'another twelve+', clearSecondFactors: false }, headers: new Headers() });
+      else if (how === 'expired') await sql`update auth_sessions set expires_at = now() - interval '1 minute' where id = ${sessionId}`;
+      else sessionId = (await sql<Array<{ id: string }>>`select id from auth_sessions where user_id = ${owner.userId} and client_kind = 'browser' limit 1`)[0]!.id;
+      const code = await c.newCode();
+      await sql`update auth_device_codes set user_id = ${person.userId} where user_code = ${code.user_code}`;
+      for (const to of ['approved', 'denied'] as const) {
+        expect(await decideDeviceCode(sql, { userId: person.userId, sessionId, userCode: code.user_code, status: to })).toBe('signed_out');
+      }
+      const row = await status(code.user_code);
+      expect(row.status).toBe('pending');
+      expect(await audits(row.id)).toHaveLength(0);
+    });
+
+    it('a revocation between the session check and the decision: 401, the code stays undecided', async () => {
+      const person = await createTestUser(handle, { role: 'listener', name: 'Raced Decider' });
+      const code = await c.newCode();
+      expect((await c.claim(person, code.user_code)).statusCode).toBe(200);
+      const { id } = await status(code.user_code);
+      // holds the person's row as a revocation does, until the approval waits for it
+      let waiting: Promise<{ statusCode: number }> | undefined;
+      await sql.begin(async (tx) => {
+        await tx`update users set updated_at = clock_timestamp() where id = ${person.userId}`;
+        waiting = c.approve(person, code.user_code);
+        for (let i = 0; i < 100; i++) {
+          const [w] = await admin`select 1 from pg_stat_activity where datname = ${db.name} and wait_event_type = 'Lock'`;
+          if (w) break;
+          await new Promise((res) => setTimeout(res, 20));
+        }
+        await tx`delete from auth_sessions where user_id = ${person.userId}`;
+      });
+      expect((await waiting!).statusCode).toBe(401);
+      expect((await status(code.user_code)).status).toBe('pending');
+      expect(await audits(id)).toHaveLength(0);
     });
 
     it('approve and deny at once: one wins, and only it is audited', async () => {
