@@ -12,4 +12,13 @@ publish.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
+keyring.workspace = true
+# credentials: the file fallback, opened with O_NOFOLLOW
+toml.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "net", "io-util"] }
+wiremock.workspace = true
+tempfile.workspace = true

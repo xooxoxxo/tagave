@@ -1,0 +1,352 @@
+//! Where a server's token and Access token are kept: the keychain (macOS
+//! Keychain, Secret Service on Linux), or a private file where there is none.
+
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fmt, process};
+
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+mod tests;
+
+const SERVICE: &str = "tagave-cli";
+const FILE: &str = ".config/tagave/credentials";
+
+/// A value that is never shown: `Debug` hides it and there is no `Display`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The value itself, to send or store.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+/// The credentials for one server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Creds {
+    /// This terminal's session.
+    pub token: Option<Secret>,
+    /// A Cloudflare Access service token: its client id and secret.
+    pub access: Option<(String, Secret)>,
+}
+
+/// Where [`save_creds`] put them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    Keychain,
+    /// `~/.config/tagave/credentials`: there is no keychain here.
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredsError {
+    /// The keychain is locked, or it or the person refused.
+    Locked,
+    /// The stored entry cannot be read; sign in again.
+    Damaged,
+    /// The server address has no origin.
+    BadServer,
+    /// The credentials file, and what went wrong.
+    File(String),
+}
+
+impl fmt::Display for CredsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Locked => {
+                f.write_str("The keychain is locked or refused access; unlock it and try again")
+            }
+            Self::Damaged => f.write_str("The stored credentials are damaged; sign in again"),
+            Self::BadServer => f.write_str("Not a server address"),
+            Self::File(detail) => write!(f, "~/{FILE}: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for CredsError {}
+
+/// The credentials for a server; empty when there are none.
+///
+/// This and the two below can wait for the person to unlock the keychain: in
+/// async code, call them through `spawn_blocking`.
+pub fn load_creds(server: &Url) -> Result<Creds, CredsError> {
+    system()?.load(server)
+}
+
+/// Replaces the credentials for a server. The file is used only when there is
+/// no keychain, never because one is locked.
+pub fn save_creds(server: &Url, c: &Creds) -> Result<Storage, CredsError> {
+    system()?.save(server, c)
+}
+
+/// Removes the credentials for a server from the keychain and the file. When
+/// the keychain refuses, the file's are still removed.
+pub fn delete_creds(server: &Url) -> Result<(), CredsError> {
+    system()?.delete(server)
+}
+
+fn system() -> Result<Store<'static>, CredsError> {
+    let home = env::home_dir().filter(|home| home.is_absolute());
+    let home = home.ok_or_else(|| CredsError::File("no home folder".into()))?;
+    Ok(Store {
+        vault: &Keychain,
+        file: home.join(FILE),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VaultError {
+    /// No keychain service runs here.
+    NoBackend,
+    Locked,
+    Damaged,
+}
+
+impl From<VaultError> for CredsError {
+    fn from(err: VaultError) -> Self {
+        match err {
+            VaultError::Damaged => Self::Damaged,
+            // callers handle NoBackend before they convert
+            VaultError::Locked | VaultError::NoBackend => Self::Locked,
+        }
+    }
+}
+
+/// A keychain: one value per server origin.
+trait Vault {
+    fn get(&self, account: &str) -> Result<Option<String>, VaultError>;
+    fn set(&self, account: &str, value: &str) -> Result<(), VaultError>;
+    fn delete(&self, account: &str) -> Result<(), VaultError>;
+}
+
+struct Keychain;
+
+impl Keychain {
+    fn entry(account: &str) -> Result<keyring::Entry, VaultError> {
+        if let Err(err) = keyring::Entry::store_status() {
+            return Err(start_fault(err));
+        }
+        keyring::Entry::new(SERVICE, account).map_err(|err| call_fault(&err))
+    }
+}
+
+impl Vault for Keychain {
+    fn get(&self, account: &str) -> Result<Option<String>, VaultError> {
+        match Self::entry(account)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(call_fault(&err)),
+        }
+    }
+
+    fn set(&self, account: &str, value: &str) -> Result<(), VaultError> {
+        Self::entry(account)?
+            .set_password(value)
+            .map_err(|err| call_fault(&err))
+    }
+
+    fn delete(&self, account: &str) -> Result<(), VaultError> {
+        match Self::entry(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(call_fault(&err)),
+        }
+    }
+}
+
+/// Why keyring could not connect to a store. On Linux that is a platform
+/// failure: no D-Bus, or no Secret Service on it.
+fn start_fault(err: &keyring::Error) -> VaultError {
+    match err {
+        keyring::Error::PlatformFailure(_) => VaultError::NoBackend,
+        err => call_fault(err),
+    }
+}
+
+/// Why a call to a store that is there failed. A platform failure is a refusal
+/// here: macOS reports a cancelled prompt that way.
+fn call_fault(err: &keyring::Error) -> VaultError {
+    match err {
+        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
+            VaultError::Locked
+        }
+        _ => VaultError::Damaged,
+    }
+}
+
+/// [`Creds`] as stored: JSON in the keychain, a TOML table in the file.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_client_secret: Option<String>,
+}
+
+impl From<&Creds> for Saved {
+    fn from(c: &Creds) -> Self {
+        Self {
+            token: c.token.as_ref().map(|token| token.0.clone()),
+            access_client_id: c.access.as_ref().map(|(id, _)| id.clone()),
+            access_client_secret: c.access.as_ref().map(|(_, secret)| secret.0.clone()),
+        }
+    }
+}
+
+impl From<Saved> for Creds {
+    fn from(s: Saved) -> Self {
+        Self {
+            token: s.token.map(Secret),
+            access: s.access_client_id.zip(s.access_client_secret.map(Secret)),
+        }
+    }
+}
+
+struct Store<'a> {
+    vault: &'a dyn Vault,
+    file: PathBuf,
+}
+
+impl Store<'_> {
+    fn load(&self, server: &Url) -> Result<Creds, CredsError> {
+        let account = account(server)?;
+        match self.vault.get(&account) {
+            Ok(Some(value)) => {
+                let saved: Saved = serde_json::from_str(&value).map_err(|_| CredsError::Damaged)?;
+                Ok(saved.into())
+            }
+            // saved before this machine had a keychain, or it has none
+            Ok(None) | Err(VaultError::NoBackend) => match self.read()?.remove(&account) {
+                Some(entry) => {
+                    let saved: Saved = entry.try_into().map_err(|_| CredsError::Damaged)?;
+                    Ok(saved.into())
+                }
+                None => Ok(Creds::default()),
+            },
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn save(&self, server: &Url, c: &Creds) -> Result<Storage, CredsError> {
+        let account = account(server)?;
+        let saved = Saved::from(c);
+        let value = serde_json::to_string(&saved).map_err(|_| CredsError::Damaged)?;
+        match self.vault.set(&account, &value) {
+            Ok(()) => {
+                self.forget(&account)?;
+                Ok(Storage::Keychain)
+            }
+            Err(VaultError::NoBackend) => {
+                let mut entries = self.read()?;
+                let entry = toml::Value::try_from(saved).map_err(|_| CredsError::Damaged)?;
+                entries.insert(account, entry);
+                self.write(&entries)?;
+                Ok(Storage::File)
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn delete(&self, server: &Url) -> Result<(), CredsError> {
+        let account = account(server)?;
+        let keychain = self.vault.delete(&account);
+        self.forget(&account)?;
+        match keychain {
+            Ok(()) | Err(VaultError::NoBackend) => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Takes one server out of the file, and the file away with the last one.
+    fn forget(&self, account: &str) -> Result<(), CredsError> {
+        let mut entries = self.read()?;
+        if entries.remove(account).is_none() {
+            return Ok(());
+        }
+        if entries.is_empty() {
+            return fs::remove_file(&self.file).map_err(file_error);
+        }
+        self.write(&entries)
+    }
+
+    /// Every server in the file; none when there is no file.
+    fn read(&self) -> Result<toml::Table, CredsError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.file);
+        let mut text = String::new();
+        match file {
+            Ok(mut file) => file.read_to_string(&mut text).map_err(file_error)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(toml::Table::new()),
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(CredsError::File("is a symlink".into()));
+            }
+            Err(err) => return Err(file_error(err)),
+        };
+        // the parser's message quotes the line
+        text.parse()
+            .map_err(|_| CredsError::File("is not valid TOML".into()))
+    }
+
+    /// Writes a new private file and moves it into place.
+    fn write(&self, entries: &toml::Table) -> Result<(), CredsError> {
+        let folder = self.file.parent().unwrap_or(Path::new("/"));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .map_err(file_error)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let new = folder.join(format!(".credentials.{}.{now}", process::id()));
+        // create_new: fails on anything that is there, a symlink included
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new);
+        let mut file = file.map_err(file_error)?;
+        file.write_all(entries.to_string().as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&new, &self.file))
+            .map_err(|err| {
+                let _ = fs::remove_file(&new);
+                file_error(err)
+            })
+    }
+}
+
+fn file_error(err: io::Error) -> CredsError {
+    CredsError::File(err.to_string())
+}
+
+/// The server's origin, `https://music.example`.
+fn account(server: &Url) -> Result<String, CredsError> {
+    let origin = server.origin();
+    if origin.is_tuple() {
+        Ok(origin.ascii_serialization())
+    } else {
+        Err(CredsError::BadServer)
+    }
+}
