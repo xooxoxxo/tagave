@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MutationObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TerminalSessionView } from '@tagave/shared';
 import { SecurityView, askSignOutTerminal, terminalErrorLine, trustedDevicesErrorLine } from './SettingsSecurityPage';
-import { TERMINALS_KEY, fetchTerminals, signOutTerminalOptions } from './useSecurity';
+import { SECURITY_KEY, TERMINALS_KEY, fetchTerminals, refreshSecurity, signOutTerminalOptions } from './useSecurity';
 import type { SecurityStatus } from './securityModel';
 
 const mocks = vi.hoisted(() => ({
@@ -125,6 +125,15 @@ describe('Your settings › Account › Security: terminals in Trusted devices',
     expect(group.match(/>Terminal</g)).toHaveLength(2);
     expect(group.match(/>Sign out</g)).toHaveLength(2);
     expect(renderWith([studio])).not.toContain('<section aria-label="Terminals"');
+  });
+
+  it('a refresh after a password change asks for the terminals again too', async () => {
+    const client = new QueryClient();
+    client.setQueryData(SECURITY_KEY, data);
+    client.setQueryData(TERMINALS_KEY, [studio]);
+    await refreshSecurity(client);
+    expect(client.getQueryState(SECURITY_KEY)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(TERMINALS_KEY)?.isInvalidated).toBe(true);
   });
 
   it('the terminal making the request says This terminal', () => {

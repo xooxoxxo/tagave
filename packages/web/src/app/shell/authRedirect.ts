@@ -1,13 +1,13 @@
 /**
  * Where the app sends a person for their sign-in state (App.tsx), or null to
  * stay. Signed out on a page that needs a session: /login, the consent
- * request or terminal code remembered so signing in comes back. Signed in on
+ * request or /device page remembered so signing in comes back. Signed in on
  * a sign-in page: onward (signInTarget). A login-service (OIDC) sign-in
  * comes back to Home in a fresh page load; on that first load a remembered
- * terminal code goes on to /device.
+ * /device page is next.
  */
 import { rememberConsentRequest, signInTarget, type SignInTarget } from '../../features/onboarding/connectReturn';
-import { displayUserCode, rememberDeviceCode, rememberedDeviceCode } from '../../features/device/deviceCode';
+import { deviceTarget, rememberDeviceCode } from '../../features/device/deviceCode';
 
 export type AuthTarget = SignInTarget | { to: '/login' } | { to: '/onboarding' };
 
@@ -33,9 +33,5 @@ export function authRedirect(
     // them there, or the dashboard.
     return pathname === '/setup' ? { to: '/onboarding' } : signInTarget();
   }
-  if (auth.signedIn && auth.firstLoad && pathname === '/') {
-    const code = rememberedDeviceCode();
-    if (code) return { to: '/device', search: { user_code: displayUserCode(code) } };
-  }
-  return null;
+  return auth.signedIn && auth.firstLoad && pathname === '/' ? deviceTarget() : null;
 }

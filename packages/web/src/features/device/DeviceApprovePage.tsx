@@ -18,7 +18,7 @@ export function DeviceApprovePage() {
   const navigate = useNavigate();
   const { data: user } = useMe();
   const [framed] = useState(isFramed);
-  const { state, flow, dialog } = useDeviceApproval({ code, account: user ? user.email : null, framed });
+  const { state, flow, dialog } = useDeviceApproval({ code, signedIn: Boolean(user), framed });
 
   const queryClient = useQueryClient();
   const signIn = () => {

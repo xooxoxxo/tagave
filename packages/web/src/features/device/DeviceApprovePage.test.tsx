@@ -19,7 +19,7 @@ const EXPIRED = { status: 400, error: 'expired_token', error_description: 'User 
 const INVALID = { status: 400, error: 'invalid_request', error_description: 'Invalid user code' };
 
 function claimed(userCode = 'WDJBMJHT') {
-  return { user_code: userCode, status: 'pending' as const, client_id: 'tagave-cli', client_name: 'tagave on studio' };
+  return { user_code: userCode, status: 'pending' as const, client_id: 'tagave-cli', client_name: 'tagave on studio', account: ACCOUNT };
 }
 
 /** A fake api: each call takes the next answer (a value, or an error to throw). */
@@ -57,7 +57,7 @@ function fakeRun(confirm: boolean) {
 function flow(answers: Parameters<typeof fakeApi>[0], opts: { confirm?: boolean; framed?: boolean } = {}) {
   const { api, calls } = fakeApi(answers);
   const { run, opened } = fakeRun(opts.confirm ?? true);
-  const c = createDeviceApproval({ api, run, account: () => ACCOUNT, framed: opts.framed ?? false });
+  const c = createDeviceApproval({ api, run, framed: opts.framed ?? false });
   return { c, calls, opened };
 }
 
@@ -135,6 +135,23 @@ describe('signed out', () => {
     rememberDeviceCode('/settings?x=1');
     rememberDeviceCode('https://evil.example/');
     expect(rememberedDeviceCode()).toBeNull();
+    // the page itself is remembered, never what stood in the address
+    expect(signInTarget()).toEqual({ to: '/device', search: {} });
+  });
+
+  it('/device without a code: signing in comes back to the entry form, once', async () => {
+    const signedIn = { signedIn: true, signedOut: false };
+    authRedirect({ pathname: '/device', search: {} }, { signedIn: false, signedOut: true });
+    expect(authRedirect({ pathname: '/login', search: {} }, signedIn)).toEqual({ to: '/device', search: {} });
+    expect(authRedirect({ pathname: '/', search: {} }, { ...signedIn, firstLoad: true })).toEqual({ to: '/device', search: {} });
+    expect(signInTarget(Date.now() + 10 * 60 * 1000)).toEqual({ to: '/' });
+    authRedirect({ pathname: '/device', search: {} }, { signedIn: false, signedOut: true });
+    const { c } = flow({});
+    await c.start(undefined);
+    expect(c.getState().step).toEqual({ step: 'enter', code: '' });
+    expect(signInTarget()).toEqual({ to: '/' });
+    // never from inside a frame
+    authRedirect({ pathname: '/device', search: {} }, { signedIn: false, signedOut: true, framed: true });
     expect(signInTarget()).toEqual({ to: '/' });
   });
 
@@ -184,6 +201,16 @@ describe('a code from the link', () => {
     expect(html).toContain('Same code as in your terminal?');
     expect(html).toContain('Same as yours');
     expect(html).toContain(ACCOUNT);
+  });
+
+  it('Signs in as names the account that claimed the code, as the server says', async () => {
+    const { c } = flow({ claim: [{ ...claimed(), account: 'other@example.com' }] });
+    await c.start('WDJBMJHT');
+    expect(c.getState().step).toMatchObject({ step: 'confirm', account: 'other@example.com' });
+    // no account in the answer: nothing to confirm
+    const { c: c2 } = flow({ claim: [{ ...claimed(), account: undefined }] });
+    await c2.start('WDJBMJHT');
+    expect(c2.getState().step).toMatchObject({ step: 'enter', error: 'That did not work. Try again.' });
   });
 
   it('a terminal name is text, never markup', async () => {
@@ -239,6 +266,10 @@ describe('approve', () => {
       new Response(JSON.stringify(claimed()), { status: 200 }),
       new Response(JSON.stringify({ type: 'about:blank', title: 'Step-up required', status: 403, detail: 'Confirm it is you.' }), { status: 403 }),
       new Response(JSON.stringify(EXPIRED), { status: 400 }),
+      // Better Auth's limiter, then tagave's own
+      new Response('{}', { status: 429, headers: { 'x-retry-after': '7' } }),
+      new Response('{}', { status: 429, headers: { 'retry-after': '840' } }),
+      new Response('{}', { status: 429 }),
     ];
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       sent.push({ url, init });
@@ -249,10 +280,13 @@ describe('approve', () => {
       const stale = await deviceApi.decide('WDJBMJHT', 'approve').catch((e: unknown) => e);
       expect(isStepUpRequired(stale)).toBe(true);
       await expect(deviceApi.decide('WDJBMJHT', 'deny')).rejects.toMatchObject({ status: 400, error: 'expired_token' });
+      await expect(deviceApi.decide('WDJBMJHT', 'deny')).rejects.toEqual({ status: 429, retryAfterS: 7 });
+      await expect(deviceApi.decide('WDJBMJHT', 'deny')).rejects.toEqual({ status: 429, retryAfterS: 840 });
+      await expect(deviceApi.decide('WDJBMJHT', 'deny')).rejects.toEqual({ status: 429 });
     } finally {
       vi.unstubAllGlobals();
     }
-    expect(sent.map((r) => [r.init?.method ?? 'GET', r.url, r.init?.body ?? null])).toEqual([
+    expect(sent.slice(0, 3).map((r) => [r.init?.method ?? 'GET', r.url, r.init?.body ?? null])).toEqual([
       ['GET', '/api/auth/device?user_code=WDJBMJHT', null],
       ['POST', '/api/auth/device/approve', JSON.stringify({ userCode: 'WDJBMJHT' })],
       ['POST', '/api/auth/device/deny', JSON.stringify({ userCode: 'WDJBMJHT' })],
@@ -268,7 +302,7 @@ describe('approve', () => {
   });
 
   it('too many tries shows the reason', async () => {
-    const { c } = flow({ claim: [claimed()], approve: [{ status: 429, title: 'Too Many Requests', detail: 'Too many tries. Wait 15 minutes and try again.' }] });
+    const { c } = flow({ claim: [claimed()], approve: [{ status: 429, title: 'Too Many Requests', retryAfterS: 900 }] });
     await c.start('WDJBMJHT');
     await c.decide('approve');
     expect(c.getState()).toMatchObject({ step: { step: 'confirm' }, pending: null, error: 'Too many tries. Wait 15 minutes and try again.' });
@@ -286,7 +320,11 @@ describe('approve', () => {
 
   it('shows fixed lines only, never the server text', async () => {
     const cases: Array<[unknown, string]> = [
-      [{ status: 429, title: 'Too Many Requests', detail: 'rate limit exceeded, retry in 899s' }, 'Too many tries. Wait 15 minutes and try again.'],
+      [{ status: 429, title: 'Too Many Requests', detail: 'rate limit exceeded, retry in 899s' }, 'Too many tries. Try again later.'],
+      [{ status: 429, retryAfterS: 841 }, 'Too many tries. Wait 15 minutes and try again.'],
+      [{ status: 429, retryAfterS: 60 }, 'Too many tries. Wait 1 minute and try again.'],
+      [{ status: 429, retryAfterS: 10 }, 'Too many tries. Wait 10 seconds and try again.'],
+      [{ status: 429, retryAfterS: 1 }, 'Too many tries. Wait 1 second and try again.'],
       [{ status: 403, error: 'access_denied', error_description: 'You are not authorized to approve this device authorization' }, 'This code belongs to another person.'],
       [{ status: 403, title: 'Forbidden', detail: 'Approve a sign-in on tagave in a browser.' }, 'Approve a sign-in on tagave in a browser.'],
       [{ status: 403, title: 'Forbidden', detail: 'Missing permission player.use <b>x</b>' }, 'That did not work. Try again.'],

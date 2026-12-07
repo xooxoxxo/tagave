@@ -13,9 +13,14 @@ export function useSecurity() {
   return useQuery({ queryKey: SECURITY_KEY, queryFn: () => api.get<SecurityStatus>('/auth/security') });
 }
 
+/** Both lists: a password change can sign the terminals out too. */
+export async function refreshSecurity(queryClient: QueryClient): Promise<void> {
+  await Promise.all([SECURITY_KEY, TERMINALS_KEY].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+}
+
 export function useRefreshSecurity() {
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: SECURITY_KEY });
+  return () => refreshSecurity(queryClient);
 }
 
 export function useForgetDevice() {

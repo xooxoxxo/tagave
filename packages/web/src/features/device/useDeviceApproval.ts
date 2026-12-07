@@ -8,17 +8,18 @@
  * The flow is a small store (createDeviceApproval) so it runs without a DOM
  * in tests; useDeviceApproval wires it to React and the step-up dialog.
  */
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useStepUpAction } from '../settings/users/useStepUpAction';
 import type { DevicePending, DeviceStep } from './DeviceApprove';
 import { displayUserCode, forgetDeviceCode, isUserCode, normaliseUserCode } from './deviceCode';
 
-/** GET /api/auth/device: client_id and client_name only for the person who claimed the code. */
+/** GET /api/auth/device: client_id, client_name and account (whose sign-in claimed it) only for the person who claimed the code. */
 export interface DeviceClaim {
   user_code: string;
   status: 'pending' | 'approved' | 'denied';
   client_id?: string;
   client_name?: string | null;
+  account?: string;
 }
 
 export interface DeviceApi {
@@ -37,6 +38,8 @@ export interface DeviceApiError {
   error?: string;
   error_description?: string;
   message?: string;
+  /** A 429's wait, when the answer says. */
+  retryAfterS?: number;
 }
 
 async function authRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -49,7 +52,11 @@ async function authRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
   } catch {
     /* not JSON */
   }
-  if (!res.ok) throw { ...body, status: res.status } as DeviceApiError;
+  if (!res.ok) {
+    // tagave's own limit, or Better Auth's
+    const wait = Number(res.headers.get('retry-after') ?? res.headers.get('x-retry-after'));
+    throw { ...body, status: res.status, ...(wait > 0 ? { retryAfterS: wait } : {}) } as DeviceApiError;
+  }
   return body as T;
 }
 
@@ -71,8 +78,13 @@ const GENERIC = 'That did not work. Try again.';
 const NO_SUCH_CODE = 'No such code.';
 const SOMEONE_ELSE = 'This code belongs to another person.';
 const ALREADY_ANSWERED = 'This code was already answered.';
-const TOO_MANY = 'Too many tries. Wait 15 minutes and try again.';
 const IN_A_BROWSER = 'Approve a sign-in on tagave in a browser.';
+
+function tooMany(waitS: number | undefined): string {
+  if (!waitS) return 'Too many tries. Try again later.';
+  const [n, unit] = waitS < 60 ? [Math.ceil(waitS), 'second'] : [Math.ceil(waitS / 60), 'minute'];
+  return `Too many tries. Wait ${n} ${unit}${n === 1 ? '' : 's'} and try again.`;
+}
 
 function asError(err: unknown): DeviceApiError | null {
   return err && typeof err === 'object' && typeof (err as { status?: unknown }).status === 'number' ? (err as DeviceApiError) : null;
@@ -95,7 +107,7 @@ function isSignedOut(err: unknown): boolean {
 export function deviceErrorLine(err: unknown): string {
   const e = asError(err);
   if (!e) return GENERIC;
-  if (e.status === 429) return TOO_MANY;
+  if (e.status === 429) return tooMany(e.retryAfterS);
   if (e.status === 403 && e.error === 'access_denied') return SOMEONE_ELSE;
   // the API's guard: a terminal's session never approves a terminal
   if (e.status === 403 && e.detail === IN_A_BROWSER) return IN_A_BROWSER;
@@ -124,8 +136,6 @@ export interface DeviceApproval {
 export function createDeviceApproval(deps: {
   api: DeviceApi;
   run: StepUpRun;
-  /** The signed-in person, as "Signs in as" shows them. */
-  account: () => string;
   framed: boolean;
 }): DeviceApproval {
   let state: DeviceApprovalState = { step: { step: 'enter', code: '' }, pending: null, error: null };
@@ -152,6 +162,10 @@ export function createDeviceApproval(deps: {
         set({ step: { step: 'enter', code: displayUserCode(code), error: SOMEONE_ELSE }, pending: null });
         return;
       }
+      if (!res.account) {
+        set({ step: { step: 'enter', code: displayUserCode(code), error: GENERIC }, pending: null });
+        return;
+      }
       const terminalName = res.client_name?.trim() || CLIENT_NAMES[res.client_id] || res.client_id;
       current = { code, terminalName };
       if (res.status === 'approved' || res.status === 'denied') {
@@ -161,7 +175,7 @@ export function createDeviceApproval(deps: {
       set({
         step: {
           step: 'confirm',
-          account: deps.account(),
+          account: res.account,
           request: { userCode: displayUserCode(code), clientName: CLIENT_NAMES[res.client_id] ?? res.client_id, terminalName },
         },
         pending: null,
@@ -239,17 +253,14 @@ export function createDeviceApproval(deps: {
  * The flow for the page: claims `code` once a person is signed in (never
  * inside a frame), and renders the step-up dialog when approving asks for it.
  */
-export function useDeviceApproval({ code, account, framed }: { code: string | undefined; account: string | null; framed: boolean }): {
+export function useDeviceApproval({ code, signedIn, framed }: { code: string | undefined; signedIn: boolean; framed: boolean }): {
   state: DeviceApprovalState;
   flow: DeviceApproval;
   dialog: ReactNode;
 } {
   const { run, dialog } = useStepUpAction();
-  const accountRef = useRef(account ?? '');
-  accountRef.current = account ?? '';
-  const [flow] = useState(() => createDeviceApproval({ api: deviceApi, run, account: () => accountRef.current, framed }));
+  const [flow] = useState(() => createDeviceApproval({ api: deviceApi, run, framed }));
   const state = useSyncExternalStore(flow.subscribe, flow.getState, flow.getState);
-  const signedIn = account !== null;
   useEffect(() => {
     if (signedIn && !framed) void flow.start(code);
   }, [flow, code, signedIn, framed]);
