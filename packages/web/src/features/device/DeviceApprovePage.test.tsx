@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { isStepUpRequired } from '../settings/users/useStepUpAction';
+import { isStepUpRequired, useStepUpAction } from '../settings/users/useStepUpAction';
 import { DeviceApprove, DeviceShell, type DeviceApproveProps } from './DeviceApprove';
 import { createDeviceApproval, deviceApi, type DeviceApi, type StepUpRun } from './useDeviceApproval';
 import { displayUserCode, normaliseUserCode, leaveDevicePage, rememberDeviceCode, rememberedDeviceCode } from './deviceCode';
@@ -373,6 +373,51 @@ describe('approve', () => {
     await c.start('WDJBMJHT');
     await c.decide('approve');
     expect(c.getState()).toMatchObject({ step: { step: 'confirm' }, pending: null, error: null });
+  });
+
+  it('another code while the dialog is open: it closes, and confirming it late sends nothing', async () => {
+    for (const move of [(c: ReturnType<typeof flow>['c']) => c.start('BBBBBBBB'), (c: ReturnType<typeof flow>['c']) => c.differentCode()]) {
+      const { api, calls } = fakeApi({ claim: [claimed()], approve: [STEP_UP, {}] });
+      let confirm = () => {};
+      let signal: AbortSignal | undefined;
+      const run: StepUpRun = async (_action, fn, s) => {
+        signal = s;
+        try { return await fn(); } catch { /* step-up */ }
+        await new Promise<void>((res) => { confirm = res; });
+        return fn();
+      };
+      const c = createDeviceApproval({ api, run, framed: false });
+      await c.start('AAAAAAAA');
+      const approving = c.decide('approve');
+      await new Promise((res) => setTimeout(res, 0));
+      expect(signal?.aborted).toBe(false);
+      await move(c);
+      const shown = c.getState();
+      expect(signal?.aborted).toBe(true);
+      confirm();
+      await approving;
+      expect(calls.filter(([kind]) => kind === 'approve')).toEqual([['approve', 'AAAAAAAA']]);
+      expect(c.getState()).toEqual(shown);
+    }
+  });
+
+  it('the step-up dialog gives up on its signal, open or about to open, and runs nothing', async () => {
+    let run!: StepUpRun;
+    const Probe = () => { run = useStepUpAction().run; return null; };
+    renderToStaticMarkup(<Probe />);
+    for (const when of ['about to open', 'open']) {
+      const ctl = new AbortController();
+      vi.stubGlobal('fetch', async () => {
+        if (when === 'about to open') ctl.abort();
+        return new Response(JSON.stringify({ methods: ['password'] }), { headers: { 'content-type': 'application/json' } });
+      });
+      const fn = vi.fn(async () => { throw STEP_UP; });
+      const done = run('Approve', fn, ctl.signal);
+      if (when === 'open') { await new Promise((res) => setTimeout(res, 20)); ctl.abort(); }
+      expect(await done).toBeUndefined();
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
+    vi.unstubAllGlobals();
   });
 
   it('too many tries shows the reason', async () => {

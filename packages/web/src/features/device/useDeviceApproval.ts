@@ -28,7 +28,7 @@ export interface DeviceApi {
 }
 
 /** useStepUpAction's run. */
-export type StepUpRun = <T>(action: string, fn: () => Promise<T>) => Promise<T | undefined>;
+export type StepUpRun = <T>(action: string, fn: () => Promise<T>, signal?: AbortSignal) => Promise<T | undefined>;
 
 /** A failed /api/auth answer: Better Auth's { error, error_description } or tagave's problem details, with the status. */
 export interface DeviceApiError {
@@ -147,11 +147,18 @@ export function createDeviceApproval(deps: {
   // the code being decided on (normalised) and the terminal's name
   let current: { code: string; terminalName: string } | null = null;
 
-  // a new link, code or "Different code": answers still on their way for the last one no longer count
+  // a new link, code or "Different code": answers still on their way for the last one no longer count,
+  // and its step-up dialog closes
   let turn = 0;
+  let dialog: AbortController | null = null;
+  const nextTurn = () => {
+    dialog?.abort();
+    dialog = null;
+    return ++turn;
+  };
 
   const claim = async (input: string) => {
-    const mine = ++turn;
+    const mine = nextTurn();
     const code = normaliseUserCode(input);
     if (!isUserCode(code)) {
       set({ step: { step: 'enter', code: input, error: NO_SUCH_CODE }, pending: null, error: null });
@@ -207,7 +214,7 @@ export function createDeviceApproval(deps: {
     },
     start: async (code) => {
       current = null;
-      turn++;
+      nextTurn();
       if (!deps.framed) showDeviceCode(undefined);
       // back on /device signed in: the code is in the address now, so the
       // remembered one has done its job (a later sign-in or load of Home stays put)
@@ -232,9 +239,10 @@ export function createDeviceApproval(deps: {
       const mine = turn;
       set({ pending: decision, error: null });
       try {
-        const send = () => deps.api.decide(code, decision);
+        const send = async () => (mine === turn ? deps.api.decide(code, decision) : undefined);
+        dialog = new AbortController();
         // the dialog names the code, never the terminal's self-chosen name
-        const done = decision === 'approve' ? await deps.run(`Approve terminal ${displayUserCode(code)}`, send) : await send();
+        const done = decision === 'approve' ? await deps.run(`Approve terminal ${displayUserCode(code)}`, send, dialog.signal) : await send();
         if (mine !== turn) return;
         if (done === undefined && decision === 'approve') {
           // the step-up dialog was closed: nothing was sent
@@ -256,7 +264,7 @@ export function createDeviceApproval(deps: {
     },
     differentCode: () => {
       current = null;
-      turn++;
+      nextTurn();
       if (!deps.framed) showDeviceCode(null);
       set({ step: { step: 'enter', code: '' }, pending: null, error: null });
     },
