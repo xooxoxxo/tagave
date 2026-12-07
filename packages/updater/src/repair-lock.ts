@@ -21,8 +21,8 @@
  * does nothing: that is "already running", never a failure.
  */
 import { randomUUID } from 'node:crypto';
-import { link, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { link, open, readFile, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { mkdirKeepingOwner } from './safe-write.js';
 
 export const REPAIR_LOCK_FILE = '.updater/repair.lock';
@@ -51,6 +51,8 @@ export interface RepairLockOptions {
   staleMs?: number;
   /** How often a holder writes its time (default 20 s). */
   beatMs?: number;
+  /** Gives the open lock file its owner (tests). */
+  chown?: (file: FileHandle, uid: number, gid: number) => Promise<void>;
 }
 
 const isCode = (err: unknown, code: string) => (err as NodeJS.ErrnoException)?.code === code;
@@ -76,7 +78,7 @@ export class RepairLock {
       for (let attempt = 0; attempt < 2; attempt++) {
         const body: LockBody = { token: randomUUID(), holder, at: new Date(this.now()).toISOString() };
         try {
-          await writeFile(this.path, JSON.stringify(body), { flag: 'wx', mode: 0o600 });
+          await this.create(JSON.stringify(body));
           return { ok: true, release: this.hold(body) };
         } catch (err) {
           if (!isCode(err, 'EEXIST')) return { ok: false, holder: null };
@@ -93,6 +95,22 @@ export class RepairLock {
       /* the folder cannot be written: not taken */
     }
     return { ok: false, holder: null };
+  }
+
+  /**
+   * The new lock file, owned like its folder so install-tagave.sh can read it
+   * without sudo. Through the open file, never by path: the folder's owner
+   * could swap the path for a link. Not allowed: the lock is taken all the same.
+   */
+  private async create(body: string): Promise<void> {
+    const fh = await open(this.path, 'wx', 0o600);
+    try {
+      await fh.writeFile(body);
+      const chown = this.opts.chown ?? ((f: FileHandle, uid: number, gid: number) => f.chown(uid, gid));
+      await stat(dirname(this.path)).then((folder) => chown(fh, folder.uid, folder.gid)).catch(() => undefined);
+    } finally {
+      await fh.close();
+    }
   }
 
   /** Who holds the lock now, without taking it; null when nobody does (or it is stale). */

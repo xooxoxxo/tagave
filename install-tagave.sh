@@ -556,13 +556,17 @@ lock_body() { printf '{"token":"%s","holder":"tunnel","at":"%s"}' "$1" "$(date -
 
 # lock_live FILE: somebody holds the lock FILE (BSD date and GNU stat first: each fails cleanly on the other).
 lock_live() {
-  local at="" seconds
+  local at="" seconds=""
   [ -e "$1" ] || return 1
   at="$(lock_field "$1" at)"
   at="${at%%.*}"
-  at="${at%Z}Z"
-  seconds="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$at" +%s 2>/dev/null || date -u -d "$at" +%s 2>/dev/null \
-    || stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || date +%s)"
+  at="${at%Z}"
+  # Only a whole time: GNU date reads a bare "Z" as midnight, and a live lock would look stale.
+  case "$at" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9])
+      seconds="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "${at}Z" +%s 2>/dev/null || date -u -d "${at}Z" +%s 2>/dev/null || true)" ;;
+  esac
+  [ -n "$seconds" ] || seconds="$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || date +%s)"
   [ $(($(date +%s) - seconds)) -lt 90 ]
 }
 

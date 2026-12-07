@@ -1006,21 +1006,26 @@ tunlock() {
 }
 cp -R "$work/tun-case" "$work/tun-lock"
 lock="$work/tun-lock/.updater/repair.lock"
+# denied: a whole lock this user may not read (root's, mode 600). Root reads any file, so not as root.
+denied=(denied); [ "$(id -u)" != 0 ] || denied=()
 for cmd in enable-tunnel disable-tunnel; do
   args=(); [ "$cmd" = disable-tunnel ] || args=("${tunnel_args[@]}")
-  for holder in tunnel module repair heal unreadable; do
+  for holder in tunnel module repair heal unreadable ${denied[@]+"${denied[@]}"}; do
     cp "$work/tun-lock/.env" "$work/tun-lock-env"
     lock_file "$work/tun-lock" "$holder" 60
     cp "$lock" "$work/lock-before"
     : >"$work/tun-docker.log"
+    [ "$holder" != denied ] || chmod 000 "$lock"
     if tunlock "$cmd" ${args[@]+"${args[@]}"} >"$work/tun-lock.log" 2>&1; then fail "$cmd: went on although a live $holder holds the lock"; fi
+    chmod 600 "$lock" || fail "$cmd: removed another's lock ($holder)"
     grep -q 'Nothing changed.*run this again' "$work/tun-lock.log" || { cat "$work/tun-lock.log" >&2; fail "$cmd: a held lock ($holder) does not say what to do"; }
     cmp -s "$work/tun-lock/.env" "$work/tun-lock-env" || fail "$cmd: changed .env under another's lock ($holder)"
     cmp -s "$lock" "$work/lock-before" || fail "$cmd: touched another's lock ($holder)"
     grep -Eq '^(compose.* (up|rm)|rm) ' "$work/tun-docker.log" && fail "$cmd: started or removed something under another's lock ($holder)"
   done
-  for holder in tunnel unreadable; do
+  for holder in tunnel unreadable ${denied[@]+"${denied[@]}"}; do
     lock_file "$work/tun-lock" "$holder" 95
+    [ "$holder" != denied ] || chmod 000 "$lock"
     : >"$work/tun-lock/locks.log"
     tunlock "$cmd" ${args[@]+"${args[@]}"} >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "$cmd: a stale lock ($holder) was not taken over"; }
     grep -qvE '^(\{"token":"[^"]+","holder":"tunnel","at":"[0-9-]+T[0-9:]+Z"\})+$' "$work/tun-lock/locks.log" && { cat "$work/tun-lock/locks.log" >&2; fail "$cmd: docker ran without this command's lock"; }
