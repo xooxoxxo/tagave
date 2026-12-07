@@ -2048,7 +2048,7 @@ describe('updater HTTP API', () => {
       const t2 = await r2.text();
       expect(JSON.parse(t2)).toMatchObject({ field: 'publicUrl' });
       expect(t2).not.toContain(TOKEN);
-      expect((await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN }))).status).toBe(400);
+      expect((await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: 'no' }))).status).toBe(400);
       const r3 = await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'ftp://nas', deleteToken: false }));
       expect(r3.status).toBe(400);
       expect(await r3.json()).toMatchObject({ field: 'publicUrl' });

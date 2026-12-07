@@ -65,7 +65,7 @@ export const ConfirmAtReturn: Story = { args: { origin: HOME, view: { ...ON_VIEW
 export const SignInAgain: Story = { args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') }, confirmError: `Sign in again at ${HOME}`, onSignInAgain: noop } };
 export const SignInAgainPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') }, confirmError: `Sign in again at ${HOME}`, onSignInAgain: noop } };
 /** The return address goes through the tunnel itself: refused for good. */
-const throughTunnel = { origin: 'https://other.example.com', view: { ...ON_VIEW, run: { ...tunnelRun('disable', 'confirm'), publicUrl: 'https://other.example.com' } }, confirmError: 'https://other.example.com goes through the tunnel you are turning off. Use an address that works without it.' };
+const throughTunnel = { origin: HOME, view: { ...ON_VIEW, run: tunnelRun('disable', 'confirm') }, confirmError: HOME + ' goes through the tunnel you are turning off. Use an address that works without it.' };
 export const ConfirmThroughTunnel: Story = { args: throughTunnel };
 export const ConfirmThroughTunnelPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: throughTunnel };
 /** Turning off: the session at the tunnel address ended at the switch (a 401); the deadline was seen before it. */
@@ -74,7 +74,8 @@ export const SignedOutTurningOffPhone: Story = { tags: ['phone'], globals: { vie
 /** A run that rolled back, with Done. */
 export const RolledBack: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach', 'rolled_back', `${PUBLIC} reaches another server`) } } };
 /** Rolled back, but the check connector may still run: no "everything is as it was". */
-const checkLeft = { origin: PUBLIC, view: { ...ON_VIEW, run: { ...tunnelRun('enable', 'connect', 'rolled_back', 'could not remove the check connector (cannot remove container). The check connector tagave-tunnel-check may still run. Remove it with docker rm -f tagave-tunnel-check, or turn the tunnel off with ./install-tagave.sh disable-tunnel in the install folder.'), leftChanged: true } } };
+const leftRun = tunnelRun('enable', 'connect', 'rolled_back', 'could not remove the check connector (cannot remove container). The check connector tagave-tunnel-check may still run. Remove it with docker rm -f tagave-tunnel-check, or turn the tunnel off with ./install-tagave.sh disable-tunnel in the install folder.');
+const checkLeft = { origin: PUBLIC, view: { ...ON_VIEW, run: { ...leftRun, leftChanged: true, steps: leftRun.steps.map((s) => (s.id === 'rollback' ? { ...s, status: 'failed' as const } : s)) } } };
 export const CheckConnectorLeft: Story = { args: checkLeft };
 export const CheckConnectorLeftPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: checkLeft };
 
