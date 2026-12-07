@@ -58,7 +58,7 @@ When you need to rotate the secret (for example, after a compromise), you must r
 
 The reseal command decrypts all stored credentials with the old secret and encrypts them with the new one. That includes Music Connections: each link's tokens and client secret, and the PKCE verifier and client secret of a link still in progress, so connections keep working. It checks the old secret first: if a stored provider secret opens with neither secret, it stops and changes nothing. A Music Connections value that opens with neither secret (a link already waiting for approval again, sealed before an earlier rotation) is left as it is, counted in a warning, and never stops the run, so running it twice is safe. Until this completes, the app cannot decrypt credentials.
 
-Rotating `APP_SECRET` also changes the sign-in secret, so **everyone is signed out**, terminals included, and signs in again (a terminal with `tagave login`).
+Rotating `APP_SECRET` also changes the sign-in secret, so **everyone is signed out**, terminals included, and signs in again (a terminal with `tagave login`). The old terminals stay listed under Trusted devices until you sign them out there or they expire; they cannot sign in.
 
 ## People and roles
 
@@ -111,7 +111,7 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
 `tagave login` signs a terminal in with a device code (RFC 8628). The terminal shows a code, you approve it at `/device` in a browser where you are signed in, and the terminal gets its own session.
 
 - **Database:** migration 0107 adds `auth_device_codes` and two columns on `auth_sessions` (`client_kind`, `client_name`). It is additive: an older release ignores them.
-- **Approval:** needs a browser session, the `player.use` permission, and a step-up from the last 5 minutes (a browser sign-in or a re-verification). The page shows the name the terminal sent. Check that the code matches the one in your terminal.
+- **Approval:** needs a browser session, the `player.use` permission, and a step-up from the last 5 minutes (a browser sign-in or a re-verification). The page shows the name the terminal sent. Check that the code matches the one in your terminal. The decision and its audit row (`device_auth.approved` or `device_auth.denied`) are written together, and only for a code still pending. Claiming a code needs a session (401 without one), and its answers are never cached (`private, no-store`).
 - **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its credential as `Authorization: Bearer <token>` and never gets a cookie. The credential is the session token plus an HMAC signature made with the sign-in secret, like the session cookie. The token stored in the database does not sign in without it. A new terminal sign-in never counts as a step-up: actions that ask for one refuse the terminal until it re-verifies explicitly.
 - **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie, under either cookie name. The check uses the session Better Auth itself resolves from the same request, and also every session cookie present; if the session or its kind cannot be resolved, the request is refused (500). Passkey sign-in options are made without reading any cookie, so they never list an account's passkeys. Signing in stays open to a browser holding a terminal's cookie: it makes a new session. Passkeys, two-factor, password, profile and other sessions change only in a browser.
 - **Where they are listed:** Personal › Account & security › **Trusted devices**, with name, first sign-in and last use (updated at most once an hour).
@@ -123,7 +123,7 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
   - turning the person off, or removing them;
   - a new `APP_SECRET`.
 
-  A password change that signs out other devices, a set-password link, and turning off or removing the person also cancel codes approved but not yet used, and a sign-in that is being finished at that moment gets no token. Each sign-out of a terminal writes `device_session.revoked` to the audit log, except when `APP_SECRET` changes or the person is deleted with their data. Its event streams close within 15 seconds. `tagave logout` reports success only once the session is deleted.
+  A password change that signs out other devices, a set-password link, and turning off or removing the person also cancel codes approved but not yet used, and a sign-in that is being finished at that moment gets no token. Each sign-out of a terminal writes `device_session.revoked` to the audit log, except when `APP_SECRET` changes or the person is deleted with their data. Its event streams close within 15 seconds. `tagave logout` reports success only once the session is deleted, and a refused request signs nothing out.
 - **The `Authorization` header:**
   - `Bearer <token>`, the scheme in any case, one space: a terminal session. On `/mc/v1` it is a Music Connections token, checked only by the feed; a terminal session opens nothing there.
   - HTTP Basic, or a JWT-shaped bearer (two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working when they send Basic or a JWT.
@@ -138,7 +138,7 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
   - code issue (`/device/code`): 3 per 10 seconds per address;
   - approve and deny: 3 per 10 seconds per address, and 10 per person per 15 minutes from any address;
   - token polling (`/device/token`): every 5 seconds for the code's 10 minutes, `slow_down` when faster; more than 5 calls from one address with no 1-second gap are refused.
-- **Codes:** expire after 10 minutes. Codes more than 1 minute past expiry are removed when a new code is issued. A request that names `user_id` is 400: a code is always claimed by whoever approves it at `/device`. A field sent twice (in the query string on GET, in the form body on POST) is 400.
+- **Codes:** the device code a terminal holds is signed with a key of its own, derived from `APP_SECRET`. The signature is never stored, so the code in the database (or a backup) cannot be redeemed. The device endpoints a terminal calls take a form or JSON. Codes expire after 10 minutes. Codes more than 1 minute past expiry are removed when a new code is issued. A request that names `user_id` is 400: a code is always claimed by whoever approves it at `/device`. A field sent twice (in the query string on GET, in the form body on POST) is 400.
 
 ## Sign in with your login service
 
