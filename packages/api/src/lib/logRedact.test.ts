@@ -26,6 +26,9 @@ describe('redactUrl', () => {
     expect(redactUrl('/api/auth/device?user_code=ABCD2345')).toBe('/api/auth/device?user_code=%5Bredacted%5D');
     expect(redactUrl('/device?user_code=ABCD-2345&x=1')).toBe('/device?user_code=%5Bredacted%5D&x=1');
   });
+  it('hides a signed device code', () => {
+    expect(redactUrl('/api/auth/device/token?device_code=AbC123.s-_ig&x=1')).toBe('/api/auth/device/token?device_code=%5Bredacted%5D&x=1');
+  });
   it('hides a phone app\'s password, token and salt on the Subsonic gateway, and only there', () => {
     const out = redactUrl('/rest/ping.view?u=anna&p=enc:7365&t=abc&s=salt&apiKey=k&v=1.16.1&c=Symfonium');
     expect(out).toBe('/rest/ping.view?u=anna&p=%5Bredacted%5D&t=%5Bredacted%5D&s=%5Bredacted%5D&apiKey=%5Bredacted%5D&v=1.16.1&c=Symfonium');

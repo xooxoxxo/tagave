@@ -9,11 +9,13 @@
  *   POST /api/auth/device/token    { grant_type, device_code, client_id }        the terminal polls
  *
  * Here: the one guard on approve and deny, the terminal's name (kept on the
- * code, shown when it is claimed, copied onto the session), the session
- * marked as a terminal's, and the audit rows.
+ * code, shown when it is claimed, copied onto the session), the signatures on
+ * what the terminal holds, and the session marked as a terminal's. A decision
+ * and its audit row are written by @tagave/auth (decideDeviceCode).
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { terminalCredential } from '@tagave/auth';
+import type postgres from 'postgres';
+import { deviceCodeByUserCode, deviceCredential, openDeviceCredential, terminalCredential } from '@tagave/auth';
 import { getAuthHandle, resolveSession } from '../../middleware/auth.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { requirePermission } from '../../permissions/guard.js';
@@ -98,6 +100,7 @@ interface CodeRow {
 /** What the request carries that the answer needs (the code, its name). */
 export interface DeviceRequest {
   subPath: string;
+  /** On the token call exactly what Better Auth is sent, as JSON (it takes no form there). */
   fields: Record<string, unknown>;
   code: CodeRow | null;
   clientName: string | null;
@@ -105,14 +108,7 @@ export interface DeviceRequest {
 
 async function codeByUserCode(userCode: unknown): Promise<CodeRow | null> {
   if (typeof userCode !== 'string' || !userCode) return null;
-  // Better Auth matches the code as typed, then without dashes or spaces, upper case
-  const rows = await getAuthHandle().sql.unsafe<CodeRow[]>(
-    `select id, user_id, client_name from auth_device_codes
-      where user_code = $1 or user_code = upper(regexp_replace($1, '[^a-zA-Z0-9]', '', 'g'))
-      order by (user_code = $1) desc limit 1`,
-    [userCode],
-  );
-  return rows[0] ?? null;
+  return deviceCodeByUserCode<CodeRow & postgres.Row>(getAuthHandle().sql, 'id, user_id, client_name', userCode);
 }
 
 async function codeByDeviceCode(deviceCode: unknown): Promise<CodeRow | null> {
@@ -167,8 +163,12 @@ export async function readDeviceRequest(
       }
       return { subPath, fields, code: null, clientName: terminalName(fields.client_name) };
     case DEVICE_PATHS.token: {
-      const code = await codeByDeviceCode(fields.device_code);
-      return { subPath, fields, code, clientName: code?.client_name ?? null };
+      // Better Auth gets the code as stored; '' (no such code) when the signature is missing or wrong
+      const device_code = typeof fields.device_code === 'string'
+        ? openDeviceCredential(getAuthHandle().env, fields.device_code) ?? ''
+        : undefined;
+      const code = await codeByDeviceCode(device_code);
+      return { subPath, fields: { grant_type: fields.grant_type, device_code, client_id: fields.client_id }, code, clientName: code?.client_name ?? null };
     }
     case DEVICE_PATHS.verify: {
       const code = await codeByUserCode(fields.user_code);
@@ -199,8 +199,8 @@ function parseJson(text: string): Record<string, unknown> | null {
 
 /**
  * After a successful answer: keep the name on a new code, mark the session a
- * token call made, write the audit row. Returns the body to send (changed for
- * the token and the claim), or a refusal when the person's sign-ins were
+ * token call made. Returns the body to send (changed for the code, the token
+ * and the claim), or a refusal when the person's sign-ins were
  * ended while the token call ran.
  */
 export async function finishDeviceResponse(request: FastifyRequest, req: DeviceRequest, text: string): Promise<string | DeviceRefusal> {
@@ -209,12 +209,19 @@ export async function finishDeviceResponse(request: FastifyRequest, req: DeviceR
   if (!out) return text;
   switch (req.subPath) {
     case DEVICE_PATHS.code: {
-      if (typeof out.device_code === 'string') {
-        await sql`update auth_device_codes set client_name = ${req.clientName} where device_code = ${out.device_code}`;
+      const code = out.device_code;
+      if (typeof code === 'string') {
+        await sql`update auth_device_codes set client_name = ${req.clientName} where device_code = ${code}`;
       }
       // codes nobody took
       await sql`delete from auth_device_codes where expires_at < now() - ${EXPIRED_CODE_GRACE}::interval`;
-      return text;
+      if (typeof code !== 'string' || typeof out.user_code !== 'string' || typeof out.verification_uri_complete !== 'string') {
+        throw new Error('device code: unexpected answer');
+      }
+      // XXXX-XXXX in the link: the web router would read a code like 234567E2 as a number
+      const link = new URL(out.verification_uri_complete);
+      link.searchParams.set('user_code', `${out.user_code.slice(0, 4)}-${out.user_code.slice(4)}`);
+      return JSON.stringify({ ...out, device_code: deviceCredential(env, code), verification_uri_complete: link.toString() });
     }
     case DEVICE_PATHS.token: {
       if (typeof out.access_token !== 'string') return text;
@@ -256,11 +263,7 @@ export async function finishDeviceResponse(request: FastifyRequest, req: DeviceR
     case DEVICE_PATHS.approve:
     case DEVICE_PATHS.deny: {
       const action = req.subPath === DEVICE_PATHS.approve ? 'device_auth.approved' : 'device_auth.denied';
-      const userId = request.user?.id ?? null;
-      await sql`insert into audit_log (library_id, actor_user_id, action, subject_type, subject_id, payload)
-                values (null, ${userId}, ${action}, 'device_code', ${req.code?.id ?? null},
-                        ${JSON.stringify({ clientName: req.clientName })}::text::jsonb)`;
-      request.log.info({ event: `auth.${action}`, userId, codeId: req.code?.id }, action);
+      request.log.info({ event: `auth.${action}`, userId: request.user?.id, codeId: req.code?.id }, action);
       return text;
     }
     default:

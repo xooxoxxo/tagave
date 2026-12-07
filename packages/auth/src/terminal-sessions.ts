@@ -4,6 +4,7 @@
  * routes and the Better Auth hooks, so every path that signs terminals out
  * does the same two things.
  */
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import { makeSignature } from 'better-auth/crypto';
 import type postgres from 'postgres';
 import { deriveAuthSecret, type AuthEnvConfig } from './config.js';
@@ -18,6 +19,69 @@ export const DEFAULT_TERMINAL_NAME = 'tagave CLI';
  */
 export async function terminalCredential(env: Pick<AuthEnvConfig, 'appSecret'>, token: string): Promise<string> {
   return `${token}.${await makeSignature(token, deriveAuthSecret(env.appSecret))}`;
+}
+
+/** A key of its own: a device code's signature is never a session's, nor the other way round. */
+function deviceCodeSignature(env: Pick<AuthEnvConfig, 'appSecret'>, code: string): string {
+  const key = Buffer.from(hkdfSync('sha256', env.appSecret, '', 'tagave/device-code', 32));
+  return createHmac('sha256', key).update(code).digest('base64url');
+}
+
+/**
+ * The device code as the terminal gets it: the stored code and a signature
+ * that is never stored, so a copy of the database redeems nothing.
+ */
+export function deviceCredential(env: Pick<AuthEnvConfig, 'appSecret'>, code: string): string {
+  return `${code}.${deviceCodeSignature(env, code)}`;
+}
+
+/** The stored code inside a device credential, or null when its signature is missing or wrong. */
+export function openDeviceCredential(env: Pick<AuthEnvConfig, 'appSecret'>, credential: string): string | null {
+  const dot = credential.indexOf('.');
+  if (dot <= 0) return null;
+  const code = credential.slice(0, dot);
+  const got = Buffer.from(credential.slice(dot + 1));
+  const expected = Buffer.from(deviceCodeSignature(env, code));
+  return got.length === expected.length && timingSafeEqual(got, expected) ? code : null;
+}
+
+/** The code a person typed: as typed, then without dashes or spaces in upper case (Better Auth's own match). */
+export async function deviceCodeByUserCode<T extends postgres.MaybeRow>(sql: postgres.Sql | postgres.TransactionSql, columns: string, userCode: string, lock = false): Promise<T | null> {
+  const rows = await sql.unsafe<T[]>(
+    `select ${columns} from auth_device_codes
+      where user_code = $1 or user_code = upper(regexp_replace($1, '[^a-zA-Z0-9]', '', 'g'))
+      order by (user_code = $1) desc limit 1${lock ? ' for update' : ''}`,
+    [userCode],
+  );
+  return (rows[0] as T | undefined) ?? null;
+}
+
+export type DeviceDecision = 'done' | 'unknown' | 'expired' | 'decided' | 'unclaimed' | 'someone_else';
+
+/**
+ * Approve or deny a code its person claimed: only while it is pending, with
+ * the audit row, in one transaction holding the code's row. Of two decisions
+ * at once the second finds it decided.
+ */
+export async function decideDeviceCode(
+  sql: postgres.Sql,
+  opts: { userId: string; userCode: string; status: 'approved' | 'denied' },
+): Promise<DeviceDecision> {
+  return sql.begin(async (tx): Promise<DeviceDecision> => {
+    const code = await deviceCodeByUserCode<{ id: string; user_id: string | null; status: string; expires_at: Date; client_name: string | null }>(
+      tx, 'id, user_id, status, expires_at, client_name', opts.userCode, true,
+    );
+    if (!code) return 'unknown';
+    if (code.expires_at < new Date()) return 'expired';
+    if (code.status !== 'pending') return 'decided';
+    if (!code.user_id) return 'unclaimed';
+    if (code.user_id !== opts.userId) return 'someone_else';
+    await tx`update auth_device_codes set status = ${opts.status} where id = ${code.id}`;
+    await tx`insert into audit_log (library_id, actor_user_id, action, subject_type, subject_id, payload)
+             values (null, ${opts.userId}, ${`device_auth.${opts.status}`}, 'device_code', ${code.id},
+                     ${JSON.stringify({ clientName: code.client_name })}::text::jsonb)`;
+    return 'done';
+  }) as Promise<DeviceDecision>;
 }
 
 /**

@@ -256,6 +256,9 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       headers.delete('content-length');
       // a hit is taken before the try (tries at once cannot all pass) and handed back when it succeeds
       const subPath = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '');
+      // a claim names its account and terminal: every answer, refusals included
+      const isClaim = subPath === DEVICE_PATHS.verify;
+      if (isClaim) reply.header('cache-control', 'private, no-store');
       // A bearer is a terminal's session, never a browser's, and never beside a cookie.
       refuseCookieAndBearer(request);
       refuseOddSessionCookie(request);
@@ -298,11 +301,9 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({ status: 403, title: 'Forbidden', detail: 'Not available to a terminal session' });
       }
       if (route === PASSKEY_SIGN_IN_OPTIONS) headers.delete('cookie');
-      if (route === 'POST /sign-out' && resolved?.kind === 'terminal') {
-        // deleted and audited here, or an error: Better Auth answers success
-        // even when its delete fails. It then finds no session to end.
-        await signOutTerminal(getAuthHandle().sql, resolved.userId, resolved.id, true);
-        request.log.info({ event: 'auth.device_session.revoked', userId: resolved.userId, sessionId: resolved.id, current: true }, 'terminal signed out');
+      // signed out: nothing is claimed (Better Auth would answer as for someone else's code)
+      if (isClaim && !resolved) {
+        return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
       }
       await deviceGuard(request, reply, subPath);
       const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);
@@ -313,9 +314,21 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       }
       const device = isDevicePath(subPath) ? await readDeviceRequest(request, subPath, body) : null;
       if (device && 'status' in device) return reply.status(device.status).send(device.body);
+      let sent = body;
+      if (device && subPath === DEVICE_PATHS.token) {
+        sent = JSON.stringify(device.fields);
+        headers.set('content-type', 'application/json');
+        headers.set('content-length', String(Buffer.byteLength(sent)));
+      }
       const response = await auth.handler(
-        new Request(url, { method: request.method, headers, ...(body !== undefined ? { body } : {}) }),
+        new Request(url, { method: request.method, headers, ...(sent !== undefined ? { body: sent } : {}) }),
       );
+      if (response.ok && route === 'POST /sign-out' && resolved?.kind === 'terminal') {
+        // Better Auth accepted the request and left the session (the delete
+        // hook in @tagave/auth): deleted and audited here, or an error
+        await signOutTerminal(getAuthHandle().sql, resolved.userId, resolved.id, true);
+        request.log.info({ event: 'auth.device_session.revoked', userId: resolved.userId, sessionId: resolved.id, current: true }, 'terminal signed out');
+      }
       if (tryKey && response.ok) accountTries.release(tryKey, tryAt);
       const text = response.body ? await response.text() : null;
       const out = device && response.ok && text !== null
@@ -325,7 +338,7 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       reply.status(response.status);
       const isCallback = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '') === OIDC_CALLBACK;
       response.headers.forEach((value: string, key: string) => {
-        if (key === 'set-cookie' || key === 'content-length') return;
+        if (key === 'set-cookie' || key === 'content-length' || (isClaim && key === 'cache-control')) return;
         // The bearer plugin copies the session token into a header page
         // scripts could read; in a browser it stays in the httpOnly cookie.
         if (key === 'set-auth-token') return;

@@ -15,7 +15,7 @@ import type { TestUser } from './users.js';
 
 export const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 
-/** The session row's own token inside a terminal's credential (`token.signature`). */
+/** The stored value inside a terminal's credential or device code (`value.signature`). */
 export const rowToken = (credential: string): string => credential.split('.')[0]!;
 
 export interface CodeResponse {

@@ -269,6 +269,27 @@ describe.skipIf(!url)('terminals (integration)', () => {
     expect(await sql`select 1 from audit_log where subject_id = ${id}`).toHaveLength(1);
   });
 
+  it('a sign-out Better Auth refuses (origin, body) leaves the terminal signed in, unaudited', async () => {
+    const token = await c.signInTerminal(ada, 'tagave on refused');
+    const id = (await sessionId(token))!;
+    const signedCookie = `tagave.session_token=${encodeURIComponent(token)}`;
+    const out = (headers: Record<string, string>, payload: object) =>
+      app.inject({ method: 'POST', url: '/api/auth/sign-out', headers: { 'content-type': 'application/json', ...headers }, payload });
+    // Better Auth leaves its origin check out under test: on for this request
+    const ctx = await handle.auth.$context;
+    ctx.skipOriginCheck = false;
+    const foreign = await out({ origin: 'https://evil.example', cookie: signedCookie }, {});
+    ctx.skipOriginCheck = true;
+    expect(foreign.statusCode).toBe(403);
+    expect((await out({ origin: TEST_PUBLIC_URL, ...bearer(token) }, { disableRedirect: 'x' })).statusCode).toBe(400);
+    expect((await out({ origin: TEST_PUBLIC_URL, 'content-type': 'text/plain', ...bearer(token) }, {})).statusCode).toBe(415);
+    expect((await c.me(token)).statusCode).toBe(200);
+    expect(await sql`select 1 from audit_log where subject_id = ${id}`).toHaveLength(0);
+    expect((await out({ origin: TEST_PUBLIC_URL, cookie: signedCookie }, {})).statusCode).toBe(200);
+    expect((await c.me(token)).statusCode).toBe(401);
+    expect(await sql`select 1 from audit_log where subject_id = ${id}`).toHaveLength(1);
+  });
+
   it('last seen moves when a terminal is used, at most once an hour', async () => {
     const token = await c.signInTerminal(ada, 'tagave on seen');
     const seen = async () => (await sql<Array<{ updated_at: Date }>>`select updated_at from auth_sessions where token = ${rowToken(token)}`)[0]!.updated_at.getTime();

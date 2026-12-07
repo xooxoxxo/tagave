@@ -6,7 +6,7 @@ import { JOB_EVENTS_CHANNEL, LEGACY_JOB_EVENTS_CHANNEL } from '@tagave/shared/jo
 import { getDb, getSql } from '../../db.js';
 import { getBoss } from '../../boss.js';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { EVENTS_PING_MS, endIfSignedOut } from '../../lib/streamSession.js';
+import { EVENTS_PING_MS, sessionWatch } from '../../lib/streamSession.js';
 import { HIDDEN_JOB_TYPES, deriveJobViews, parkedJobView, retryRequest, summarizeJobs, type JobRow, type ParkedRow } from '../../lib/jobView.js';
 
 /** How far back the activity page looks, and at most how many rows it reads. */
@@ -453,8 +453,9 @@ export async function createJobRoutes(fastify: FastifyInstance, opts: JobRoutesO
 
       allSubscribers.add(sub);
 
+      const checkSession = sessionWatch(request, sub.close);
       heartbeat = setInterval(() => {
-        if (sub.write(': ping\n\n')) endIfSignedOut(request, sub.close);
+        if (sub.write(': ping\n\n')) checkSession();
       }, heartbeatMs);
       heartbeat.unref?.();
 

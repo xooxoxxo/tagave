@@ -18,12 +18,21 @@ export async function sessionStillValid(sessionId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Calls `end` when the session that opened the stream no longer signs anyone in. */
-export function endIfSignedOut(request: FastifyRequest, end: () => void): void {
-  if (!request.sessionId) return;
-  sessionStillValid(request.sessionId).then(
-    (valid) => { if (!valid) end(); },
-    // the database did not answer: the next ping asks again
-    (err) => request.log.warn({ err }, 'event stream: session check failed'),
-  );
+/**
+ * The check for one stream, run at every ping: calls `end` when the session
+ * that opened it no longer signs anyone in. One query at a time: while the
+ * database is slow, pings do not pile checks up on the sign-in pool.
+ */
+export function sessionWatch(request: FastifyRequest, end: () => void): () => void {
+  const { sessionId } = request;
+  let asking = false;
+  return () => {
+    if (!sessionId || asking) return;
+    asking = true;
+    sessionStillValid(sessionId).then(
+      (valid) => { if (!valid) end(); },
+      // the database did not answer: the next ping asks again
+      (err) => request.log.warn({ err }, 'event stream: session check failed'),
+    ).finally(() => { asking = false; });
+  };
 }

@@ -30,7 +30,7 @@ import { getBoss } from '../../boss.js';
 import { permission, requirePlayer } from '../../lib/playerAccess.js';
 import { connectPresenceBus, playerPresence } from '../../lib/playerPresence.js';
 import { resolveItems, writeQueue } from '../../lib/playQueue.js';
-import { EVENTS_PING_MS, endIfSignedOut } from '../../lib/streamSession.js';
+import { EVENTS_PING_MS, sessionWatch } from '../../lib/streamSession.js';
 import { guarded } from './playerQueue.js';
 
 /** PUT /me/player/device per person: about 4 a second, with a burst of 8 (the heartbeats of a few tabs plus their changes). */
@@ -101,14 +101,15 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
       // one stream too many for this person: the oldest ends
       close: () => { try { reply.raw.end(); } catch { /* gone */ } },
     });
+    // signed out (Settings, `tagave logout`), expired, or the person turned off: the stream ends
+    const checkSession = sessionWatch(request, () => {
+      if (closed) return;
+      finish();
+      try { reply.raw.end(); } catch { /* gone */ }
+    });
     const ping = setInterval(() => {
       write(': ping\n\n');
-      // signed out (Settings, `tagave logout`), expired, or the person turned off: the stream ends
-      endIfSignedOut(request, () => {
-        if (closed) return;
-        finish();
-        try { reply.raw.end(); } catch { /* gone */ }
-      });
+      checkSession();
     }, EVENTS_PING_MS);
     cleanup = () => {
       clearInterval(ping);

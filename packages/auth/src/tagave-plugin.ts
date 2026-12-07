@@ -6,10 +6,19 @@ import type postgres from 'postgres';
 import * as z from 'zod';
 import { revokeAllTrustedDevices } from './trusted-devices.js';
 import { OIDC_PROVIDER_ID, waysIn } from './oidc.js';
-import { endTerminalSignIns } from './terminal-sessions.js';
+import { decideDeviceCode, endTerminalSignIns, type DeviceDecision } from './terminal-sessions.js';
 
 /** Better Auth's endpoints that can sign out a person's other sessions. */
 export const SIGNS_OUT_OTHERS: ReadonlySet<string> = new Set(['/change-password', '/revoke-other-sessions']);
+
+/** A refused device decision, in Better Auth's own words (the /device page reads them). */
+const DECISION_REFUSED: Record<Exclude<DeviceDecision, 'done'>, ['BAD_REQUEST' | 'FORBIDDEN', string, string]> = {
+  unknown: ['BAD_REQUEST', 'invalid_request', 'Invalid user code'],
+  expired: ['BAD_REQUEST', 'expired_token', 'User code has expired'],
+  decided: ['BAD_REQUEST', 'invalid_request', 'Device code already processed'],
+  unclaimed: ['BAD_REQUEST', 'invalid_request', 'Device code has not been claimed'],
+  someone_else: ['FORBIDDEN', 'access_denied', 'This code belongs to another person.'],
+};
 
 /** Deleting this passkey would leave the account no way in (or an owner only the login service). */
 export const LAST_WAY_IN = 'LAST_WAY_IN';
@@ -98,6 +107,27 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
             });
             if (!deleted) throw new APIError('NOT_FOUND', { code: 'PASSKEY_NOT_FOUND', message: 'Passkey not found' });
             return ctx.json({ status: true });
+          }),
+        },
+        {
+          // Approving or denying a terminal: the decision and its audit row
+          // are one transaction, on a code still pending. Answers in place of
+          // the device plugin's endpoints, after Better Auth's origin check
+          // and rate limit; the api's guard (deviceAuth.ts) ran before.
+          matcher: (ctx) => ctx.path === '/device/approve' || ctx.path === '/device/deny',
+          handler: createAuthMiddleware(async (ctx) => {
+            const userCode = (ctx.body as { userCode?: unknown } | undefined)?.userCode;
+            // the plugin's own schema refuses it
+            if (typeof userCode !== 'string') return;
+            const session = await getSessionFromCtx(ctx);
+            if (!session) throw new APIError('UNAUTHORIZED', { error: 'unauthorized', error_description: 'Authentication required' });
+            const status = ctx.path === '/device/approve' ? 'approved' : 'denied';
+            const decision = await decideDeviceCode(sql, { userId: session.user.id, userCode, status });
+            if (decision !== 'done') {
+              const [code, error, error_description] = DECISION_REFUSED[decision];
+              throw new APIError(code, { error, error_description });
+            }
+            return ctx.json({ success: true });
           }),
         },
       ],

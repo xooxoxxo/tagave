@@ -233,10 +233,14 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
         create: { before: async (session: { userId?: string }) => refuseInactiveAccount(sql, session.userId) },
         // Better Auth signing out every other session: a terminal among them
         // is deleted here, with its audit row, before Better Auth's own delete.
+        // A terminal signing itself out is left to the api, which deletes it
+        // once Better Auth accepted the request (Better Auth hides a failed delete).
         delete: {
           before: async (session: Record<string, unknown>, ctx: unknown) => {
             const path = (ctx as { path?: string } | null)?.path;
-            if (session.clientKind !== 'terminal' || !path || !SIGNS_OUT_OTHERS.has(path)) return;
+            if (session.clientKind !== 'terminal' || !path) return;
+            if (path === '/sign-out') return false;
+            if (!SIGNS_OUT_OTHERS.has(path)) return;
             const userId = String(session.userId);
             await sql.begin((tx) => signOutTerminals(tx, { userId, actorId: userId, id: String(session.id) }));
           },
