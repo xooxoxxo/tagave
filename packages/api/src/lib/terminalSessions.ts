@@ -5,13 +5,13 @@
  * moves the end at most once a day).
  */
 import type postgres from 'postgres';
+import { DEFAULT_TERMINAL_NAME, signOutTerminals } from '@tagave/auth';
 
 export const TERMINAL_SESSION_DAYS = 365;
 export const TERMINAL_SESSION_MS = TERMINAL_SESSION_DAYS * 24 * 60 * 60 * 1000;
 /** How often the end of a terminal session moves: Better Auth's updateAge. */
 export const TERMINAL_SLIDE_EVERY_MS = 24 * 60 * 60 * 1000;
 export const TERMINAL_NAME_MAX = 60;
-export const DEFAULT_TERMINAL_NAME = 'tagave CLI';
 
 /** The name as kept: trimmed, at most 60 characters, "tagave CLI" when there is none. */
 export function terminalName(name: unknown): string {
@@ -22,15 +22,17 @@ export function terminalName(name: unknown): string {
   return cut || DEFAULT_TERMINAL_NAME;
 }
 
-/** Mark a session as a terminal's: its kind, its name and a 365-day end. */
-export async function markTerminalSession(sql: postgres.Sql, sessionId: string, name: string): Promise<void> {
-  await sql`
+/** Mark a session as a terminal's: its kind, its name and a 365-day end. False when it is gone. */
+export async function markTerminalSession(sql: postgres.Sql | postgres.TransactionSql, sessionId: string, name: string): Promise<boolean> {
+  const rows = await sql`
     update auth_sessions
        set client_kind = 'terminal',
            client_name = ${terminalName(name)},
            expires_at = now() + make_interval(days => ${TERMINAL_SESSION_DAYS}),
            updated_at = now()
-     where id = ${sessionId}`;
+     where id = ${sessionId}
+     returning id`;
+  return rows.length > 0;
 }
 
 /** Due when the end is more than a day short of a year away. */
@@ -53,22 +55,6 @@ export async function touchTerminalSession(sql: postgres.Sql, sessionId: string)
      where id = ${sessionId} and client_kind = 'terminal' and updated_at < now() - interval '1 hour'`;
 }
 
-/**
- * A terminal signed itself out (`POST /api/auth/sign-out`, `tagave logout`):
- * the same audit row as Settings › Security's Sign out, written only once the
- * session is gone.
- */
-export async function auditTerminalSignOut(
-  sql: postgres.Sql,
-  session: { id: string; userId: string; name: string | null },
-): Promise<void> {
-  await sql`
-    insert into audit_log (library_id, actor_user_id, action, subject_type, subject_id, payload)
-    select null, ${session.userId}, 'device_session.revoked', 'auth_session', ${session.id},
-           ${JSON.stringify({ clientName: session.name ?? DEFAULT_TERMINAL_NAME, current: true })}::text::jsonb
-     where not exists (select 1 from auth_sessions where id = ${session.id})`;
-}
-
 /** Move a terminal session's end to a year from now (a no-op on any other session). */
 export async function slideTerminalSession(sql: postgres.Sql, sessionId: string): Promise<void> {
   await sql`
@@ -76,4 +62,22 @@ export async function slideTerminalSession(sql: postgres.Sql, sessionId: string)
        set expires_at = now() + make_interval(days => ${TERMINAL_SESSION_DAYS}),
            updated_at = now()
      where id = ${sessionId} and client_kind = 'terminal'`;
+}
+
+/**
+ * A terminal was used: its end moves when due (slideTerminalSession), else
+ * its last use. Both are decided from the session Better Auth returned.
+ */
+export async function keepTerminalSession(sql: postgres.Sql, s: { id: string; expiresAt: Date | string; updatedAt: Date | string }): Promise<void> {
+  if (terminalSlideDue(s.expiresAt)) await slideTerminalSession(sql, s.id);
+  else if (terminalTouchDue(s.updatedAt)) await touchTerminalSession(sql, s.id);
+}
+
+/**
+ * Sign one terminal of a person's out: the delete and its audit row, or an
+ * error. False when there is no such terminal (signed out already).
+ */
+export async function signOutTerminal(sql: postgres.Sql, userId: string, id: string, current: boolean): Promise<boolean> {
+  const ended = await sql.begin((tx) => signOutTerminals(tx, { userId, actorId: userId, id, current }));
+  return ended.length > 0;
 }

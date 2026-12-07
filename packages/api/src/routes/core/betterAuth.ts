@@ -3,18 +3,18 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sessionCookieNames, type Auth } from '@tagave/auth';
 import {
   canonicalAuthorization,
+  cookieNamesTerminal,
   forwardSetCookies,
   getAuthHandle,
   hasBearer,
   isAuthPath,
-  presentedSession,
   rawPath,
   refuseCookieAndBearer,
   refuseOddSessionCookie,
-  type PresentedSession,
+  sessionKind,
 } from '../../middleware/auth.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
-import { auditTerminalSignOut } from '../../lib/terminalSessions.js';
+import { keepTerminalSession, signOutTerminal } from '../../lib/terminalSessions.js';
 import { deviceGuard, finishDeviceResponse, isDevicePath, readDeviceRequest, DEVICE_PATHS } from './deviceAuth.js';
 
 /**
@@ -34,7 +34,6 @@ export const BETTER_AUTH_ALLOWED: ReadonlySet<string> = new Set([
   'POST /change-password',
   'POST /update-user',
   'GET /list-sessions',
-  'POST /revoke-session',
   'POST /revoke-other-sessions',
   'POST /two-factor/enable',
   'POST /two-factor/disable',
@@ -111,6 +110,12 @@ const SESSIONLESS: ReadonlySet<string> = new Set([
   'POST /device/code',
   'POST /device/token',
 ]);
+
+/**
+ * Passkey sign-in options: with a session Better Auth lists that person's
+ * passkeys in them. It reads no other cookie, so it gets none.
+ */
+const PASSKEY_SIGN_IN_OPTIONS = 'GET /passkey/generate-authenticate-options';
 
 /** The answers that carry a session (or its token): reading it, and every sign-in on the allowlist. */
 const SESSION_ANSWERS: ReadonlySet<string> = new Set([
@@ -258,19 +263,20 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
       const route = `${request.method} ${subPath}`;
       const sessionless = SESSIONLESS.has(route);
       // the session Better Auth itself will act on: the very headers the
-      // handler gets, read by its own cookie parser (no refresh, no cookie)
-      let resolved: PresentedSession | null = null;
-      if (!sessionless) {
+      // handler gets, read by its own parser (no refresh, no cookie)
+      let resolved: { id: string; userId: string; kind: 'browser' | 'terminal' } | null = null;
+      if (!sessionless || bearer) {
         try {
           const s = await auth.api.getSession({ headers, query: { disableRefresh: true } });
           if (s) {
-            const extra = s.session as { clientKind?: unknown; clientName?: unknown };
-            resolved = {
-              id: s.session.id,
-              userId: s.user.id,
-              kind: extra.clientKind === 'terminal' ? 'terminal' : 'browser',
-              name: typeof extra.clientName === 'string' ? extra.clientName : null,
-            };
+            resolved = { id: s.session.id, userId: s.user.id, kind: sessionKind(s.session) };
+            // the terminal's own expiry and last use, as on /api/v1; done
+            // first, the answer carries the new end and Better Auth's 30-day
+            // refresh is never due
+            const u = s.user as { disabledAt?: unknown; removedAt?: unknown };
+            if (resolved.kind === 'terminal' && route === 'GET /get-session' && !u.disabledAt && !u.removedAt) {
+              await keepTerminalSession(getAuthHandle().sql, s.session);
+            }
           }
         } catch (err) {
           // fail closed: the handler is never asked without the check
@@ -278,24 +284,26 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
           return reply.status(500).send({ status: 500, title: 'Internal Server Error', detail: 'Could not check the session.' });
         }
       }
-      // and, as a second check, every session cookie present (either name)
-      const presented = await presentedSession(request);
-      if (bearer && (presented?.kind !== 'terminal' || (resolved !== null && resolved.kind !== 'terminal'))) {
+      if (bearer && resolved?.kind !== 'terminal') {
         return reply.status(401).send({ status: 401, title: 'Unauthorized', detail: 'Authentication required' });
       }
       // A terminal reads its session and signs out; account changes
       // (passkeys, two-factor, password, profile, other sessions) and
       // claiming codes happen in a browser. By the session's kind: a
-      // terminal's session sent as a cookie is still a terminal's. A sign-in
+      // terminal's session sent as a cookie is still a terminal's (a second
+      // check looks at every session cookie present, either name). A sign-in
       // route makes a new session and is open to a cookie of any kind.
-      const terminal = resolved?.kind === 'terminal'
-        || (presented?.kind === 'terminal' && (bearer || !sessionless));
+      const terminal = resolved?.kind === 'terminal' || (!sessionless && await cookieNamesTerminal(request));
       if (terminal && !TERMINAL_ALLOWED.has(route)) {
         return reply.status(403).send({ status: 403, title: 'Forbidden', detail: 'Not available to a terminal session' });
       }
-      const signingOut = route === 'POST /sign-out'
-        ? (resolved?.kind === 'terminal' ? resolved : presented?.kind === 'terminal' ? presented : null)
-        : null;
+      if (route === PASSKEY_SIGN_IN_OPTIONS) headers.delete('cookie');
+      if (route === 'POST /sign-out' && resolved?.kind === 'terminal') {
+        // deleted and audited here, or an error: Better Auth answers success
+        // even when its delete fails. It then finds no session to end.
+        await signOutTerminal(getAuthHandle().sql, resolved.userId, resolved.id, true);
+        request.log.info({ event: 'auth.device_session.revoked', userId: resolved.userId, sessionId: resolved.id, current: true }, 'terminal signed out');
+      }
       await deviceGuard(request, reply, subPath);
       const tryKey = await resolvePasswordTryKey(request, subPath, body, auth, headers);
       const tryAt = Date.now();
@@ -309,14 +317,11 @@ export async function createBetterAuthRoutes(fastify: FastifyInstance) {
         new Request(url, { method: request.method, headers, ...(body !== undefined ? { body } : {}) }),
       );
       if (tryKey && response.ok) accountTries.release(tryKey, tryAt);
-      if (response.ok && signingOut) {
-        await auditTerminalSignOut(getAuthHandle().sql, signingOut);
-        request.log.info({ event: 'auth.device_session.revoked', userId: signingOut.userId, sessionId: signingOut.id, current: true }, 'terminal signed out');
-      }
       const text = response.body ? await response.text() : null;
       const out = device && response.ok && text !== null
         ? await finishDeviceResponse(request, device, text)
         : withoutSessionTokens(subPath, text);
+      if (out !== null && typeof out === 'object') return reply.status(out.status).send(out.body);
       reply.status(response.status);
       const isCallback = url.pathname.slice('/api/auth'.length).replace(/\/+$/, '') === OIDC_CALLBACK;
       response.headers.forEach((value: string, key: string) => {

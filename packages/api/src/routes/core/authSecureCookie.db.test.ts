@@ -8,7 +8,7 @@ import { connect, type AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
-import { activeSessionCookieName, createAuth, readAuthEnv, type AuthHandle } from '@tagave/auth';
+import { createAuth, readAuthEnv, type AuthHandle } from '@tagave/auth';
 import { TEST_APP_SECRET, buildAuthApp, cookieJar, createScratchDb, migrateAll } from '../../testkit/authApp.js';
 import { createTestUser, type TestUser } from '../../testkit/users.js';
 import { markTerminalSession } from '../../lib/terminalSessions.js';
@@ -86,9 +86,8 @@ describe.skipIf(!url)('session cookie on an https PUBLIC_URL (integration)', () 
     await admin.end({ timeout: 2 });
   });
 
-  it('the gate reads the cookie Better Auth reads', async () => {
+  it('Better Auth reads the __Secure- cookie', async () => {
     const ctx = await handle.auth.$context;
-    expect(activeSessionCookieName(handle.env)).toBe(ctx.authCookies.sessionToken.name);
     expect(ctx.authCookies.sessionToken.name).toBe(SECURE);
   });
 
@@ -190,6 +189,24 @@ describe.skipIf(!url)('session cookie on an https PUBLIC_URL (integration)', () 
       const res = await app.inject({ method: 'POST', url: '/api/auth/update-user', headers: json(person.cookie), payload: { name: 'Not Saved' } });
       expect(res.statusCode).toBe(500);
       expect(res.body).not.toContain('db down');
+    } finally {
+      spy.mockRestore();
+    }
+    const [u] = await sql<Array<{ display_name: string }>>`select display_name from users where id = ${person.userId}`;
+    expect(u!.display_name).toBe('Secure Owner');
+  });
+
+  it('a session without its kind is refused, never taken for a browser: 500', async () => {
+    const real = await handle.auth.api.getSession({ headers: new Headers({ cookie: person.cookie }) });
+    const { clientKind: _kind, ...session } = real!.session as typeof real extends null ? never : Record<string, unknown>;
+    const answer = { session, user: real!.user };
+    const spy = vi.spyOn(handle.auth.api, 'getSession');
+    try {
+      spy.mockResolvedValueOnce(answer as never);
+      const res = await app.inject({ method: 'POST', url: '/api/auth/update-user', headers: json(person.cookie), payload: { name: 'Not Saved' } });
+      expect(res.statusCode).toBe(500);
+      spy.mockResolvedValueOnce({ headers: new Headers(), response: answer } as never);
+      expect((await app.inject({ method: 'GET', url: '/api/v1/probe', headers: { cookie: person.cookie } })).statusCode).toBe(500);
     } finally {
       spy.mockRestore();
     }

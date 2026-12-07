@@ -7,7 +7,7 @@ import { APIError, LEGACY_SESSION_COOKIE } from '@tagave/auth';
 import { setupRequestSchema, loginRequestSchema } from '@tagave/shared/auth';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { authRequestHeaders, forwardSetCookies, getAuthHandle, hasBearer, toSessionUser, tryGetAuthHandle } from '../../middleware/auth.js';
-import { auditTerminalSignOut } from '../../lib/terminalSessions.js';
+import { signOutTerminal } from '../../lib/terminalSessions.js';
 import { createAuthSecurityRoutes } from './authSecurity.js';
 import { createStepUpRoutes } from './stepUp.js';
 import { createOidcAuthRoutes } from './oidc.js';
@@ -186,28 +186,27 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
   // Kept for one release: signs out of Better Auth and drops any legacy session.
   fastify.post('/logout', async (request: FastifyRequest, reply: FastifyReply) => {
     const { auth, sql } = getAuthHandle();
+    const bearer = hasBearer(request);
+    // a bearer is a terminal's or nobody's: a browser's token never ends its session from here
+    if (bearer && request.clientKind !== 'terminal') throw new ApiError(401, 'Unauthorized', 'Authentication required', '/api/v1/auth/logout');
     const legacy = request.cookies[LEGACY_SESSION_COOKIE];
     if (legacy && /^[0-9a-f-]{36}$/i.test(legacy)) {
       await sql`delete from sessions where id = ${legacy}`;
     }
-    // `tagave logout`: the same audit row as Settings › Security's Sign out
-    const terminal = request.clientKind === 'terminal' && request.sessionId && request.user
-      ? (await sql<Array<{ name: string | null }>>`select client_name as name from auth_sessions where id = ${request.sessionId}`)
-          .map((r) => ({ id: request.sessionId!, userId: request.user!.id, name: r.name }))[0]
-      : undefined;
+    // a terminal: deleted with its audit row, or an error (Better Auth's signOut hides a failed delete)
+    if (request.clientKind === 'terminal' && request.sessionId && request.user) {
+      await signOutTerminal(sql, request.user.id, request.sessionId, true);
+      request.log.info({ event: 'auth.device_session.revoked', userId: request.user.id, sessionId: request.sessionId, current: true }, 'terminal signed out');
+    }
+    // a bearer gets no cookie headers at all
+    if (bearer) return reply.status(200).send({ success: true });
     try {
       const res = await auth.api.signOut({ headers: authRequestHeaders(request), returnHeaders: true });
-      // a bearer never gets a cookie
-      if (!hasBearer(request)) forwardSetCookies(reply, res.headers);
-      if (terminal) {
-        await auditTerminalSignOut(sql, terminal);
-        request.log.info({ event: 'auth.device_session.revoked', userId: terminal.userId, sessionId: terminal.id, current: true }, 'terminal signed out');
-      }
+      forwardSetCookies(reply, res.headers);
     } catch (err) {
       request.log.debug({ err }, 'logout: no Better Auth session to end');
     }
-    // a bearer request gets no cookie headers at all
-    if (!hasBearer(request)) reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
+    reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
     reply.status(200).send({ success: true });
   });
 

@@ -14,7 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import { createAuth, lastVerifiedAt, readAuthEnv, type AuthHandle } from '@tagave/auth';
 import { TEST_APP_SECRET, TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 import { createTestUser, type TestUser } from '../../testkit/users.js';
-import { deviceClient as client } from '../../testkit/deviceClient.js';
+import { deviceClient as client, rowToken } from '../../testkit/deviceClient.js';
 import { changeUser } from '../../lib/users.js';
 import { createSimilarArtistsRoutes } from '../music/similarArtists.js';
 import { STEP_UP_REQUIRED } from './stepUp.js';
@@ -89,7 +89,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
 
   const sessionRow = async (token: string) =>
     (await sql<Array<{ id: string; client_kind: string; client_name: string | null; expires_at: Date }>>`
-      select id, client_kind, client_name, expires_at from auth_sessions where token = ${token}`)[0];
+      select id, client_kind, client_name, expires_at from auth_sessions where token = ${rowToken(token)}`)[0];
 
   beforeAll(async () => {
     for (const [k, v] of Object.entries(PLAYER_ENV)) {
@@ -144,7 +144,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
 
     const seen = await c.claim(owner, code.user_code);
     expect(seen.statusCode).toBe(200);
-    expect(seen.json()).toMatchObject({ status: 'pending', client_id: 'tagave-cli', client_name: 'tagave on studio' });
+    expect(seen.json()).toMatchObject({ status: 'pending', client_id: 'tagave-cli', client_name: 'tagave on studio', account: owner.email });
     await c.freshen(owner);
     expect((await c.approve(owner, code.user_code)).statusCode).toBe(200);
 
@@ -153,7 +153,8 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     const res = await c.poll(code.device_code);
     expect(res.statusCode, res.body).toBe(200);
     const body = res.json() as { access_token: string; token_type: string; expires_in: number };
-    expect(body.access_token).toMatch(/\S{20,}/);
+    // the row's token signed: one dot, b64token characters, and never the stored value itself
+    expect(body.access_token).toMatch(/^[A-Za-z0-9]{20,}\.[A-Za-z0-9+/]{43}=$/);
     expect(body.token_type).toBe('Bearer');
     // the 365-day end, as the session has it
     expect(Math.abs(body.expires_in - 31_536_000)).toBeLessThanOrEqual(5);
@@ -193,13 +194,13 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
 
   it('sliding expiry: a terminal session moves to a year again, at most once a day', async () => {
     const token = await c.signInTerminal(owner, 'slide');
-    await sql`update auth_sessions set expires_at = now() + interval '200 days' where token = ${token}`;
+    await sql`update auth_sessions set expires_at = now() + interval '200 days' where token = ${rowToken(token)}`;
     expect((await c.me(token)).statusCode).toBe(200);
     const moved = (await sessionRow(token))!.expires_at.getTime();
     expect(moved).toBeGreaterThan(Date.now() + 364 * DAY_MS);
 
     // within the day: left alone
-    await sql`update auth_sessions set expires_at = now() + interval '364 days 12 hours' where token = ${token}`;
+    await sql`update auth_sessions set expires_at = now() + interval '364 days 12 hours' where token = ${rowToken(token)}`;
     const before = (await sessionRow(token))!.expires_at.getTime();
     expect((await c.me(token)).statusCode).toBe(200);
     expect((await sessionRow(token))!.expires_at.getTime()).toBe(before);
@@ -322,6 +323,107 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
     expect(await sql`select 1 from auth_sessions where user_id = ${person.userId} and client_kind = 'terminal'`).toHaveLength(0);
   });
 
+  describe('revocation ends the codes too', () => {
+    const NEW_PASSWORD = 'another twelve+';
+    const approved = async (person: TestUser) => {
+      const code = await c.newCode('tagave on approved');
+      expect((await c.claim(person, code.user_code)).statusCode).toBe(200);
+      await c.freshen(person);
+      expect((await c.approve(person, code.user_code)).statusCode).toBe(200);
+      return code;
+    };
+    const reset = (person: TestUser) =>
+      handle.auth.api.setPasswordAndSignIn({ body: { userId: person.userId, password: NEW_PASSWORD, clearSecondFactors: false }, headers: new Headers() });
+    const changePassword = (person: TestUser, revokeOtherSessions: boolean) =>
+      app.inject({
+        method: 'POST', url: '/api/auth/change-password', headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', cookie: person.cookie },
+        payload: { currentPassword: person.password, newPassword: NEW_PASSWORD, revokeOtherSessions },
+      });
+    const revokeOthers = (person: TestUser) =>
+      app.inject({ method: 'POST', url: '/api/auth/revoke-other-sessions', headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', cookie: person.cookie }, payload: {} });
+    const refused = async (person: TestUser, deviceCode: string) => {
+      const res = await c.poll(deviceCode);
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json().error).toBe('invalid_grant');
+      expect(res.json()).not.toHaveProperty('access_token');
+      expect(await sql`select 1 from auth_sessions where user_id = ${person.userId} and client_name is not null`).toHaveLength(0);
+    };
+    const audited = (person: TestUser) => sql<Array<{ actor_user_id: string; subject_id: string; payload: object }>>`
+      select actor_user_id, subject_id, payload from audit_log
+       where action = 'device_session.revoked' and payload->>'clientName' = ${`tagave of ${person.userId}`}`;
+
+    it.each(['a set-password link', 'a password change that signs out others', 'sign out other sessions'])('%s: an approved code gives no token, and the terminal signed out is audited once', async (how) => {
+      const person = await createTestUser(handle, { role: 'listener', name: 'Recovering' });
+      const id = (await sessionRow(await c.signInTerminal(person, `tagave of ${person.userId}`)))!.id;
+      const code = await approved(person);
+      if (how === 'a set-password link') await reset(person);
+      else {
+        const res = how === 'sign out other sessions' ? await revokeOthers(person) : await changePassword(person, true);
+        expect(res.statusCode, res.body).toBe(200);
+      }
+      await refused(person, code.device_code);
+      expect(await audited(person)).toEqual([{ actor_user_id: person.userId, subject_id: id, payload: { clientName: `tagave of ${person.userId}`, current: false } }]);
+      // the person's own browser is signed in
+      expect(await sql`select 1 from auth_sessions where user_id = ${person.userId} and client_kind = 'browser'`).toHaveLength(1);
+    });
+
+    it('a password change that keeps other devices, or a wrong password, leaves codes and terminals alone', async () => {
+      const person = await createTestUser(handle, { role: 'listener', name: 'Keeping' });
+      const token = await c.signInTerminal(person, 'tagave on kept');
+      const code = await approved(person);
+      const wrong = await app.inject({
+        method: 'POST', url: '/api/auth/change-password', headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', cookie: person.cookie },
+        payload: { currentPassword: 'not the password', newPassword: NEW_PASSWORD, revokeOtherSessions: true },
+      });
+      expect(wrong.statusCode).toBe(400);
+      expect((await changePassword(person, false)).statusCode).toBe(200);
+      expect((await c.poll(code.device_code)).statusCode).toBe(200);
+      expect((await c.me(token)).statusCode).toBe(200);
+    });
+
+    it('turning a person off audits each terminal, by the owner who did it', async () => {
+      const person = await createTestUser(handle, { role: 'listener', name: 'Audited Off' });
+      const id = (await sessionRow(await c.signInTerminal(person, `tagave of ${person.userId}`)))!.id;
+      await changeUser(sql, owner.userId, person.userId, { disabled: true });
+      expect(await audited(person)).toEqual([{ actor_user_id: owner.userId, subject_id: id, payload: { clientName: `tagave of ${person.userId}`, current: false } }]);
+    });
+
+    // the exchange has taken the code; the revocation runs whole before its session exists, or just after
+    it.each([
+      ['a set-password link', 'before'], ['a set-password link', 'after'],
+      ['a password change', 'before'], ['a password change', 'after'],
+      ['off and on again', 'before'], ['off and on again', 'after'],
+    ] as const)('an exchange in flight does not survive %s (%s its session is made)', async (how, when) => {
+      const person = await createTestUser(handle, { role: 'listener', name: 'In Flight' });
+      const code = await approved(person);
+      const revoke = async () => {
+        if (how === 'a set-password link') await reset(person);
+        else if (how === 'a password change') expect((await changePassword(person, true)).statusCode).toBe(200);
+        else {
+          await changeUser(sql, owner.userId, person.userId, { disabled: true });
+          await changeUser(sql, owner.userId, person.userId, { disabled: false });
+        }
+      };
+      const adapter = (await handle.auth.$context).internalAdapter;
+      const create = adapter.createSession.bind(adapter);
+      let made = '';
+      const spy = vi.spyOn(adapter, 'createSession').mockImplementationOnce(async (...args) => {
+        if (when === 'before') await revoke();
+        const session = await create(...args);
+        made = session.id;
+        if (when === 'after') await revoke();
+        return session;
+      });
+      try {
+        await refused(person, code.device_code);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(made).not.toBe('');
+      expect(await sql`select 1 from auth_sessions where id = ${made}`).toHaveLength(0);
+    });
+  });
+
   it('audit: an approval and a denial each write a row naming the code', async () => {
     const auditor = await createTestUser(handle, { role: 'listener', name: 'Auditor' });
     const yes = await c.newCode('tagave on yes');
@@ -425,7 +527,7 @@ describe.skipIf(!url)('device-code sign-in (integration)', () => {
 
       const out = await raw(port, 'POST', '/api/auth/sign-out', { origin: TEST_PUBLIC_URL, ...bearer }, {});
       expect(out.status, out.body).toBe(200);
-      expect(await sql`select 1 from auth_sessions where token = ${token}`).toHaveLength(0);
+      expect(await sql`select 1 from auth_sessions where token = ${rowToken(token)}`).toHaveLength(0);
     });
 
     it('a bearer that is not exactly `Bearer <token>` is 400 everywhere, before Better Auth reads it', async () => {

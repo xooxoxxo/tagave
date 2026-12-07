@@ -5,6 +5,7 @@
  * refused, and so is a request with both. Session answers never carry the
  * token. The Subsonic gateway keeps its own sign-in and never reads the header.
  */
+import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
@@ -37,7 +38,7 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   let app: FastifyInstance;
   let sql: postgres.Sql;
   let userId = '';
-  /** A terminal session's signed cookie value (what Better Auth's bearer plugin also accepts). */
+  /** A terminal session's credential: its row's token, signed. */
   let signedToken = '';
   /** The terminal session row's own token. */
   let rawToken = '';
@@ -98,16 +99,90 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   });
 
   it('bearer token reads /api/v1/auth/me', async () => {
-    for (const token of [rawToken, signedToken]) {
-      const res = await me(`Bearer ${token}`);
-      expect(res.statusCode).toBe(200);
-      expect(res.json().user).toMatchObject({ id: userId, email: owner.email });
-    }
+    const res = await me(`Bearer ${signedToken}`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().user).toMatchObject({ id: userId, email: owner.email });
     // request.sessionId is set the same way as with the cookie
-    const probe = await app.inject({ method: 'GET', url: '/api/v1/probe', headers: { authorization: `Bearer ${rawToken}` } });
+    const probe = await app.inject({ method: 'GET', url: '/api/v1/probe', headers: { authorization: `Bearer ${signedToken}` } });
     expect(probe.statusCode).toBe(200);
     const [session] = await sql<{ id: string }[]>`select id from auth_sessions where token = ${rawToken}`;
     expect(probe.json().sessionId).toBe(session!.id);
+  });
+
+  it('the stored token alone, or signed with another secret, is 401 everywhere', async () => {
+    const signedElsewhere = `${rawToken}.${createHmac('sha256', 'another secret').update(rawToken).digest('base64')}`;
+    for (const token of [rawToken, signedElsewhere, `${rawToken}.`]) {
+      const headers = { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', authorization: `Bearer ${token}` };
+      expect((await me(`Bearer ${token}`)).statusCode, token).toBe(401);
+      expect((await app.inject({ method: 'GET', url: '/api/auth/get-session', headers })).statusCode, token).toBe(401);
+      expect((await app.inject({ method: 'POST', url: '/api/auth/sign-out', headers, payload: {} })).statusCode, token).toBe(401);
+      expect((await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { authorization: headers.authorization } })).statusCode, token).toBe(401);
+    }
+    expect(await sql`select 1 from auth_sessions where token = ${rawToken}`).toHaveLength(1);
+  });
+
+  it('legacy logout: a browser session sent as a bearer is 401 and stays signed in', async () => {
+    const signed = decodeURIComponent(browserCookie.slice(browserCookie.indexOf('=') + 1));
+    const res = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { authorization: `Bearer ${signed}` } });
+    expect(res.statusCode).toBe(401);
+    expect(await sql`select 1 from auth_sessions where token = ${browserToken}`).toHaveLength(1);
+  });
+
+  it('get-session keeps a terminal on its own expiry: a year, and last use', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const read = async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${signedToken}` } });
+      expect(res.statusCode, res.body).toBe(200);
+      return new Date(res.json().session.expiresAt).getTime();
+    };
+    const row = async () => (await sql<Array<{ expires_at: Date; used: boolean }>>`
+      select expires_at, updated_at > now() - interval '1 minute' as used from auth_sessions where token = ${rawToken}`)[0]!;
+    await sql`update auth_sessions set expires_at = now() + interval '3 days', updated_at = now() - interval '2 hours' where token = ${rawToken}`;
+    const answered = await read();
+    expect(answered).toBeGreaterThan(Date.now() + 364 * DAY);
+    expect((await row()).expires_at.getTime()).toBe(answered);
+    expect((await row()).used).toBe(true);
+    // the end not due to move: only the last use does
+    await sql`update auth_sessions set updated_at = now() - interval '2 hours' where token = ${rawToken}`;
+    await read();
+    expect((await row()).used).toBe(true);
+  });
+
+  it('a revoked browser session: the answer clears its cookie', async () => {
+    const signIn = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-in/email',
+      headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json' },
+      payload: { email: owner.email, password: owner.password },
+    });
+    const name = browserCookie.slice(0, browserCookie.indexOf('='));
+    const value = cookieJar(signIn.headers['set-cookie'])[name]!;
+    await sql`delete from auth_sessions where token = ${decodeURIComponent(value).split('.')[0]!}`;
+    const res = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie: `${name}=${value}` } });
+    expect(res.statusCode).toBe(401);
+    expect([res.headers['set-cookie']].flat().find((h) => h?.startsWith(`${name}=`))).toMatch(/max-age=0/i);
+    // a revoked terminal's bearer gets no cookie header
+    const gone = await me(`Bearer ${decodeURIComponent(value)}`);
+    expect(gone.statusCode).toBe(401);
+    expect(gone.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('passkey sign-in options never list a terminal holder\'s passkeys, and work with a stale cookie', async () => {
+    await sql`insert into auth_passkeys (user_id, name, public_key, credential_id, counter, device_type, backed_up)
+              values (${userId}, 'key', 'cHVi', 'Y3JlZC1zZWNyZXQ', 0, 'singleDevice', false)`;
+    const name = browserCookie.slice(0, browserCookie.indexOf('='));
+    try {
+      for (const cookie of [`${name}=${encodeURIComponent(signedToken)}`, `${name}=stale.junk`]) {
+        const res = await app.inject({ method: 'GET', url: '/api/auth/passkey/generate-authenticate-options', headers: { origin: TEST_PUBLIC_URL, cookie } });
+        expect(res.statusCode, res.body).toBe(200);
+        expect(res.json().challenge).toEqual(expect.any(String));
+        expect(res.body).not.toContain('Y3JlZC1zZWNyZXQ');
+        // the challenge cookie still reaches the browser
+        expect(String(res.headers['set-cookie'])).toContain('passkey');
+      }
+    } finally {
+      await sql`delete from auth_passkeys where user_id = ${userId}`;
+    }
   });
 
   it('a cookie sign-in never hands the session token to page scripts', async () => {
@@ -131,13 +206,13 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     const res = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${browserToken}` } });
     expect(res.statusCode).toBe(401);
     // a terminal's bearer works there
-    const ok = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${rawToken}` } });
+    const ok = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${signedToken}` } });
     expect(ok.statusCode).toBe(200);
     expect(ok.json().user).toMatchObject({ id: userId });
   });
 
   it('a cookie and a bearer together are 400', async () => {
-    const both = { cookie: browserCookie, authorization: `Bearer ${rawToken}` };
+    const both = { cookie: browserCookie, authorization: `Bearer ${signedToken}` };
     expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: both })).statusCode).toBe(400);
     expect((await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: both })).statusCode).toBe(400);
   });
@@ -147,7 +222,7 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
       [{ cookie: browserCookie }, '/api/auth/get-session'],
       [{ cookie: browserCookie }, '/api/auth/list-sessions'],
       // a terminal reaches get-session only (deviceAuth.db.test.ts covers the rest)
-      [{ authorization: `Bearer ${rawToken}` }, '/api/auth/get-session'],
+      [{ authorization: `Bearer ${signedToken}` }, '/api/auth/get-session'],
     ];
     for (const [headers, path] of cases) {
       const res = await app.inject({ method: 'GET', url: path, headers });
@@ -202,13 +277,13 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   });
 
   it('a lower-case scheme is a bearer (RFC 7235)', async () => {
-    const res = await me(`bearer ${rawToken}`);
+    const res = await me(`bearer ${signedToken}`);
     expect(res.statusCode, res.body).toBe(200);
-    const gs = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `bEaReR ${rawToken}` } });
+    const gs = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `bEaReR ${signedToken}` } });
     expect(gs.statusCode, gs.body).toBe(200);
     expect(gs.json().user).toMatchObject({ id: userId });
     // still exactly one space
-    expect((await me(`bearer  ${rawToken}`)).statusCode).toBe(400);
+    expect((await me(`bearer  ${signedToken}`)).statusCode).toBe(400);
   });
 
   it('a terminal session held as a cookie is a terminal: /api/auth keeps it to get-session and sign-out', async () => {
@@ -239,10 +314,10 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
     // inside Better Auth's refresh window (expiresIn less updateAge)
     await sql`update auth_sessions set expires_at = now() + interval '3 days' where token = ${rawToken}`;
     try {
-      const res = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${rawToken}` } });
+      const res = await app.inject({ method: 'GET', url: '/api/auth/get-session', headers: { authorization: `Bearer ${signedToken}` } });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.headers['set-cookie']).toBeUndefined();
-      const v1 = await me(`Bearer ${rawToken}`);
+      const v1 = await me(`Bearer ${signedToken}`);
       expect(v1.statusCode).toBe(200);
       expect(v1.headers['set-cookie']).toBeUndefined();
     } finally {
@@ -268,7 +343,7 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   });
 
   it('subsonic gateway still refuses Authorization', async () => {
-    const res = await app.inject({ method: 'GET', url: '/rest/ping.view?f=json', headers: { authorization: `Bearer ${rawToken}` } });
+    const res = await app.inject({ method: 'GET', url: '/rest/ping.view?f=json', headers: { authorization: `Bearer ${signedToken}` } });
     expect(res.statusCode).toBe(200);
     const body = res.json()['subsonic-response'];
     expect(body.status).toBe('failed');
@@ -278,7 +353,7 @@ describe.skipIf(!url)('bearer sessions (integration)', () => {
   it('bearer of a disabled person is 401', async () => {
     await sql`update users set disabled_at = now() where id = ${userId}`;
     try {
-      expect((await me(`Bearer ${rawToken}`)).statusCode).toBe(401);
+      expect((await me(`Bearer ${signedToken}`)).statusCode).toBe(401);
     } finally {
       await sql`update users set disabled_at = null where id = ${userId}`;
     }

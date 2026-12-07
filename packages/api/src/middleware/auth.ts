@@ -3,14 +3,13 @@ import type { SessionUser } from '@tagave/shared/auth';
 import {
   CLIENT_IP_HEADER,
   LEGACY_SESSION_COOKIE,
-  activeSessionCookieName,
   fromNodeHeaders,
   sessionCookieNames,
   type AuthHandle,
 } from '@tagave/auth';
 import { enforceRoutePermission } from '../permissions/guard.js';
 import { ApiError } from './errorHandler.js';
-import { slideTerminalSession, terminalSlideDue, terminalTouchDue, touchTerminalSession } from '../lib/terminalSessions.js';
+import { keepTerminalSession } from '../lib/terminalSessions.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -78,7 +77,7 @@ function hasSessionCookie(request: FastifyRequest): boolean {
  *
  *   bearer     `Bearer <token>`, the scheme in any case (RFC 7235), one
  *              space, the token in the b64token alphabet (RFC 6750) with at
- *              most one dot: a session token, its signed form
+ *              most one dot: a terminal's credential
  *              (`token.signature`), an MC feed token
  *   malformed  anything else that starts like a bearer (any spacing,
  *              trailing bytes such as U+00A0, a second header): refused with
@@ -119,74 +118,49 @@ export function parseAuthorization(request: FastifyRequest): AuthorizationParse 
   const m = STRICT_BEARER.exec(values[0]!);
   // what Node made of the header must be the very same string
   if (m && request.headers.authorization === values[0]) {
-    // a tagave bearer is `token` or `token.signature`: two dots or more is a proxy's JWT
+    // a tagave bearer is `token.signature` or an MC feed token: two dots or more is a proxy's JWT
     return m[1]!.split('.').length > 2 ? { kind: 'other' } : { kind: 'bearer', token: m[1]! };
   }
   return bearerish ? { kind: 'malformed' } : { kind: 'other' };
 }
 
-/** `Authorization: Bearer <session token>`, as the tagave CLI sends it (the strict form only; any case). */
+/** `Authorization: Bearer <token>`, as the tagave CLI sends it (the strict form only; any case). */
 export function hasBearer(request: FastifyRequest): boolean {
   return parseAuthorization(request).kind === 'bearer';
 }
 
-/** The row's token in a raw token or a signed value (`token.signature`; the signature after the last dot). */
+/** The row's token in a session cookie's value (`token.signature`; the signature after the last dot). */
 function rowToken(value: string): string | null {
   const dot = value.lastIndexOf('.');
   return (dot < 0 ? value : value.slice(0, dot)) || null;
 }
 
-/** The session row's token a bearer names: the raw token, or the signed cookie value (`token.signature`). */
-export function bearerSessionToken(request: FastifyRequest): string | null {
-  const p = parseAuthorization(request);
-  return p.kind === 'bearer' ? rowToken(p.token) : null;
+/** The session rows' tokens the session cookies name, under either spelling. */
+function cookieSessionTokens(request: FastifyRequest): string[] {
+  return sessionCookieNames().map((n) => rowToken(request.cookies[n] ?? '')).filter((t): t is string => t !== null);
 }
 
 /**
- * The session rows' tokens the session cookies name, under either spelling
- * (signatures are not checked here); `active` is the one under the name
- * Better Auth reads (activeSessionCookieName).
+ * The kind of a session Better Auth resolved. It always comes with the
+ * session (a not-null column), so anything else is an error: a missing kind
+ * must never pass for a browser's.
  */
-export function cookieSessionTokens(request: FastifyRequest): { all: string[]; active: string | null } {
-  const activeName = activeSessionCookieName(getAuthHandle().env);
-  const all: string[] = [];
-  let active: string | null = null;
-  for (const n of sessionCookieNames()) {
-    const v = request.cookies[n];
-    const t = v ? rowToken(v) : null;
-    if (!t) continue;
-    all.push(t);
-    if (n === activeName) active = t;
-  }
-  return { all, active };
-}
-
-/** The session a request presents (bearer or cookie), as stored. */
-export interface PresentedSession {
-  id: string;
-  userId: string;
-  kind: 'browser' | 'terminal';
-  name: string | null;
+export function sessionKind(session: object): 'browser' | 'terminal' {
+  const kind = (session as { clientKind?: unknown }).clientKind;
+  if (kind !== 'browser' && kind !== 'terminal') throw new Error('auth: the session came without its kind');
+  return kind;
 }
 
 /**
- * Look up the session the bearer or the cookies name, without Better Auth:
- * what kind it is decides what it may reach, whichever header carried it.
- * Every session cookie present counts, under either spelling: if any names a
- * terminal's session, the request is a terminal's (a junk cookie under one
- * name never hides a terminal's under the other). Otherwise it is the
- * session under the name Better Auth reads.
+ * Whether any session cookie present, under either spelling, names a
+ * terminal's session (signatures are not checked: it only ever refuses). A
+ * second check beside the session Better Auth resolves.
  */
-export async function presentedSession(request: FastifyRequest): Promise<PresentedSession | null> {
-  const bearer = bearerSessionToken(request);
-  const cookies = bearer ? { all: [], active: null } : cookieSessionTokens(request);
-  const tokens = bearer ? [bearer] : cookies.all;
-  if (tokens.length === 0) return null;
-  const rows = await getAuthHandle().sql<Array<{ id: string; user_id: string; token: string; kind: string; name: string | null }>>`
-    select id, user_id, token, client_kind as kind, client_name as name from auth_sessions where token = any(${tokens})`;
-  const row = rows.find((r) => r.kind === 'terminal') ?? rows.find((r) => r.token === (bearer ?? cookies.active));
-  if (!row) return null;
-  return { id: row.id, userId: row.user_id, kind: row.kind === 'terminal' ? 'terminal' : 'browser', name: row.name };
+export async function cookieNamesTerminal(request: FastifyRequest): Promise<boolean> {
+  const tokens = cookieSessionTokens(request);
+  if (tokens.length === 0) return false;
+  const rows = await getAuthHandle().sql`select 1 from auth_sessions where token = any(${tokens}) and client_kind = 'terminal' limit 1`;
+  return rows.length > 0;
 }
 
 /**
@@ -384,8 +358,12 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
     headers: authRequestHeaders(request),
     returnHeaders: true,
   });
-  if (!response) return;
-  const kind = (response.session as { clientKind?: unknown }).clientKind === 'terminal' ? 'terminal' : 'browser';
+  if (!response) {
+    // signed out or expired: Better Auth clears the cookie, so the browser stops sending it
+    if (!bearer) forwardSetCookies(reply, headers);
+    return;
+  }
+  const kind = sessionKind(response.session);
   // A bearer is a terminal's; a browser's session token sent as one is not accepted.
   if (bearer && kind !== 'terminal') return;
   // only a browser gets a cookie (a terminal's session held as a cookie is a terminal's)
@@ -400,11 +378,16 @@ export async function resolveSession(request: FastifyRequest, reply: FastifyRepl
   // A terminal's session lasts a year from its last use, moved at most once a
   // day; its last use (updated_at, Settings › Security) at most once an hour.
   // The kind, the end and the last use come with the session (no query for browsers).
-  const s = response.session as { expiresAt: Date | string; updatedAt: Date | string };
-  if (kind === 'terminal') {
-    if (terminalSlideDue(s.expiresAt)) await slideTerminalSession(getAuthHandle().sql, response.session.id);
-    else if (terminalTouchDue(s.updatedAt)) await touchTerminalSession(getAuthHandle().sql, response.session.id);
-  }
+  if (kind === 'terminal') await keepTerminalSession(getAuthHandle().sql, response.session);
+}
+
+/**
+ * A bearer on a Music Connections feed is the feed's own token: its guard
+ * (routes/extensions/mcFeeds.ts) checks it, with its own limits on lookups.
+ * By the route matched, not the path as sent.
+ */
+function isFeedBearer(request: FastifyRequest): boolean {
+  return Boolean(request.routeOptions?.url?.startsWith('/mc/v1/')) && hasBearer(request);
 }
 
 /**
@@ -427,7 +410,7 @@ export async function authMiddleware(fastify: FastifyInstance) {
   fastify.addHook('onRequest', bridgeLegacySession);
   fastify.addHook('onRequest', async (request, reply) => {
     // Better Auth's own routes resolve the session themselves.
-    if (!request.url.startsWith('/api/auth/')) await resolveSession(request, reply);
+    if (!request.url.startsWith('/api/auth/') && !isFeedBearer(request)) await resolveSession(request, reply);
     return enforceRoutePermission(request, reply);
   });
 }

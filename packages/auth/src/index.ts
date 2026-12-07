@@ -8,7 +8,8 @@ import { PostgresJSDialect } from 'kysely-postgres-js';
 import postgres from 'postgres';
 import { CLIENT_IP_HEADER, deriveAuthSecret as deriveSecret, type AuthEnvConfig } from './config.js';
 import { hashPassword, verifyPassword } from './password.js';
-import { tagavePlugin } from './tagave-plugin.js';
+import { SIGNS_OUT_OTHERS, tagavePlugin } from './tagave-plugin.js';
+import { signOutTerminals } from './terminal-sessions.js';
 import { recordTrustedDevice } from './trusted-devices.js';
 import {
   OIDC_PROVIDER_ID,
@@ -31,6 +32,7 @@ export * from './trusted-devices.js';
 export * from './reseal.js';
 export * from './step-up.js';
 export * from './oidc.js';
+export * from './terminal-sessions.js';
 
 /** Cookie names are `tagave.<name>`, `__Secure-tagave.<name>` when PUBLIC_URL is https. */
 export const COOKIE_PREFIX = 'tagave';
@@ -46,20 +48,6 @@ export const TERMINAL_CLIENT_ID = 'tagave-cli';
 /** Both spellings of the Better Auth session cookie. */
 export function sessionCookieNames(): string[] {
   return [`${COOKIE_PREFIX}.session_token`, `__Secure-${COOKIE_PREFIX}.session_token`];
-}
-
-/** Secure cookies exactly when PUBLIC_URL is https (Better Auth's useSecureCookies). */
-function secureCookies(env: Pick<AuthEnvConfig, 'publicUrl'>): boolean {
-  return env.publicUrl.secure;
-}
-
-/**
- * The one session cookie Better Auth reads (authCookies.sessionToken.name):
- * `__Secure-tagave.session_token` on an https PUBLIC_URL, else
- * `tagave.session_token`. The other spelling is never a session to it.
- */
-export function activeSessionCookieName(env: Pick<AuthEnvConfig, 'publicUrl'>): string {
-  return `${secureCookies(env) ? '__Secure-' : ''}${COOKIE_PREFIX}.session_token`;
 }
 
 export interface CreateAuthOptions {
@@ -228,7 +216,7 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
     },
     advanced: {
       cookiePrefix: COOKIE_PREFIX,
-      useSecureCookies: secureCookies(env),
+      useSecureCookies: env.publicUrl.secure,
       database: { generateId: 'uuid' as const },
       // the client's address as the api worked it out (TRUST_PROXY), never X-Forwarded-For as sent
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
@@ -243,6 +231,16 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
         // invite, set-password link) makes its session: a turned-off or
         // removed account gets none.
         create: { before: async (session: { userId?: string }) => refuseInactiveAccount(sql, session.userId) },
+        // Better Auth signing out every other session: a terminal among them
+        // is deleted here, with its audit row, before Better Auth's own delete.
+        delete: {
+          before: async (session: Record<string, unknown>, ctx: unknown) => {
+            const path = (ctx as { path?: string } | null)?.path;
+            if (session.clientKind !== 'terminal' || !path || !SIGNS_OUT_OTHERS.has(path)) return;
+            const userId = String(session.userId);
+            await sql.begin((tx) => signOutTerminals(tx, { userId, actorId: userId, id: String(session.id) }));
+          },
+        },
       },
       verification: {
         // Name trusted-device rows so Settings > Security can list and revoke them.
@@ -321,8 +319,9 @@ function buildOptions(opts: CreateAuthOptions, sql: postgres.Sql, oidc: () => Oi
         },
       }),
       tagavePlugin(sql, env.publicUrl.hostname),
-      // `Authorization: Bearer <session token>` (the tagave CLI) reads as the session cookie.
-      bearer(),
+      // `Authorization: Bearer <token.signature>` (the tagave CLI) reads as the
+      // session cookie; the stored token without its signature is nobody.
+      bearer({ requireSignature: true }),
       terminalSignIn(),
     ],
   };

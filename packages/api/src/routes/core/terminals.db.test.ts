@@ -13,9 +13,12 @@ import type { AuthHandle } from '@tagave/auth';
 import type { TerminalSessionView } from '@tagave/shared';
 import { TEST_PUBLIC_URL, buildAuthApp, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
 import { createTestUser, type TestUser } from '../../testkit/users.js';
-import { deviceClient } from '../../testkit/deviceClient.js';
+import { deviceClient, rowToken } from '../../testkit/deviceClient.js';
+import { createJobRoutes } from './jobs.js';
 import { createTerminalRoutes } from './terminals.js';
-import { createPlayerDeviceRoutes, EVENTS_PING_MS } from '../extensions/playerDevices.js';
+import { createPlayerDeviceRoutes } from '../extensions/playerDevices.js';
+import { EVENTS_PING_MS } from '../../lib/streamSession.js';
+import { resetDeviceDecisionLimits } from './deviceAuth.js';
 
 vi.mock('../../boss.js', () => ({ getBoss: async () => ({ send: async () => 'job' }) }));
 
@@ -30,7 +33,7 @@ interface Stream {
 }
 
 /** An open event stream with these headers; collects the frames it hears. */
-function openStream(port: number, headers: Record<string, string>): Promise<Stream> {
+function openStream(port: number, headers: Record<string, string>, path = '/api/v1/me/player/events'): Promise<Stream> {
   return new Promise((resolve, reject) => {
     const frames: string[] = [];
     const events: Array<{ type: string; data: unknown; taken: boolean }> = [];
@@ -39,7 +42,7 @@ function openStream(port: number, headers: Record<string, string>): Promise<Stre
     let buf = '';
     let onEnd = () => {};
     const endedP = new Promise<void>((r) => { onEnd = r; });
-    const req = http.get({ host: '127.0.0.1', port, path: '/api/v1/me/player/events', headers }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path, headers }, (res) => {
       if (res.statusCode !== 200) { reject(new Error(`status ${res.statusCode}`)); return; }
       res.setEncoding('utf8');
       res.on('data', (chunk: string) => {
@@ -96,7 +99,7 @@ describe.skipIf(!url)('terminals (integration)', () => {
   const revoke = (id: string, headers: Record<string, string>) =>
     app.inject({ method: 'DELETE', url: `/api/v1/me/terminals/${id}`, headers });
   const sessionId = async (token: string) =>
-    (await sql<Array<{ id: string }>>`select id from auth_sessions where token = ${token}`)[0]?.id;
+    (await sql<Array<{ id: string }>>`select id from auth_sessions where token = ${rowToken(token)}`)[0]?.id;
 
   beforeAll(async () => {
     admin = postgres(url!, { max: 1, onnotice: () => undefined });
@@ -109,6 +112,7 @@ describe.skipIf(!url)('terminals (integration)', () => {
     app = await buildAuthApp(handle, async (instance) => {
       await instance.register(createTerminalRoutes, { prefix: '/api/v1' });
       await instance.register(createPlayerDeviceRoutes, { prefix: '/api/v1' });
+      await instance.register(createJobRoutes, { prefix: '/api/v1' });
     });
     await app.listen({ port: 0, host: '127.0.0.1' });
     port = (app.server.address() as AddressInfo).port;
@@ -117,6 +121,7 @@ describe.skipIf(!url)('terminals (integration)', () => {
   }, 60_000);
 
   afterEach(() => {
+    resetDeviceDecisionLimits();
     vi.useRealTimers();
   });
 
@@ -134,7 +139,7 @@ describe.skipIf(!url)('terminals (integration)', () => {
     const laptop = await c.signInTerminal(ada, 'tagave on laptop');
     await c.signInTerminal(bea, 'tagave on bea');
     // studio was used last
-    await sql`update auth_sessions set updated_at = now() + interval '1 minute' where token = ${studio}`;
+    await sql`update auth_sessions set updated_at = now() + interval '1 minute' where token = ${rowToken(studio)}`;
 
     const res = await list(bearer(laptop));
     expect(res.statusCode, res.body).toBe(200);
@@ -245,19 +250,38 @@ describe.skipIf(!url)('terminals (integration)', () => {
     expect(await sql`select 1 from audit_log where action = 'device_session.revoked' and subject_id = ${row!.id}`).toHaveLength(0);
   });
 
+  it.each(['/api/auth/sign-out', '/api/v1/auth/logout'])('%s: a delete the database refuses is an error, never a sign-out', async (path) => {
+    const token = await c.signInTerminal(ada, 'tagave on stuck');
+    const id = (await sessionId(token))!;
+    await sql.unsafe(`
+      create function refuse_session_delete() returns trigger language plpgsql as $$ begin raise exception 'no delete'; end $$;
+      create trigger refuse_session_delete before delete on auth_sessions for each row execute function refuse_session_delete();`);
+    const out = () => app.inject({ method: 'POST', url: path, headers: { origin: TEST_PUBLIC_URL, 'content-type': 'application/json', ...bearer(token) }, payload: {} });
+    try {
+      expect((await out()).statusCode).toBe(500);
+      expect((await c.me(token)).statusCode).toBe(200);
+      expect(await sql`select 1 from audit_log where subject_id = ${id}`).toHaveLength(0);
+    } finally {
+      await sql.unsafe('drop trigger refuse_session_delete on auth_sessions; drop function refuse_session_delete();');
+    }
+    expect((await out()).statusCode).toBe(200);
+    expect((await c.me(token)).statusCode).toBe(401);
+    expect(await sql`select 1 from audit_log where subject_id = ${id}`).toHaveLength(1);
+  });
+
   it('last seen moves when a terminal is used, at most once an hour', async () => {
     const token = await c.signInTerminal(ada, 'tagave on seen');
-    const seen = async () => (await sql<Array<{ updated_at: Date }>>`select updated_at from auth_sessions where token = ${token}`)[0]!.updated_at.getTime();
+    const seen = async () => (await sql<Array<{ updated_at: Date }>>`select updated_at from auth_sessions where token = ${rowToken(token)}`)[0]!.updated_at.getTime();
 
     // used two hours ago, end not due to move: the next use moves last seen
-    await sql`update auth_sessions set updated_at = now() - interval '2 hours' where token = ${token}`;
+    await sql`update auth_sessions set updated_at = now() - interval '2 hours' where token = ${rowToken(token)}`;
     expect((await c.me(token)).statusCode).toBe(200);
     // the database's clock, not this machine's
     const [clock] = await sql<Array<{ now: Date }>>`select now() as now`;
     expect(await seen()).toBeGreaterThan(clock!.now.getTime() - 60_000);
 
     // used half an hour ago: left alone
-    await sql`update auth_sessions set updated_at = now() - interval '30 minutes' where token = ${token}`;
+    await sql`update auth_sessions set updated_at = now() - interval '30 minutes' where token = ${rowToken(token)}`;
     const before = await seen();
     expect((await c.me(token)).statusCode).toBe(200);
     expect(await seen()).toBe(before);
@@ -303,13 +327,35 @@ describe.skipIf(!url)('terminals (integration)', () => {
     }
   });
 
+  it('the job event stream of a signed-out terminal closes at its next ping; a browser’s stays', async () => {
+    const [library] = await sql<Array<{ id: string }>>`insert into libraries (owner_user_id, name, settings) values (${ada.userId}, 'Jobs', '{}') returning id`;
+    const path = `/api/v1/libraries/${library!.id}/jobs/stream`;
+    const token = await c.signInTerminal(ada, 'tagave on jobs');
+    const id = (await sessionId(token))!;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const terminal = await openStream(port, bearer(token), path);
+    const browser = await openStream(port, { cookie: ada.cookie }, path);
+    try {
+      vi.advanceTimersByTime(EVENTS_PING_MS);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(terminal.isEnded()).toBe(false);
+      expect((await revoke(id, cookie(ada))).statusCode).toBe(200);
+      vi.advanceTimersByTime(EVENTS_PING_MS);
+      await Promise.race([terminal.ended, new Promise((_, j) => setTimeout(() => j(new Error('stream still open')), 3000))]);
+      expect(browser.isEnded()).toBe(false);
+    } finally {
+      terminal.close();
+      browser.close();
+    }
+  });
+
   it('an expired session’s stream closes at its next ping', async () => {
     const token = await c.signInTerminal(ada, 'tagave on expiring');
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const terminal = await openStream(port, bearer(token));
     try {
       await terminal.next('devices');
-      await sql`update auth_sessions set expires_at = now() - interval '1 second' where token = ${token}`;
+      await sql`update auth_sessions set expires_at = now() - interval '1 second' where token = ${rowToken(token)}`;
       vi.advanceTimersByTime(EVENTS_PING_MS);
       await Promise.race([terminal.ended, new Promise((_, j) => setTimeout(() => j(new Error('stream still open')), 3000))]);
       expect(terminal.isEnded()).toBe(true);

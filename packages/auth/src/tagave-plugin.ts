@@ -6,6 +6,10 @@ import type postgres from 'postgres';
 import * as z from 'zod';
 import { revokeAllTrustedDevices } from './trusted-devices.js';
 import { OIDC_PROVIDER_ID, waysIn } from './oidc.js';
+import { endTerminalSignIns } from './terminal-sessions.js';
+
+/** Better Auth's endpoints that can sign out a person's other sessions. */
+export const SIGNS_OUT_OTHERS: ReadonlySet<string> = new Set(['/change-password', '/revoke-other-sessions']);
 
 /** Deleting this passkey would leave the account no way in (or an owner only the login service). */
 export const LAST_WAY_IN = 'LAST_WAY_IN';
@@ -138,6 +142,18 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
           }),
         },
         {
+          // Other sessions were signed out: the terminal sign-ins not yet
+          // taken end too, and a terminal that got in meanwhile.
+          matcher: (ctx) => SIGNS_OUT_OTHERS.has(ctx.path ?? ''),
+          handler: createAuthMiddleware(async (ctx) => {
+            const returned = ctx.context.returned;
+            if (returned instanceof Error || (returned instanceof Response && !returned.ok)) return;
+            if (ctx.path === '/change-password' && !(ctx.body as { revokeOtherSessions?: unknown } | undefined)?.revokeOtherSessions) return;
+            const userId = ctx.context.session?.user.id;
+            if (userId) await sql.begin((tx) => endTerminalSignIns(tx, userId, userId));
+          }),
+        },
+        {
           // Remember which host a new passkey is bound to (tagave-doctor
           // compares it with PUBLIC_URL).
           matcher: (ctx) => ctx.path === '/passkey/verify-registration',
@@ -253,7 +269,7 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
 
       /**
        * A used set-password link: the new password replaces the old one,
-       * every session and trusted device of the account ends, the login
+       * every session, device code and trusted device of the account ends, the login
        * service is unlinked, and (when the
        * owner asked) the authenticator app and passkeys go too. Then this
        * browser is signed in.
@@ -275,7 +291,10 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
           } else {
             await ctx.context.internalAdapter.linkAccount({ userId, providerId: 'credential', accountId: userId, password: hash });
           }
-          await ctx.context.internalAdapter.deleteUserSessions(userId);
+          await sql.begin(async (tx) => {
+            await endTerminalSignIns(tx, userId, userId);
+            await tx`delete from auth_sessions where user_id = ${userId}`;
+          });
           await revokeAllTrustedDevices(sql, userId);
           // Every reset unlinks the login service: an identity someone else
           // linked to this account must not keep a way in. The person links

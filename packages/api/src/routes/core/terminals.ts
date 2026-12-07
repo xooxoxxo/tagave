@@ -15,7 +15,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { TerminalSessionView } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getAuthHandle } from '../../middleware/auth.js';
-import { DEFAULT_TERMINAL_NAME } from '../../lib/terminalSessions.js';
+import { DEFAULT_TERMINAL_NAME } from '@tagave/auth';
+import { signOutTerminal } from '../../lib/terminalSessions.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_FOUND = 'No such terminal';
@@ -54,19 +55,9 @@ export async function createTerminalRoutes(fastify: FastifyInstance) {
     const id = isCurrent ? (request.clientKind === 'terminal' ? request.sessionId : undefined) : param;
     if (!id || !UUID_RE.test(id)) throw new ApiError(404, 'Not Found', NOT_FOUND);
     const { sql } = getAuthHandle();
-    const revoked = await sql.begin(async (tx) => {
-      const [row] = await tx<Array<{ id: string; client_name: string | null }>>`
-        delete from auth_sessions
-         where id = ${id} and user_id = ${userId} and client_kind = 'terminal'
-         returning id, client_name`;
-      if (!row) return null;
-      await tx`insert into audit_log (library_id, actor_user_id, action, subject_type, subject_id, payload)
-               values (null, ${userId}, 'device_session.revoked', 'auth_session', ${row.id},
-                       ${JSON.stringify({ clientName: row.client_name ?? DEFAULT_TERMINAL_NAME, current: isCurrent })}::text::jsonb)`;
-      return row;
-    });
+    const revoked = await signOutTerminal(sql, userId, id, isCurrent);
     if (!revoked) throw new ApiError(404, 'Not Found', NOT_FOUND);
-    request.log.info({ event: 'auth.device_session.revoked', userId, sessionId: revoked.id, current: isCurrent }, 'terminal signed out');
+    request.log.info({ event: 'auth.device_session.revoked', userId, sessionId: id, current: isCurrent }, 'terminal signed out');
     return { ok: true };
   });
 }

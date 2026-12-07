@@ -5,7 +5,7 @@
  * cursor rules, and the package's conformance suite run against tagave
  * itself (spec §3, §5 Security, §6).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
@@ -711,6 +711,25 @@ describe.skipIf(!adminUrl)('music connections feeds (integration)', () => {
     for (const scheme of ['bearer', 'BEARER']) {
       const res = await app.inject({ method: 'GET', url: '/mc/v1/identity?limit=1', remoteAddress: '10.9.7.1', headers: { authorization: `${scheme} ${t}` } });
       expect(res.statusCode, `${scheme}: ${res.body}`).toBe(200);
+    }
+  });
+
+  it('a bearer on the feeds never goes through session resolution; a terminal’s or a browser’s credential gains nothing', async () => {
+    const credential = decodeURIComponent(person.cookie.slice(person.cookie.indexOf('=') + 1).split(';')[0]!);
+    const [row] = await sql<Array<{ id: string }>>`select id from auth_sessions where token = ${credential.split('.')[0]!}`;
+    expect(row).toBeDefined();
+    const spy = vi.spyOn(handle.auth.api, 'getSession');
+    try {
+      expect((await from(app, '10.9.7.2', await newToken(person.userId, ALL))).statusCode).toBe(200);
+      expect((await from(app, '10.9.7.2', bogus('session'))).statusCode).toBe(401);
+      expect((await from(app, '10.9.7.2', 'short')).statusCode).toBe(401);
+      expect((await from(app, '10.9.7.2', credential)).statusCode).toBe(401);
+      await sql`update auth_sessions set client_kind = 'terminal' where id = ${row!.id}`;
+      expect((await from(app, '10.9.7.3', credential)).statusCode).toBe(401);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      await sql`update auth_sessions set client_kind = 'browser' where id = ${row!.id}`;
     }
   });
 

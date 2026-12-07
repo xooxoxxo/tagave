@@ -31,6 +31,12 @@ describe('the login-service callback', () => {
   });
 });
 
+describe('single-session revocation', () => {
+  it('is not served: it takes a session token, and no answer carries one', () => {
+    expect(betterAuthAllowed('POST', '/api/auth/revoke-session')).toBe(false);
+  });
+});
+
 describe('session tokens in answers', () => {
   const session = { id: 's1', token: 'secret', userId: 'u1' };
   const user = { id: 'u1', email: 'a@example.com' };

@@ -13,6 +13,7 @@
  * marked as a terminal's, and the audit rows.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { terminalCredential } from '@tagave/auth';
 import { getAuthHandle, resolveSession } from '../../middleware/auth.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { requirePermission } from '../../permissions/guard.js';
@@ -90,6 +91,8 @@ interface CodeRow {
   id: string;
   user_id: string | null;
   client_name: string | null;
+  /** The token call: its person's users.updated_at, read with the code (endTerminalSignIns moves it). */
+  user_stamp?: string | null;
 }
 
 /** What the request carries that the answer needs (the code, its name). */
@@ -115,7 +118,9 @@ async function codeByUserCode(userCode: unknown): Promise<CodeRow | null> {
 async function codeByDeviceCode(deviceCode: unknown): Promise<CodeRow | null> {
   if (typeof deviceCode !== 'string' || !deviceCode) return null;
   const [row] = await getAuthHandle().sql<CodeRow[]>`
-    select id, user_id, client_name from auth_device_codes where device_code = ${deviceCode}`;
+    select c.id, c.user_id, c.client_name, u.updated_at::text as user_stamp
+      from auth_device_codes c left join users u on u.id = c.user_id
+     where c.device_code = ${deviceCode}`;
   return row ?? null;
 }
 
@@ -195,10 +200,11 @@ function parseJson(text: string): Record<string, unknown> | null {
 /**
  * After a successful answer: keep the name on a new code, mark the session a
  * token call made, write the audit row. Returns the body to send (changed for
- * the token and the claim).
+ * the token and the claim), or a refusal when the person's sign-ins were
+ * ended while the token call ran.
  */
-export async function finishDeviceResponse(request: FastifyRequest, req: DeviceRequest, text: string): Promise<string> {
-  const { sql } = getAuthHandle();
+export async function finishDeviceResponse(request: FastifyRequest, req: DeviceRequest, text: string): Promise<string | DeviceRefusal> {
+  const { sql, env } = getAuthHandle();
   const out = parseJson(text);
   if (!out) return text;
   switch (req.subPath) {
@@ -212,22 +218,41 @@ export async function finishDeviceResponse(request: FastifyRequest, req: DeviceR
     }
     case DEVICE_PATHS.token: {
       if (typeof out.access_token !== 'string') return text;
+      const token = out.access_token;
       const [session] = await sql<Array<{ id: string; user_id: string }>>`
-        select id, user_id from auth_sessions where token = ${out.access_token}`;
-      if (!session) throw new Error('device token: the new session is missing');
+        select id, user_id from auth_sessions where token = ${token}`;
+      let kept = false;
       try {
-        await markTerminalSession(sql, session.id, req.clientName ?? '');
-      } catch (err) {
+        // Better Auth's exchange joins no transaction of ours. Its session
+        // counts only once this one, holding the person's row as a revocation
+        // does, has seen that none ran since the code was read.
+        if (session) {
+          kept = await sql.begin(async (tx) => {
+            const [u] = await tx<Array<{ stamp: string }>>`
+              select updated_at::text as stamp from users where id = ${session.user_id} for no key update`;
+            if (!u || req.code?.user_id !== session.user_id || req.code.user_stamp !== u.stamp) return false;
+            return markTerminalSession(tx, session.id, req.clientName ?? '');
+          });
+        }
+      } finally {
         // never hand out a token for a session that is not marked a terminal's
-        await sql`delete from auth_sessions where id = ${session.id}`.catch(() => undefined);
-        throw err;
+        if (!kept) await sql`delete from auth_sessions where token = ${token}`;
+      }
+      if (!session || !kept) {
+        request.log.warn({ event: 'auth.device.revoked_in_flight', userId: req.code?.user_id }, 'terminal sign-in ended before its token was sent');
+        return { status: 400, body: { error: 'invalid_grant', error_description: 'Invalid device code' } };
       }
       request.log.info({ event: 'auth.device.signed_in', userId: session.user_id, sessionId: session.id }, 'terminal signed in');
-      return JSON.stringify({ ...out, expires_in: Math.floor(TERMINAL_SESSION_MS / 1000) });
+      return JSON.stringify({ ...out, access_token: await terminalCredential(env, token), expires_in: Math.floor(TERMINAL_SESSION_MS / 1000) });
     }
-    case DEVICE_PATHS.verify:
-      // the name only to the person who claimed the code (Better Auth adds client_id for them alone)
-      return out.client_id !== undefined ? JSON.stringify({ ...out, client_name: req.clientName }) : text;
+    case DEVICE_PATHS.verify: {
+      // the name only to the person who claimed the code (Better Auth adds client_id for them alone),
+      // and whose account it is: the page may have been opened as someone else
+      if (out.client_id === undefined) return text;
+      const [claimed] = await sql<Array<{ email: string }>>`
+        select u.email from auth_device_codes c join users u on u.id = c.user_id where c.id = ${req.code?.id ?? null}`;
+      return JSON.stringify({ ...out, client_name: req.clientName, account: claimed?.email });
+    }
     case DEVICE_PATHS.approve:
     case DEVICE_PATHS.deny: {
       const action = req.subPath === DEVICE_PATHS.approve ? 'device_auth.approved' : 'device_auth.denied';

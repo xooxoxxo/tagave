@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type postgres from 'postgres';
 import { INVITE_TTL_DAYS, type InvitePurpose, type InviteView, type Role, type UserView } from '@tagave/shared';
-import { hasLocalWayIn, refuseOidcRejoin, waysIn } from '@tagave/auth';
+import { endTerminalSignIns, hasLocalWayIn, refuseOidcRejoin, waysIn } from '@tagave/auth';
 import { ApiError } from '../middleware/errorHandler.js';
 import { toRole } from '../middleware/auth.js';
 import { invalidateGatewayCredentials } from './subsonicGateway/cache.js';
@@ -130,9 +130,8 @@ export const OWNER_NEEDS_LOCAL = 'An owner needs a password or a passkey. Send t
 const LAST_OWNER = 'tagave needs at least one owner who can sign in. Make someone else an owner first.';
 
 /** End every way in: sessions (new and legacy), terminal sign-ins not yet taken, trusted devices, step-ups. */
-async function signOutEverywhere(tx: postgres.TransactionSql, userId: string): Promise<void> {
-  // codes first: a code redeemed between the two would leave a new session behind
-  await tx`delete from auth_device_codes where user_id = ${userId}`;
+async function signOutEverywhere(tx: postgres.TransactionSql, userId: string, actorId: string): Promise<void> {
+  await endTerminalSignIns(tx, userId, actorId);
   await tx`delete from auth_sessions where user_id = ${userId}`;
   await tx`delete from sessions where user_id = ${userId}`;
   await tx`delete from auth_trusted_devices where user_id = ${userId}`;
@@ -217,7 +216,7 @@ export async function changeUser(
     }
     if (change.disabled === true && !user.disabled_at) {
       await tx`update users set disabled_at = now(), updated_at = now() where id = ${userId}`;
-      await signOutEverywhere(tx, userId);
+      await signOutEverywhere(tx, userId, actorId);
       await tx`update user_invites set revoked_at = now() where user_id = ${userId} and used_at is null and revoked_at is null`;
     } else if (change.disabled === false && user.disabled_at) {
       await tx`update users set disabled_at = null, updated_at = now() where id = ${userId}`;
@@ -259,7 +258,7 @@ export async function removeUser(sql: postgres.Sql, actorId: string, userId: str
       await tx`delete from users where id = ${userId}`;
       return;
     }
-    await signOutEverywhere(tx, userId);
+    await signOutEverywhere(tx, userId, actorId);
     await tx`delete from auth_accounts where user_id = ${userId}`;
     await tx`delete from auth_passkeys where user_id = ${userId}`;
     await tx`delete from auth_two_factors where user_id = ${userId}`;
