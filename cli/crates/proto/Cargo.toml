@@ -11,3 +11,12 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+schemars = { workspace = true, optional = true }
+
+[features]
+# `schema()`, which schema.json is generated from. Off in release builds.
+schema = ["dep:schemars"]
+
+[dev-dependencies]
+# Turns `schema` on for this crate's own tests.
+tagave-proto = { workspace = true, features = ["schema"] }

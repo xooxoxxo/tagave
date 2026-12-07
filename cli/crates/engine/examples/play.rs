@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run -p tagave-engine --example play -- --list
-//! cargo run -p tagave-engine --example play -- tests/fixtures/sine.flac [device name]
+//! cargo run -p tagave-engine --example play -- crates/engine/tests/fixtures/sine.flac [device name]
 //! ```
 //!
 //! `--list` prints the output devices and opens no stream.
