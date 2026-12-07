@@ -119,11 +119,12 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
   - **Sign out** on that list;
   - `tagave logout`;
   - a password change with **Sign out other devices** ticked;
+  - `POST /api/auth/revoke-other-sessions`;
   - a used set-password link;
   - turning the person off, or removing them;
   - a new `APP_SECRET`.
 
-  A password change that signs out other devices, a set-password link, and turning off or removing the person also cancel codes approved but not yet used, and a sign-in that is being finished at that moment gets no token. Each sign-out of a terminal writes `device_session.revoked` to the audit log, except when `APP_SECRET` changes or the person is deleted with their data. Its event streams close within 15 seconds. `tagave logout` reports success only once the session is deleted, and a refused request signs nothing out.
+  A password change that signs out other devices, `revoke-other-sessions`, a set-password link, and turning off or removing the person also cancel codes approved but not yet used, and a sign-in that is being finished at that moment gets no token. Each sign-out of a terminal writes `device_session.revoked` to the audit log, except when `APP_SECRET` changes or the person is deleted with their data. Its event streams close within 15 seconds. `tagave logout` reports success only once the session is deleted, and a refused request signs nothing out.
 - **The `Authorization` header:**
   - `Bearer <token>`, the scheme in any case, one space: a terminal session. On `/mc/v1` it is a Music Connections token, checked only by the feed; a terminal session opens nothing there.
   - HTTP Basic, or a JWT-shaped bearer (two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working when they send Basic or a JWT.
