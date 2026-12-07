@@ -1312,3 +1312,40 @@ fn a_stretched_deck_waits_once_for_a_seek_stamped_past_its_audio() {
         }
     }
 }
+
+#[test]
+fn cancel_calls_back_a_stamped_handover() {
+    let (engine, mut events, mut out) = engine();
+    let (a, mut fa) = source(RATE as usize, None, dc());
+    let (b, mut fb) = source(RATE as usize, None, dc());
+    engine.load(DeckId::A, a).unwrap();
+    engine.load(DeckId::B, b).unwrap();
+    let start = DeckCmd::Start { ramp: false };
+    engine.send(DeckId::A, At::Now, start).unwrap();
+    let fade = |to| DeckCmd::Fade {
+        to,
+        frames: 0,
+        curve: Curve::Linear,
+    };
+    engine.send(DeckId::A, At::Sample(2000), fade(0.0)).unwrap();
+    engine.send(DeckId::B, At::Sample(2000), start).unwrap();
+    render(&mut out, &mut [&mut fa, &mut fb], 1000, 250);
+    engine.send(DeckId::B, At::Now, DeckCmd::Cancel).unwrap();
+    let l = left(&render(&mut out, &mut [&mut fa, &mut fb], 2000, 250));
+    // A's fade still applied, B did not start
+    assert_eq!((l[999], l[1000], l[1999]), (1.0, 0.0, 0.0));
+    let started = |e: &EngineEvent| {
+        matches!(
+            e,
+            EngineEvent::Started {
+                deck: DeckId::B,
+                ..
+            }
+        )
+    };
+    assert!(!drain(&mut events).iter().any(started));
+    // what is sent after it counts
+    engine.send(DeckId::B, At::Sample(3500), start).unwrap();
+    let l = left(&render(&mut out, &mut [&mut fa, &mut fb], 1000, 250));
+    assert_eq!((l[499], l[500]), (0.0, 1.0));
+}

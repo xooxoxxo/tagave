@@ -52,6 +52,11 @@ pub enum DeckCmd {
     /// add up over several changes. `Position` events are off by it, and
     /// `Ended` comes that much early (late when negative) against the audio.
     Rate { ratio: f64 },
+    /// Forget this deck's starts and fades that were sent earlier and whose
+    /// frame has not come: a pause calls back a stamped handover with it. One
+    /// that has already applied stays, so send `Pause` after it. Its own time
+    /// (`at`) is ignored: it acts at the start of the next block.
+    Cancel,
 }
 
 /// The shape of a fade.
@@ -106,6 +111,8 @@ pub(crate) enum Op {
     Rate {
         ratio: f64,
     },
+    /// Handled as it leaves the command ring; never waits for a frame.
+    Cancel,
     Load {
         src: crate::deck::LoadedSource,
         epoch: u64,

@@ -339,6 +339,22 @@
     },
     "OutputsData": {
       "properties": {
+        "active": {
+          "default": null,
+          "description": "The output that is open now. `None` while nothing plays.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "missing": {
+          "default": null,
+          "description": "The configured output, when it was not found and `active`, the\nsystem's default, plays instead.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "outputs": {
           "items": {
             "$ref": "#/$defs/OutputView"
@@ -885,7 +901,7 @@
     "SubscribeArgs": {
       "properties": {
         "events": {
-          "description": "[`EventName`]s, at least one that this daemon has. Names it does not\nhave are skipped; the reply lists the others.\n\nWhen the daemon is signed out, every subscriber gets the `error` event\n`not_signed_in`, whether or not it asked for `error`.",
+          "description": "[`EventName`]s, at least one that this daemon has. Names it does not\nhave are skipped; the reply lists the others.\n\nWhen the daemon is signed out, every subscriber gets the `error` event\n`not_signed_in`, whether or not it asked for `error`. One that\nsubscribes while the daemon is already signed out gets it right after\nthe reply.",
           "items": {
             "type": "string"
           },

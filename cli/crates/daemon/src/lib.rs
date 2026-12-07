@@ -1,1 +1,225 @@
 //! tagave background player.
+//!
+//! [`run`] takes the socket, serves clients (`socket`, `dispatch`) and plays
+//! the queue. Playback belongs to one thread (`player`), which owns the audio
+//! engine and never waits for the network: tracks are found in the client's
+//! task (`items`), opened on threads of their own (`loader`, `fetch`,
+//! `cache`) and handed over as messages. Events go out through `hub`.
+
+mod cache;
+mod cancel;
+mod clock;
+mod config;
+mod dispatch;
+mod errors;
+mod fetch;
+mod hub;
+mod items;
+mod loader;
+mod loudness;
+mod output;
+mod paths;
+mod player;
+mod queue;
+mod random;
+mod report;
+mod session;
+mod socket;
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
+
+use tagave_proto::DeviceRef;
+use tokio::runtime::Handle;
+use tokio::sync::Notify;
+
+pub use clock::Clock;
+pub use config::{ByteSize, Config, ConfigError, Keys, Layout, Normalize, Theme};
+pub use fetch::Tuning;
+pub use output::{Audio, OpenOutput, SystemAudio};
+pub use paths::{Paths, paths};
+pub use player::{Probe, Settled};
+pub use session::LoadCreds;
+pub use socket::MAX_LINE;
+
+use cache::Cache;
+use dispatch::Dispatcher;
+use hub::Hub;
+use player::{Msg, Player, PlayerTx};
+use report::Reporter;
+use session::Accounts;
+use socket::Socket;
+
+type Result<T, E = DaemonError> = std::result::Result<T, E>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DaemonError {
+    /// Another daemon has the socket.
+    AlreadyRunning,
+    /// The socket could not be made, or its folder is not safe.
+    Socket(String),
+    Config(ConfigError),
+    Thread(String),
+}
+
+impl DaemonError {
+    /// What `tagave daemon` exits with.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::AlreadyRunning => 3,
+            _ => 1,
+        }
+    }
+}
+
+impl fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyRunning => f.write_str("The player is already running"),
+            Self::Socket(detail) => f.write_str(detail),
+            Self::Config(err) => err.fmt(f),
+            Self::Thread(detail) => write!(f, "could not start a thread: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for DaemonError {}
+
+/// What [`run`] works with. [`DaemonOpts::system`] is the real machine.
+pub struct DaemonOpts {
+    pub paths: Paths,
+    pub audio: Box<dyn Audio>,
+    pub creds: LoadCreds,
+    pub clock: Clock,
+    pub tuning: Tuning,
+    /// Stop on SIGINT and SIGTERM.
+    pub signals: bool,
+    /// Lets a test wait for the player.
+    pub probe: Probe,
+}
+
+impl DaemonOpts {
+    pub fn system() -> Self {
+        Self {
+            paths: paths(),
+            audio: Box::new(SystemAudio),
+            creds: Arc::new(tagave_api::load_creds),
+            clock: Clock::default(),
+            tuning: Tuning::default(),
+            signals: true,
+            probe: Probe::default(),
+        }
+    }
+}
+
+/// Runs the player until `quit` or a signal.
+pub async fn run(opts: DaemonOpts) -> Result<()> {
+    let socket = Socket::bind(&opts.paths.socket)?;
+    let config = SharedConfig::load(opts.paths.config).map_err(DaemonError::Config)?;
+    let rt = Handle::current();
+    let hub = Arc::new(Hub::default());
+    let (player, messages) = PlayerTx::channel();
+    opts.probe.attach(&player);
+    let ended = player.clone();
+    let accounts = Arc::new(Accounts::new(
+        config.clone(),
+        opts.creds,
+        Cache::new(&opts.paths.cache),
+        hub.clone(),
+        Box::new(move || ended.send(Msg::SignedOut)),
+    ));
+    let thread = Player::new(player::Parts {
+        config: config.clone(),
+        hub: hub.clone(),
+        accounts: accounts.clone(),
+        reporter: Reporter::start(&rt, accounts.clone()),
+        audio: opts.audio,
+        clock: opts.clock,
+        tuning: opts.tuning,
+        rt,
+        player: player.clone(),
+    })
+    .start(messages)?;
+
+    let quit = Arc::new(Notify::new());
+    let dispatcher = Arc::new(Dispatcher {
+        config,
+        accounts,
+        hub,
+        player: player.clone(),
+        quit: quit.clone(),
+        turns: AtomicU64::new(0),
+    });
+    let stop = async {
+        tokio::select! {
+            () = quit.notified() => {
+                // lets the reply to `quit` out
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            () = signal(), if opts.signals => {}
+        }
+    };
+    tokio::select! {
+        () = socket::serve(&socket.listener, dispatcher) => {}
+        () = stop => {}
+    }
+    player.send(Msg::Quit);
+    let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+    Ok(())
+}
+
+async fn signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut int), Ok(mut term)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        // the signals keep their default: they end the process
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+    }
+}
+
+/// The settings in force, and their file.
+#[derive(Clone)]
+pub(crate) struct SharedConfig {
+    path: Arc<PathBuf>,
+    config: Arc<RwLock<Config>>,
+}
+
+impl SharedConfig {
+    fn load(path: PathBuf) -> Result<Self, ConfigError> {
+        let config = Config::load(&path)?;
+        Ok(Self {
+            path: Arc::new(path),
+            config: Arc::new(RwLock::new(config)),
+        })
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Config> {
+        self.config.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Starts from the file, which the person may have edited since.
+    fn set(&self, key: &str, value: &str) -> Result<(), ConfigError> {
+        let mut config = self.config.write().unwrap_or_else(|p| p.into_inner());
+        let mut new = Config::load(&self.path)?;
+        new.set(key, value)?;
+        new.save(&self.path)?;
+        *config = new;
+        Ok(())
+    }
+
+    fn device(&self) -> DeviceRef {
+        let config = self.read();
+        DeviceRef {
+            id: config.device_id.clone(),
+            name: config.name.clone(),
+        }
+    }
+}

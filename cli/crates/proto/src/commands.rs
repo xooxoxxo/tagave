@@ -254,7 +254,9 @@ pub struct SubscribeArgs {
     /// have are skipped; the reply lists the others.
     ///
     /// When the daemon is signed out, every subscriber gets the `error` event
-    /// `not_signed_in`, whether or not it asked for `error`.
+    /// `not_signed_in`, whether or not it asked for `error`. One that
+    /// subscribes while the daemon is already signed out gets it right after
+    /// the reply.
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub events: Vec<String>,
 }

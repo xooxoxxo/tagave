@@ -167,6 +167,13 @@ pub struct ConfigData {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct OutputsData {
     pub outputs: Vec<OutputView>,
+    /// The output that is open now. `None` while nothing plays.
+    #[serde(default)]
+    pub active: Option<String>,
+    /// The configured output, when it was not found and `active`, the
+    /// system's default, plays instead.
+    #[serde(default)]
+    pub missing: Option<String>,
 }
 
 /// An audio output of the daemon's machine.

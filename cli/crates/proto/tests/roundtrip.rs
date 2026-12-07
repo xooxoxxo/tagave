@@ -264,8 +264,10 @@ fn reply_data_round_trips() {
             outputs: vec![OutputView {
                 name: "USB DAC".into(),
             }],
+            active: Some("USB DAC".into()),
+            missing: None,
         },
-        json!({"outputs": [{"name": "USB DAC"}]}),
+        json!({"outputs": [{"name": "USB DAC"}], "active": "USB DAC", "missing": null}),
     );
     // A tag-only artist has no id.
     round_trip(

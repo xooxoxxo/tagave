@@ -793,7 +793,8 @@ impl Deck {
             Op::Fade { to, frames, curve } => self.fade.start(to, frames, curve),
             Op::Rate { ratio } => self.rate(ratio, ctx),
             Op::Load { src, epoch } => self.load(src, epoch, ctx),
-            Op::Volume { .. } => {}
+            // Never reach a deck.
+            Op::Volume { .. } | Op::Cancel => {}
         }
     }
 

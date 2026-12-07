@@ -80,6 +80,8 @@ pub use decode::{DecodeError, SourceInfo, open_source, supported};
 pub use events::{EngineEvent, EventRx};
 pub use output::{ErrorTx, OfflineOutput, Output, OutputError, RenderFn};
 pub use stretch::Stretch;
+/// What [`open_source`] reads from.
+pub use symphonia::core::io::MediaSource;
 pub use time::{At, SampleTime};
 
 use command::{Msg, Op, Target};
@@ -348,6 +350,7 @@ impl Engine {
                 },
                 DeckCmd::Fade { to, frames, curve } => Op::Fade { to, frames, curve },
                 DeckCmd::Rate { ratio } => Op::Rate { ratio },
+                DeckCmd::Cancel => Op::Cancel,
             })
         })
     }

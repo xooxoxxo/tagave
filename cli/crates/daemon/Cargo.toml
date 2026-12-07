@@ -12,6 +12,18 @@ publish.workspace = true
 tagave-engine.workspace = true
 tagave-api.workspace = true
 tagave-proto.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+bytes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# the config file, comments kept
+toml_edit.workspace = true
+# ids and shuffling
+getrandom.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+axum.workspace = true
+futures-util.workspace = true
+tempfile.workspace = true

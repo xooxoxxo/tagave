@@ -1,0 +1,46 @@
+//! Server errors as the socket shows them.
+
+use tagave_api::ApiError;
+use tagave_proto::{ErrorBody, ErrorCode};
+
+pub(crate) fn body(err: &ApiError) -> ErrorBody {
+    let code = match err {
+        ApiError::Unauthorized => ErrorCode::NotSignedIn,
+        ApiError::NoPlayer => ErrorCode::NoPlayer,
+        ApiError::DeviceOffline => ErrorCode::DeviceOffline,
+        ApiError::NotInLibrary | ApiError::Http(404, _) => ErrorCode::NotFound,
+        ApiError::Conflict => ErrorCode::Busy,
+        _ => ErrorCode::Server,
+    };
+    let message = match err {
+        // not an answer: the cache folder failed (see `cache::disk`)
+        ApiError::Http(0, why) => why.clone(),
+        _ => err.to_string(),
+    };
+    ErrorBody::new(code, message)
+}
+
+/// What to do about a failed audio request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// It may work in a moment.
+    Retry,
+    /// This track cannot be played; another may.
+    Track,
+    /// No track will play until something changes: stop and say so.
+    Stop,
+}
+
+pub(crate) fn verdict(err: &ApiError) -> Verdict {
+    match err {
+        // tagave's text for a song the person's player account cannot see
+        ApiError::PlayerServer(detail) if detail.contains("could not find this track") => {
+            Verdict::Track
+        }
+        ApiError::Net(_) | ApiError::PlayerServer(_) | ApiError::Http(429 | 500..=599, _) => {
+            Verdict::Retry
+        }
+        ApiError::Http(404 | 409 | 410 | 416, _) => Verdict::Track,
+        _ => Verdict::Stop,
+    }
+}

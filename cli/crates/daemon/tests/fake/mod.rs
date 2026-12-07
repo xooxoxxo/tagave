@@ -1,0 +1,358 @@
+//! A tagave server in this process, with tagave's routes and bodies (copied
+//! by hand from feat/cli-server 742ba956). C7 adds the device, queue, command
+//! and event routes.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, FromRequest, Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+
+pub const LIBRARY: &str = "0199a000-0000-7000-8000-0000000000c1";
+pub const TOKEN: &str = "tok.sig";
+
+/// A track's id.
+pub fn track_id(n: u32) -> String {
+    format!("0199a000-0000-7000-8000-{n:012}")
+}
+
+/// axum's own needs a serde_json feature that deny.toml bans.
+struct Json<T>(T);
+
+impl<T: serde::Serialize> IntoResponse for Json<T> {
+    fn into_response(self) -> Response {
+        let body = serde_json::to_vec(&self.0).unwrap();
+        ([("content-type", "application/json")], body).into_response()
+    }
+}
+
+impl<S: Send + Sync> FromRequest<S> for Json<Value> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let body = Bytes::from_request(request, state).await;
+        let body = body.map_err(IntoResponse::into_response)?;
+        let bad = |_| StatusCode::BAD_REQUEST.into_response();
+        serde_json::from_slice(&body).map(Self).map_err(bad)
+    }
+}
+
+#[derive(Clone)]
+pub struct Track {
+    pub n: u32,
+    pub album: String,
+    pub track_no: u32,
+    pub codec: String,
+    pub available: bool,
+    pub duration_ms: u64,
+    /// The original file.
+    pub file: Vec<u8>,
+    pub etag: String,
+    /// LUFS and true peak, when the DJ module has measured it.
+    pub measured: Option<(f64, Option<f64>)>,
+}
+
+impl Track {
+    fn json(&self) -> Value {
+        json!({ "localTrackId": track_id(self.n), "discNo": 1, "trackNo": self.track_no,
+            "title": format!("Track {}", self.n), "artist": "Ada", "album": self.album, "albumArtist": "Ada",
+            "durationMs": self.duration_ms, "container": "wav", "codec": self.codec, "lossless": true,
+            "mime": "audio/wav", "available": self.available,
+            "reason": if self.available { Value::Null } else { json!("offline") },
+            "albumId": self.album, "coverUrl": null, "artists": [], "year": 1959 })
+    }
+}
+
+/// How the next audio answers behave.
+#[derive(Clone, Copy, Default)]
+pub struct Trouble {
+    /// The body breaks off after this many bytes.
+    pub cut_after: Option<usize>,
+    /// The body goes quiet after this many bytes.
+    pub quiet_after: Option<usize>,
+    /// Ranges are ignored.
+    pub no_ranges: bool,
+}
+
+#[derive(Default)]
+pub struct World {
+    pub tracks: Vec<Track>,
+    pub opus: Vec<u8>,
+    pub signed_out: bool,
+    /// Every call gets a proxy's 401.
+    pub proxy_401: bool,
+    pub no_player: bool,
+    /// After this many audio requests, the rest get this status.
+    pub audio_status: Option<(usize, u16)>,
+    /// Requests for the last bytes of a file, where the decoder looks for
+    /// tags. They are not in `audio`, and have no trouble.
+    pub tails: usize,
+    /// Takes the place of its namesake after the next of those.
+    pub swap: Option<Track>,
+    /// One per audio answer, in turn.
+    pub trouble: Vec<Trouble>,
+    /// Holds back the answer for these albums until it is emptied.
+    pub slow_albums: Vec<String>,
+    /// `kind track` as in `now_playing 1`.
+    pub events: Vec<String>,
+    pub played_ms: Vec<u64>,
+    /// `query|range` of each audio request, and its client port.
+    pub audio: Vec<(String, u16)>,
+    pub calls: Vec<(String, u16)>,
+}
+
+#[derive(Clone, Default)]
+pub struct Fake(Arc<Mutex<World>>);
+
+impl Fake {
+    pub fn world(&self) -> MutexGuard<'_, World> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Starts serving; returns the address.
+    pub async fn serve(&self) -> String {
+        let api = Router::new()
+            .route("/libraries", get(libraries))
+            .route("/capabilities", get(capabilities))
+            .route("/player/albums/{id}/queue", get(album))
+            .route("/libraries/{id}/albums/queue", post(artist))
+            .route("/player/tracks", post(tracks))
+            .route("/me/playlists/{id}", get(playlist))
+            .route("/player/stream/{id}", get(stream))
+            .route("/player/events", post(events))
+            .route("/me/dj/tracks", get(dj))
+            .layer(middleware::from_fn_with_state(self.clone(), gate))
+            .with_state(self.clone());
+        let app = Router::new().nest("/api/v1", api);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = app.into_make_service_with_connect_info::<SocketAddr>();
+            axum::serve(listener, app).await.unwrap();
+        });
+        address
+    }
+}
+
+/// middleware/errorHandler.ts, `ApiError.toJSON`.
+fn problem(status: u16, title: &str, detail: &str) -> Response {
+    let body = json!({ "title": title, "status": status, "detail": detail });
+    (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+}
+
+async fn gate(
+    State(fake): State<Fake>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    {
+        let mut world = fake.world();
+        let path = request.uri().path().to_owned();
+        if !path.contains("/player/stream/") {
+            world.calls.push((path, peer.port()));
+        }
+        if world.proxy_401 {
+            return (StatusCode::UNAUTHORIZED, "<html>Who are you?</html>").into_response();
+        }
+        let bearer = request.headers().get("authorization");
+        let known = bearer.is_some_and(|value| value == &format!("Bearer {TOKEN}"));
+        if world.signed_out || !known {
+            return problem(401, "Unauthorized", "Authentication required");
+        }
+    }
+    next.run(request).await
+}
+
+async fn libraries() -> Json<Value> {
+    Json(json!({ "data": [
+        { "id": "books", "name": "Books", "app": "books" },
+        { "id": LIBRARY, "name": "Music", "app": "music" },
+    ] }))
+}
+
+async fn capabilities(State(fake): State<Fake>) -> Json<Value> {
+    let installed = !fake.world().no_player;
+    Json(
+        json!({ "player": { "installed": installed, "managed": null, "backend": null, "version": null,
+        "reachable": installed, "error": null }, "sonicSimilarity": false }),
+    )
+}
+
+fn pick(world: &World, wanted: impl Fn(&Track) -> bool) -> Vec<Value> {
+    let found = world.tracks.iter().filter(|track| wanted(track));
+    found.map(Track::json).collect()
+}
+
+async fn album(State(fake): State<Fake>, Path(id): Path<String>) -> Response {
+    while fake.world().slow_albums.contains(&id) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let tracks = pick(&fake.world(), |track| track.album == id);
+    if tracks.is_empty() {
+        return problem(404, "Not Found", "Album not found");
+    }
+    Json(json!({ "albumId": id, "album": id, "albumArtist": "Ada", "artists": [], "coverUrl": null,
+        "year": 1959, "tracks": tracks, "scanRequested": false, "scan": null, "skippedOffline": 0 }))
+    .into_response()
+}
+
+async fn artist(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    let known = body["query"] == json!({ "artist": "Ada" });
+    let tracks = pick(&fake.world(), |_| known);
+    Json(json!({ "tracks": tracks, "totalMatchingAlbums": 1, "truncated": true }))
+}
+
+async fn tracks(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    let world = fake.world();
+    let ids = body["ids"].as_array().unwrap().iter();
+    let found = ids.flat_map(|id| pick(&world, |track| json!(track_id(track.n)) == *id));
+    Json(json!({ "tracks": found.collect::<Vec<_>>() }))
+}
+
+/// `1-3-2`: those tracks, and one that is not in the library.
+async fn playlist(Path(id): Path<String>) -> Json<Value> {
+    let item = |id: Value| {
+        json!({ "id": "i", "localTrackId": id, "albumId": null, "title": "T",
+        "artist": null, "album": null, "durationMs": null })
+    };
+    let mut items = vec![item(Value::Null)];
+    items.extend(
+        id.split('-')
+            .map(|n| item(json!(track_id(n.parse().unwrap())))),
+    );
+    Json(
+        json!({ "id": id, "name": "Late", "tracks": items.len(), "durationMs": 0, "mine": true,
+        "items": items }),
+    )
+}
+
+async fn events(State(fake): State<Fake>, Json(body): Json<Value>) -> StatusCode {
+    let mut world = fake.world();
+    let id = body["localTrackId"].as_str().unwrap();
+    let n: u32 = id.rsplit('-').next().unwrap().parse().unwrap();
+    let kind = body["kind"].as_str().unwrap();
+    world.events.push(format!("{kind} {n}"));
+    world.played_ms.push(body["playedMs"].as_u64().unwrap());
+    assert_eq!(body["queueId"].as_str().unwrap().len(), 36);
+    StatusCode::NO_CONTENT
+}
+
+async fn dj(State(fake): State<Fake>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let world = fake.world();
+    if world.tracks.iter().all(|track| track.measured.is_none()) {
+        return problem(404, "Not Found", "The DJ module is off");
+    }
+    let found = query["ids"].split(',').filter_map(|id| {
+        let track = world.tracks.iter().find(|track| track_id(track.n) == id)?;
+        Some(json!({ "localTrackId": id, "lufsIntegrated": track.measured.map(|m| m.0),
+            "truePeakDbtp": track.measured.and_then(|m| m.1), "analysisPending": track.measured.is_none() }))
+    });
+    Json(found.collect::<Vec<_>>()).into_response()
+}
+
+async fn stream(
+    State(fake): State<Fake>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let mut world = fake.world();
+    let range = headers.get("range").map(|range| range.to_str().unwrap());
+    let format = query["format"].clone();
+    let rate = query.get("maxBitRate").map_or("", String::as_str);
+    let n = id.rsplit('-').next().unwrap().trim_start_matches('0');
+    let request = format!("{n} {format}{rate} {}", range.unwrap_or("all"));
+    let found = world.tracks.iter().find(|track| track_id(track.n) == id);
+    let track = found.cloned();
+    let from = range.map(|range| {
+        let from = range.strip_prefix("bytes=").unwrap().strip_suffix('-');
+        from.unwrap().parse::<usize>().unwrap()
+    });
+    if let (Some(track), Some(from)) = (&track, from)
+        && from + 4096 > track.file.len()
+    {
+        world.tails += 1;
+        if let Some(new) = world.swap.take() {
+            let old = world.tracks.iter_mut().find(|track| track.n == new.n);
+            *old.unwrap() = new;
+        }
+        return audio(&fake, track, Some(from), Trouble::default());
+    }
+    world.audio.push((request, peer.port()));
+    if let Some((after, status)) = world.audio_status
+        && world.audio.len() > after
+    {
+        return problem(status, "Error", "No audio today");
+    }
+    if format == "opus" {
+        return ([("content-type", "audio/ogg")], world.opus.clone()).into_response();
+    }
+    let Some(track) = track else {
+        return problem(404, "Not Found", "Track not found");
+    };
+    let trouble = if world.trouble.is_empty() {
+        Trouble::default()
+    } else {
+        world.trouble.remove(0)
+    };
+    audio(&fake, &track, from.filter(|_| !trouble.no_ranges), trouble)
+}
+
+fn audio(fake: &Fake, track: &Track, from: Option<usize>, trouble: Trouble) -> Response {
+    let len = track.file.len();
+    let file = Bytes::from(track.file.clone()).slice(from.unwrap_or(0)..);
+    let response = Response::builder()
+        .header("content-type", "audio/wav")
+        .header("content-length", file.len())
+        .header("etag", &track.etag);
+    let response = match from {
+        Some(from) => response
+            .status(206)
+            .header("content-range", format!("bytes {from}-{}/{len}", len - 1)),
+        None => response,
+    };
+    response.body(body(fake.clone(), file, trouble)).unwrap()
+}
+
+/// The audio in 4 KB chunks, with its trouble.
+fn body(fake: Fake, mut file: Bytes, trouble: Trouble) -> Body {
+    let (to, mut chunks) = tokio::sync::mpsc::channel::<Result<Bytes, &'static str>>(1);
+    tokio::spawn(async move {
+        let mut sent = 0;
+        while !file.is_empty() {
+            let troubled = [trouble.quiet_after, trouble.cut_after];
+            if troubled.into_iter().flatten().any(|after| sent >= after) {
+                // not before the decoder has opened the file
+                while fake.world().tails == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+            if trouble.quiet_after.is_some_and(|after| sent >= after) {
+                to.closed().await;
+                return;
+            }
+            if trouble.cut_after.is_some_and(|after| sent >= after) {
+                let _ = to.send(Err("cut")).await;
+                return;
+            }
+            let chunk = file.split_to(file.len().min(4096));
+            sent += chunk.len();
+            if to.send(Ok(chunk)).await.is_err() {
+                return;
+            }
+        }
+    });
+    Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+        chunks.poll_recv(cx)
+    }))
+}

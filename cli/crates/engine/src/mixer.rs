@@ -162,6 +162,10 @@ impl Renderer {
                 // Sent before an output loss: dropped (no heap in these ops).
                 continue;
             }
+            if matches!(msg.op, Op::Cancel) {
+                self.cancel(msg.target);
+                continue;
+            }
             let time = match msg.at {
                 At::Now => self.now,
                 At::Sample(t) => t,
@@ -176,6 +180,20 @@ impl Renderer {
                 });
                 self.seq += 1;
                 self.pending_len += 1;
+            }
+        }
+    }
+
+    /// Drops the starts and fades that wait for `target` (no heap in these
+    /// ops). All that were sent before the cancel have left the ring.
+    fn cancel(&mut self, target: Target) {
+        for slot in self.pending.iter_mut() {
+            if slot
+                .as_ref()
+                .is_some_and(|p| p.target == target && p.op.starts_sound())
+            {
+                *slot = None;
+                self.pending_len -= 1;
             }
         }
     }
