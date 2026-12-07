@@ -5,7 +5,7 @@
  *   GET  /api/v1/tunnel           the updater's view of the tunnel, the connection
  *                                 (the doctor's Tunnel check) and who a new address affects
  *   POST /api/v1/tunnel/enable    owner + step-up re-proved in this session (R5) + a way to
- *                                 sign in and re-verify at the new address (R2): { publicUrl, token?, playerLocalOnly } (202);
+ *                                 sign in and re-verify at the new address (R2): { publicUrl, token?, playerLocalOnly? } (202);
  *                                 an updater without the release manifest gets it first, as
  *                                 Settings › Modules hands it over (cloudflared is pinned there)
  *   POST /api/v1/tunnel/disable   the same checks: { publicUrl, deleteToken } (202)

@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { normalizeTunnelAddress, tunnelTokenFrom, type TunnelRun, type TunnelView } from '@tagave/shared';
+import { isLoopbackBind, normalizeTunnelAddress, tunnelTokenFrom, type TunnelRun, type TunnelView } from '@tagave/shared';
 import { api } from '../../lib/api/api';
 import { signOut } from '../../lib/auth/useAuth';
 import { rememberSignedOutPage } from '../onboarding/connectReturn';
@@ -21,7 +21,8 @@ import { rememberSignedOutPage } from '../onboarding/connectReturn';
 export const tunnelKey = ['tunnel'] as const;
 
 export type TunnelActionInput =
-  | { action: 'enable'; publicUrl: string; token?: string; playerLocalOnly: boolean }
+  /** playerLocalOnly: Turn on's choice; left out (Replace token, Change address) the player's port stays as it is. */
+  | { action: 'enable'; publicUrl: string; token?: string; playerLocalOnly?: boolean }
   | { action: 'disable'; publicUrl: string; deleteToken: boolean };
 
 type ErrorLike = { status?: number; title?: string; detail?: string; field?: string } | null | undefined;
@@ -60,21 +61,10 @@ export function useTunnel(enabled = true) {
   });
 }
 
-const isLoopback = (bind: string) => bind === '127.0.0.1' || bind === 'localhost' || bind === '::1';
-
-/**
- * Replace token and Change address keep the player's port as it is: on this
- * computer only when its bind already is a loopback address; otherwise
- * (empty or unset included) it stays open, and the updater writes no change.
- */
-export function playerLocalKept(playerBind: string | null | undefined): boolean {
-  return isLoopback((playerBind ?? '').trim());
-}
-
 /** "Player port on this computer only" starts checked when the player's port is bound to this computer, or not bound at all (R6). */
 export function playerLocalDefault(playerBind: string | null | undefined): boolean {
   const bind = (playerBind ?? '').trim();
-  return bind === '' || isLoopback(bind);
+  return bind === '' || isLoopbackBind(bind);
 }
 
 /** The POST body: the address normalised, the token alone (the last word of a pasted command), left out when empty. */
@@ -82,7 +72,7 @@ export function tunnelBody(input: TunnelActionInput): Record<string, unknown> {
   const publicUrl = normalizeTunnelAddress(input.publicUrl);
   if (input.action === 'disable') return { publicUrl, deleteToken: input.deleteToken };
   const token = input.token?.trim() ? tunnelTokenFrom(input.token) : '';
-  return { publicUrl, ...(token ? { token } : {}), playerLocalOnly: input.playerLocalOnly };
+  return { publicUrl, ...(token ? { token } : {}), ...(input.playerLocalOnly === undefined ? {} : { playerLocalOnly: input.playerLocalOnly }) };
 }
 
 type Post = (path: string, body: unknown) => Promise<{ run: TunnelRun }>;

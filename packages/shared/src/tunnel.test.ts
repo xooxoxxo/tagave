@@ -46,6 +46,8 @@ describe('tunnel shapes', () => {
 
   it('lets enable leave the token out (one already saved)', () => {
     expect(tunnelEnableSchema.parse({ publicUrl: 'https://x.com', playerLocalOnly: true }).token).toBeUndefined();
+    expect(tunnelEnableSchema.parse({ publicUrl: 'https://x.com' })).toEqual({ publicUrl: 'https://x.com' });
+    expect(tunnelEnableSchema.safeParse({ publicUrl: 'https://x.com', playerLocalOnly: 'yes' }).success).toBe(false);
   });
 
   it('lets disable go back to a LAN http address', () => {

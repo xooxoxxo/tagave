@@ -194,9 +194,12 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     await reprove();
     expect((await post('enable', { publicUrl: 'https://music.example.com', playerLocalOnly: false })).statusCode).toBe(202);
     expect(JSON.parse(posts()[0]!.body)).toEqual({ publicUrl: 'https://music.example.com', playerLocalOnly: false });
+    // no choice for the player's port: left out to the updater too
+    expect((await post('enable', { publicUrl: 'https://music.example.com' })).statusCode).toBe(202);
+    expect(JSON.parse(posts()[1]!.body)).toEqual({ publicUrl: 'https://music.example.com' });
     // an empty token is refused, not taken as none (R3: the page leaves it out)
     expect((await post('enable', { publicUrl: 'https://music.example.com', token: '', playerLocalOnly: false })).json()).toMatchObject({ status: 400, field: 'token' });
-    expect(posts()).toHaveLength(1);
+    expect(posts()).toHaveLength(2);
   });
 
   it('a bad address or token: 400 naming the field, the token never echoed or logged', async () => {
@@ -212,7 +215,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     expect(a.body).not.toContain(TOKEN);
     const d = await post('disable', { publicUrl: 'ftp://x', deleteToken: false });
     expect(d.json()).toMatchObject({ status: 400, field: 'publicUrl' });
-    expect((await post('enable', { publicUrl: 'https://music.example.com' })).json()).toMatchObject({ status: 400, field: 'playerLocalOnly' });
+    expect((await post('enable', { publicUrl: 'https://music.example.com', playerLocalOnly: 'yes' })).json()).toMatchObject({ status: 400, field: 'playerLocalOnly' });
     expect(logs.join('')).not.toContain(TOKEN.slice(10));
     expect(posts()).toEqual([]);
   });

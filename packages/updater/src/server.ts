@@ -24,7 +24,7 @@
  *
  *   GET  /v1/tunnel   the tunnel as .env and the token file show it (never
  *                     the token) and the current or last tunnel run
- *   POST /v1/tunnel/enable   {"publicUrl", "token"?, "playerLocalOnly"}: turn
+ *   POST /v1/tunnel/enable   {"publicUrl", "token"?, "playerLocalOnly"?}: turn
  *                     the tunnel on, replace its token or change its address
  *                     (202, tunnel.ts); 400 {error, field} for an address or
  *                     token that does not check out (the token never echoed),
@@ -176,7 +176,7 @@ type Claim = 'update' | 'module' | 'repair' | 'tunnel';
 /** A tunnel route's body, checked as @tagave/shared/tunnel's schemas do (the image has no runtime packages). */
 type TunnelBody<T> = { ok: true; value: T } | { ok: false; error: string; field?: 'publicUrl' | 'token' };
 
-export function tunnelEnableBody(json: Record<string, unknown>): TunnelBody<{ publicUrl: string; token: string | null; playerLocalOnly: boolean }> {
+export function tunnelEnableBody(json: Record<string, unknown>): TunnelBody<{ publicUrl: string; token: string | null; playerLocalOnly: boolean | null }> {
   const raw = json['publicUrl'];
   const publicUrl = typeof raw === 'string' ? normalizeTunnelAddress(raw) : '';
   if (!TUNNEL_ADDRESS_RE.test(publicUrl)) return { ok: false, error: 'Use an https address with no path, like https://music.example.com', field: 'publicUrl' };
@@ -187,8 +187,9 @@ export function tunnelEnableBody(json: Record<string, unknown>): TunnelBody<{ pu
     token = typeof t === 'string' ? tunnelTokenFrom(t) : '';
     if (!TUNNEL_TOKEN_RE.test(token)) return { ok: false, error: 'Paste the tunnel token or the install command from Cloudflare', field: 'token' };
   }
-  const playerLocalOnly = json['playerLocalOnly'];
-  if (typeof playerLocalOnly !== 'boolean') return { ok: false, error: 'playerLocalOnly must be true or false' };
+  // Left out (Replace token, Change address): the player's port stays as it is.
+  const playerLocalOnly = json['playerLocalOnly'] ?? null;
+  if (playerLocalOnly !== null && typeof playerLocalOnly !== 'boolean') return { ok: false, error: 'playerLocalOnly must be true or false' };
   return { ok: true, value: { publicUrl, token, playerLocalOnly } };
 }
 
@@ -1436,13 +1437,13 @@ export class UpdaterService {
   }
 
   /** Turns the tunnel on (also: replaces its token, changes its address); the run goes on in the background. */
-  startTunnelOn(publicUrl: string, token: string | null, playerLocalOnly: boolean): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
+  startTunnelOn(publicUrl: string, token: string | null, playerLocalOnly: boolean | null): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
     return this.withClaim('tunnel', () => this.beginTunnel('enable', publicUrl, { token, playerLocalOnly, deleteToken: false }));
   }
 
   /** Turns the tunnel off, going back to `publicUrl`; the run waits at confirm for a sign-in there. */
   startTunnelOff(publicUrl: string, deleteToken: boolean): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
-    return this.withClaim('tunnel', () => this.beginTunnel('disable', publicUrl, { token: null, playerLocalOnly: false, deleteToken }));
+    return this.withClaim('tunnel', () => this.beginTunnel('disable', publicUrl, { token: null, playerLocalOnly: null, deleteToken }));
   }
 
   /** The owner signed in at the return address: the run, only while run `runId` waits at confirm. Throws when the sign-in cannot be saved. */
@@ -1451,7 +1452,7 @@ export class UpdaterService {
     return op instanceof TunnelOffOperation && op.run.id === runId && (await op.confirm()) ? op.run : null;
   }
 
-  private async beginTunnel(action: TunnelRun['action'], publicUrl: string, input: { token: string | null; playerLocalOnly: boolean; deleteToken: boolean }): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
+  private async beginTunnel(action: TunnelRun['action'], publicUrl: string, input: { token: string | null; playerLocalOnly: boolean | null; deleteToken: boolean }): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
     this.tunnelAction = action;
     // The claim's lock is this run's until it settles.
     const release = this.claimRelease;

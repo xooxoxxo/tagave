@@ -75,7 +75,9 @@ export function isOtherTunnel(oldToken: string, newToken: string): boolean {
 /** The token can be read and names its tunnel. */
 export const namesTunnel = (token: string): boolean => tunnelOfToken(token) !== null;
 
-const LOOPBACK_BINDS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+/** Same rule as @tagave/shared LOOPBACK_BIND_RE and isLoopbackBind. */
+export const LOOPBACK_BIND_RE = /^(127(\.[0-9]{1,3}){3}|localhost|::1|\[::1\])$/;
+export const isLoopbackBind = (bind: string): boolean => LOOPBACK_BIND_RE.test(bind.trim().toLowerCase());
 
 /**
  * merge_origins EXCLUDE LIST... in install-tagave.sh: the origins of the
@@ -118,11 +120,12 @@ function currentUrl(env: string): string {
  * `publicUrl`: the profile once, the new PUBLIC_URL (an old https one stays
  * in ALLOWED_ORIGINS for password sign-in, an old http one leaves it), the
  * tunnel URL and user, the player's port on this computer only unless
- * `playerLocalOnly` is false (then as --keep-player-port), no first-account
+ * `playerLocalOnly` is false (then as --keep-player-port) or null (no choice
+ * sent: the line stays as it is, absent included), no first-account
  * setup over plain http. When the tunnel was off, the old address
  * becomes TAGAVE_PRE_TUNNEL_URL: turning the tunnel off goes back to it.
  */
-export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: string; playerLocalOnly: boolean }): string {
+export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: string; playerLocalOnly: boolean | null }): string {
   const publicUrl = normalizeTunnelAddress(o.publicUrl);
   if (!TUNNEL_ADDRESS_RE.test(publicUrl)) throw new Error('the tunnel address must be https with no path');
   const oldUrl = currentUrl(env);
@@ -135,7 +138,6 @@ export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: str
   const origins = mergeOrigins(publicUrl, mergeOrigins(dropOld, envGet(env, 'ALLOWED_ORIGINS') ?? ''), keepOld);
 
   const bind = envGet(env, 'TAGAVE_PLAYER_BIND');
-  const bindIsLocal = bind === null || LOOPBACK_BINDS.includes(bind.trim().toLowerCase());
 
   let out = withTunnelProfile(env);
   out = envSet(out, 'PUBLIC_URL', publicUrl);
@@ -143,7 +145,7 @@ export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: str
   out = envSet(out, 'TAGAVE_TUNNEL_URL', TUNNEL_URL);
   out = envSet(out, 'TAGAVE_TUNNEL_USER', o.tunnelUser);
   // A bind that already is what was chosen stays as written (an IPv6 one too).
-  if (bind === null || bindIsLocal !== o.playerLocalOnly) out = envSet(out, 'TAGAVE_PLAYER_BIND', o.playerLocalOnly ? '127.0.0.1' : '');
+  if (o.playerLocalOnly !== null && (bind === null || isLoopbackBind(bind) !== o.playerLocalOnly)) out = envSet(out, 'TAGAVE_PLAYER_BIND', o.playerLocalOnly ? '127.0.0.1' : '');
   out = envSet(out, 'ALLOW_INSECURE_HTTP', 'false');
   // Only when the tunnel was off, replacing any older value: with it on (the
   // installer's enable-tunnel never writes this key) PUBLIC_URL is a tunnel address.

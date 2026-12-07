@@ -4,6 +4,7 @@ import * as shared from '@tagave/shared/tunnel';
 import { envGet, envSet } from './envFile.js';
 import * as base from './tunnelBase.js';
 import {
+  LOOPBACK_BIND_RE,
   TUNNEL_ADDRESS_RE,
   TUNNEL_BACK_ADDRESS_RE,
   TUNNEL_KEYS,
@@ -12,6 +13,7 @@ import {
   mergeOrigins,
   normalizeTunnelAddress,
   tunnelConnectEnv,
+  isLoopbackBind,
   isOtherTunnel,
   originOf,
   tunnelOffEnv,
@@ -129,6 +131,13 @@ describe('tunnelOnEnv', () => {
     }
   });
 
+  it('no choice sent: the line as it is, absent included', () => {
+    for (const line of ['', 'TAGAVE_PLAYER_BIND=\n', 'TAGAVE_PLAYER_BIND="[::1]"\n', 'TAGAVE_PLAYER_BIND=LOCALHOST\n', 'TAGAVE_PLAYER_BIND=192.168.1.10\n']) {
+      const out = tunnelOnEnv(`COMPOSE_PROFILES=app\n${line}`, { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: null });
+      expect(out.split('\n').filter((l) => l.includes('TAGAVE_PLAYER_BIND')).map((l) => `${l}\n`).join('')).toBe(line);
+    }
+  });
+
   it('normalises the address and refuses one with a path', () => {
     const out = tunnelOnEnv('', { publicUrl: ' HTTPS://Music.Example.com/ ', tunnelUser: '', playerLocalOnly: true });
     expect(envGet(out, 'PUBLIC_URL')).toBe('https://music.example.com');
@@ -223,6 +232,12 @@ describe('the copies of the shared tunnel rules', () => {
       expect(TUNNEL_BACK_ADDRESS_RE.test(n)).toBe(shared.tunnelDisableSchema.safeParse({ publicUrl: raw, deleteToken: false }).success);
     }
     expect(TUNNEL_ADDRESS_RE.source).toBe(shared.TUNNEL_ADDRESS_RE.source);
+  });
+
+  it('tell a loopback bind as @tagave/shared/tunnel does', () => {
+    for (const b of ['127.0.0.1', '127.0.0.2', '127.255.1.1', 'localhost', ' LOCALHOST ', '::1', '[::1]']) expect([b, isLoopbackBind(b), shared.isLoopbackBind(b)]).toEqual([b, true, true]);
+    for (const b of ['', '0.0.0.0', '::', '[::]', '[fd00::10]', '192.168.1.10', '127.0.0.1.example.com', '1127.0.0.1', '127.0.0']) expect([b, isLoopbackBind(b), shared.isLoopbackBind(b)]).toEqual([b, false, false]);
+    expect(LOOPBACK_BIND_RE.source).toBe(shared.LOOPBACK_BIND_RE.source);
   });
 
   it('take the token from pasted text as @tagave/shared/tunnel does', () => {

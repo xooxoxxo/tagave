@@ -14,7 +14,7 @@
  */
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  TUNNEL_ADDRESS_RE, normalizeTunnelAddress, tunnelDisableSchema, tunnelEnableSchema,
+  TUNNEL_ADDRESS_RE, isLoopbackBind, normalizeTunnelAddress, tunnelDisableSchema, tunnelEnableSchema,
   type TunnelRun, type TunnelView,
 } from '@tagave/shared';
 import {
@@ -27,7 +27,7 @@ import { copyText } from '../albums/detail/AlbumFolders';
 import { RunLog, StepList, clock, useNow } from './InAppUpdate';
 import { useStepUpAction } from './users/useStepUpAction';
 import {
-  originOf, playerLocalDefault, playerLocalKept, remoteAccessAt, signInAgain, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt,
+  originOf, playerLocalDefault, remoteAccessAt, signInAgain, signedOutAddress, useLastConfirmBy, tunnelBody, tunnelError, confirmAt,
   useAutoConfirm, useTunnel, useTunnelAction, type TunnelActionInput,
 } from './useTunnel';
 import runStyles from './InAppUpdate.module.css';
@@ -66,8 +66,18 @@ export function routeHost(raw: string): string | null {
 /** One line of the Changes list: its words, then a value in mono, then more words. */
 export interface ChangeLine { key: string; before: string; value?: string; after?: string }
 
-/** What Turn on changes and whom it touches (R8), for this address from this page. */
-export function tunnelChanges({ view, address, origin, newToken }: { view: TunnelView; address: string; origin: string; newToken: boolean }): ChangeLine[] {
+/** Where the player's port will be published: `choice` is Turn on's; null leaves it as it is. */
+function playerPort(playerBind: string | null | undefined, choice: boolean | null): string {
+  const bind = (playerBind ?? '').trim();
+  const local = isLoopbackBind(bind);
+  const changes = choice !== null && choice !== local;
+  const open = ['', '0.0.0.0', '::', '[::]'].includes(bind) || changes;
+  const where = (choice ?? local) ? 'this computer only' : open ? 'your whole network' : bind;
+  return `Player port: ${where}${changes ? '' : ' (no change)'}`;
+}
+
+/** What Turn on changes and whom it touches (R8), for this address from this page; `playerLocalOnly` null: the player's port stays. */
+export function tunnelChanges({ view, address, origin, newToken, playerLocalOnly }: { view: TunnelView; address: string; origin: string; newToken: boolean; playerLocalOnly: boolean | null }): ChangeLine[] {
   const lines: ChangeLine[] = [];
   const http = isHttp(origin);
   const current = view.publicUrl ?? origin;
@@ -82,6 +92,7 @@ export function tunnelChanges({ view, address, origin, newToken }: { view: Tunne
   if (view.oidc && moved) lines.push({ key: 'oidc', before: 'Login service redirect URI: ', value: `${address}/api/auth/callback/oidc` });
   if (view.phonePeople > 0) lines.push({ key: 'phone', before: `Phone apps: ${people(view.phonePeople)} can sign in at `, value: address });
   if (view.openJoining) lines.push({ key: 'joining', before: 'Login service: anyone it lets in joins' });
+  if (view.playerOn) lines.push({ key: 'player-port', before: playerPort(view.playerBind, playerLocalOnly) });
   if (http && newToken) lines.push({ key: 'token', before: 'Tunnel token: sent over http on your network' });
   return lines;
 }
@@ -114,9 +125,9 @@ export function submitForm(form: FormState, view: TunnelView, mode: FormMode): {
   const next = { ...form, token: '' };
   const publicUrl = mode === 'token' ? view.publicUrl ?? '' : form.address;
   const token = mode === 'address' ? '' : form.token;
-  // new: the owner's choice (or the default when the player is off); Replace token, Change address: as it is
-  const playerLocalOnly = mode !== 'new' ? playerLocalKept(view.playerBind) : view.playerOn ? form.playerLocalOnly : playerLocalDefault(view.playerBind);
-  const input: TunnelActionInput = { action: 'enable', publicUrl, ...(token.trim() ? { token } : {}), playerLocalOnly };
+  // new: the owner's choice (or the default when the player is off); Replace token, Change address send none
+  const choice = mode === 'new' ? { playerLocalOnly: view.playerOn ? form.playerLocalOnly : playerLocalDefault(view.playerBind) } : {};
+  const input: TunnelActionInput = { action: 'enable', publicUrl, ...(token.trim() ? { token } : {}), ...choice };
   const errors: FieldErrors = {};
   const parsed = tunnelEnableSchema.safeParse(tunnelBody(input));
   if (!parsed.success) {
@@ -244,7 +255,7 @@ function TunnelForm({ view, origin, mode, initial, errors = {}, refusal = null, 
   const setAddress = onAddress ?? ((a: string) => setForm((f) => ({ ...f, address: a })));
   const shown = { ...errors, ...local };
   const address = mode === 'token' ? view.publicUrl ?? '' : validAddress(typed);
-  const lines = address ? tunnelChanges({ view, address, origin, newToken: mode !== 'address' && form.token.trim() !== '' }) : [];
+  const lines = address ? tunnelChanges({ view, address, origin, newToken: mode !== 'address' && form.token.trim() !== '', playerLocalOnly: mode === 'new' ? form.playerLocalOnly : null }) : [];
 
   const submit = (e: FormEvent) => {
     e.preventDefault();

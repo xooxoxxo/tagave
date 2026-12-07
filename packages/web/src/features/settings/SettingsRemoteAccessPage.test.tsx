@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { TunnelView } from '@tagave/shared';
+import { tunnelEnableSchema, type TunnelView } from '@tagave/shared';
 import {
   SIGNED_OUT_POLL_MS, confirmAt, confirmUntil, isSignInAgain, playerLocalDefault, postTunnelAction, rememberConfirmBy, signedOutAddress, toConfirm,
   tunnelBody, tunnelError, tunnelPollMs,
@@ -67,7 +67,7 @@ describe('the tunnel is off', () => {
   it('Player port on this computer only: only while the player runs, checked when the bind is local (R6)', () => {
     expect(playerLocalDefault(null)).toBe(true);
     expect(playerLocalDefault('')).toBe(true);
-    for (const b of ['127.0.0.1', 'localhost', '::1']) expect(playerLocalDefault(b)).toBe(true);
+    for (const b of ['127.0.0.1', '127.0.0.2', 'localhost', 'LOCALHOST', '::1', ' [::1] ']) expect(playerLocalDefault(b)).toBe(true);
     expect(playerLocalDefault('0.0.0.0')).toBe(false);
     expect(playerLocalDefault('192.168.1.10')).toBe(false);
     const label = 'Player port on this computer only';
@@ -113,14 +113,15 @@ describe('the tunnel is off', () => {
 });
 
 describe('the Changes list', () => {
-  const texts = (view: TunnelView, origin = HOME, token = TOKEN) =>
-    tunnelChanges({ view, address: PUBLIC, origin, newToken: token !== '' }).map((c) => `${c.before}${c.value ?? ''}${c.after ?? ''}`);
+  const texts = (view: TunnelView, origin = HOME, playerLocalOnly: boolean | null = true) =>
+    tunnelChanges({ view, address: PUBLIC, origin, newToken: true, playerLocalOnly }).map((c) => `${c.before}${c.value ?? ''}${c.after ?? ''}`);
 
   it('the new address, the sign-in that ends over http, the passkeys, the token sent over http', () => {
     expect(texts(OFF_VIEW)).toEqual([
       `tagave's address: ${PUBLIC}`,
       `Sign-in at ${HOME}: ends`,
       'Passkeys: add again at the new address',
+      'Player port: this computer only',
       'Tunnel token: sent over http on your network',
     ]);
   });
@@ -132,6 +133,24 @@ describe('the Changes list', () => {
     expect(all).toContain('3 people sign in through the login service only');
     expect(all).toContain(`Login service redirect URI: ${PUBLIC}/api/auth/callback/oidc`);
     expect(all).toContain('Login service: anyone it lets in joins');
+  });
+
+  it('the player port as it will be, and whether it changes; null: Replace token and Change address', () => {
+    const port = (playerBind: string | null, choice: boolean | null) => texts({ ...OFF_VIEW, playerBind }, HOME, choice).find((l) => l.startsWith('Player port'));
+    expect(port(null, true)).toBe('Player port: this computer only');
+    expect(port('192.168.1.10', true)).toBe('Player port: this computer only');
+    expect(port('[::1]', false)).toBe('Player port: your whole network');
+    expect(port(null, false)).toBe('Player port: your whole network (no change)');
+    expect(port('192.168.1.10', false)).toBe('Player port: 192.168.1.10 (no change)');
+    for (const b of ['[::1]', 'LOCALHOST', '127.0.0.2']) {
+      expect(port(b, true)).toBe('Player port: this computer only (no change)');
+      expect(port(b, null)).toBe('Player port: this computer only (no change)');
+    }
+    expect(port('192.168.1.10', null)).toBe('Player port: 192.168.1.10 (no change)');
+    for (const b of [null, '', '0.0.0.0', '[::]']) expect(port(b, null)).toBe('Player port: your whole network (no change)');
+    expect(texts({ ...OFF_VIEW, playerOn: false }).join()).not.toContain('Player port');
+    const replace = render({ view: { ...ON_VIEW, playerBind: '[::1]' }, origin: PUBLIC, editing: 'token' });
+    expect(replace).toContain('Player port: this computer only (no change)');
   });
 
   it('the same host name: passkeys stay; the same address: nothing moves', () => {
@@ -202,22 +221,28 @@ describe('the tunnel is on', () => {
     expect(address).not.toContain('type="password"');
   });
 
-  it('Replace token at the same address sends no address change and keeps the player choice', () => {
+  it('Replace token at the same address sends no address change; neither it nor Change address says anything of the player port', () => {
     const out = submitForm({ address: '', token: TOKEN, playerLocalOnly: false }, ON_VIEW, 'token');
-    expect(out.input).toEqual({ action: 'enable', publicUrl: PUBLIC, token: TOKEN, playerLocalOnly: true });
+    expect(out.input).toEqual({ action: 'enable', publicUrl: PUBLIC, token: TOKEN });
     const change = submitForm({ address: 'https://tunes.example.com', token: '', playerLocalOnly: false }, ON_VIEW, 'address');
-    expect(change.input).toEqual({ action: 'enable', publicUrl: 'https://tunes.example.com', playerLocalOnly: true });
+    expect(change.input).toEqual({ action: 'enable', publicUrl: 'https://tunes.example.com' });
   });
 
-  // I3: the player's port stays as it is: on this computer only only when it already is
-  it('Replace token and Change address with an empty or network bind leave the player port open', () => {
-    for (const playerBind of [null, '', '0.0.0.0', '192.168.1.10']) {
-      const view = { ...ON_VIEW, playerBind };
-      expect(submitForm({ address: '', token: TOKEN, playerLocalOnly: true }, view, 'token').input, String(playerBind)).toMatchObject({ playerLocalOnly: false });
-      expect(submitForm({ address: 'https://tunes.example.com', token: '', playerLocalOnly: true }, view, 'address').input).toMatchObject({ playerLocalOnly: false });
-    }
-    for (const playerBind of ['127.0.0.1', 'localhost', '::1']) {
-      expect(submitForm({ address: '', token: TOKEN, playerLocalOnly: false }, { ...ON_VIEW, playerBind }, 'token').input).toMatchObject({ playerLocalOnly: true });
+  // From the form through the body, the api's schema and the updater's own parsing to .env.
+  it.each([['[::1]'], ['LOCALHOST'], ['127.0.0.2'], ['192.168.1.10'], [''], [null]])('Replace token and Change address leave TAGAVE_PLAYER_BIND as it is: %s', async (bind) => {
+    const updater = new URL('../../../../updater/src/', import.meta.url);
+    const { tunnelEnableBody } = await import(/* @vite-ignore */ new URL('server.ts', updater).pathname) as { tunnelEnableBody: (json: unknown) => { value: { publicUrl: string; playerLocalOnly: boolean | null } } };
+    const { tunnelOnEnv } = await import(/* @vite-ignore */ new URL('tunnelEnv.ts', updater).pathname) as { tunnelOnEnv: (env: string, o: unknown) => string };
+    const line = bind === null ? [] : [`TAGAVE_PLAYER_BIND=${bind}`];
+    const env = ['COMPOSE_PROFILES=app,player,tunnel', `PUBLIC_URL=${PUBLIC}`, ...line, 'TAGAVE_VERSION=0.10.0', ''].join('\n');
+    const view = { ...ON_VIEW, playerBind: bind || null };
+    for (const playerLocalOnly of [true, false]) {
+      for (const [form, mode] of [[{ address: '', token: TOKEN }, 'token'], [{ address: 'https://tunes.example.com', token: '' }, 'address']] as const) {
+        const body = tunnelEnableSchema.parse(tunnelBody(submitForm({ ...form, playerLocalOnly }, view, mode).input!));
+        const { value } = tunnelEnableBody(JSON.parse(JSON.stringify(body)));
+        const out = tunnelOnEnv(env, { ...value, tunnelUser: '' });
+        expect(out.split('\n').filter((l) => l.includes('TAGAVE_PLAYER_BIND'))).toEqual(line);
+      }
     }
   });
 

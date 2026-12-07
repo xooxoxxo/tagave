@@ -103,6 +103,10 @@ export const TUNNEL_TOKEN_RE = /^[A-Za-z0-9+/=_-]{20,}$/;
 /** An address to go back to when the tunnel turns off: http or https, a host name, an IPv4 or a bracketed IPv6 address, no path. */
 const LOCAL_ADDRESS_RE = /^https?:\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]+)?$/;
 
+/** A TAGAVE_PLAYER_BIND (trimmed, lower case) that publishes the player's port on this computer only. */
+export const LOOPBACK_BIND_RE = /^(127(\.[0-9]{1,3}){3}|localhost|::1|\[::1\])$/;
+export const isLoopbackBind = (bind: string): boolean => LOOPBACK_BIND_RE.test(bind.trim().toLowerCase());
+
 /** Trims, lower-cases and drops trailing slashes: " HTTPS://Music.Example.com/ " → "https://music.example.com". */
 export function normalizeTunnelAddress(raw: string): string {
   return raw.trim().toLowerCase().replace(/\/+$/, '');
@@ -129,8 +133,8 @@ export const tunnelEnableSchema = z.object({
     .transform(tunnelTokenFrom)
     .pipe(z.string().regex(TUNNEL_TOKEN_RE, 'Paste the tunnel token or the install command from Cloudflare'))
     .optional(),
-  /** Keep the player reachable on the home network only (not through the tunnel). */
-  playerLocalOnly: z.boolean(),
+  /** Turn on's choice: publish the player's port on this computer only, or not. Left out, the port stays as it is. */
+  playerLocalOnly: z.boolean().optional(),
 });
 export type TunnelEnable = z.infer<typeof tunnelEnableSchema>;
 

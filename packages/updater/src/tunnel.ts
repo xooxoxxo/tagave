@@ -83,8 +83,8 @@ export interface TunnelDeps extends TunnelBaseDeps {
 export interface TunnelInput {
   /** As pasted (the bare token or the dashboard's install command); null keeps the saved one. */
   token: string | null;
-  /** The player's port on this computer only (TAGAVE_PLAYER_BIND=127.0.0.1). */
-  playerLocalOnly: boolean;
+  /** The player's port on this computer only (TAGAVE_PLAYER_BIND=127.0.0.1); null keeps TAGAVE_PLAYER_BIND as it is. */
+  playerLocalOnly: boolean | null;
 }
 
 /**
