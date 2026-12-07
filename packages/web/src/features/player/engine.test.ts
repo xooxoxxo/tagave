@@ -474,6 +474,41 @@ describe('another device plays (play in one place)', () => {
       expect(ids()).toEqual(['a', 'b']);
     });
 
+    it('a key that plays nothing here leaves the handoff standing', async () => {
+      const engine = await boot();
+      const ids = () => engine.usePlayerStore.getState().queue?.tracks.map((t) => t.localTrackId);
+      const during = async (state: object, act: () => void) => {
+        engine.usePlayerStore.setState({ queue: queue(['c', 'd', 'e']), index: 2, queueId: 'q1', status: 'paused', position: 0, retry: null, ...state });
+        let reply = (_: Response) => {};
+        fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => { reply = r; }));
+        const over = engine.takeOver(1, 20, { revision: 7 });
+        act();
+        reply(answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+        await over;
+        const got = ids();
+        await flush();
+        engine.stop();
+        return got;
+      };
+      // Next on the last track
+      expect(await during({}, () => engine.next())).toEqual(['a', 'b']);
+      // nothing to play, to go back to or to try again
+      for (const act of [() => engine.play(), () => engine.next(), () => engine.previous(), () => engine.retry()]) {
+        expect(await during({ queue: null, index: -1 }, act)).toEqual(['a', 'b']);
+      }
+      expect(await during({ index: -1 }, () => engine.play())).toEqual(['a', 'b']);
+      // the DJ decks: a key they have nothing for, and a queue row (it only waits on the free deck)
+      const owner = (plays: boolean) => ({
+        event() {}, play: () => plays, pause() {}, next: () => plays, previous: () => plays, seek() {}, playAt() {},
+        load() {}, queueChanged() {}, trouble() {}, leave() { engine.leaveDecks(this as never, { deck: 0, session: null, rampSec: 8 }); },
+      });
+      for (const key of ['play', 'next', 'previous'] as const) {
+        expect(await during({}, () => { engine.enterDecks(owner(false) as never); engine[key](); })).toEqual(['a', 'b']);
+        expect(await during({}, () => { engine.enterDecks(owner(true) as never); engine[key](); })).toEqual(['c', 'd', 'e']);
+      }
+      expect(await during({}, () => { engine.enterDecks(owner(true) as never); engine.playAt(0); })).toEqual(['a', 'b']);
+    });
+
     it('without a revision (an older tab sent it) it claims, as before', async () => {
       const engine = await boot();
       fetchMock.mockClear();

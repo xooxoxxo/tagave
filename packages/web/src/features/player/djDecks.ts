@@ -993,7 +993,12 @@ const owner: DeckOwner = {
     refresh();
     if (i === heard) show(true);
   },
-  play() { void playDeck(heard); },
+  play() {
+    const d = decks[heard];
+    if (!d.el || (!d.entry && usePlayerStore.getState().index < 0)) return false;
+    void playDeck(heard);
+    return true;
+  },
   pause() { pauseDeck(heard); },
   next() {
     const i = other(heard);
@@ -1003,7 +1008,7 @@ const owner: DeckOwner = {
     if (!d.entry) {
       const n = nextPlayable(queueTracks(), indexOf(decks[heard]));
       if (n >= 0) loadDeck(heard, n, { autoplay: true });
-      return;
+      return n >= 0;
     }
     // straight to the free deck's track, from its cue
     const was = heard;
@@ -1011,14 +1016,17 @@ const owner: DeckOwner = {
     setCrossfader(i === 1 ? 1 : 0);
     heard = i;
     void playDeck(i).then(() => pauseDeck(was));
+    return true;
   },
   previous() {
     const d = decks[heard];
-    if (!d.entry) return;
-    if (pos(d) > 3) { seekTo(heard, 0); return; }
+    if (!d.entry) return false;
+    const playing = !!d.el && !d.el.paused;
+    if (pos(d) > 3) { seekTo(heard, 0); return playing; }
     const p = previousPlayable(queueTracks(), indexOf(d));
-    if (p >= 0) loadDeck(heard, p, { offset: 0, autoplay: !d.el?.paused });
+    if (p >= 0) loadDeck(heard, p, { offset: 0, autoplay: playing });
     else seekTo(heard, 0);
+    return playing;
   },
   seek(sec: number) { seekDeck(heard, sec); },
   playAt(index: number) { loadDeck(other(heard), index, { byHand: true }); },
