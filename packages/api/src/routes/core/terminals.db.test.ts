@@ -370,6 +370,46 @@ describe.skipIf(!url)('terminals (integration)', () => {
     }
   });
 
+  it.each([
+    ['player', 'fails'], ['player', 'never answers'], ['job', 'fails'], ['job', 'never answers'],
+  ] as const)('a %s stream whose session check %s ends, and hears nothing more', async (which, how) => {
+    const [library] = await sql<Array<{ id: string }>>`insert into libraries (owner_user_id, name, settings) values (${ada.userId}, 'Checks', '{}') returning id`;
+    const path = which === 'job' ? `/api/v1/libraries/${library!.id}/jobs/stream` : '/api/v1/me/player/events';
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const stream = await openStream(port, { cookie: ada.cookie }, path);
+    const real = handle.sql;
+    try {
+      // only the streams' own check is cut off
+      (handle as { sql: unknown }).sql = new Proxy(real, {
+        apply: (target, self, args: unknown[]) =>
+          Array.isArray(args[0]) && args[0].join('').includes('select 1 from auth_sessions s join users u')
+            ? (how === 'fails' ? Promise.reject(new Error('database down')) : new Promise(() => undefined))
+            : Reflect.apply(target as never, self, args),
+      });
+      vi.advanceTimersByTime(EVENTS_PING_MS);
+      if (how === 'never answers') {
+        await new Promise((r) => setTimeout(r, 100));
+        expect(stream.isEnded()).toBe(false);
+        vi.advanceTimersByTime(EVENTS_PING_MS);
+      }
+      await Promise.race([stream.ended, new Promise((_, j) => setTimeout(() => j(new Error('stream still open')), 3000))]);
+      const heard = stream.frames.length;
+      if (which === 'job') await sql`select pg_notify('tagave_jobs', ${JSON.stringify({ type: 'job.progress', libraryId: library!.id })})`;
+      else {
+        const put = await app.inject({
+          method: 'PUT', url: '/api/v1/me/player/device', headers: { ...cookie(ada), 'content-type': 'application/json' },
+          payload: { deviceId: `late-${how.length}-device`, name: 'Late', track: null, index: -1, positionMs: 0, playing: false, blocked: false, volume: 1, hidden: false, casting: null },
+        });
+        expect(put.statusCode, put.body).toBe(200);
+      }
+      await new Promise((r) => setTimeout(r, 200));
+      expect(stream.frames).toHaveLength(heard);
+    } finally {
+      (handle as { sql: unknown }).sql = real;
+      stream.close();
+    }
+  });
+
   it('an expired session’s stream closes at its next ping', async () => {
     const token = await c.signInTerminal(ada, 'tagave on expiring');
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
