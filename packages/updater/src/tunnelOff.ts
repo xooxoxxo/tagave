@@ -10,23 +10,24 @@
  *
  *   preflight  role all or app, the tunnel profile on, the address to go
  *              back to given (no fallback), http or https with no path, not
- *              the tunnel's own; compose reads its configuration. Nothing has
- *              changed yet.
+ *              the tunnel's own (compared as origins); compose reads its
+ *              configuration. Nothing has changed yet.
  *   switch     .env with PUBLIC_URL the return address and the tunnel's
  *              address out of ALLOWED_ORIGINS (tunnelSwitchBackEnv); the
- *              profile and TAGAVE_TUNNEL_URL stay, so cloudflared keeps
- *              running. The app (and the player) restarted, the app healthy.
+ *              profile stays, so cloudflared keeps running. TAGAVE_TUNNEL_URL
+ *              is cleared here: only the app reads it, at this restart. The app
+ *              (and a running player) restarted, the app healthy.
  *   confirm    confirmBy = now + 10 minutes, saved; waits for confirm() (the
  *              owner signed in at the return address) on the injected clock.
  *              No sign-in in time rolls back: "Nobody signed in at <address>
  *              within 10 minutes".
- *   stop       cloudflared stopped and removed, then no container of this
- *              install's tunnel service left (remove_tunnel_container in
- *              install-tagave.sh); then the profile out and TAGAVE_TUNNEL_URL
- *              cleared (tunnelStopEnv), and secrets/tunnel-token deleted when
- *              asked. With no container to begin with, nothing is removed or
+ *   stop       a check connector a turn-on left (CHECK_LABEL) removed, then
+ *              cloudflared stopped and removed, and none of either left
+ *              (remove_tunnel_container in install-tagave.sh); then the
+ *              profile out of the .env on disk (tunnelStopEnv), and
+ *              secrets/tunnel-token deleted when asked. With no container to begin with, nothing is removed or
  *              started again later; a container compose does not declare is
- *              removed but cannot be started again, and the reason says so.
+ *              removed and not started again.
  *
  * A failure in the switch, or the timeout, rolls back: .env as it was (from
  * memory), the app restarted; cloudflared was never stopped. A failure in
@@ -46,34 +47,29 @@ import * as nodeFs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
-import { TUNNEL_BACK_ADDRESS_RE, normalizeTunnelAddress, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
-import { TOKEN_BAK, TOKEN_FILE, TunnelRunBase, WAY_OUT, hasProfile, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
+import { TUNNEL_BACK_ADDRESS_RE, originOf, tunnelOffEnv, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
+import { CHECK_LABEL, TOKEN_BAK, TOKEN_FILE, TunnelRunBase, WAY_OUT, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export interface TunnelOffInput {
   /** Delete secrets/tunnel-token too, once cloudflared is gone. */
   deleteToken: boolean;
 }
 
-/** The compose project when .env names none (modules.ts reads it the same way). */
-const DEFAULT_PROJECT = 'tagave';
-
 /** How long the run waits at confirm for a sign-in at the return address. */
 export const CONFIRM_TIMEOUT_MS = 10 * 60_000;
 
 export class TunnelOffOperation extends TunnelRunBase {
   private originalEnv: string | null = null;
-  /** .env as the switch wrote it; the stop builds on it. */
-  private switchedEnv: string | null = null;
   private tunnelService = true;
   // what this run changed, for the roll back
   /** compose was asked to stop cloudflared (it may be down even when that failed): a failure starts it again. */
   private tunnelStopped = false;
-  /** A cloudflared compose no longer declares was removed: nothing here can start it again. */
-  private removedUndeclared = false;
+  /** No cloudflared of this install is left (the stop checked). */
+  private cloudflaredGone = false;
   private envWritten = false;
   /** Set by confirm() while the run waits at confirm; the wait reads it. */
   private confirmed = false;
-  /** The stop wrote .env with the profile out. */
+  /** The stop wrote .env with the profile out (set once the write succeeded). */
   private stopEnvWritten = false;
 
   constructor(base: TunnelBaseDeps, run: TunnelRun, private readonly input: TunnelOffInput) {
@@ -102,11 +98,10 @@ export class TunnelOffOperation extends TunnelRunBase {
   async resume(snapshot: TunnelSnapshot): Promise<TunnelRun> {
     this.snapshot = snapshot;
     this.originalEnv = snapshot.env;
-    this.switchedEnv = (await readText(this.envPath)) ?? tunnelSwitchBackEnv(snapshot.env, this.run.publicUrl);
     this.envWritten = true;
     await this.maskSavedToken();
     // What the switch restarted, for a roll back.
-    this.appRestarted = hasProfile(this.switchedEnv, 'player') ? ['app', 'player'] : ['app'];
+    this.appRestarted = this.appServices(snapshot);
     const svc = await this.compose(['config', '--services'], { quiet: true, timeoutMs: 60_000 });
     if (svc.code === 0) this.tunnelService = svc.stdout.split('\n').map((s) => s.trim()).includes('tunnel');
     const deadline = Date.parse(this.run.confirmBy ?? '');
@@ -136,14 +131,23 @@ export class TunnelOffOperation extends TunnelRunBase {
     const env = await readText(this.envPath);
     if (env === null) this.fail(`there is no .env in ${this.base.installDir}`);
     this.originalEnv = env;
+    await this.refuseLeftSnapshot();
     const role = envGet(env, 'TAGAVE_ROLE') || 'all';
     if (role !== 'all' && role !== 'app') this.fail('this computer runs only the file worker; turn the tunnel off on the app computer');
     if (!hasProfile(env, 'tunnel')) this.fail('the tunnel is already off');
     const back = this.run.publicUrl;
     if (back === '') this.fail('the address to go back to is required, like http://192.168.1.10:3100');
-    if (!TUNNEL_BACK_ADDRESS_RE.test(back)) this.fail('the address to go back to must be http or https with no path, like http://192.168.1.10:3100');
-    if (back === normalizeTunnelAddress(envGet(env, 'PUBLIC_URL') ?? '')) {
+    const origin = originOf(back);
+    if (!TUNNEL_BACK_ADDRESS_RE.test(back) || origin === null) this.fail('the address to go back to must be http or https with no path, like http://192.168.1.10:3100');
+    // As a browser compares them: https://host:443 is https://host, and would confirm its own shutdown.
+    if (origin === originOf(envGet(env, 'PUBLIC_URL') ?? '')) {
       this.fail(`${back} is the tunnel's address: pick the one tagave answers at without it, like http://192.168.1.10:3100`);
+    }
+    // A value .env cannot take back must not surface after the sign-in.
+    try {
+      tunnelOffEnv(env, back);
+    } catch (err) {
+      this.fail((err as Error).message);
     }
 
     const svc = await this.compose(['config', '--services'], { quiet: true, timeoutMs: 60_000 });
@@ -152,7 +156,7 @@ export class TunnelOffOperation extends TunnelRunBase {
 
     await this.maskSavedToken();
     // Last, right before the first change: what a restart in the middle puts back.
-    await this.takeSnapshot(env, this.input.deleteToken);
+    await this.takeSnapshot(env, { deleteToken: this.input.deleteToken });
   }
 
   /** The saved token, masked in every line from here on (an error could quote it); not kept. */
@@ -161,23 +165,23 @@ export class TunnelOffOperation extends TunnelRunBase {
   }
 
   /** Ids of this install's cloudflared containers, by compose's labels (tunnel_containers in install-tagave.sh). */
-  private async tunnelContainers(): Promise<string[]> {
-    const project = envGet(this.originalEnv!, 'COMPOSE_PROJECT_NAME') || DEFAULT_PROJECT;
-    const res = await this.docker(
-      ['ps', '-a', '-q', '--filter', `label=com.docker.compose.project=${project}`, '--filter', 'label=com.docker.compose.service=tunnel'],
-      { quiet: true, timeoutMs: 30_000 },
-    );
+  private tunnelContainers(): Promise<string[]> {
+    return this.containers(`com.docker.compose.project=${projectOf(this.originalEnv!)}`, 'com.docker.compose.service=tunnel');
+  }
+
+  /** Ids of the containers with every one of `labels`. */
+  private async containers(...labels: string[]): Promise<string[]> {
+    const res = await this.docker(['ps', '-a', '-q', ...labels.flatMap((l) => ['--filter', `label=${l}`])], { quiet: true, timeoutMs: 30_000 });
     if (res.code !== 0) this.fail(`could not check that cloudflared is gone: ${tail(res.stderr, 3)}`);
     return res.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
   }
 
   private async switchBack(): Promise<void> {
     const next = tunnelSwitchBackEnv(this.originalEnv!, this.run.publicUrl);
-    this.switchedEnv = next;
     this.envWritten = true;
     await writeFileAtomic(this.envPath, next);
     this.log('info', `PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')} in .env (old file kept as .env.bak); cloudflared keeps running`);
-    await this.restartApp(next);
+    await this.restartApp();
     this.log('info', `tagave answers healthy at ${this.run.publicUrl}`);
   }
 
@@ -199,9 +203,13 @@ export class TunnelOffOperation extends TunnelRunBase {
 
   private async stop(): Promise<void> {
     await this.removeCloudflared();
-    const next = tunnelStopEnv(this.switchedEnv!);
-    this.stopEnvWritten = true;
+    this.cloudflaredGone = true;
+    // .env as it is now: anything else written since the switch stays.
+    const env = await readText(this.envPath);
+    if (env === null) this.fail(`there is no .env in ${this.base.installDir}`);
+    const next = tunnelStopEnv(env);
     await writeFileAtomic(this.envPath, next);
+    this.stopEnvWritten = true;
     this.log('info', `COMPOSE_PROFILES=${envGet(next, 'COMPOSE_PROFILES')}, TAGAVE_TUNNEL_URL cleared in .env`);
     // From here a restart finishes the run: cloudflared is gone and .env says so.
     await this.note('stopped');
@@ -221,7 +229,20 @@ export class TunnelOffOperation extends TunnelRunBase {
     }
   }
 
+  /** Check connectors a turn-on could not remove: they serve the public address too. Before cloudflared, so a failure stops nothing. */
+  private async removeCheckConnectors(): Promise<void> {
+    const label = `${CHECK_LABEL}=${projectOf(this.originalEnv!)}`;
+    let ids = await this.containers(label);
+    if (!ids.length) return;
+    const rm = await this.docker(['rm', '--force', ...ids]);
+    if (rm.code !== 0) this.fail(`docker could not remove the check connector (${tail(rm.stderr, 3)}); remove it with: docker rm --force ${ids.join(' ')}`);
+    ids = await this.containers(label);
+    if (ids.length) this.fail(`the check connector is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
+    this.log('info', 'removed a check connector an earlier run left');
+  }
+
   private async removeCloudflared(): Promise<void> {
+    await this.removeCheckConnectors();
     let ids = await this.tunnelContainers();
     if (!ids.length) {
       this.log('info', 'no cloudflared container to remove');
@@ -233,8 +254,6 @@ export class TunnelOffOperation extends TunnelRunBase {
       const rm = await this.compose(['rm', '--stop', '--force', 'tunnel']);
       if (rm.code !== 0) this.fail(`docker compose could not stop and remove cloudflared: ${tail(rm.stderr, 3)}`);
       ids = await this.tunnelContainers();
-    } else {
-      this.removedUndeclared = true;
     }
     if (ids.length) {
       // one the compose files no longer declare (or compose left behind)
@@ -252,11 +271,6 @@ export class TunnelOffOperation extends TunnelRunBase {
     return this.envWritten;
   }
 
-  /** Why cloudflared stays down after a failure, when this install's compose files do not declare it. */
-  private get cannotRestart(): string {
-    return "cloudflared was removed, and this release's compose files cannot start it again. Update tagave, then in the install folder run ./install-tagave.sh enable-tunnel";
-  }
-
   /**
    * A stop failure after the owner signed in at the return address: that
    * address is proven, so .env stays as the switch wrote it (going back to the
@@ -267,18 +281,17 @@ export class TunnelOffOperation extends TunnelRunBase {
    */
   private async stopFailed(cause: string): Promise<void> {
     const at = `tagave answers at ${this.run.publicUrl}`;
+    const what = this.cloudflaredGone ? `cloudflared was removed, but .env could not be written: ${cause}` : `cloudflared could not be removed: ${cause}`;
     let reason: string;
     if (this.stopEnvWritten) {
       reason = `${at} and cloudflared is removed, but ${cause}`;
-    } else if (this.removedUndeclared) {
-      reason = `${at}; cloudflared could not be removed: ${cause}. ${this.cannotRestart}. ${WAY_OUT}`;
     } else if (this.tunnelStopped) {
       const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
       reason = up.code === 0
-        ? `${at}; cloudflared could not be removed: ${cause}. cloudflared was started again; .env still has the tunnel profile. ${WAY_OUT}`
-        : `${at}; cloudflared could not be removed: ${cause}. cloudflared could not be started again either (${tail(up.stderr, 3)}). ${WAY_OUT}`;
+        ? `${at}; ${what}. cloudflared was started again; .env still has the tunnel profile. ${WAY_OUT}`
+        : `${at}; ${what}. cloudflared could not be started again either (${tail(up.stderr, 3)}). ${WAY_OUT}`;
     } else {
-      reason = `${at}; cloudflared could not be removed: ${cause}. ${WAY_OUT}`;
+      reason = `${at}; ${what}. ${WAY_OUT}`;
     }
     this.end('rollback', 'skipped');
     this.run.status = 'failed';
@@ -295,20 +308,12 @@ export class TunnelOffOperation extends TunnelRunBase {
         await writeFileAtomic(this.envPath, this.originalEnv!, false);
         this.log('info', 'put back .env as it was');
       }
-      if (this.tunnelStopped) {
-        const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
-        if (up.code !== 0) throw new Error(`docker compose could not start cloudflared (${tail(up.stderr, 3)})`);
-      }
+      // cloudflared was never stopped: that comes only after the sign-in (stopFailed).
       await this.restartAppAgain();
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
-      if (this.removedUndeclared) {
-        this.run.reason = this.scrub(`${reason}. .env and the token are back, but ${this.cannotRestart}`);
-        this.log('warn', `rolled back, but ${this.cannotRestart}`);
-      } else {
-        this.run.reason = this.scrub(reason);
-        this.log('warn', 'rolled back: the tunnel is on as before');
-      }
+      this.run.reason = this.scrub(reason);
+      this.log('warn', 'rolled back: the tunnel is on as before');
     } catch (err) {
       const message = (err as Error).message;
       this.end('rollback', 'failed');

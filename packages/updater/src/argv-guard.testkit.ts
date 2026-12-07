@@ -4,7 +4,8 @@
  * any `prune`, `docker system`, `volume rm`, `compose down`, `rm` with
  * `-v`/`--volumes`, any unmount (`umount` or stopping a `.mount` unit, also
  * inside a helper's nsenter command or a `sh -c` string), and a `ps` filter
- * that is not scoped to the compose project label or the hand-over label.
+ * that is not scoped to the compose project label, this install's check
+ * connector label or the hand-over label.
  * A `ps` with no filter at all passes on purpose: image hygiene lists every
  * container on the host (`ps -a --format`) to keep the images any of them use.
  *
@@ -21,6 +22,7 @@ export interface GuardOptions {
 
 const PROJECT_FILTER = 'label=com.docker.compose.project=';
 const HANDOVER_FILTER = 'label=tagave.updater.handover';
+const CHECK_FILTER = 'label=tagave.updater.tunnel-check=';
 const UNIT_STOPS = new Set(['stop', 'restart', 'try-restart', 'reload-or-restart', 'kill']);
 
 const violations: string[][] = [];
@@ -40,7 +42,7 @@ function filtersOf(argv: string[]): string[] {
 }
 
 const scoped = (f: string) =>
-  (f.startsWith(PROJECT_FILTER) && f.length > PROJECT_FILTER.length) || f === HANDOVER_FILTER || f.startsWith(`${HANDOVER_FILTER}=`);
+  (f.startsWith(PROJECT_FILTER) && f.length > PROJECT_FILTER.length) || (f.startsWith(CHECK_FILTER) && f.length > CHECK_FILTER.length) || f === HANDOVER_FILTER || f.startsWith(`${HANDOVER_FILTER}=`);
 
 function reason(argv: string[], opts: GuardOptions): string | null {
   const words = wordsOf(argv);

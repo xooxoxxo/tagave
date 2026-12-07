@@ -44,8 +44,9 @@
  * waits for that attempt to settle, then starts). A
  * repair that waits for the music share blocks nothing; its watcher pauses
  * while anything else moves containers. Across processes (this service and
- * the installer's one-off cli.js repair) a repair, each resume of a waiting
- * one, each self-heal attempt and each tunnel run hold .updater/repair.lock
+ * the installer's one-off cli.js repair and cli.js module) a repair, each
+ * resume of a waiting one, each self-heal attempt, each module run and each
+ * tunnel run hold .updater/repair.lock
  * (repair-lock.ts): a second start is refused as running, never failed.
  *
  * A tunnel run is saved in .updater/tunnel.json. One found running when the
@@ -79,9 +80,9 @@ import { DEFAULT_REPAIR_CONFIG, REPAIR_STATE_FILE, Repair, newRepairRun, type Re
 import { RepairLock, type LockHolder, type Release } from './repair-lock.js';
 import { TunnelOperation } from './tunnel.js';
 import { newTunnelRun, readTunnelSnapshot, type TunnelBaseDeps, type TunnelConfig, type TunnelSnapshot } from './tunnelBase.js';
-import { TUNNEL_ADDRESS_RE, TUNNEL_BACK_ADDRESS_RE, TUNNEL_TOKEN_RE, normalizeTunnelAddress, tunnelTokenFrom } from './tunnelEnv.js';
+import { TUNNEL_ADDRESS_RE, TUNNEL_BACK_ADDRESS_RE, TUNNEL_TOKEN_RE, normalizeTunnelAddress, originOf, tunnelTokenFrom } from './tunnelEnv.js';
 import { TunnelOffOperation, tunnelState } from './tunnelOff.js';
-import { RESTARTED_DURING_TUNNEL, TunnelRecovery } from './tunnelRecover.js';
+import { RESTARTED_DURING_TUNNEL, TunnelRecovery, tidyEndedRun } from './tunnelRecover.js';
 
 /** Same rule as @tagave/shared UPDATE_TARGET_RE (kept here so the image needs no runtime packages). */
 const TARGET_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,40})?$/;
@@ -165,6 +166,8 @@ async function beforeEnd<T>(end: number, p: Promise<T>, late: () => T): Promise<
   }
 }
 
+const LOCK_UNWRITABLE = 'could not write .updater/repair.lock, so nothing was started: check the disk space and the rights of the .updater folder, then try again';
+
 /** Which run holds the one run slot while it starts. */
 type Claim = 'update' | 'module' | 'repair' | 'tunnel';
 
@@ -190,7 +193,7 @@ export function tunnelEnableBody(json: Record<string, unknown>): TunnelBody<{ pu
 export function tunnelDisableBody(json: Record<string, unknown>): TunnelBody<{ publicUrl: string; deleteToken: boolean }> {
   const raw = json['publicUrl'];
   const publicUrl = typeof raw === 'string' ? normalizeTunnelAddress(raw) : '';
-  if (!TUNNEL_BACK_ADDRESS_RE.test(publicUrl)) return { ok: false, error: 'Use an http or https address with no path, like http://192.168.1.10:3100', field: 'publicUrl' };
+  if (!TUNNEL_BACK_ADDRESS_RE.test(publicUrl) || originOf(publicUrl) === null) return { ok: false, error: 'Use an http or https address with no path, like http://192.168.1.10:3100', field: 'publicUrl' };
   const deleteToken = json['deleteToken'];
   if (typeof deleteToken !== 'boolean') return { ok: false, error: 'deleteToken must be true or false' };
   return { ok: true, value: { publicUrl, deleteToken } };
@@ -475,7 +478,7 @@ export class UpdaterService {
       return; /* an unreadable state file is ignored */
     }
     this.tunnelRun = run;
-    if (run.status !== 'running') return;
+    if (run.status !== 'running') return tidyEndedRun(this.opts.installDir, run);
     const snap = await readTunnelSnapshot(this.opts.installDir);
     if (!snap || snap.runId !== run.id || snap.action !== run.action) {
       const at = this.now().toISOString();
@@ -522,11 +525,11 @@ export class UpdaterService {
     const retryMs = this.opts.tunnel?.lockRetryMs ?? TUNNEL_LOCK_RETRY_MS;
     let warned = false;
     for (;;) {
-      const got = await this.lockParts('repair');
+      const got = await this.lockParts('tunnel');
       if (typeof got === 'function') return got;
       if (!warned && Date.now() >= warnAt) {
         warned = true;
-        this.warn(`.updater/repair.lock is held (${got}): the cut-off tunnel run is put back once it is free`, {});
+        this.warn(`.updater/repair.lock ${got === null ? 'cannot be written' : `is held (${got})`}: the cut-off tunnel run is put back once it is ${got === null ? 'there' : 'free'}`, {});
       }
       await new Promise<void>((resolve) => { setTimeout(resolve, retryMs).unref?.(); });
     }
@@ -729,14 +732,18 @@ export class UpdaterService {
     const elsewhere = !this.moduleActive && this.moduleRun?.status === 'running' && this.now().getTime() - Date.parse(this.moduleRun.startedAt) < 60 * 60_000;
     if (this.moduleActive || elsewhere) return this.claimedRefusal('module');
     if (await this.repairElsewhereOrHere()) return this.claimedRefusal('repair');
-    // A repair (and a tunnel run, R10) also takes the lock other processes see
+    // A repair, a module run and a tunnel run (R10) also take the lock other processes see
     // (the installer's one-off, or the service): held there, this one is refused, not failed.
     let release: Release | null = null;
-    if (kind === 'repair' || kind === 'tunnel') {
-      const got = await this.lockParts('repair');
-      if (got === 'repair') return this.claimedRefusal('repair');
-      if (got === 'heal') return { ok: false, status: 409, error: HEALING_ERROR };
+    if (kind !== 'update') {
+      const got = await this.lockParts(kind);
+      if (got === null) return { ok: false, status: 503, error: LOCK_UNWRITABLE };
+      if (typeof got !== 'function') return this.heldElsewhere(got);
       release = got;
+      if (await this.tunnelCutOff()) {
+        await release();
+        return this.heldElsewhere('tunnel');
+      }
     }
     // No await from here on: the checks and the claim are one step. The
     // healer sets attempting() with no await after its busy() (moving())
@@ -760,14 +767,41 @@ export class UpdaterService {
 
   /**
    * Takes the cross-process lock (repair-lock.ts) for `holder`: its release,
-   * or who holds it now. Without a lock, or when it cannot be written here,
-   * a release that does nothing (the in-process checks still apply).
+   * or who holds it now. Without a lock, a release that does nothing (the
+   * in-process checks still apply). A lock that cannot be written: the same
+   * for a repair and a self-heal; null for a tunnel or module run, which
+   * never goes ahead without it.
    */
-  async lockParts(holder: LockHolder): Promise<Release | LockHolder> {
+  async lockParts(holder: 'repair' | 'heal'): Promise<Release | LockHolder>;
+  async lockParts(holder: LockHolder): Promise<Release | LockHolder | null>;
+  async lockParts(holder: LockHolder): Promise<Release | LockHolder | null> {
     if (!this.lock) return async () => undefined;
     const got = await this.lock.acquire(holder);
     if (got.ok) return got.release;
-    return got.holder ?? (async () => undefined);
+    if (got.holder) return got.holder;
+    return holder === 'tunnel' || holder === 'module' ? null : async () => undefined;
+  }
+
+  /** The refusal for what another process does: it names the kind of run, as the lock says no more. */
+  private heldElsewhere(holder: LockHolder): RefusedStart {
+    if (holder === 'repair') return this.claimedRefusal('repair');
+    const error = holder === 'heal' ? HEALING_ERROR : holder === 'tunnel' ? 'the tunnel is being changed' : 'a module is being turned on or off';
+    return { ok: false, status: 409, error };
+  }
+
+  /**
+   * For the installer's one-off, which loads no tunnel run: tunnel.json says
+   * one runs (under 1 h old) though nobody holds the lock. The updater died in
+   * it and puts .env back from its snapshot, so nothing may change .env first.
+   */
+  private async tunnelCutOff(): Promise<boolean> {
+    if (this.tunnelRun) return false;
+    try {
+      const run = JSON.parse((await readText(this.tunnelPath)) ?? 'null') as TunnelRun | null;
+      return run?.status === 'running' && this.now().getTime() - Date.parse(run.startedAt) < ELSEWHERE_MS;
+    } catch {
+      return false; /* an unreadable state file is ignored */
+    }
   }
 
   private claimedRefusal(kind: Claim): RefusedStart {
@@ -1332,7 +1366,14 @@ export class UpdaterService {
     );
     await this.saveModuleRun(run);
     this.partsChanged();
-    this.moduleActive = op.execute().finally(() => { this.moduleActive = null; this.runEnded(); });
+    // The claim's lock is this run's until its last write.
+    const release = this.claimRelease;
+    this.claimRelease = null;
+    this.moduleActive = op.execute().finally(async () => {
+      await release?.().catch(() => undefined);
+      this.moduleActive = null;
+      this.runEnded();
+    });
     return { ok: true, run };
   }
 

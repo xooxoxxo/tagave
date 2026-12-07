@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RepairStatus } from '@tagave/shared/updater';
 import { assertAllowed } from './argv-guard.testkit.js';
-import { ALREADY_RUNNING, REPAIR_UNDER_WAY, USAGE, layoutCommand, parseLayoutArgs, printedHeadline, parseRepairArgs, repairExitCode, updaterServiceRuns } from './cli-args.js';
+import { ALREADY_RUNNING, CHANGE_UNDER_WAY, REPAIR_UNDER_WAY, USAGE, layoutCommand, parseLayoutArgs, printedHeadline, parseRepairArgs, repairExitCode, updaterServiceRuns } from './cli-args.js';
 import { RepairLock } from './repair-lock.js';
 import { repairHeadline } from './repair.js';
 import { STOPPED_REPAIR } from './server.js';
@@ -194,6 +194,19 @@ describe('cli.js music-layout', () => {
     }
     expect(await envText()).toBe(ro);
     expect(calls).toEqual([]);
+  });
+
+  it('--apply while a module run or a tunnel run holds the lock: names no repair', async () => {
+    await writeFile(join(dir, '.env'), ENV);
+    for (const holder of ['module', 'tunnel'] as const) {
+      const held = await new RepairLock({ installDir: dir }).acquire(holder);
+      out = [];
+      expect(await run(true)).toBe(0);
+      expect(out).toEqual([`  ${CHANGE_UNDER_WAY}`]);
+      expect(CHANGE_UNDER_WAY).not.toContain('repair');
+      expect(await envText()).toBe(ENV);
+      if (held.ok) await held.release();
+    }
   });
 
   it('--apply while a repair or a self-heal holds the lock: says so, exit 0, nothing changes', async () => {

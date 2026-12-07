@@ -7,17 +7,19 @@
  *
  * Turn on, or turn off before the sign-in at the return address: rolled
  * back.
- *   - the check connector <project>-tunnel-check removed;
+ *   - the check connector <project>-tunnel-check removed, when it carries
+ *     this install's label;
  *   - the token: a pasted token not yet swapped in goes (.tunnel-token.new),
  *     and the old file is as it was (put back from .tunnel-token.bak when a
  *     swap stopped between its renames; its owner and mode as the snapshot
  *     says). A token swapped in while the tunnel was on stays (R4: Cloudflare
- *     may refuse the old one); with the tunnel off before, the old file is
- *     put back, or the new one removed when there was none;
+ *     may refuse the old one), with the TAGAVE_TUNNEL_USER that can read
+ *     it; with the tunnel off before, the old file is put back, or the new
+ *     one removed when there was none;
  *   - .env as the snapshot holds it;
  *   - cloudflared recreated when the tunnel was on before (turn on), removed
  *     when it was off; turn off never stopped it before the sign-in;
- *   - the app (and the player) brought up on that .env, and the app healthy.
+ *   - the app (and a player that ran before) brought up on that .env, and the app healthy.
  *   The run ends `rolled_back`, "The updater restarted during the run".
  *
  * Turn off after the sign-in: the return address is proven, so it stays.
@@ -36,8 +38,12 @@
 import * as nodeFs from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TunnelRun } from '@tagave/shared/tunnel';
-import { envGet, readText, writeFileAtomic } from './envFile.js';
-import { TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NEW_TOKEN, WAY_OUT, andThen, hasProfile, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
+import { readText, writeFileAtomic } from './envFile.js';
+import { withTunnelUser } from './tunnelEnv.js';
+import {
+  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NEW_TOKEN, WAY_OUT, andThen, hasProfile, projectOf, readTunnelSnapshot, tail, type TunnelBaseDeps,
+  type TunnelSnapshot,
+} from './tunnelBase.js';
 
 export const RESTARTED_DURING_TUNNEL = 'The updater restarted during the run';
 
@@ -49,6 +55,19 @@ async function unlinkIfThere(path: string): Promise<void> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
+}
+
+/**
+ * A run saved as ended whose updater died before its clean-up: what the run
+ * would have deleted last, its .tunnel-token.bak and its snapshot. Nothing
+ * after a roll back that did not finish, and never a .bak that holds the only
+ * token. Never throws.
+ */
+export async function tidyEndedRun(installDir: string, run: TunnelRun): Promise<void> {
+  if (run.status === 'running' || run.status === 'rollback_failed') return;
+  if ((await readTunnelSnapshot(installDir))?.runId !== run.id) return;
+  if (run.action === 'enable' && (await exists(join(installDir, TOKEN_FILE)))) await unlinkIfThere(join(installDir, TOKEN_BAK)).catch(() => undefined);
+  await unlinkIfThere(join(installDir, TUNNEL_SNAPSHOT_FILE)).catch(() => undefined);
 }
 
 export class TunnelRecovery extends TunnelRunBase {
@@ -86,6 +105,11 @@ export class TunnelRecovery extends TunnelRunBase {
     }
     this.run.confirmBy = null;
     this.run.finishedAt = this.now().toISOString();
+    // Saved as ended first: until then a second recovery may need .bak and the snapshot.
+    await this.persist();
+    if (this.run.status === 'rolled_back' && this.run.action === 'enable') {
+      await unlinkIfThere(this.bakPath).catch((err: Error) => this.log('warn', `could not delete ${TOKEN_BAK}; delete it by hand: ${err.message}`));
+    }
     await this.settleSnapshot();
     await this.persist();
     return this.run;
@@ -106,7 +130,8 @@ export class TunnelRecovery extends TunnelRunBase {
 
   private async keepReturnAddress(): Promise<void> {
     const at = `${RESTARTED_DURING_TUNNEL}. tagave answers at ${this.run.publicUrl}`;
-    const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
+    // A Docker that cannot even be asked reads like one that refused: the reason names the way out.
+    const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']).catch((err: Error) => ({ code: -1, stdout: '', stderr: err.message }));
     this.end('rollback', 'skipped');
     this.run.status = 'failed';
     this.run.reason = this.scrub(up.code === 0
@@ -117,16 +142,14 @@ export class TunnelRecovery extends TunnelRunBase {
 
   // -- roll back -------------------------------------------------------------------
 
-  private get project(): string {
-    return envGet(this.snap.env, 'COMPOSE_PROJECT_NAME') || 'tagave';
-  }
-
   /** The token as the snapshot says, keeping one that was swapped in while the tunnel was on (R4): true when it kept the new one. */
   private async restoreToken(): Promise<boolean> {
     const wasOn = hasProfile(this.snap.env, 'tunnel');
-    const swapped = this.snap.done.includes('token swapped')
+    const noted = this.snap.done.includes('token swapped')
       // cut off between the swap's renames: done once the .new file is gone and the token is there
       || (this.snap.done.includes('swapping') && !(await exists(this.newPath)) && (await exists(this.tokenPath)));
+    // .bak stays until the run is saved as ended: without it the old token is back in its place already.
+    const swapped = noted && (!this.snap.token.existed || (await exists(this.bakPath)));
     if (!swapped) {
       await unlinkIfThere(this.newPath);
       if (!this.snap.token.existed) return false;
@@ -139,14 +162,9 @@ export class TunnelRecovery extends TunnelRunBase {
       this.log('info', `the new token stays in ${TOKEN_FILE} (Cloudflare may refuse the old one already)`);
       return true;
     } else if (this.snap.token.existed) {
-      // The same file as before the run: its owner and mode came along.
-      if (await exists(this.bakPath)) {
-        await nodeFs.rename(this.bakPath, this.tokenPath);
-        this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
-      } else {
-        // The run's own roll back put it back before the restart.
-        this.log('info', `${TOKEN_FILE} is already the old token (no ${TOKEN_BAK} left)`);
-      }
+      await nodeFs.rename(this.bakPath, this.tokenPath);
+      this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
+      await this.restoreOwner();
     } else {
       await unlinkIfThere(this.tokenPath);
       this.log('info', `removed the new ${TOKEN_FILE}`);
@@ -169,13 +187,12 @@ export class TunnelRecovery extends TunnelRunBase {
     let keptNew = false;
     try {
       if (enable) {
-        const check = `${this.project}-tunnel-check`;
-        const rm = await this.docker(['rm', '-f', check], { timeoutMs: 30_000 });
-        if (rm.code !== 0) this.log('warn', `could not remove ${check}; remove it by hand: docker rm -f ${check}`);
+        await this.dropCheck(projectOf(this.snap.env));
         keptNew = await this.restoreToken();
       }
-      await writeFileAtomic(this.envPath, this.snap.env, false);
-      this.log('info', 'put back .env as it was');
+      const back = keptNew ? withTunnelUser(this.snap.env, this.snap.tunnelUser) : this.snap.env;
+      await writeFileAtomic(this.envPath, back, false);
+      this.log('info', back === this.snap.env ? 'put back .env as it was' : 'put back .env as it was, but for TAGAVE_TUNNEL_USER: it goes with the new token');
       if (enable) {
         const wasOn = hasProfile(this.snap.env, 'tunnel');
         const res = wasOn
@@ -183,12 +200,11 @@ export class TunnelRecovery extends TunnelRunBase {
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
         if (res.code !== 0) throw new Error(`docker compose could not ${wasOn ? 'recreate' : 'remove'} cloudflared (${tail(res.stderr, 3)})`);
       }
-      const services = this.snap.running.filter((s) => s === 'app' || s === 'player');
-      this.appRestarted = services.length ? services : ['app'];
+      this.appRestarted = this.appServices(this.snap);
       await this.restartAppAgain();
-      if (enable) await unlinkIfThere(this.bakPath);
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
+      this.run.leftChanged = keptNew;
       this.run.reason = keptNew ? andThen(RESTARTED_DURING_TUNNEL, KEPT_NEW_TOKEN) : RESTARTED_DURING_TUNNEL;
       this.log('warn', `rolled back: the tunnel is ${hasProfile(this.snap.env, 'tunnel') ? 'on' : 'off'} as before`);
     } catch (err) {

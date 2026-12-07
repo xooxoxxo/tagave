@@ -39,6 +39,8 @@ export interface TunnelRun {
   log: UpdateLogLine[];
   /** Why the run failed or rolled back, in one sentence. */
   reason: string | null;
+  /** A roll back that did not put everything back (it kept the new token); `reason` says what. */
+  leftChanged: boolean;
   /** While a turn-off run waits at `confirm`: when it gives up and puts the tunnel back. Otherwise null. */
   confirmBy: string | null;
 }
@@ -98,8 +100,8 @@ export interface TunnelView extends Partial<UpdaterTunnel> {
 export const TUNNEL_ADDRESS_RE = /^https:\/\/[a-z0-9.-]+(:[0-9]+)?$/;
 /** A tunnel token as the Cloudflare dashboard gives it (base64 or base64url, at least 20 characters). */
 export const TUNNEL_TOKEN_RE = /^[A-Za-z0-9+/=_-]{20,}$/;
-/** An address to go back to when the tunnel turns off: http or https, no path. */
-const LOCAL_ADDRESS_RE = /^https?:\/\/[a-z0-9.-]+(:[0-9]+)?$/;
+/** An address to go back to when the tunnel turns off: http or https, a host name, an IPv4 or a bracketed IPv6 address, no path. */
+const LOCAL_ADDRESS_RE = /^https?:\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]+)?$/;
 
 /** Trims, lower-cases and drops trailing slashes: " HTTPS://Music.Example.com/ " → "https://music.example.com". */
 export function normalizeTunnelAddress(raw: string): string {

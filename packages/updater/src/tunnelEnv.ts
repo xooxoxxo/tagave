@@ -30,8 +30,8 @@ export const TUNNEL_URL = 'http://tunnel:2000';
 export const TUNNEL_ADDRESS_RE = /^https:\/\/[a-z0-9.-]+(:[0-9]+)?$/;
 /** Same rule as @tagave/shared TUNNEL_TOKEN_RE. */
 export const TUNNEL_TOKEN_RE = /^[A-Za-z0-9+/=_-]{20,}$/;
-/** The address to go back to when the tunnel turns off: http or https, no path (@tagave/shared tunnelDisableSchema). */
-export const TUNNEL_BACK_ADDRESS_RE = /^https?:\/\/[a-z0-9.-]+(:[0-9]+)?$/;
+/** The address to go back to when the tunnel turns off: http or https, a host name, an IPv4 or a bracketed IPv6 address, no path (@tagave/shared tunnelDisableSchema). */
+export const TUNNEL_BACK_ADDRESS_RE = /^https?:\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]+)?$/;
 
 /** Same as @tagave/shared normalizeTunnelAddress: trimmed, lower case, no trailing slashes. */
 export function normalizeTunnelAddress(raw: string): string {
@@ -42,6 +42,34 @@ export function normalizeTunnelAddress(raw: string): string {
 export function tunnelTokenFrom(raw: string): string {
   const words = raw.replace(/\r/g, '').trim().split(/\s+/);
   return words[words.length - 1] ?? '';
+}
+
+/** The origin of an address as a browser compares it (default port dropped, lower case); null when it is not a URL. */
+export function originOf(raw: string): string | null {
+  try {
+    return new URL(raw.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** The account and tunnel a token names (base64 JSON with a, t and the secret s), or null when it cannot be read. */
+function tunnelOfToken(token: string): { account: string; tunnel: string } | null {
+  try {
+    // Node's base64 reads base64url too.
+    const body = JSON.parse(Buffer.from(token.trim(), 'base64').toString('utf8')) as { a?: unknown; t?: unknown } | null;
+    if (typeof body?.a !== 'string' || typeof body.t !== 'string' || !body.a || !body.t) return null;
+    return { account: body.a.toLowerCase(), tunnel: body.t.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+/** Both tokens can be read and name different tunnels. Nothing read from them leaves this function but the answer. */
+export function isOtherTunnel(oldToken: string, newToken: string): boolean {
+  const a = tunnelOfToken(oldToken);
+  const b = tunnelOfToken(newToken);
+  return a !== null && b !== null && (a.account !== b.account || a.tunnel !== b.tunnel);
 }
 
 /**
@@ -60,15 +88,19 @@ export function mergeOrigins(exclude: string, ...lists: string[]): string {
   return [...seen].join(',');
 }
 
+/** COMPOSE_PROFILES in `env`, each entry trimmed. */
+function profilesOf(env: string): string[] {
+  return (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+}
+
 /** COMPOSE_PROFILES in `env` lists `profile` (each entry trimmed). The one copy: tunnelBase.ts re-exports it. */
 export function hasProfile(env: string, profile: string): boolean {
-  return (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').map((p) => p.trim()).includes(profile);
+  return profilesOf(env).includes(profile);
 }
 
 function withTunnelProfile(env: string): string {
   if (hasProfile(env, 'tunnel')) return env;
-  const profiles = envGet(env, 'COMPOSE_PROFILES') ?? '';
-  return envSet(env, 'COMPOSE_PROFILES', profiles ? `${profiles},tunnel` : 'tunnel');
+  return envSet(env, 'COMPOSE_PROFILES', [...profilesOf(env), 'tunnel'].join(','));
 }
 
 /** PUBLIC_URL as enable-tunnel compares it: lower case, one trailing slash dropped. */
@@ -128,26 +160,39 @@ export function tunnelConnectEnv(env: string, tunnelUser: string): string {
 }
 
 /**
+ * `env` for a token handed to `tunnelUser` ('' is cloudflared's own 65532):
+ * TAGAVE_TUNNEL_USER changes only when cloudflared would run as someone else.
+ */
+export function withTunnelUser(env: string, tunnelUser: string): string {
+  const runsAs = (u: string) => u || '65532:65532';
+  return runsAs(envGet(env, 'TAGAVE_TUNNEL_USER') ?? '') === runsAs(tunnelUser) ? env : envSet(env, 'TAGAVE_TUNNEL_USER', tunnelUser);
+}
+
+/**
  * Turn off's first stage: the app back at `publicUrl` while cloudflared keeps
- * running (the profile and TAGAVE_TUNNEL_URL stay). The tunnel's address
- * (PUBLIC_URL until now) leaves ALLOWED_ORIGINS, so a retired address is no
- * longer trusted; other origins stay.
+ * running (the profile stays). TAGAVE_TUNNEL_URL is cleared already: only the
+ * app reads it, and this is its last restart, so it does not go on checking a
+ * cloudflared that is gone. The tunnel's address (PUBLIC_URL until now)
+ * leaves ALLOWED_ORIGINS however it is written (a default port), so a retired
+ * address is no longer trusted; other origins stay.
  */
 export function tunnelSwitchBackEnv(env: string, publicUrl: string): string {
   const back = normalizeTunnelAddress(publicUrl);
   if (!TUNNEL_BACK_ADDRESS_RE.test(back)) throw new Error('the address to go back to must be http or https with no path');
   const tunnelUrl = currentUrl(env);
-  const out = envSet(env, 'PUBLIC_URL', back);
-  return envSet(out, 'ALLOWED_ORIGINS', mergeOrigins(back, mergeOrigins(tunnelUrl, envGet(env, 'ALLOWED_ORIGINS') ?? '')));
+  const retired = originOf(tunnelUrl);
+  const others = mergeOrigins(tunnelUrl, envGet(env, 'ALLOWED_ORIGINS') ?? '').split(',').filter((o) => retired === null || originOf(o) !== retired);
+  let out = envSet(env, 'PUBLIC_URL', back);
+  out = envSet(out, 'TAGAVE_TUNNEL_URL', '');
+  return envSet(out, 'ALLOWED_ORIGINS', mergeOrigins(back, others.join(',')));
 }
 
 /**
  * Turn off's second stage, once cloudflared is gone: the profile out and
- * TAGAVE_TUNNEL_URL cleared (as disable-tunnel does), so the app stops
- * checking a tunnel that is gone. Nothing else changes.
+ * TAGAVE_TUNNEL_URL cleared (as disable-tunnel does). Nothing else changes.
  */
 export function tunnelStopEnv(env: string): string {
-  const profiles = (envGet(env, 'COMPOSE_PROFILES') ?? '').split(',').filter((p) => p !== 'tunnel').join(',');
+  const profiles = profilesOf(env).filter((p) => p !== 'tunnel').join(',');
   return envSet(envSet(env, 'COMPOSE_PROFILES', profiles), 'TAGAVE_TUNNEL_URL', '');
 }
 

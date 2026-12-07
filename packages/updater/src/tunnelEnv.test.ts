@@ -12,6 +12,8 @@ import {
   mergeOrigins,
   normalizeTunnelAddress,
   tunnelConnectEnv,
+  isOtherTunnel,
+  originOf,
   tunnelOffEnv,
   tunnelStopEnv,
   tunnelSwitchBackEnv,
@@ -168,7 +170,7 @@ describe('tunnelOffEnv', () => {
 });
 
 describe('tunnelSwitchBackEnv', () => {
-  it('moves the address back and drops the tunnel origin, with the profile and the tunnel URL kept', () => {
+  it('moves the address back and drops the tunnel origin, the profile kept, the tunnel URL cleared', () => {
     const e = envOf({
       COMPOSE_PROFILES: 'app,player,tunnel',
       PUBLIC_URL: 'https://music.example.com',
@@ -177,7 +179,8 @@ describe('tunnelSwitchBackEnv', () => {
     });
     const out = tunnelSwitchBackEnv(e, 'http://192.168.1.10:3100/');
     expect(envGet(out, 'COMPOSE_PROFILES')).toBe('app,player,tunnel');
-    expect(envGet(out, 'TAGAVE_TUNNEL_URL')).toBe('http://tunnel:2000');
+    // the app's last restart: it must not go on checking a cloudflared that is about to go
+    expect(envGet(out, 'TAGAVE_TUNNEL_URL')).toBe('');
     expect(envGet(out, 'PUBLIC_URL')).toBe('http://192.168.1.10:3100');
     expect(envGet(out, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100,https://old.example.com');
   });
@@ -198,6 +201,7 @@ describe('the copies of the shared tunnel rules', () => {
   const addresses = [
     'https://music.example.com', ' HTTPS://Music.Example.com/ ', 'https://x.com/tagave', 'http://192.168.1.10:3100',
     'http://192.168.1.10:3100/', 'https://h:8443', 'ftp://h', '', 'https://', 'https://a_b.com', 'HTTP://LOCALHOST:3100//',
+    'http://[fd00::10]:3100', 'http://[FD00::10]:3100/', 'https://[::1]', 'http://[fd00::10%25en0]', 'http://fd00::10:3100', 'http://[nas]:3100',
   ];
   it('normalise and check addresses as @tagave/shared/tunnel does', () => {
     for (const raw of addresses) {
@@ -235,5 +239,55 @@ describe('hasProfile', () => {
   it('turning on does not add the profile twice when it is listed with a space', () => {
     const env = 'COMPOSE_PROFILES=app, tunnel\nPUBLIC_URL=https://music.example.com\n';
     expect(envGet(tunnelConnectEnv(env, ''), 'COMPOSE_PROFILES')).toBe('app, tunnel');
+  });
+});
+
+describe('addresses and profile lists as they come (Codex r1)', () => {
+  it('originOf compares as a browser does', () => {
+    for (const same of ['https://music.example.com', 'https://music.example.com:443', 'HTTPS://Music.Example.com/']) expect(originOf(same)).toBe('https://music.example.com');
+    expect(originOf('http://h:80')).toBe('http://h');
+    expect(originOf('https://h:8443')).not.toBe(originOf('https://h'));
+    expect(originOf('http://[fd00:0::10]:3100')).toBe('http://[fd00::10]:3100');
+    expect(originOf('http://[:::]')).toBeNull();
+    expect(originOf('')).toBeNull();
+  });
+
+  it('the retired address leaves ALLOWED_ORIGINS with its default port written out too', () => {
+    const e = envOf({ PUBLIC_URL: 'https://music.example.com', ALLOWED_ORIGINS: 'https://music.example.com:443,https://music.example.com:8443' });
+    expect(envGet(tunnelSwitchBackEnv(e, 'http://h:3100'), 'ALLOWED_ORIGINS')).toBe('https://music.example.com:8443');
+  });
+
+  it('a profile list with spaces: the tunnel comes out, and goes in', () => {
+    expect(envGet(tunnelStopEnv('COMPOSE_PROFILES=app, tunnel\n'), 'COMPOSE_PROFILES')).toBe('app');
+    expect(envGet(tunnelStopEnv('COMPOSE_PROFILES=app , tunnel, player\n'), 'COMPOSE_PROFILES')).toBe('app,player');
+    expect(envGet(tunnelConnectEnv('COMPOSE_PROFILES=app, player\n', ''), 'COMPOSE_PROFILES')).toBe('app,player,tunnel');
+  });
+
+  it('an IPv6 home address makes the round trip', () => {
+    const home = 'http://[fd00::10]:3100';
+    const before = envOf({ COMPOSE_PROFILES: 'app', PUBLIC_URL: home, ALLOWED_ORIGINS: 'http://[fd00::11]:3100' });
+    const on = tunnelOnEnv(before, { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly: true });
+    expect(envGet(on, 'TAGAVE_PRE_TUNNEL_URL')).toBe(home);
+    expect(envGet(on, 'ALLOWED_ORIGINS')).toBe('http://[fd00::11]:3100');
+    const off = tunnelOffEnv(on, envGet(on, 'TAGAVE_PRE_TUNNEL_URL')!);
+    expect(envGet(off, 'PUBLIC_URL')).toBe(home);
+  });
+});
+
+describe('isOtherTunnel', () => {
+  const token = (a: unknown, t: unknown, s = 'c2VjcmV0', enc: BufferEncoding = 'base64') => Buffer.from(JSON.stringify({ a, t, s })).toString(enc);
+  it('the same account and tunnel with another secret is the same tunnel', () => {
+    expect(isOtherTunnel(token('acc', 'tun', 'b2xk'), token('acc', 'tun', 'bmV3'))).toBe(false);
+    expect(isOtherTunnel(token('acc', 'tun'), token('acc', 'tun', 'x?>~', 'base64url'))).toBe(false);
+  });
+  it('another tunnel, or another account, is another tunnel', () => {
+    expect(isOtherTunnel(token('acc', 'tun'), token('acc', 'tun2'))).toBe(true);
+    expect(isOtherTunnel(`${token('acc', 'tun')}\n`, token('acc2', 'tun'))).toBe(true);
+  });
+  it('a token that cannot be read says nothing', () => {
+    for (const bad of ['', 'abcd1234efgh5678ijkl9012mnop3456', token(1, 'tun'), token('acc', ''), Buffer.from('null').toString('base64'), Buffer.from('[]').toString('base64')]) {
+      expect(isOtherTunnel(bad, token('acc', 'tun'))).toBe(false);
+      expect(isOtherTunnel(token('acc', 'tun'), bad)).toBe(false);
+    }
   });
 });

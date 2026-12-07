@@ -22,6 +22,8 @@ const ALREADY_PARENT = 'the music share already uses the parent layout: nothing 
 const DRY_RUN_END = 'Nothing was changed. Run it again with --apply to write these settings and start the music parts on them.';
 /** --apply while the repair lock is held (cli.js repair, the Repair button or a self-heal). */
 export const REPAIR_UNDER_WAY = 'another repair is under way; run it again later';
+/** --apply while a module run or a tunnel run holds it. */
+export const CHANGE_UNDER_WAY = 'another change is under way; run it again later';
 const STAYS_NO_MUSIC = `the music share stays on the direct layout: ${layoutReason('no_music_dir')}`;
 
 /**
@@ -48,10 +50,10 @@ export async function layoutCommand(apply: boolean, deps: {
       return 0;
     }
     if (apply) {
-      // The move changes .env and starts parts: never while a repair or a self-heal runs (cli.js repair takes the same lock).
+      // The move changes .env and starts parts: never while a repair, a self-heal, a module run or a tunnel run goes (all take this lock).
       const lock = await new RepairLock({ installDir: deps.installDir }).acquire('repair');
       if (!lock.ok && lock.holder !== null) {
-        deps.out(`  ${REPAIR_UNDER_WAY}`);
+        deps.out(`  ${lock.holder === 'module' || lock.holder === 'tunnel' ? CHANGE_UNDER_WAY : REPAIR_UNDER_WAY}`);
         return 0;
       }
       try {

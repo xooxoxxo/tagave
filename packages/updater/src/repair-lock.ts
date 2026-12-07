@@ -1,7 +1,9 @@
 /**
- * One repair or music self-heal at a time on an install, across processes.
+ * One repair, music self-heal, module run or tunnel run at a time on an
+ * install, across processes.
  * The updater service (Repair button, a held update's repair, the self-heal
- * timer) and the installer's one-off (cli.js repair) move the same parts;
+ * timer, module and tunnel runs) and the installer's one-off (cli.js repair,
+ * cli.js module) move the same parts and write the same .env;
  * each process already keeps its own runs apart (the service's claim, the
  * healer's queue), and this file keeps the processes apart.
  *
@@ -12,8 +14,8 @@
  * link to it is read, and the path removed only when it still holds the file
  * that looked stale, so the path is never empty while another taker looks.
  *
- * A caller that finds the lock held is told who holds it ("repair" or
- * "heal") and does nothing: that is "already running", never a failure.
+ * A caller that finds the lock held is told who holds it (LockHolder) and
+ * does nothing: that is "already running", never a failure.
  */
 import { randomUUID } from 'node:crypto';
 import { link, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
@@ -22,8 +24,9 @@ import { mkdirKeepingOwner } from './safe-write.js';
 
 export const REPAIR_LOCK_FILE = '.updater/repair.lock';
 
-/** Who holds the lock: a repair (any trigger) or a self-heal attempt. */
-export type LockHolder = 'repair' | 'heal';
+/** Who holds the lock: a repair (any trigger), a self-heal attempt, a module run or a tunnel run. */
+export type LockHolder = 'repair' | 'heal' | 'module' | 'tunnel';
+const HOLDERS: readonly unknown[] = ['repair', 'heal', 'module', 'tunnel'] satisfies LockHolder[];
 
 /** Ends a hold: removes the lock when it is still this one. Safe to call twice. */
 export type Release = () => Promise<void>;
@@ -99,7 +102,7 @@ export class RepairLock {
     }
     try {
       const b = JSON.parse(text) as Partial<LockBody>;
-      return typeof b.token === 'string' && (b.holder === 'repair' || b.holder === 'heal') && typeof b.at === 'string' ? (b as LockBody) : null;
+      return typeof b.token === 'string' && HOLDERS.includes(b.holder) && typeof b.at === 'string' ? (b as LockBody) : null;
     } catch {
       return null;
     }

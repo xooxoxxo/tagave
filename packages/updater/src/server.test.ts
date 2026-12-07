@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile, mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1789,6 +1789,8 @@ describe('updater HTTP API', () => {
     /** Docker for a tunnel run: compose's tunnel calls wait for `gate` and then fail (the run ends in preflight); the rest goes to the fake. */
     let gate: Promise<void> | null;
     let tunnelCalls: string[][];
+    /** The check label of the container named tagave-tunnel-check; null: there is none. */
+    let checkLabel: string | null;
     const docker: Runner = async (args, opts) => {
       const j = args.join(' ');
       if (j.startsWith('compose --profile tunnel config')) {
@@ -1797,6 +1799,7 @@ describe('updater HTTP API', () => {
         if (j === 'compose --profile tunnel config --services') return { code: 0, stdout: 'app\nplayer\ntunnel\n', stderr: '' };
         return { code: 1, stdout: '', stderr: 'no' };
       }
+      if (args[0] === 'container' && args[1] === 'inspect') return checkLabel === null ? { code: 1, stdout: '', stderr: 'Error: No such container: x' } : { code: 0, stdout: `${checkLabel}\n`, stderr: '' };
       if ((args[0] === 'rm' && args[1] === '-f') || j.startsWith('compose --profile tunnel ') || (args[0] === 'ps' && args[1] === '-a')) {
         assertAllowed(args);
         tunnelCalls.push(args);
@@ -1825,6 +1828,7 @@ describe('updater HTTP API', () => {
     beforeEach(async () => {
       gate = null;
       tunnelCalls = [];
+      checkLabel = null;
       chowns = [];
       await writeFile(join(dir, '.env'), ENV_OFF);
       service = tmake();
@@ -1880,7 +1884,7 @@ describe('updater HTTP API', () => {
       expect(await (await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'http://192.168.1.10:3100', deleteToken: false }))).json()).toEqual({ error: 'the tunnel is being turned on' });
       expect(await readdir(join(dir, STATE_DIR))).not.toContain('repair.json');
       // an installer's repair (another process) sees the lock
-      expect(await new RepairLock({ installDir: dir }).acquire('repair')).toEqual({ ok: false, holder: 'repair' });
+      expect(await new RepairLock({ installDir: dir }).acquire('repair')).toEqual({ ok: false, holder: 'tunnel' });
 
       open();
       await service.idle();
@@ -1912,6 +1916,52 @@ describe('updater HTTP API', () => {
       expect(await service.startModule('player', 'enable', false)).toEqual({ ok: false, status: 409, error: 'the tunnel is being turned off' });
       open();
       await service.idle();
+    });
+
+    // Codex r1 #3: install-tagave.sh enable-module is another UpdaterService in another process
+    it('a module run of another process and a tunnel run refuse each other through the lock, naming what runs', async () => {
+      await signedRelease();
+      const cli = tmake();
+      let open!: () => void;
+      gate = new Promise((r) => { open = r; });
+      expect((await call('POST', '/v1/tunnel/disable', json({ publicUrl: 'http://192.168.1.10:3100', deleteToken: false }))).status).toBe(202);
+      expect(await cli.startModule('player', 'enable', false)).toEqual({ ok: false, status: 409, error: 'the tunnel is being changed' });
+      expect(await cli.startRepair('installer')).toEqual({ ok: false, status: 409, error: 'the tunnel is being changed' });
+      expect(await exists(join(dir, STATE_DIR, 'module-run.json'))).toBe(false);
+      open();
+      await service.idle();
+      expect(await lockHeld()).toBe(false);
+      const held = await new RepairLock({ installDir: dir }).acquire('module');
+      const res = await call('POST', '/v1/tunnel/enable', json({ publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: true }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'a module is being turned on or off' });
+      if (held.ok) await held.release();
+    });
+
+    it('a module run holds the lock from its start to its last write, and a refused one lets go', async () => {
+      expect(await service.startModule('player', 'enable', false)).toMatchObject({ ok: false, status: 422 });
+      expect(await lockHeld()).toBe(false);
+      await signedRelease();
+      const heldAtSave: boolean[] = [];
+      const save = service['saveModuleRun'].bind(service);
+      service['saveModuleRun'] = async (r) => { heldAtSave.push(await lockHeld()); await save(r); };
+      const started = await service.startModule('player', 'enable', false);
+      expect(started.ok).toBe(true);
+      await service.idle();
+      expect(heldAtSave.length).toBeGreaterThan(1);
+      expect(heldAtSave.every(Boolean)).toBe(true);
+      expect(await lockHeld()).toBe(false);
+    });
+
+    it('a module run of another process waits for a cut-off tunnel run to be put back, for an hour at most', async () => {
+      await signedRelease();
+      await writeState(TUNNEL_FILE, tunnelRun({ startedAt: new Date().toISOString() }));
+      expect(await tmake().startModule('player', 'enable', false)).toEqual({ ok: false, status: 409, error: 'the tunnel is being changed' });
+      expect(await lockHeld()).toBe(false);
+      await writeState(TUNNEL_FILE, tunnelRun({ startedAt: new Date(Date.now() - 61 * 60_000).toISOString() }));
+      const later = tmake();
+      expect((await later.startModule('player', 'enable', false)).ok).toBe(true);
+      await later.idle();
     });
 
     it('refused while a repair runs, while a self-heal attempt runs, and during a self-replace', async () => {
@@ -2017,10 +2067,35 @@ describe('updater HTTP API', () => {
       expect(s['claimed']).toBeNull();
     });
 
+    /** A lock file that cannot be written `times` times, then can. */
+    const failingLock = (times: number) => {
+      let left = times;
+      let held = 0;
+      const lock = { acquire: async () => (left-- > 0 ? { ok: false as const, holder: null } : (held++, { ok: true as const, release: async () => undefined })) } as unknown as RepairLock;
+      return { lock, held: () => held };
+    };
+
+    it('the lock file cannot be written: a tunnel run and a module run are refused before any change, then start; a repair starts anyway', async () => {
+      const { lock } = failingLock(2);
+      const s = tmake({ lock });
+      const before = await readFile(join(dir, '.env'), 'utf8');
+      const refused = { ok: false, status: 503, error: 'could not write .updater/repair.lock, so nothing was started: check the disk space and the rights of the .updater folder, then try again' };
+      expect(await s.startTunnelOn('https://music.example.com', TOKEN, true)).toEqual(refused);
+      expect(await s.startModule('player', 'enable', false)).toMatchObject(refused);
+      expect(s['claimed']).toBeNull();
+      expect(await readFile(join(dir, '.env'), 'utf8')).toBe(before);
+      expect(tunnelCalls).toEqual([]);
+      expect(await exists(join(dir, TUNNEL_FILE))).toBe(false);
+      await signedRelease();
+      expect((await s.startTunnelOn('https://music.example.com', TOKEN, true)).ok).toBe(true);
+      await s.idle();
+      expect((await tmake({ lock: failingLock(99).lock }).startRepair('owner')).ok).toBe(true);
+    });
+
     describe('after a restart, from the snapshot', () => {
       const snapshot = (over: Record<string, unknown> = {}) => ({
         runId: 't1', action: 'enable', env: ENV_OFF, token: { existed: false, mode: null, uid: null, gid: null },
-        running: ['app', 'player'], done: ['preflight'], lastStep: 'preflight', deleteToken: false, ...over,
+        tunnelUser: '', running: ['app', 'player'], done: ['preflight'], lastStep: 'preflight', deleteToken: false, ...over,
       });
       const atStep = (run: TunnelRun, id: string) => {
         let past = true;
@@ -2041,6 +2116,7 @@ describe('updater HTTP API', () => {
       it('a first enable cut off after the swap: .env and no token as before, cloudflared and the check connector removed, the app recreated; rolled_back', async () => {
         await mkdir(join(dir, 'secrets'), { recursive: true });
         await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
+        checkLabel = 'tagave';
         let open!: () => void;
         fake.moveGate = new Promise((r) => { open = r; });
         const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ done: ['preflight', 'token', 'swapping', 'token swapped'], lastStep: 'token swapped' }), ENV_ON);
@@ -2080,6 +2156,64 @@ describe('updater HTTP API', () => {
         expect(tunnelCalls.map((c) => c.join(' '))).toContain('compose --profile tunnel up -d --no-deps --force-recreate tunnel');
         // M3: the ending says the new token stayed
         expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run. The new token is kept.' });
+      });
+
+      const swapDone = ['preflight', 'token', 'swapping', 'token swapped', 'connect'];
+      const onSnap = (over: Record<string, unknown>) => snapshot({ env: ENV_ON, token: { existed: true, mode: 0o640, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }, running: ['app', 'player', 'tunnel'], done: swapDone, lastStep: 'connect', ...over });
+      const swappedFiles = async (bak = true) => {
+        await mkdir(join(dir, 'secrets'), { recursive: true });
+        await writeFile(tokenPath(), `${NEW_TOKEN}\n`, { mode: 0o600 });
+        if (bak) await writeFile(join(dir, 'secrets', '.tunnel-token.bak'), `${TOKEN}\n`, { mode: 0o640 });
+      };
+
+      it('a player that was stopped before the run is not started', async () => {
+        const s = await loadWith(atStep(tunnelRun(), 'switch'), snapshot({ running: ['app'] }), ENV_ON);
+        await s.idle();
+        expect(fake.calls.map((c) => c.join(' ')).filter((l) => l.startsWith('compose up'))).toEqual(['compose up -d app']);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back' });
+      });
+
+      // Codex r1 #4
+      it('a kept new token: TAGAVE_TUNNEL_USER follows its owner', async () => {
+        await swappedFiles();
+        const before = `${ENV_ON}TAGAVE_TUNNEL_USER=1000:1000\n`;
+        const s = await loadWith(atStep(tunnelRun(), 'reach'), onSnap({ env: before }), before);
+        await s.idle();
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${NEW_TOKEN}\n`);
+        expect(await readFile(join(dir, '.env'), 'utf8')).toBe(`${ENV_ON}TAGAVE_TUNNEL_USER=\n`);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back', leftChanged: true });
+      });
+
+      // Codex r1 #6
+      it('the lock file cannot be written: the recovery waits, touching nothing, until it can', async () => {
+        const { lock, held } = failingLock(3);
+        const heldAt: number[] = [];
+        const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ done: ['preflight', 'token'] }), ENV_ON, {
+          lock, tunnel: { lockWaitMs: 50, lockRetryMs: 5 }, docker: (args, opts) => { if (args[0] === 'container' || args.includes('up') || args.includes('rm')) heldAt.push(held()); return docker(args, opts); },
+        });
+        await s.idle();
+        expect(heldAt.length).toBeGreaterThan(0);
+        expect(heldAt.every((n) => n === 1)).toBe(true);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back' });
+      });
+
+      it("a container with the check connector's name that is not this install's is left alone", async () => {
+        checkLabel = '';
+        const s = await loadWith(atStep(tunnelRun(), 'connect'), snapshot({ done: ['preflight', 'token'] }), ENV_ON);
+        await s.idle();
+        expect(tunnelCalls.some((c) => c[0] === 'rm')).toBe(false);
+        expect(await readRun()).toMatchObject({ status: 'rolled_back' });
+      });
+
+      it('a run saved as ended, cut off before its clean-up: its .bak and snapshot go; an unfinished roll back keeps both', async () => {
+        for (const [status, kept] of [['succeeded', false], ['rollback_failed', true]] as const) {
+          await swappedFiles();
+          const s = await loadWith(tunnelRun({ status, finishedAt: new Date().toISOString() }), onSnap({}), ENV_ON);
+          await s.idle();
+          expect(await exists(join(dir, 'secrets', '.tunnel-token.bak')), status).toBe(kept);
+          expect(await exists(join(dir, SNAPSHOT)), status).toBe(kept);
+          expect(await readFile(tokenPath(), 'utf8')).toBe(`${NEW_TOKEN}\n`);
+        }
       });
 
       it('cut off before the swap: the .new file goes, the old token stays with its owner', async () => {
@@ -2161,6 +2295,20 @@ describe('updater HTTP API', () => {
         expect(run.reason).toBe('The updater restarted during the run. tagave answers at http://192.168.1.10:3100; cloudflared was started again, and .env still has the tunnel profile. To finish turning the tunnel off, in the install folder run ./install-tagave.sh disable-tunnel');
         expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
         expect(await exists(join(dir, SNAPSHOT))).toBe(false);
+      });
+
+      it('cloudflared cannot even be asked to start again: the reason still names the way out', async () => {
+        await withToken();
+        const s = await loadWith(offRun('stop'), offSnap(['preflight', 'switch', 'confirm']), SWITCHED, {
+          docker: async (args, opts) => {
+            if (args.join(' ') === 'compose --profile tunnel up -d --no-deps tunnel') throw new Error('spawn docker ENOENT');
+            return docker(args, opts);
+          },
+        });
+        await s.idle();
+        const run = await readRun();
+        expect(run.status).toBe('failed');
+        expect(run.reason).toMatch(/spawn docker ENOENT.*To finish turning the tunnel off, in the install folder run \.\/install-tagave\.sh disable-tunnel$/);
       });
 
       // T9: an .env that cannot be read says nothing about the stop: the token is never deleted on a guess

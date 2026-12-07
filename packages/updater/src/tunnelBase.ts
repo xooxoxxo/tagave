@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import type { UpdateLogLine } from '@tagave/shared/updater';
 import type { TUNNEL_DISABLE_STEPS, TUNNEL_ENABLE_STEPS, TunnelRun, TunnelStep, TunnelStepId } from '@tagave/shared/tunnel';
 import { ReleaseRefused } from './release.js';
+import { envGet } from './envFile.js';
 import { mkdirKeepingOwner } from './safe-write.js';
 import type { AppProbe, CommandResult, Runner } from './runner.js';
 import { redact } from './redact.js';
@@ -53,6 +54,11 @@ export const TOKEN_BAK = 'secrets/.tunnel-token.bak';
 export const TOKEN_NEW = 'secrets/.tunnel-token.new';
 /** What a run needs to be put back after the updater restarted in the middle of it (R6). */
 export const TUNNEL_SNAPSHOT_FILE = '.updater/tunnel-snapshot.json';
+/** On every check connector (tunnel.ts), with the compose project as its value: this install's, and nobody else's. */
+export const CHECK_LABEL = 'tagave.updater.tunnel-check';
+export const checkName = (project: string) => `${project}-tunnel-check`;
+/** The compose project of `env` (modules.ts reads it the same way). */
+export const projectOf = (env: string) => envGet(env, 'COMPOSE_PROJECT_NAME') || 'tagave';
 
 /**
  * Written (mode 600) before a run's first change and after each step, and
@@ -66,6 +72,8 @@ export interface TunnelSnapshot {
   env: string;
   /** secrets/tunnel-token before the run. */
   token: { existed: boolean; mode: number | null; uid: number | null; gid: number | null };
+  /** Turn on: TAGAVE_TUNNEL_USER that can read the new token file ('' or 0:0). */
+  tunnelUser: string;
   /** The services the run may recreate that .env had on before it: app, player, tunnel. */
   running: string[];
   /**
@@ -127,6 +135,7 @@ export function newTunnelRun(id: string, action: 'enable' | 'disable', publicUrl
     steps: (action === 'enable' ? ENABLE : DISABLE).map((s): TunnelStep => ({ id: s, label: names[s]!, status: 'pending', startedAt: null, finishedAt: null })),
     log: [],
     reason: null,
+    leftChanged: false,
     confirmBy: null,
   };
 }
@@ -277,23 +286,36 @@ export abstract class TunnelRunBase {
     return join(this.base.installDir, TUNNEL_SNAPSHOT_FILE);
   }
 
+  /** Preflight: a snapshot kept after a roll back that did not finish holds the only .env from before it. Never written over. */
+  protected async refuseLeftSnapshot(): Promise<void> {
+    if (await nodeFs.stat(this.snapshotPath).then(() => true, () => false)) {
+      this.fail(`${TUNNEL_SNAPSHOT_FILE} is left from a run that did not finish: it holds .env from before that run. Put .env right, then delete it`);
+    }
+  }
+
   private async writeSnapshot(): Promise<void> {
     await mkdirKeepingOwner(dirname(this.snapshotPath), 0o700);
     await writePrivate(this.snapshotPath, `${JSON.stringify(this.snapshot, null, 2)}\n`);
   }
 
   /** Before the run's first change: .env as it is, the token file's mode and owner, what runs. A failure ends the run with nothing changed. */
-  protected async takeSnapshot(env: string, deleteToken = false): Promise<void> {
+  protected async takeSnapshot(env: string, extra: Partial<Pick<TunnelSnapshot, 'deleteToken' | 'tunnelUser'>> = {}): Promise<void> {
+    // The containers themselves, not the profiles: a player the owner stopped stays stopped.
+    const ps = await this.docker(['compose', 'ps', '--services', '--status', 'running', '--status', 'restarting'], { quiet: true, timeoutMs: 30_000 });
+    if (ps.code !== 0) this.fail(`could not read what runs: ${tail(ps.stderr, 3)}`);
+    const up = ps.stdout.split('\n').map((s) => s.trim());
     const st = await nodeFs.stat(this.tokenPath).catch(() => null);
     this.snapshot = {
       runId: this.run.id,
       action: this.run.action,
       env,
       token: st ? { existed: true, mode: st.mode & 0o7777, uid: st.uid, gid: st.gid } : { existed: false, mode: null, uid: null, gid: null },
-      running: ['app', ...(hasProfile(env, 'player') ? ['player'] : []), ...(hasProfile(env, 'tunnel') ? ['tunnel'] : [])],
+      running: ['app', 'player', 'tunnel'].filter((s) => up.includes(s)),
       done: [],
       lastStep: '',
-      deleteToken,
+      deleteToken: false,
+      tunnelUser: '',
+      ...extra,
     };
     try {
       await this.writeSnapshot();
@@ -311,13 +333,36 @@ export abstract class TunnelRunBase {
     await this.writeSnapshot();
   }
 
-  /** Once the run ended any way but rollback_failed (kept then, for the hand repair): the snapshot goes. */
+  /** Once the run ended any way but rollback_failed (kept then, for the hand repair): its own snapshot goes, never an earlier run's. */
   protected async settleSnapshot(): Promise<void> {
-    if (this.run.status === 'running' || this.run.status === 'rollback_failed') return;
+    if (!this.snapshot || this.run.status === 'running' || this.run.status === 'rollback_failed') return;
     try {
       await nodeFs.unlink(this.snapshotPath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.log('warn', `could not delete ${TUNNEL_SNAPSHOT_FILE}; delete it by hand: ${(err as Error).message}`);
+    }
+  }
+
+  // -- the check connector ----------------------------------------------------------
+
+  /** Whose container has the check connector's name: this install's, somebody else's, or null for none. Throws when Docker does not say. */
+  protected async checkOwner(project: string): Promise<'ours' | 'other' | null> {
+    const name = checkName(project);
+    const res = await this.docker(['container', 'inspect', '--format', `{{index .Config.Labels "${CHECK_LABEL}"}}`, name], { quiet: true, timeoutMs: 30_000 });
+    if (res.code === 0) return res.stdout.trim() === project ? 'ours' : 'other';
+    if (/no such container/i.test(res.stderr)) return null;
+    throw new StepFailed(`could not check for a container named ${name}: ${tail(res.stderr, 3)}`);
+  }
+
+  /** The check connector gone, when it is this install's. A failure is told, not thrown: turning the tunnel off removes it too. */
+  protected async dropCheck(project: string): Promise<void> {
+    const name = checkName(project);
+    try {
+      if ((await this.checkOwner(project)) !== 'ours') return;
+      const res = await this.docker(['rm', '-f', name], { timeoutMs: 30_000 });
+      if (res.code !== 0) throw new Error(tail(res.stderr, 3));
+    } catch (err) {
+      this.log('warn', `could not remove this install's ${name}; remove it by hand: docker rm -f ${name} (${(err as Error).message})`);
     }
   }
 
@@ -349,9 +394,14 @@ export abstract class TunnelRunBase {
     return h.ok ? null : h.detail;
   }
 
-  /** `docker compose up -d` for the app (and the player when it is on), then the app healthy. */
-  protected async restartApp(env: string): Promise<void> {
-    const services = hasProfile(env, 'player') ? ['app', 'player'] : ['app'];
+  /** What a restart of the app covers: the player too, when it is on and ran before the run. */
+  protected appServices(snapshot: TunnelSnapshot): string[] {
+    return hasProfile(snapshot.env, 'player') && snapshot.running.includes('player') ? ['app', 'player'] : ['app'];
+  }
+
+  /** `docker compose up -d` for the app (and a running player), then the app healthy. */
+  protected async restartApp(): Promise<void> {
+    const services = this.appServices(this.snapshot!);
     this.appRestarted = services;
     const up = await this.docker(['compose', 'up', '-d', ...services]);
     if (up.code !== 0) throw new StepFailed(`docker compose could not restart ${services.join(', ')}: ${tail(up.stderr, 3)}`);

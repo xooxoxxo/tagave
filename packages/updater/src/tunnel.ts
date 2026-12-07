@@ -36,11 +36,16 @@
  * `failed`; a failure later rolls back: .env as it was, the app restarted
  * when the switch did. A replaced token is not put back when the tunnel was
  * on: Cloudflare may already refuse the old one, so the new token and the
- * cloudflared running on it stay. When the tunnel was off, cloudflared is
- * removed and the token file is as it was (none, or the saved one).
+ * cloudflared running on it stay, with the TAGAVE_TUNNEL_USER that can read
+ * it. So with the tunnel on, a token of another tunnel (the account or tunnel
+ * in the two tokens differ) is refused in preflight. When the tunnel was off, cloudflared is removed and the token file
+ * is as it was (none, or the saved one).
  *
- * The check connector and the .new file are removed whichever way the run
- * ends, and so is .tunnel-token.bak.
+ * The check connector carries CHECK_LABEL with the compose project. Only a
+ * container with that label is ever removed by its name; another one there
+ * ends the run. It and the .new file are removed whichever way the run ends.
+ * .tunnel-token.bak goes once the run is saved as ended, so a recovery always
+ * finds it.
  *
  * Right before its first change the run writes .updater/tunnel-snapshot.json
  * (tunnelBase.ts): .env, the token file's mode and owner, what runs, and
@@ -61,8 +66,8 @@ import { envGet, envSet, readText, writeFileAtomic } from './envFile.js';
 import { digestFor, pinnedRef, type VerifiedRelease } from './release.js';
 import { pullVerified } from './modules.js';
 import { mkdirKeepingOwner } from './safe-write.js';
-import { CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NEW_TOKEN, andThen, hasProfile, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
-import { TUNNEL_ADDRESS_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, tunnelConnectEnv, tunnelOnEnv, tunnelTokenFrom } from './tunnelEnv.js';
+import { CHECK_LABEL, CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NEW_TOKEN, andThen, checkName, hasProfile, projectOf, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
+import { TUNNEL_ADDRESS_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, isOtherTunnel, tunnelConnectEnv, tunnelOnEnv, tunnelTokenFrom, withTunnelUser } from './tunnelEnv.js';
 
 export interface TunnelDeps extends TunnelBaseDeps {
   /** The signed manifest of the release this install runs, verified: it pins cloudflared. */
@@ -154,10 +159,6 @@ export class TunnelOperation extends TunnelRunBase {
     this.rename = deps.rename ?? nodeFs.rename;
   }
 
-  private checkName(): string {
-    return `${this.project}-tunnel-check`;
-  }
-
   private tunnelUser(): string {
     return this.rootless ? '0:0' : '';
   }
@@ -178,7 +179,8 @@ export class TunnelOperation extends TunnelRunBase {
     if (await nodeFs.stat(join(this.deps.installDir, TOKEN_BAK)).then(() => true, () => false)) {
       this.fail(`${TOKEN_BAK} is left from a run that did not finish: put it back as ${TOKEN_FILE}, or delete it`);
     }
-    this.project = envGet(env, 'COMPOSE_PROJECT_NAME') || 'tagave';
+    await this.refuseLeftSnapshot();
+    this.project = projectOf(env);
     this.wasOn = hasProfile(env, 'tunnel');
     const role = envGet(env, 'TAGAVE_ROLE') || 'all';
     if (role !== 'all' && role !== 'app') this.fail('this computer runs only the file worker; turn the tunnel on on the app computer');
@@ -190,9 +192,21 @@ export class TunnelOperation extends TunnelRunBase {
     this.rootless = info.code === 0 && ` ${info.stdout} `.includes('name=rootless');
     this.log('info', this.rootless ? 'Docker runs rootless: cloudflared runs as 0:0, which is the Docker user' : "Docker runs as root: the token file goes to cloudflared's user (65532)");
 
+    // A value .env cannot take back must not surface at the switch.
+    try {
+      this.switchedEnv();
+    } catch (err) {
+      this.fail((err as Error).message);
+    }
+
     const saved = await nodeFs.stat(this.tokenPath).catch(() => null);
     this.oldToken = saved ? { uid: saved.uid, gid: saved.gid, mode: saved.mode & 0o7777 } : null;
-    if (saved) this.mask((await nodeFs.readFile(this.tokenPath, 'utf8').catch(() => '')).trim());
+    const savedToken = saved ? (await nodeFs.readFile(this.tokenPath, 'utf8').catch(() => '')).trim() : '';
+    this.mask(savedToken);
+    // Swapped in, it would take the connector that serves now off its tunnel.
+    if (this.wasOn && this.token !== null && isOtherTunnel(savedToken, this.token)) {
+      this.fail('This token is for another tunnel. Turn the tunnel off first, then turn it on with this token');
+    }
     if (this.token === null) {
       if (!saved || saved.size === 0) this.fail('No token saved: paste the token');
       const me = typeof process.getuid === 'function' ? process.getuid() : 0;
@@ -203,7 +217,7 @@ export class TunnelOperation extends TunnelRunBase {
 
     await pullVerified(this.deps.docker, this.deps.release.manifest, 'tunnel', this.deps.platform, (l, m) => this.log(l, m), this.deps.config.commandTimeoutMs);
     // Last, right before the first change: what a restart in the middle puts back.
-    await this.takeSnapshot(env);
+    await this.takeSnapshot(env, { tunnelUser: this.tunnelUser() });
   }
 
   /**
@@ -266,14 +280,16 @@ export class TunnelOperation extends TunnelRunBase {
    * never answers or it stops; connect removes it either way.
    */
   private async proveNewToken(): Promise<void> {
-    const name = this.checkName();
+    const name = checkName(this.project);
+    const there = await this.checkOwner(this.project);
+    if (there === 'other') this.fail(`a container named ${name} is already here and is not this install's: rename or remove it, then try again`);
     // One left by a run that never finished would hold the name.
-    await this.docker(['rm', '-f', name], { quiet: true, timeoutMs: 30_000 });
+    if (there === 'ours') await this.dropCheck(this.project);
     this.checkStarted = true;
     const user = this.rootless ? '0:0' : `${CLOUDFLARED_UID}:${CLOUDFLARED_UID}`;
     const image = pinnedRef(this.deps.release.manifest, 'tunnel', this.deps.platform);
     const res = await this.docker([
-      'run', '-d', '--name', name, '--network', `${this.project}_default`, '--user', user,
+      'run', '-d', '--name', name, '--label', `${CHECK_LABEL}=${this.project}`, '--network', `${this.project}_default`, '--user', user,
       '-v', `${this.newPath}:/run/secrets/tunnel-token:ro`, image,
       'tunnel', '--no-autoupdate', '--metrics', '0.0.0.0:2000', 'run', '--token-file', '/run/secrets/tunnel-token',
     ]);
@@ -297,12 +313,10 @@ export class TunnelOperation extends TunnelRunBase {
     this.log('info', 'the new token connects to Cloudflare');
   }
 
-  /** The check connector gone; a failure to remove it is told, not thrown (it only adds a connection). */
   private async removeCheck(): Promise<void> {
     if (!this.checkStarted) return;
     this.checkStarted = false;
-    const res = await this.docker(['rm', '-f', this.checkName()], { timeoutMs: 30_000 }).catch((err: Error) => ({ code: -1, stdout: '', stderr: err.message }));
-    if (res.code !== 0) this.log('warn', `could not remove ${this.checkName()}; remove it by hand: docker rm -f ${this.checkName()}`);
+    await this.dropCheck(this.project);
   }
 
   private async dropNewToken(): Promise<void> {
@@ -383,10 +397,14 @@ export class TunnelOperation extends TunnelRunBase {
     this.log('info', `${url} answers through the tunnel`);
   }
 
+  /** .env as the switch writes it: from the .env before this run, so it reads exactly as enable-tunnel's (tunnelEnv.ts). */
+  private switchedEnv(): string {
+    return this.pinned(tunnelOnEnv(this.originalEnv!, { publicUrl: this.run.publicUrl, tunnelUser: this.tunnelUser(), playerLocalOnly: this.input.playerLocalOnly }));
+  }
+
   private async switchAddress(): Promise<void> {
     const before = this.originalEnv!;
-    // From the .env before this run, so it reads exactly as enable-tunnel's (tunnelEnv.ts).
-    const next = this.pinned(tunnelOnEnv(before, { publicUrl: this.run.publicUrl, tunnelUser: this.tunnelUser(), playerLocalOnly: this.input.playerLocalOnly }));
+    const next = this.switchedEnv();
     await writeFileAtomic(this.envPath, next, false);
     this.log('info', `PUBLIC_URL=${envGet(next, 'PUBLIC_URL')}, ALLOWED_ORIGINS=${envGet(next, 'ALLOWED_ORIGINS')}, TAGAVE_PLAYER_BIND=${envGet(next, 'TAGAVE_PLAYER_BIND')}, ALLOW_INSECURE_HTTP=false in .env`);
     // Unset and empty read the same to compose (${KEY:-}): writing an empty key is no change.
@@ -394,7 +412,7 @@ export class TunnelOperation extends TunnelRunBase {
       this.log('info', "tagave's address and settings are unchanged: no restart");
       return;
     }
-    await this.restartApp(next);
+    await this.restartApp();
     this.log('info', `tagave answers healthy at ${this.run.publicUrl}`);
   }
 
@@ -418,10 +436,15 @@ export class TunnelOperation extends TunnelRunBase {
 
   // -- roll back ---------------------------------------------------------------------
 
+  /** The new token stays after a roll back: it replaced the same tunnel's (preflight), which Cloudflare may refuse already (R4). */
+  private get keepsNew(): boolean {
+    return this.swapped && this.wasOn;
+  }
+
   private async restoreToken(): Promise<void> {
     const old = this.oldToken;
     if (this.swapped) {
-      if (this.wasOn) {
+      if (this.keepsNew) {
         this.log('info', `the new token stays in ${TOKEN_FILE} (Cloudflare may refuse the old one already)`);
       } else if (old) {
         // The same file as before the run: its owner and mode came along.
@@ -458,13 +481,15 @@ export class TunnelOperation extends TunnelRunBase {
   protected async rollback(reason: string): Promise<void> {
     this.begin('rollback');
     try {
-      if (this.envWritten) {
+      const keptNew = this.keepsNew;
+      // A kept new token belongs to this run's cloudflared user: the setting stays with it.
+      const back = keptNew ? withTunnelUser(this.originalEnv!, this.tunnelUser()) : this.originalEnv!;
+      if (this.envWritten || back !== this.originalEnv) {
         // From memory, not .env.bak: a failed backup write can leave an older .env.bak there.
-        await writeFileAtomic(this.envPath, this.originalEnv!, false);
-        this.log('info', 'put back .env as it was');
+        await writeFileAtomic(this.envPath, back, false);
+        this.log('info', back === this.originalEnv ? 'put back .env as it was' : 'put back .env as it was, but for TAGAVE_TUNNEL_USER: it goes with the new token');
       }
       await this.restoreToken();
-      const keptNew = this.wasOn && this.swapped;
       // Kept on the new token: recreated only when it never reported /ready on it.
       const recreate = this.wasOn && (keptNew ? !this.tunnelReady : this.tunnelStarted);
       if (recreate || (!this.wasOn && this.tunnelStarted)) {
@@ -477,6 +502,7 @@ export class TunnelOperation extends TunnelRunBase {
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
       // Not everything is as it was: the ending says so (the page shows it).
+      this.run.leftChanged = keptNew;
       this.run.reason = this.scrub(keptNew ? andThen(reason, KEPT_NEW_TOKEN) : reason);
       this.log('warn', keptNew ? "rolled back: tagave's address is as before; the tunnel stays on, with the new token" : `rolled back: the tunnel is ${this.wasOn ? 'on' : 'off'} as before`);
     } catch (err) {
@@ -491,7 +517,6 @@ export class TunnelOperation extends TunnelRunBase {
   // -- driver -----------------------------------------------------------------------
 
   protected async succeeded(): Promise<void> {
-    await this.dropTokenBackup();
     this.log('info', `the tunnel is on: tagave answers at ${this.run.publicUrl}`);
   }
 
@@ -503,6 +528,7 @@ export class TunnelOperation extends TunnelRunBase {
       // Each on its own: one that throws neither skips the rest nor turns the run into a rejection.
       await this.settle(() => this.removeCheck());
       await this.settle(() => this.dropNewToken());
+      // Only now that the run is saved as ended: until then a recovery may need the old token.
       // Kept after a roll back that did not finish: the owner may need it to put things back by hand.
       if (this.swapped && this.run.status !== 'rollback_failed') await this.settle(() => this.dropTokenBackup());
       // Last: until here a restart puts things back from it.
