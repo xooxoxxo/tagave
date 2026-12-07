@@ -58,7 +58,7 @@ When you need to rotate the secret (for example, after a compromise), you must r
 
 The reseal command decrypts all stored credentials with the old secret and encrypts them with the new one. That includes Music Connections: each link's tokens and client secret, and the PKCE verifier and client secret of a link still in progress, so connections keep working. It checks the old secret first: if a stored provider secret opens with neither secret, it stops and changes nothing. A Music Connections value that opens with neither secret (a link already waiting for approval again, sealed before an earlier rotation) is left as it is, counted in a warning, and never stops the run, so running it twice is safe. Until this completes, the app cannot decrypt credentials.
 
-Rotating `APP_SECRET` also changes the sign-in secret, so **everyone is signed out** and signs in again with their password.
+Rotating `APP_SECRET` also changes the sign-in secret, so **everyone is signed out**, terminals included, and signs in again (a terminal with `tagave login`).
 
 ## People and roles
 
@@ -112,26 +112,28 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
 
 - **Database:** migration 0107 adds `auth_device_codes` and two columns on `auth_sessions` (`client_kind`, `client_name`). It is additive: an older release ignores them.
 - **Approval:** needs a browser session, the `player.use` permission, and a step-up from the last 5 minutes (a browser sign-in or a re-verification). The page shows the name the terminal sent. Check that the code matches the one in your terminal.
-- **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its token as `Authorization: Bearer <token>` and never gets a cookie. A new terminal sign-in never counts as a step-up: actions that ask for one refuse the terminal until it re-verifies explicitly.
-- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie, under either cookie name. The check uses the session Better Auth itself resolves from the same request, and also every session cookie present; if the session cannot be resolved, the request is refused (500). Signing in stays open to a browser holding a terminal's cookie: it makes a new session. Passkeys, two-factor, password, profile and other sessions change only in a browser.
+- **Terminal sessions:** last 365 days from their last use (the end moves at most once a day). The terminal sends its credential as `Authorization: Bearer <token>` and never gets a cookie. The credential is the session token plus an HMAC signature made with the sign-in secret, like the session cookie. The token stored in the database does not sign in without it. A new terminal sign-in never counts as a step-up: actions that ask for one refuse the terminal until it re-verifies explicitly.
+- **On `/api/auth`:** a terminal session reaches only `get-session` and `sign-out`, whether it arrives as a bearer or as a cookie, under either cookie name. The check uses the session Better Auth itself resolves from the same request, and also every session cookie present; if the session or its kind cannot be resolved, the request is refused (500). Passkey sign-in options are made without reading any cookie, so they never list an account's passkeys. Signing in stays open to a browser holding a terminal's cookie: it makes a new session. Passkeys, two-factor, password, profile and other sessions change only in a browser.
 - **Where they are listed:** Personal › Account & security › **Trusted devices**, with name, first sign-in and last use (updated at most once an hour).
 - **What ends one:**
   - **Sign out** on that list;
   - `tagave logout`;
   - a password change with **Sign out other devices** ticked;
-  - turning the person off.
+  - a used set-password link;
+  - turning the person off, or removing them;
+  - a new `APP_SECRET`.
 
-  Each sign-out of a terminal writes `device_session.revoked` to the audit log. Its event stream closes within 15 seconds.
+  A password change that signs out other devices, a set-password link, and turning off or removing the person also cancel codes approved but not yet used, and a sign-in that is being finished at that moment gets no token. Each sign-out of a terminal writes `device_session.revoked` to the audit log, except when `APP_SECRET` changes or the person is deleted with their data. Its event streams close within 15 seconds. `tagave logout` reports success only once the session is deleted.
 - **The `Authorization` header:**
-  - `Bearer <token>`, the scheme in any case, one space: a terminal session (or a Music Connections token on `/mc`).
+  - `Bearer <token>`, the scheme in any case, one space: a terminal session. On `/mc/v1` it is a Music Connections token, checked only by the feed; a terminal session opens nothing there.
   - HTTP Basic, or a JWT-shaped bearer (two or more dots) that a proxy adds: dropped before sign-in reads it. oauth2-proxy `--pass-authorization-header` and Traefik ForwardAuth with `Authorization` keep working when they send Basic or a JWT.
   - A proxy that sends an opaque bearer with fewer than two dots: tagave reads it as its own token, so requests fail (401, or 400 beside a session cookie). Configure the proxy not to pass it on.
   - A browser session's token sent as a bearer: 401.
-  - A session cookie and a bearer together: 400.
+  - A session cookie and a bearer together: 400 (on `/mc/v1` the cookie is ignored).
   - Any other header that starts like a bearer (two spaces, a tab, trailing bytes, the header twice): 400.
 - **Session cookie:** a session cookie with a `"` or a byte outside ASCII (such as U+00A0) in its name or value: 400. Better Auth never sets one.
 - **Paths:** a `/api/auth` path that is not canonical (`/./`, `/../`, `//`, `%2e`): 400.
-- **Tokens in answers:** `get-session`, `list-sessions` and the sign-in answers no longer carry `token`. A browser keeps its token in the httpOnly cookie; a terminal gets its token once, from `/device/token`.
+- **Tokens in answers:** `get-session`, `list-sessions` and the sign-in answers no longer carry `token`. A browser keeps its token in the httpOnly cookie; a terminal gets its credential once, from `/device/token`. `revoke-session`, which needs another session's token, is not served.
 - **Rate limits:**
   - code issue (`/device/code`): 3 per 10 seconds per address;
   - approve and deny: 3 per 10 seconds per address, and 10 per person per 15 minutes from any address;
