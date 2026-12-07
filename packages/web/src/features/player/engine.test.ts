@@ -60,6 +60,8 @@ let session: ReturnType<typeof fakeSession>;
 const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ revision: 1, updatedAt: 'now' }), { status: 200, headers: { 'content-type': 'application/json' } }));
 let visibility: DocumentVisibilityState = 'visible';
 
+let booted: typeof import('./engine') | null = null;
+
 async function boot(userAgent = ANDROID) {
   vi.resetModules();
   session = fakeSession();
@@ -70,6 +72,7 @@ async function boot(userAgent = ANDROID) {
   vi.stubGlobal('document', { get visibilityState() { return visibility; } });
   vi.stubGlobal('fetch', fetchMock);
   const engine = await import('./engine');
+  booted = engine;
   return engine;
 }
 
@@ -88,7 +91,13 @@ async function playToNearEnd(engine: Awaited<ReturnType<typeof boot>>, ids: stri
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => { visibility = 'visible'; fetchMock.mockClear(); });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(async () => {
+  // a save it still waits to send would be counted in a later test
+  booted?.stop();
+  booted = null;
+  await flush();
+  vi.unstubAllGlobals();
+});
 
 describe('Media Session', () => {
   it('handles play, pause, previous, next, stop and seeks on Android and desktops', async () => {
