@@ -112,8 +112,31 @@ export function rememberSignedOutPage(pathname: string, href: unknown, now = Dat
   }
 }
 
+const OIDC_KEY = 'tagave-oidc-return';
+
+/** Leaving for the login service from /login: it comes back to Home in a new page load, which goes on to the page asked for. */
+export function expectOidcReturn(now = Date.now()): void {
+  try {
+    sessionStorage.setItem(OIDC_KEY, String(now));
+  } catch {
+    /* storage blocked: sign-in lands on Home */
+  }
+}
+
+/** Whether this tab just left for the login service; asked once. */
+export function takeOidcReturn(now = Date.now()): boolean {
+  try {
+    const at = sessionStorage.getItem(OIDC_KEY);
+    if (at === null) return false;
+    sessionStorage.removeItem(OIDC_KEY);
+    return now - Number(at) < KEEP_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** The page asked for goes as `href` (the router parses its search and hash; it wins over `to`). */
-type SignInTarget = { to: '/connect/consent'; search: { request: string } } | { to: '/'; href: string } | { to: '/' };
+export type SignInTarget = { to: '/connect/consent'; search: { request: string } } | { to: '/'; href: string } | { to: '/' };
 
 /** Where a finished sign-in goes: the remembered consent page, else the page asked for, else Home. */
 export function signInTarget(now = Date.now()): SignInTarget {

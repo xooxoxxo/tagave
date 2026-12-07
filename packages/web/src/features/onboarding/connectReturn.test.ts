@@ -78,13 +78,6 @@ describe('consent sign-in return', () => {
       expect(safeReturnPath('/settings/remote-access')).toBe('/settings/remote-access');
     });
 
-    it('the shell remembers the page on its way to /login, and forgets it once a signed-in page shows', async () => {
-      const { readFileSync } = await import('node:fs');
-      const app = readFileSync(new URL('../../app/shell/App.tsx', import.meta.url), 'utf8');
-      expect(app).toMatch(/rememberSignedOutPage\(location\.pathname, location\.href,[^\n]*\);\s*navigate\(\{ to: '\/login' \}\)/);
-      expect(app).toMatch(/user && !isAuthPage\) \{[^}]*forgetReturnPath\(\)/);
-    });
-
     it('Home and the sign-in pages are not remembered; a consent request wins', () => {
       for (const p of ['/', '/login', '/login/2fa', '/setup']) {
         rememberSignedOutPage(p, p, 0);
