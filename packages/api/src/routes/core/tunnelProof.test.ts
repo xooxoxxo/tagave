@@ -1,6 +1,6 @@
 /**
  * GET /api/v1/tunnel/proof (no DB): the HMAC only this install can give, a
- * bad nonce refused, 10 a minute per client address, never cached.
+ * bad nonce refused, 60 a minute per client address, never cached.
  */
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -59,8 +59,8 @@ describe('GET /api/v1/tunnel/proof', () => {
     expect(res.body).not.toContain('proof"');
   });
 
-  it('allows 10 a minute per client address, then 429 with Retry-After', async () => {
-    for (let i = 0; i < 10; i++) {
+  it('allows 60 a minute per client address, then 429 with Retry-After', async () => {
+    for (let i = 0; i < 60; i++) {
       expect((await app.inject({ method: 'GET', url: `/api/v1/tunnel/proof?n=${NONCE}` })).statusCode).toBe(200);
     }
     const res = await app.inject({ method: 'GET', url: `/api/v1/tunnel/proof?n=${NONCE}` });

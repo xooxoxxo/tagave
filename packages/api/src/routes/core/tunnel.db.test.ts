@@ -1,10 +1,10 @@
 /**
  * Settings › Remote access from the app's side, against a stand-in updater
  * that checks the app's signatures: owner only; Turn on and Turn off need a
- * step-up re-proved in this session (R5); the sign-in guard refuses a new
- * host name to an owner without a password (R2); the token reaches the
- * updater and nothing else (no response, no log line); confirm needs the
- * return address as the request's origin; an old updater (404) and one that
+ * step-up re-proved in this session (R5); a new address needs a sign-in and a
+ * re-verification that work there (R2); the token reaches the updater and
+ * nothing else (no response, no log line); confirm needs a new browser
+ * sign-in at the return address; an old updater (404) and one that
  * does not answer are told apart (R11); without the updater the view comes
  * from the environment.
  */
@@ -12,10 +12,10 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
 import type { FastifyInstance } from 'fastify';
-import type { AuthHandle } from '@tagave/auth';
+import { createAuth, readAuthEnv, stepUpMethods, type AuthHandle } from '@tagave/auth';
 import type { TunnelRun, TunnelView, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { SignatureVerifier, SIGNATURE_HEADER, TIME_HEADER } from '@tagave/updater/token';
 import { TEST_APP_SECRET, TEST_PUBLIC_URL, buildAuthApp, cookieHeader, cookieJar, createScratchDb, migrateAll, testAuth } from '../../testkit/authApp.js';
@@ -33,7 +33,7 @@ const PASTED = `sudo cloudflared service install ${TOKEN}\r\n`;
 
 const run = (over: Partial<TunnelRun> = {}): TunnelRun => ({
   id: 't1', kind: 'tunnel', action: 'enable', publicUrl: 'https://music.example.com', status: 'running',
-  startedAt: '2026-12-06T10:00:00.000Z', finishedAt: null, steps: [], log: [], reason: null, confirmBy: null, ...over,
+  startedAt: '2026-12-06T10:00:00.000Z', finishedAt: null, steps: [], log: [], reason: null, leftChanged: false, confirmBy: null, ...over,
 });
 
 describe.skipIf(!url)('tunnel routes (integration)', () => {
@@ -246,7 +246,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     await reprove();
     modulesView = { version: '9.9.9', verified: false, problem: 'the signed manifest of 9.9.9 is not here yet' };
     const res = await post('enable', { publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: false });
-    expect(res.json()).toMatchObject({ status: 422, title: 'Release refused' });
+    expect(res.json()).toMatchObject({ status: 422, title: 'Release refused', detail: expect.stringMatching(/[^.]\. Nothing was changed\.$/) });
     expect(posts()).toEqual([]);
   });
 
@@ -254,7 +254,7 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     await reprove();
     modulesView = { version: '0.9.2', verified: false, problem: 'the signed manifest of 0.9.2 is not here yet' };
     tunnelBody = { ...tunnelBody, on: true, publicUrl: 'https://music.example.com' };
-    expect((await post('disable', { publicUrl: 'http://localhost:3100', deleteToken: false })).statusCode).toBe(202);
+    expect((await post('disable', { publicUrl: 'http://192.168.1.10:3100', deleteToken: false })).statusCode).toBe(202);
     expect(received.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /v1/tunnel/disable']);
   });
 
@@ -271,85 +271,174 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
     expect((await post('enable', body)).json()).toMatchObject({ status: 422, title: 'Release refused' });
   });
 
-  describe('the sign-in guard (R2)', () => {
+  describe('moving to another address', () => {
     const dropPassword = () => handle.sql`delete from auth_accounts where user_id = ${ownerId} and provider_id = 'credential'`;
+    const addPasskey = (rpId: string | null = 'localhost') => handle.sql`
+      insert into auth_passkeys (public_key, user_id, credential_id, device_type, rp_id) values ('k', ${ownerId}, ${randomUUID()}, 'singleDevice', ${rpId})`;
+    const addApp = async () => {
+      await handle.sql`insert into auth_two_factors (user_id, secret, backup_codes, verified) values (${ownerId}, 's', 'b', true)`;
+      await handle.sql`update users set two_factor_enabled = true where id = ${ownerId}`;
+    };
+    const linkOidc = () => handle.sql`insert into auth_accounts (user_id, account_id, provider_id) values (${ownerId}, ${randomUUID()}, 'oidc')`;
+    const on = (publicUrl: string) => post('enable', { publicUrl, token: TOKEN, playerLocalOnly: false });
+    const off = (publicUrl: string) => post('disable', { publicUrl, deleteToken: false });
+    const LAN = 'http://192.168.1.10:3100';
     let saved: Array<Record<string, unknown>> = [];
 
     beforeEach(async () => {
       saved = await handle.sql`select * from auth_accounts where user_id = ${ownerId} and provider_id = 'credential'`;
       await reprove();
     });
-    const restore = async () => {
+    afterEach(async () => {
       await handle.sql`delete from auth_accounts where user_id = ${ownerId}`;
       for (const row of saved) await handle.sql`insert into auth_accounts ${handle.sql(row as Record<string, string>)}`;
-    };
+      await handle.sql`delete from auth_passkeys where user_id = ${ownerId}`;
+      await handle.sql`delete from auth_two_factors where user_id = ${ownerId}`;
+      await handle.sql`update users set two_factor_enabled = false where id = ${ownerId}`;
+    });
 
-    it('an owner with passkeys only: 409 at a new host name, for turn on and turn off', async () => {
+    it('passkeys only: 409 at a new host name, for turn on and turn off', async () => {
       await dropPassword();
+      await addPasskey();
+      const res = await on('https://music.example.com');
+      expect(res.json()).toMatchObject({ status: 409, title: 'Add a password first', detail: 'Your passkeys only work at localhost.' });
+      expect(res.body).not.toContain(TOKEN);
+      expect((await off(LAN)).json()).toMatchObject({ status: 409, title: 'Add a password first', detail: 'Your passkeys only work at localhost.' });
+      expect(posts()).toEqual([]);
+    });
+
+    it('a passkey is enough while the host name stays and the address is https or localhost', async () => {
+      await dropPassword();
+      await addPasskey();
+      expect((await on('https://localhost')).statusCode).toBe(202);
+      expect((await off('http://localhost:8080')).statusCode).toBe(202);
+      // one made at an earlier host name does not work here
+      await handle.sql`update auth_passkeys set rp_id = 'old.example.com' where user_id = ${ownerId}`;
+      expect((await on('https://localhost')).json()).toMatchObject({ status: 409, title: 'Add a password first' });
+    });
+
+    it('the same host name over plain http: passkeys do not work there', async () => {
+      await dropPassword();
+      await addPasskey('music.example.com');
+      const url0 = handle.env.publicUrl;
+      (handle.env as { publicUrl: typeof url0 }).publicUrl = { origin: 'https://music.example.com', hostname: 'music.example.com', secure: true };
       try {
-        const on = await post('enable', { publicUrl: 'https://music.example.com', token: TOKEN, playerLocalOnly: false });
-        expect(on.statusCode).toBe(409);
-        expect(on.json()).toMatchObject({ title: 'Add a password first', detail: 'Your passkeys only work at localhost.' });
-        expect(on.body).not.toContain(TOKEN);
-        const off = await post('disable', { publicUrl: 'http://192.168.1.10:3100', deleteToken: false });
-        expect(off.json()).toMatchObject({ status: 409, title: 'Add a password first' });
-        expect(posts()).toEqual([]);
+        expect((await off('http://music.example.com')).json()).toMatchObject({ status: 409, title: 'Add a password first', detail: 'Passkeys do not work at http://music.example.com: it is plain http.' });
       } finally {
-        await restore();
+        (handle.env as { publicUrl: typeof url0 }).publicUrl = url0;
       }
     });
 
-    it('a login-service link does not count', async () => {
+    it('a login-service link does not count, at the same host name either', async () => {
       await dropPassword();
-      await handle.sql`insert into auth_accounts (user_id, account_id, provider_id) values (${ownerId}, ${randomUUID()}, 'oidc')`;
+      await linkOidc();
+      for (const url of ['https://music.example.com', 'https://localhost']) {
+        expect((await on(url)).json()).toMatchObject({ status: 409, title: 'Add a password first', detail: `The login service may refuse ${url}.` });
+      }
+      expect(posts()).toEqual([]);
+    });
+
+    it('no password, passkey or login service: the detail says only that', async () => {
+      await dropPassword();
+      expect((await on('https://music.example.com')).json()).toMatchObject({ status: 409, title: 'Add a password first', detail: 'You have no password.' });
+    });
+
+    it('the same address: no guard; turn off to it is refused under the field, as an origin', async () => {
+      await dropPassword();
+      process.env.PUBLIC_URL = TEST_PUBLIC_URL;
+      for (const url of [TEST_PUBLIC_URL, 'http://LOCALHOST:3100/']) expect((await off(url)).json()).toMatchObject({ status: 400, field: 'publicUrl' });
+      const url0 = handle.env.publicUrl;
+      (handle.env as { publicUrl: typeof url0 }).publicUrl = { origin: 'https://music.example.com', hostname: 'music.example.com', secure: true };
       try {
-        expect((await post('enable', { publicUrl: 'https://music.example.com', playerLocalOnly: false })).json()).toMatchObject({ status: 409, title: 'Add a password first' });
+        expect((await off('https://music.example.com:443')).json()).toMatchObject({ status: 400, field: 'publicUrl' });
+        expect((await on('https://music.example.com:443')).statusCode).toBe(202);
       } finally {
-        await restore();
+        (handle.env as { publicUrl: typeof url0 }).publicUrl = url0;
       }
     });
 
-    it('no guard at the same host name', async () => {
-      await dropPassword();
+    it('an IPv6 return address goes through', async () => {
+      expect((await off('http://[fd00::10]:3100')).statusCode).toBe(202);
+      expect(JSON.parse(posts()[0]!.body)).toEqual({ publicUrl: 'http://[fd00::10]:3100', deleteToken: false });
+    });
+
+    it('a password and a passkey, no authenticator app: 409 where the passkey stops working, both ways', async () => {
+      await addPasskey();
+      for (const [res, target] of [[await on('https://music.example.com'), 'https://music.example.com'], [await off(LAN), LAN]] as const) {
+        expect(res.json()).toMatchObject({ status: 409, title: 'Add an authenticator app first', detail: `Your passkeys do not work at ${target}, and an account with a passkey cannot confirm with its password.` });
+        expect(res.body).not.toContain(TOKEN);
+      }
+      expect(posts()).toEqual([]);
+      // the passkey still works there
+      expect((await on('https://localhost')).statusCode).toBe(202);
+      await addApp();
+      expect((await on('https://music.example.com')).statusCode).toBe(202);
+      expect((await off(LAN)).statusCode).toBe(202);
+    });
+
+    it('such an owner can sign in with the password at a plain http address, but has nothing to confirm with there', async () => {
+      await addPasskey();
+      const lan = createAuth({ env: readAuthEnv({ APP_SECRET: TEST_APP_SECRET, PUBLIC_URL: LAN }), databaseUrl: db.url, rateLimit: false, maxConnections: 2 });
       try {
-        expect((await post('enable', { publicUrl: 'https://localhost', token: TOKEN, playerLocalOnly: false })).statusCode).toBe(202);
-        expect((await post('disable', { publicUrl: 'http://localhost:3100', deleteToken: true })).statusCode).toBe(202);
-        expect(JSON.parse(posts()[1]!.body)).toEqual({ publicUrl: 'http://localhost:3100', deleteToken: true });
+        const res = await lan.auth.handler(new Request(`${LAN}/api/auth/sign-in/email`, { method: 'POST', headers: { origin: LAN, 'content-type': 'application/json' }, body: JSON.stringify({ email: EMAIL, password: PASSWORD }) }));
+        expect(res.status).toBe(200);
+        expect(res.headers.getSetCookie().some((c) => c.includes('session_token=') && !/;\s*secure/i.test(c))).toBe(true);
+        expect(await stepUpMethods(lan.sql, ownerId, false)).toEqual([]);
       } finally {
-        await restore();
+        await lan.close();
       }
     });
   });
 
-  describe('confirm (R3)', () => {
-    beforeEach(() => {
-      tunnelBody = { ...tunnelBody, on: true, run: run({ id: 'off1', action: 'disable', publicUrl: TEST_PUBLIC_URL, confirmBy: '2026-12-06T10:10:00.000Z' }) };
-    });
+  describe('confirm (R3): a new browser sign-in at the return address, during the run', () => {
+    const switchedAt = (msFromNow: number, over: Partial<TunnelRun> = {}) => {
+      const at = new Date(Date.now() + msFromNow).toISOString();
+      tunnelBody = {
+        ...tunnelBody, on: true,
+        run: run({ id: 'off1', action: 'disable', publicUrl: TEST_PUBLIC_URL, confirmBy: '2026-12-06T10:10:00.000Z', steps: [{ id: 'switch', label: 'Switch', status: 'done', startedAt: at, finishedAt: at }], ...over }),
+      };
+    };
+    // each test's session was made in beforeEach, a moment ago
+    beforeEach(() => switchedAt(-60_000));
+    const again = { status: 403, title: 'Sign in again', detail: `Sign in again at ${TEST_PUBLIC_URL}` };
 
-    it('from the return address: no step-up, the updater confirms', async () => {
+    it('a new browser sign-in: no step-up, the updater confirms', async () => {
       const res = await post('confirm', { runId: 'off1' });
       expect(res.statusCode).toBe(200);
       expect((res.json() as { run: TunnelRun }).run.id).toBe('off1');
       expect(posts()).toEqual([expect.objectContaining({ path: '/v1/tunnel/confirm', body: '{"runId":"off1"}' })]);
     });
 
-    it('without an Origin header: the host and protocol the app sees', async () => {
-      const res = await app.inject({ method: 'POST', url: '/api/v1/tunnel/confirm', headers: { host: 'localhost:3100', cookie: cookieHeader(jar), 'content-type': 'application/json' }, payload: { runId: 'off1' } });
-      expect(res.statusCode).toBe(200);
-    });
-
-    it('from another address: refused, nothing confirmed', async () => {
-      tunnelBody = { ...tunnelBody, run: run({ id: 'off1', action: 'disable', publicUrl: 'http://192.168.1.10:3100' }) };
-      const res = await post('confirm', { runId: 'off1' });
-      expect(res.statusCode).toBe(403);
-      expect(res.json().detail).toContain('http://192.168.1.10:3100');
+    it('a browser session from before the switch: refused, a re-verification does not change it', async () => {
+      switchedAt(1000);
+      expect((await post('confirm', { runId: 'off1' })).json()).toMatchObject(again);
+      await reprove();
+      expect((await post('confirm', { runId: 'off1' })).json()).toMatchObject(again);
       expect(posts()).toEqual([]);
     });
 
-    it('another run, or a turn-on run: 409', async () => {
+    it('a bearer session: refused, with or without a cookie next to it', async () => {
+      const token = decodeURIComponent(Object.entries(jar).find(([k]) => k.includes('session_token'))![1]);
+      expect((await post('confirm', { runId: 'off1' }, { authorization: `Bearer ${token}` })).json()).toMatchObject(again);
+      const alone = await app.inject({ method: 'POST', url: '/api/v1/tunnel/confirm', headers: { origin: TEST_PUBLIC_URL, authorization: `Bearer ${token}`, 'content-type': 'application/json' }, payload: { runId: 'off1' } });
+      expect([401, 403]).toContain(alone.statusCode);
+      expect(posts()).toEqual([]);
+    });
+
+    it('a missing or null Origin, or another address: refused, whatever host it names', async () => {
+      const bare = { host: 'localhost:3100', 'x-forwarded-host': 'localhost:3100', cookie: cookieHeader(jar), 'content-type': 'application/json' };
+      for (const h of [bare, { ...bare, origin: 'null' }, { ...bare, origin: 'https://music.example.com' }]) {
+        expect((await app.inject({ method: 'POST', url: '/api/v1/tunnel/confirm', headers: h, payload: { runId: 'off1' } })).json()).toMatchObject(again);
+      }
+      expect(posts()).toEqual([]);
+    });
+
+    it('another run, a turn-on run, or one still switching: 409', async () => {
       expect((await post('confirm', { runId: 'other' })).statusCode).toBe(409);
-      tunnelBody = { ...tunnelBody, run: run({ id: 'on1', action: 'enable', publicUrl: TEST_PUBLIC_URL }) };
+      switchedAt(-60_000, { id: 'on1', action: 'enable' });
       expect((await post('confirm', { runId: 'on1' })).statusCode).toBe(409);
+      switchedAt(-60_000, { steps: [{ id: 'switch', label: 'Switch', status: 'running', startedAt: null, finishedAt: null }] });
+      expect((await post('confirm', { runId: 'off1' })).statusCode).toBe(409);
       expect((await post('confirm', {})).statusCode).toBe(400);
       expect(posts()).toEqual([]);
     });

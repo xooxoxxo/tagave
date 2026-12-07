@@ -4,12 +4,12 @@
  *
  *   GET  /api/v1/tunnel           the updater's view of the tunnel, the connection
  *                                 (the doctor's Tunnel check) and who a new address affects
- *   POST /api/v1/tunnel/enable    owner + step-up re-proved in this session (R5) + the
- *                                 sign-in guard (R2): { publicUrl, token?, playerLocalOnly } (202);
+ *   POST /api/v1/tunnel/enable    owner + step-up re-proved in this session (R5) + a way to
+ *                                 sign in and re-verify at the new address (R2): { publicUrl, token?, playerLocalOnly } (202);
  *                                 an updater without the release manifest gets it first, as
  *                                 Settings › Modules hands it over (cloudflared is pinned there)
  *   POST /api/v1/tunnel/disable   the same checks: { publicUrl, deleteToken } (202)
- *   POST /api/v1/tunnel/confirm   owner, no step-up, from the return address (R3): { runId } (200)
+ *   POST /api/v1/tunnel/confirm   owner, a new browser sign-in at the return address (R3): { runId } (200)
  *
  * The token passes through to the updater and nowhere else: the request log
  * carries no body (lib/logRedact.ts requestSerializer), the route logs no
@@ -22,7 +22,7 @@
  * is `'unreachable'` (R11).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { readOidcSettingsView } from '@tagave/auth';
+import { passkeysCanWork, readOidcSettingsView, stepUpMethods } from '@tagave/auth';
 import { checkTunnel } from '@tagave/doctor';
 import {
   tunnelConfirmSchema, tunnelDisableSchema, tunnelEnableSchema,
@@ -38,7 +38,8 @@ import { bringRelease } from './modules.js';
 // Owner only: requireOwner below. With the permission layer these are
 // 'GET /api/v1/tunnel' and 'POST /api/v1/tunnel/:action' → system.manage.
 
-export const SIGN_IN_GUARD_TITLE = 'Add a password first';
+const SIGN_IN_GUARD_TITLE = 'Add a password first';
+const STEP_UP_GUARD_TITLE = 'Add an authenticator app first';
 const OLD_UPDATER = 'the updater here is older than the tunnel; update tagave first';
 const NO_UPDATER = 'The updater is not installed on this server; run ./install-tagave.sh enable-tunnel or disable-tunnel in the install folder';
 
@@ -68,7 +69,7 @@ async function handOverRelease(base: string): Promise<void> {
   const status = await callUpdater<UpdaterModules>(base, 'GET', '/v1/modules');
   if (!status.ok || status.body.verified) return;
   const brought = await bringRelease(base, status.body);
-  if (typeof brought === 'string') throw new ApiError(422, RELEASE_REFUSED_TITLE, `${brought}. Nothing was changed.`);
+  if (typeof brought === 'string') throw new ApiError(422, RELEASE_REFUSED_TITLE, `${brought.replace(/[.\s]+$/, '')}. Nothing was changed.`);
 }
 
 /** The updater said no: restarting itself, busy (409), a bad field (400, its field passed on), no signed release (422), too old (404), or no answer (502). */
@@ -107,23 +108,43 @@ async function connection(): Promise<{ connection: TunnelConnection; connectionD
 }
 
 /**
- * R2: a new host name leaves the owner's passkeys behind (they are bound to
- * the current one), and the login service may refuse the new callback, so
- * only a password counts. At the same host name there is no guard.
+ * R2: moving to another address (origin) must leave the owner a way to sign
+ * in and a way to re-verify there. Passkeys keep working only while the host
+ * name stays and the address is https or localhost; the login service may
+ * refuse the new callback, so it never counts. Re-verifying follows
+ * stepUpMethods: a password alone is no method for an account with a passkey.
  */
 async function signInGuard(userId: string, target: string): Promise<void> {
-  const current = getAuthHandle().env.publicUrl.hostname;
-  if (new URL(target).hostname === current) return;
-  const [row] = await getAuthHandle().sql<Array<{ password: boolean }>>`
-    select exists (select 1 from auth_accounts where user_id = ${userId} and provider_id = 'credential' and password is not null) as password`;
-  if (!row?.password) throw new ApiError(409, SIGN_IN_GUARD_TITLE, `Your passkeys only work at ${current}.`);
+  const { sql, env } = getAuthHandle();
+  const to = new URL(target);
+  if (to.origin === env.publicUrl.origin) return;
+  const current = env.publicUrl.hostname;
+  const [row] = await sql<Array<{ password: boolean; passkey: boolean; oidc: boolean }>>`
+    select exists (select 1 from auth_accounts where user_id = ${userId} and provider_id = 'credential' and password is not null) as password,
+           exists (select 1 from auth_passkeys where user_id = ${userId} and (rp_id is null or rp_id = ${current})) as passkey,
+           exists (select 1 from auth_accounts where user_id = ${userId} and provider_id = 'oidc') as oidc`;
+  const sameHost = to.hostname === current;
+  const passkeyWorks = Boolean(row?.passkey) && sameHost && passkeysCanWork({ origin: to.origin, hostname: to.hostname, secure: to.protocol === 'https:' });
+  if (!row?.password && !passkeyWorks) {
+    throw new ApiError(409, SIGN_IN_GUARD_TITLE,
+      row?.passkey ? (sameHost ? `Passkeys do not work at ${target}: it is plain http.` : `Your passkeys only work at ${current}.`)
+      : row?.oidc ? `The login service may refuse ${target}.`
+      : 'You have no password.');
+  }
+  if ((await stepUpMethods(sql, userId, passkeyWorks)).length === 0) {
+    throw new ApiError(409, STEP_UP_GUARD_TITLE, `Your passkeys do not work at ${target}, and an account with a passkey cannot confirm with its password.`);
+  }
 }
 
-/** The origin the request came from: its Origin header, else the protocol and host Fastify sees (trustProxy applies). */
-function requestOrigin(request: FastifyRequest): string | null {
-  const header = request.headers.origin;
-  const raw = typeof header === 'string' && header !== 'null' ? header : `${request.protocol}://${request.host}`;
-  return originOf(raw);
+/**
+ * A browser signed in after `since`: the session itself is newer (a
+ * re-verification does not count), and it came by cookie, not as a bearer
+ * token. A session kind that is no browser (a terminal) belongs here too.
+ */
+async function newBrowserSignIn(request: FastifyRequest, since: string): Promise<boolean> {
+  if (!request.sessionId || /^bearer\b/i.test(request.headers.authorization ?? '')) return false;
+  const [row] = await getAuthHandle().sql<Array<{ created_at: Date }>>`select created_at from auth_sessions where id = ${request.sessionId}`;
+  return row !== undefined && new Date(row.created_at).getTime() > Date.parse(since);
 }
 
 function originOf(raw: string): string | null {
@@ -164,6 +185,9 @@ export async function createTunnelRoutes(fastify: FastifyInstance) {
     if (badHost(parsed.data.publicUrl)) {
       return reply.status(400).send({ title: 'Bad Request', status: 400, detail: 'That address has no valid host name or port', field: 'publicUrl' });
     }
+    if (action === 'disable' && originOf(parsed.data.publicUrl) === getAuthHandle().env.publicUrl.origin) {
+      return reply.status(400).send({ title: 'Bad Request', status: 400, detail: "That is the tunnel's address: use the one tagave answers at without it, like http://192.168.1.10:3100", field: 'publicUrl' });
+    }
     const base = updaterUrl();
     if (!base) throw new ApiError(409, 'Conflict', NO_UPDATER);
     await requireReprovedStepUp(request);
@@ -182,9 +206,10 @@ export async function createTunnelRoutes(fastify: FastifyInstance) {
 }
 
 /**
- * R3: the owner signed in at the return address. Only a request from there
- * confirms (that is the proof the address works); no step-up, since the
- * sign-in there was just made.
+ * R3: the owner signed in at the return address. Only a page there confirms
+ * (its Origin header; no guess from the host), with a browser sign-in made
+ * after the switch: that is the proof the address works. No step-up, since
+ * the sign-in was just made.
  */
 async function confirm(request: FastifyRequest, reply: FastifyReply) {
   const user = requireOwner(request);
@@ -196,7 +221,12 @@ async function confirm(request: FastifyRequest, reply: FastifyReply) {
   if (!state.ok) return refusal(reply, state);
   const run = state.body.run;
   if (!run || run.id !== parsed.data.runId || run.action !== 'disable') throw new ApiError(409, 'Conflict', 'That run is not waiting for a sign-in');
-  if (requestOrigin(request) !== originOf(run.publicUrl)) throw new ApiError(403, 'Forbidden', `Sign in at ${run.publicUrl} to confirm`);
+  const switched = run.steps.find((s) => s.id === 'switch')?.finishedAt;
+  if (!switched) throw new ApiError(409, 'Conflict', 'That run is not waiting for a sign-in');
+  const from = originOf(request.headers.origin ?? '');
+  if (from === null || from !== originOf(run.publicUrl) || !(await newBrowserSignIn(request, switched))) {
+    throw new ApiError(403, 'Sign in again', `Sign in again at ${run.publicUrl}`);
+  }
   const res = await callUpdater<{ run: TunnelRun }>(base, 'POST', '/v1/tunnel/confirm', { runId: run.id });
   if (!res.ok) return refusal(reply, res);
   request.log.info({ event: 'tunnel.confirm', userId: user.id, runId: run.id }, 'tunnel turn-off confirmed');

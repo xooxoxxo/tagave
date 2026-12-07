@@ -4,7 +4,9 @@
  * from the app container with a fresh nonce and checks the answer against
  * its own HMAC. Another tagave, or a Cloudflare Access page, cannot give it.
  *
- * Public (the updater's probe has no session), limited per client address.
+ * Public (the updater's probe has no session), limited to 60 a minute per
+ * client address: the probe asks every few seconds while it waits, and
+ * everything through one proxy can share an address.
  * The answer is an HMAC of the nonce only: it gives away nothing about
  * APP_SECRET.
  */
@@ -14,7 +16,7 @@ import { ApiError } from '../../middleware/errorHandler.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 
 const NONCE_RE = /^[0-9a-f]{32}$/;
-const limit = new RateLimiter(10, 60_000);
+const limit = new RateLimiter(60, 60_000);
 
 export function resetTunnelProofLimit(): void {
   limit.reset();
