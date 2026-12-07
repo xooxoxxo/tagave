@@ -539,9 +539,108 @@ RELEASE_DIR=""      # temp folder with the checked manifest and signature
 RELEASE_VERSION=""  # the version they are for
 RELEASE_WHY=""      # why they could not be checked
 
+# The updater's cross-process lock, .updater/repair.lock, held by enable-tunnel
+# and disable-tunnel as a tunnel run: the same body and rules as
+# packages/updater/src/repair-lock.ts (written again every 20 s; not written
+# for 90 s, or its file not changed for that long when the body cannot be
+# read, it was left behind and is taken over).
+TUNNEL_LOCK=""        # the lock file while this run holds it
+TUNNEL_LOCK_TOKEN=""
+TUNNEL_LOCK_BEAT=""   # process that writes the time again
+
+# lock_field FILE KEY: KEY in the lock's body, empty when it cannot be read.
+lock_field() { sed -n 's/.*"'"$2"'":"\([^"]*\)".*/\1/p' "$1" 2>/dev/null || true; }
+
+# lock_body TOKEN: always the same length for one TOKEN, so it can be written in place.
+lock_body() { printf '{"token":"%s","holder":"tunnel","at":"%s"}' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+
+# lock_live FILE: somebody holds the lock FILE (BSD date and GNU stat first: each fails cleanly on the other).
+lock_live() {
+  local at="" seconds
+  [ -e "$1" ] || return 1
+  at="$(lock_field "$1" at)"
+  at="${at%%.*}"
+  at="${at%Z}Z"
+  seconds="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$at" +%s 2>/dev/null || date -u -d "$at" +%s 2>/dev/null \
+    || stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || date +%s)"
+  [ $(($(date +%s) - seconds)) -lt 90 ]
+}
+
+# lock_id FILE: which file is there, and when it was last written.
+lock_id() { stat -c '%i %Y' "$1" 2>/dev/null || stat -f '%i %m' "$1" 2>/dev/null || true; }
+
+# tunnel_lock: takes the lock for the rest of this run, or stops before any change.
+tunnel_lock() {
+  local dir="$INSTALL_DIR/.updater" lock token seen holder tries=0
+  lock="$dir/repair.lock"
+  token="install-$$-$RANDOM$RANDOM"
+  if [ ! -d "$dir" ]; then
+    (umask 077; mkdir "$dir") || die "could not make $dir. Nothing changed; run this again with sudo."
+    [ "$(id -u)" != 0 ] || chown "$(file_owner "$INSTALL_DIR")" "$dir" || true
+  fi
+  # noclobber: the file is created only when there is none.
+  until (umask 077; set -C; lock_body "$token" >"$lock") 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 4 ] || die "could not write $lock. Nothing changed; check the disk space, or run this again with sudo."
+    seen="$(lock_id "$lock")"
+    if lock_live "$lock"; then
+      holder="$(lock_field "$lock" holder)"
+      case "$holder" in
+        tunnel) holder="The tunnel is being changed" ;;
+        module) holder="A module is being turned on or off" ;;
+        *) holder="A repair is running" ;;
+      esac
+      die "$holder on this install. Nothing changed. Wait until it is done, then run this again (Settings > Remote access shows a tunnel run; a turn-off waits up to 10 minutes for a sign-in). One that was cut off lets go after 90 seconds."
+    fi
+    # Left behind: removed only while it is still the file that looked stale.
+    if [ -n "$seen" ] && [ "$seen" = "$(lock_id "$lock")" ]; then rm -f "$lock" || true; fi
+  done
+  TUNNEL_LOCK="$lock"
+  TUNNEL_LOCK_TOKEN="$token"
+  # Ends with this run ($$ is the installer here too), or once the lock is no longer ours.
+  (
+    trap - EXIT
+    while sleep 20 && kill -0 "$$" && [ "$(lock_field "$lock" token)" = "$token" ]; do lock_body "$token" 1<>"$lock"; done
+  ) </dev/null >/dev/null 2>&1 &
+  TUNNEL_LOCK_BEAT=$!
+}
+
+# tunnel_unlock: lets go of the lock when this run holds it (on every exit).
+tunnel_unlock() {
+  [ -n "$TUNNEL_LOCK" ] || return 0
+  { kill "$TUNNEL_LOCK_BEAT" && wait "$TUNNEL_LOCK_BEAT"; } 2>/dev/null || true
+  [ "$(lock_field "$TUNNEL_LOCK" token)" != "$TUNNEL_LOCK_TOKEN" ] || rm -f "$TUNNEL_LOCK" || true
+  TUNNEL_LOCK=""
+}
+
+# tunnel_run_saved: .updater/tunnel.json says a tunnel run is running.
+tunnel_run_saved() { grep -q '^  "status": "running"' "$INSTALL_DIR/.updater/tunnel.json" 2>/dev/null; }
+
+# refuse_cut_off_tunnel: the updater died in a tunnel run and puts the whole
+# old .env back from its snapshot when it starts, over anything written now.
+refuse_cut_off_tunnel() {
+  if tunnel_run_saved && [ -e "$INSTALL_DIR/.updater/tunnel-snapshot.json" ]; then
+    die "A tunnel change was cut off and is not put back yet. Nothing changed. Start the updater (cd $INSTALL_DIR && docker compose up -d updater) and wait a few minutes, or turn the tunnel off: ./install-tagave.sh disable-tunnel. Then run this again."
+  fi
+}
+
+# refuse_tunnel_run: for update, which takes no lock itself (its one-off
+# containers do): stops while a tunnel run writes .env, or a cut-off one waits.
+refuse_tunnel_run() {
+  local lock="$INSTALL_DIR/.updater/repair.lock" holder
+  if lock_live "$lock"; then
+    holder="$(lock_field "$lock" holder)"
+    if [ "$holder" = tunnel ] || { [ -z "$holder" ] && tunnel_run_saved; }; then
+      die "The tunnel is being changed on this install. Nothing changed. Wait until it is done (Settings > Remote access shows it; a turn-off waits up to 10 minutes for a sign-in), then run this again."
+    fi
+  fi
+  refuse_cut_off_tunnel
+}
+
 cleanup_temps() {
   [ -z "${MANIFEST_ERR_FILE:-}" ] || rm -f "$MANIFEST_ERR_FILE"
   [ -z "${RELEASE_DIR:-}" ] || rm -rf "$RELEASE_DIR"
+  tunnel_unlock
 }
 trap cleanup_temps EXIT
 
@@ -2747,6 +2846,7 @@ run_update() {
   say "${C_BOLD}tagave update${C_OFF}"
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
   load_install
+  [ "$DRY_RUN" = "1" ] || refuse_tunnel_run
   check_docker
   MANIFEST_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/tagave-manifest.XXXXXX")"
   trap cleanup_temps EXIT
@@ -2810,6 +2910,7 @@ update_app_computer() {
     return 0
   fi
   confirm "Update to $TARGET now?"
+  refuse_tunnel_run # one may have begun while this waited for an answer
 
   step "Backing up"
   save_configuration
@@ -3430,8 +3531,10 @@ run_enable_tunnel() {
   say "${C_BOLD}tagave: serve it through a Cloudflare Tunnel${C_OFF}"
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
   load_install
-  migrate_install_env
   [ "$ROLE" != "files" ] || die "this computer runs only the file worker; run enable-tunnel on the app computer"
+  tunnel_lock
+  refuse_cut_off_tunnel
+  migrate_install_env
   env_file="$INSTALL_DIR/.env"
   token_file="$INSTALL_DIR/secrets/tunnel-token"
   check_docker
@@ -3493,7 +3596,7 @@ run_enable_tunnel() {
     bind="127.0.0.1"
   fi
   if [ "$KEEP_PLAYER_PORT" = "1" ]; then
-    case "$bind" in 127.0.0.1|localhost|::1) bind="" ;; esac
+    case "$bind" in 127.0.0.1|localhost|::1|'[::1]') bind="" ;; esac
   fi
   if [ "$KEEP_PLAYER_PORT" != "1" ] && [ -n "$TTY" ] && has_player_profile "$env_file"; then
     if [ "$bind" = "127.0.0.1" ]; then
@@ -3603,13 +3706,28 @@ run_enable_tunnel() {
   [ -z "$(pending_setup_code)" ] || say "  Setup pending: ./install-tagave.sh status shows the setup code"
 }
 
+# retire_tunnel_run TOKEN_FILE: deletes what a tunnel run from Settings kept to
+# put back later, the snapshot last. A backup that is the only token left (a
+# swap cut off halfway) becomes the token again, unless --delete-data.
+retire_tunnel_run() {
+  local bak="$INSTALL_DIR/secrets/.tunnel-token.bak"
+  if [ ! -f "$1" ] && [ "$DELETE_DATA" != "1" ] && [ -f "$bak" ]; then
+    mv "$bak" "$1" || return 1
+  fi
+  rm -f "$bak" "$INSTALL_DIR/secrets/.tunnel-token.new" || return 1
+  rm -f "$INSTALL_DIR/.updater/tunnel-snapshot.json"
+}
+
 # Removes cloudflared and turns the profile off. PUBLIC_URL stays (the owner
 # picks the next address), and so does the token file unless --delete-data.
+# Also the way out after a tunnel run from Settings that was cut off or could
+# not be rolled back: what it left to put back later goes.
 run_disable_tunnel() {
   local env_file token_file profiles public_url bind
   say "${C_BOLD}tagave: remove the Cloudflare Tunnel${C_OFF}"
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
   load_install
+  tunnel_lock
   migrate_install_env
   env_file="$INSTALL_DIR/.env"
   token_file="$INSTALL_DIR/secrets/tunnel-token"
@@ -3625,6 +3743,9 @@ run_disable_tunnel() {
   set_env_key "$env_file" COMPOSE_PROFILES "$profiles"
   set_env_key "$env_file" TAGAVE_TUNNEL_URL ""
   ok "COMPOSE_PROFILES=$profiles; TAGAVE_TUNNEL_URL cleared"
+  # From here an updater that starts must not put an older .env or token back.
+  retire_tunnel_run "$token_file" \
+    || die "could not delete what an earlier tunnel run left in $INSTALL_DIR/secrets and $INSTALL_DIR/.updater (see above). Run this again with sudo."
   validate_compose
   public_url="$(env_get PUBLIC_URL "$env_file")"
   say "  PUBLIC_URL stays $public_url, unchanged: tagave answers there only while a tunnel"

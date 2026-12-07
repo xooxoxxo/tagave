@@ -974,6 +974,108 @@ case ",$(env_value COMPOSE_PROFILES "$work/tun-live/.env")," in *,tunnel,*) fail
 [ ! -e "$work/tun-live/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token"
 pass "disable-tunnel changes nothing unless cloudflared is gone (also one the compose files no longer declare), and removes it otherwise"
 
+# --- .updater/repair.lock (packages/updater/src/repair-lock.ts) around enable-tunnel and disable-tunnel
+# lock_file DIR HOLDER AGE: a lock as the updater writes it, last beaten AGE seconds ago.
+lock_file() {
+  mkdir -p "$1/.updater"
+  python3 - "$1/.updater/repair.lock" "$2" "$3" <<'PY'
+import datetime, json, os, sys
+at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=int(sys.argv[3]))
+body = {"token": "t0", "holder": sys.argv[2], "at": at.strftime("%Y-%m-%dT%H:%M:%S.123Z")}
+with open(sys.argv[1], "w") as f:
+    f.write(json.dumps(body, separators=(",", ":")) if sys.argv[2] != "unreadable" else "{")
+os.utime(sys.argv[1], (at.timestamp(), at.timestamp()))
+PY
+}
+# cut_off DIR STATUS: a tunnel run saved with STATUS, its snapshot and token files left.
+cut_off() {
+  mkdir -p "$1/.updater" "$1/secrets"
+  printf '{\n  "id": "r1",\n  "kind": "tunnel",\n  "status": "%s",\n  "steps": [\n    {\n      "status": "running"\n    }\n  ]\n}\n' "$2" >"$1/.updater/tunnel.json"
+  printf '{"runId":"r1"}\n' >"$1/.updater/tunnel-snapshot.json"
+  printf 'new\n' >"$1/secrets/.tunnel-token.new"
+  printf 'old\n' >"$1/secrets/.tunnel-token.bak"
+}
+# A docker that notes the lock it is called under, then goes on to the stand-in.
+mkdir -p "$work/lockbin"
+# shellcheck disable=SC2016 # the stand-in script must keep its variables literal
+printf '#!/bin/sh\ncat "$LOCK_DIR/.updater/repair.lock" >>"$LOCK_DIR/locks.log" 2>/dev/null || echo none >>"$LOCK_DIR/locks.log"\ncase "$*" in "compose up -d app") sleep "${LOCK_SLEEP:-0}" ;; esac\nexec "$LOCK_NEXT/docker" "$@"\n' >"$work/lockbin/docker"
+chmod +x "$work/lockbin/docker"
+tunlock() {
+  LOCK_DIR="$work/tun-lock" LOCK_NEXT="$work/bin" PATH="$work/lockbin:$work/bin:$work/nonroot:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/tun-docker.log" FAKE_STATE="$work/tun-state" \
+    TAGAVE_TEST_DOCKER_SECURITY=name=seccomp TAGAVE_TEST_TUNNEL_WAIT=2 "$installer" "$@" --dir "$work/tun-lock" --yes </dev/null
+}
+cp -R "$work/tun-case" "$work/tun-lock"
+lock="$work/tun-lock/.updater/repair.lock"
+for cmd in enable-tunnel disable-tunnel; do
+  args=(); [ "$cmd" = disable-tunnel ] || args=("${tunnel_args[@]}")
+  for holder in tunnel module repair heal unreadable; do
+    cp "$work/tun-lock/.env" "$work/tun-lock-env"
+    lock_file "$work/tun-lock" "$holder" 60
+    cp "$lock" "$work/lock-before"
+    : >"$work/tun-docker.log"
+    if tunlock "$cmd" ${args[@]+"${args[@]}"} >"$work/tun-lock.log" 2>&1; then fail "$cmd: went on although a live $holder holds the lock"; fi
+    grep -q 'Nothing changed.*run this again' "$work/tun-lock.log" || { cat "$work/tun-lock.log" >&2; fail "$cmd: a held lock ($holder) does not say what to do"; }
+    cmp -s "$work/tun-lock/.env" "$work/tun-lock-env" || fail "$cmd: changed .env under another's lock ($holder)"
+    cmp -s "$lock" "$work/lock-before" || fail "$cmd: touched another's lock ($holder)"
+    grep -Eq '^(compose.* (up|rm)|rm) ' "$work/tun-docker.log" && fail "$cmd: started or removed something under another's lock ($holder)"
+  done
+  for holder in tunnel unreadable; do
+    lock_file "$work/tun-lock" "$holder" 95
+    : >"$work/tun-lock/locks.log"
+    tunlock "$cmd" ${args[@]+"${args[@]}"} >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "$cmd: a stale lock ($holder) was not taken over"; }
+    grep -qvE '^(\{"token":"[^"]+","holder":"tunnel","at":"[0-9-]+T[0-9:]+Z"\})+$' "$work/tun-lock/locks.log" && { cat "$work/tun-lock/locks.log" >&2; fail "$cmd: docker ran without this command's lock"; }
+    grep -q '"token":"t0"' "$work/tun-lock/locks.log" && fail "$cmd: ran under the stale lock"
+    [ ! -e "$lock" ] || fail "$cmd: left its lock behind"
+    grep -q 'Terminated' "$work/tun-lock.log" && fail "$cmd: prints about its heartbeat"
+  done
+done
+# Released when the command fails, and when it is stopped.
+if FAKE_UNHEALTHY=app tunlock enable-tunnel "${tunnel_args[@]}" >"$work/tun-lock.log" 2>&1; then fail "enable-tunnel: went on although the app is not healthy"; fi
+[ ! -e "$lock" ] || fail "enable-tunnel: a failure left the lock"
+for sig in TERM HUP; do
+  # exec: the signal goes to the installer itself
+  LOCK_DIR="$work/tun-lock" LOCK_NEXT="$work/bin" LOCK_SLEEP=3 PATH="$work/lockbin:$work/bin:$work/nonroot:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/tun-docker.log" FAKE_STATE="$work/tun-state" \
+    TAGAVE_TEST_DOCKER_SECURITY=name=seccomp "$installer" disable-tunnel --dir "$work/tun-lock" --yes </dev/null >"$work/tun-lock.log" 2>&1 &
+  pid=$!
+  tries=0
+  while [ ! -e "$lock" ] && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+  [ -e "$lock" ] || fail "disable-tunnel: took no lock"
+  kill -s "$sig" "$pid"
+  if wait "$pid"; then fail "disable-tunnel: went on after SIG$sig"; fi
+  [ ! -e "$lock" ] || fail "disable-tunnel: SIG$sig left the lock"
+done
+pass "enable-tunnel and disable-tunnel hold the updater's lock, refuse a live one, take over a stale one and always let go"
+
+# A cut-off tunnel run: the updater would put its old .env back over enable-tunnel's. disable-tunnel is the way out.
+cut_off "$work/tun-lock" running
+cp "$work/tun-lock/.env" "$work/tun-lock-env"
+if tunlock enable-tunnel "${tunnel_args[@]}" >"$work/tun-lock.log" 2>&1; then fail "enable-tunnel: went on over a cut-off tunnel run"; fi
+grep -q 'cut off.*Nothing changed.*disable-tunnel' "$work/tun-lock.log" || { cat "$work/tun-lock.log" >&2; fail "enable-tunnel: a cut-off run does not name the way out"; }
+cmp -s "$work/tun-lock/.env" "$work/tun-lock-env" || fail "enable-tunnel: changed .env over a cut-off run"
+printf 'kept\n' >"$work/tun-lock/secrets/tunnel-token"
+for status in running rollback_failed; do
+  cut_off "$work/tun-lock" "$status"
+  lock_file "$work/tun-lock" tunnel 95
+  tunlock disable-tunnel >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "disable-tunnel after a run left $status"; }
+  for left in .updater/tunnel-snapshot.json secrets/.tunnel-token.new secrets/.tunnel-token.bak; do
+    [ ! -e "$work/tun-lock/$left" ] || fail "disable-tunnel: left $left of a run left $status"
+  done
+  [ "$(cat "$work/tun-lock/secrets/tunnel-token")" = kept ] || fail "disable-tunnel: changed the saved token ($status)"
+done
+# The only token is the backup (cut off in the middle of the swap): kept, unless the token is to go.
+cut_off "$work/tun-lock" running
+rm -f "$work/tun-lock/secrets/tunnel-token"
+tunlock disable-tunnel >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "disable-tunnel, the token only in its backup"; }
+[ "$(cat "$work/tun-lock/secrets/tunnel-token")" = old ] || fail "disable-tunnel: lost the only token"
+cut_off "$work/tun-lock" running
+tunlock disable-tunnel --delete-data >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "disable-tunnel --delete-data after a cut-off run"; }
+[ -z "$(ls -A "$work/tun-lock/secrets")" ] || fail "disable-tunnel --delete-data: left a token file"
+# A removal that fails keeps them: nothing changed.
+cut_off "$work/tun-lock" running
+if FAKE_TUNNEL_LEFT=1 tunlock disable-tunnel >"$work/tun-lock.log" 2>&1; then fail "disable-tunnel: went on although cloudflared stayed"; fi
+[ -e "$work/tun-lock/.updater/tunnel-snapshot.json" ] || fail "disable-tunnel: retired the snapshot although it changed nothing"
+pass "disable-tunnel retires what a cut-off or failed tunnel run left, and enable-tunnel refuses over a cut-off one"
+
 at_version 0.4.1 --role all --dir "$work/upd" --music "$work/music" >"$work/upd-install.log" 2>&1 \
   || { cat "$work/upd-install.log" >&2; fail "update: install 0.4.1"; }
 printf '0.4.1' >"$work/state/version"
@@ -992,6 +1094,31 @@ grep -q "releases/tag/v0.5.0" "$work/dry.log" || fail "update --dry-run: no rele
 [ "$(env_value TAGAVE_VERSION "$work/upd/.env")" = "0.4.1" ] || fail "update --dry-run changed .env"
 [ ! -d "$work/upd/backups" ] || fail "update --dry-run wrote a backup"
 pass "update --dry-run changes nothing"
+
+# A tunnel run and an update write the same .env (cut_off and lock_file: the tunnel lock tests above).
+cp "$work/upd/.env" "$work/upd-lock-env"
+update_refused() {
+  if fake update --dir "$work/upd" --yes >"$work/upd-lock.log" 2>&1; then fail "update: went on $1"; fi
+  grep -q "$2" "$work/upd-lock.log" || { cat "$work/upd-lock.log" >&2; fail "update: does not say what to do $1"; }
+  cmp -s "$work/upd/.env" "$work/upd-lock-env" || fail "update: changed .env $1"
+  [ ! -d "$work/upd/backups" ] || fail "update: wrote a backup $1"
+}
+lock_file "$work/upd" tunnel 5
+update_refused "while the tunnel is changed" 'Nothing changed.*run this again'
+cut_off "$work/upd" running
+lock_file "$work/upd" unreadable 5
+update_refused "while the tunnel is changed (its lock cannot be read)" 'Nothing changed.*run this again'
+rm -f "$work/upd/.updater/repair.lock"
+update_refused "over a cut-off tunnel run" 'cut off.*Nothing changed.*disable-tunnel'
+# Not refused: a roll back that did not finish is never put back later, and a repair's lock is no tunnel run's.
+cut_off "$work/upd" rollback_failed
+lock_file "$work/upd" repair 5
+cp -R "$work/upd" "$work/upd-lock"
+fake update --dir "$work/upd-lock" --yes >"$work/upd-lock.log" 2>&1 || { cat "$work/upd-lock.log" >&2; fail "update after a tunnel roll back that did not finish"; }
+cmp -s "$work/upd/.updater/repair.lock" "$work/upd-lock/.updater/repair.lock" || fail "update: touched a lock"
+rm -rf "$work/upd/.updater" "$work/upd/secrets" "$work/upd-lock"
+printf '0.4.1' >"$work/state/version"
+pass "update refuses while the tunnel is changed or a cut-off tunnel run waits, not after a failed roll back"
 
 # Dumps from four earlier updates, plus files the pruning must leave alone.
 mkdir -p "$work/upd/backups"
