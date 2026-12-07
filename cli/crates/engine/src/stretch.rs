@@ -16,6 +16,17 @@
 
 use signalsmith_stretch::Stretch as Signalsmith;
 
+thread_local! {
+    static PREROLLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Pre-rolls run on the calling thread so far (for tests: an offline
+/// output renders on the test's own thread).
+#[doc(hidden)]
+pub fn preroll_count() -> u64 {
+    PREROLLS.with(|n| n.get())
+}
+
 /// Output frames one pre-roll pass throws away at most.
 const PASS: usize = 1024;
 
@@ -59,6 +70,7 @@ impl Stretch {
     /// frames from that position on. The next [`process`](Self::process)
     /// output starts with the first of them; feed it the input that follows.
     pub fn preroll(&mut self, input: &[f32], ratio: f64) {
+        PREROLLS.with(|n| n.set(n.get() + 1));
         self.inner.reset();
         let frames = input.len() / 2;
         let seek = self.in_lat.min(frames);

@@ -285,7 +285,7 @@ fn prepare(
         .ok_or_else(|| DecodeError::Unsupported("no time base".into()))?;
     // At least half a second: a deck entering stretch mode takes a pre-roll
     // of up to 0.3 s (`Stretch::preroll_frames` at the top ratio) at once.
-    let capacity = ((read_ahead_s.max(0.5) * out_rate as f32) as usize).max(4096);
+    let capacity = ((read_ahead_s.max(0.5) * out_rate as f32) as usize).max(8192);
     let (src, feeder) = DeckSource::new(capacity, None);
     let manual = manual.unwrap_or_default();
     // The libopus adapter drops the Ogg pre-skip from the first packet by

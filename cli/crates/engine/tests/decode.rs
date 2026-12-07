@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tagave_engine::{
     At, CpalOutput, DeckCmd, DeckId, DeckSource, Engine, EngineEvent, EventRx, OfflineOutput,
-    SourceInfo, Stretch, list_outputs, open_source, supported,
+    SeekControl, SourceInfo, Stretch, list_outputs, open_source, supported,
 };
 
 const RATE: u32 = 48_000;
@@ -225,6 +225,23 @@ fn ramp_wav(rate: u32, frames: u32) -> Vec<u8> {
     w
 }
 
+/// Renders 15 360 frames around a seek stamped at 4800: up to the end of its
+/// ramp-out (5280), then the rest once the decoder has written all of it
+/// for the new position. The offline output stands still meanwhile, so the
+/// result does not depend on how fast the decoder runs.
+fn render_seek(out: &mut OfflineOutput, control: &SeekControl) -> Vec<f32> {
+    let mut buf = out.render(5280);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while control.written() < 15_360 - 5280 {
+        assert!(Instant::now() < deadline, "the decoder stalled");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..20 {
+        buf.extend(out.render(504));
+    }
+    buf
+}
+
 /// Plays a ramp source, seeks to output frame `target` at frame 4800 and
 /// returns the left channel (scaled back to source frames) and the events.
 fn seek_ramp(src_rate: u32) -> (Vec<f64>, Vec<EngineEvent>) {
@@ -234,6 +251,7 @@ fn seek_ramp(src_rate: u32) -> (Vec<f64>, Vec<EngineEvent>) {
     let (src, info) = open_source(Box::new(Cursor::new(wav)), "wav", RATE, 4.0).unwrap();
     assert_eq!(info.rate, src_rate);
     wait_ready(&src, 20_000);
+    let control = src.control();
     engine.load(DeckId::A, src).unwrap();
     engine
         .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
@@ -241,13 +259,7 @@ fn seek_ramp(src_rate: u32) -> (Vec<f64>, Vec<EngineEvent>) {
     engine
         .send(DeckId::A, At::Sample(4800), DeckCmd::Seek { frame: 60_000 })
         .unwrap();
-    let mut buf = Vec::new();
-    // Roughly real time (512 frames are 10.7 ms): the decoder refills
-    // after the seek while the deck ramps out; debug builds resample slowly.
-    for _ in 0..30 {
-        buf.extend(out.render(512));
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let buf = render_seek(&mut out, &control);
     let l = left(&buf)
         .iter()
         .map(|&v| f64::from(v) * 100_000.0)
@@ -474,6 +486,7 @@ fn seek_error_profile(name: &str) -> Vec<f64> {
     let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
     let (src, _) = open_with(name, RATE, 4.0);
     wait_ready(&src, 47_000);
+    let control = src.control();
     engine.load(DeckId::A, src).unwrap();
     engine
         .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
@@ -481,11 +494,7 @@ fn seek_error_profile(name: &str) -> Vec<f64> {
     engine
         .send(DeckId::A, At::Sample(4800), DeckCmd::Seek { frame: 24_000 })
         .unwrap();
-    let mut buf = Vec::new();
-    for _ in 0..30 {
-        buf.extend(out.render(512));
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let buf = render_seek(&mut out, &control);
     let l = left(&buf);
     // Where source frame 24 000 played, from the last position event.
     let (frame, at) = drain(&mut events)
@@ -720,16 +729,70 @@ fn rate_change_and_back_is_continuous() {
     assert!(worst <= 60.0, "ramp step off by {worst} frames");
 
     // Sine channel: no click and no hole at either switch. The largest
-    // sample step stays within 5% of the sine's own; the level (480-frame
+    // sample step stays within 10% of the sine's own at 1.0 (at 1.05 the
+    // sine plays 5% fast, so its own steps grow 5%); the level (480-frame
     // RMS) stays within 2 dB.
     let own = max_step(&r[2_000..10_000]);
     let level = rms(&r[2_000..10_000]);
     for at in [12_000usize, 36_000] {
         let step = max_step(&r[at - 512..at + 1024]);
-        assert!(step <= own * 1.05, "step {step} at {at} vs {own}");
+        assert!(step <= own * 1.1, "step {step} at {at} vs {own}");
         for w in (at - 480..at + 1024).step_by(48) {
             let db = 20.0 * (rms(&r[w..w + 480]) / level).log10();
             assert!(db.abs() <= 2.0, "level {db:.2} dB at {w}");
+        }
+    }
+}
+
+#[test]
+fn toggling_the_rate_mid_fade_reverses_it_smoothly() {
+    // About 24 000 frames at 1.05, long enough for the stretched phase to drift
+    // from the source's. Then 1.0 (a 256-frame fade to direct), either left
+    // alone or turned around by 1.05 and then 1.0 again while it runs. The
+    // weight must turn from where it is, and direct output must take over
+    // from a fractional audible frame (.6 at each start) without a jump.
+    // Left and right are 440 Hz in quadrature, and the starts fall on four
+    // phases of the 109-frame cycle, so a jump of either sign shows.
+    let toggles = [
+        &[][..],
+        &[(100, 1.05), (140, 1.0)],
+        &[(200, 1.05), (220, 1.0)],
+    ];
+    for (toggles, base) in toggles
+        .into_iter()
+        .flat_map(|t| [36_012, 36_032, 36_072, 36_092].map(|b| (t, b)))
+    {
+        let mut out = OfflineOutput::new(RATE);
+        let (engine, _events) = Engine::new(Box::new(out.clone())).unwrap();
+        let wave = |i: u32| {
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU * 440.0 / 48_000.0).sin_cos();
+            (s as f32 * 0.5, c as f32 * 0.5)
+        };
+        load_wav(&engine, DeckId::A, wav_of(RATE, 2 * RATE, wave));
+        engine
+            .send(DeckId::A, At::Sample(0), DeckCmd::Start { ramp: false })
+            .unwrap();
+        engine
+            .send(DeckId::A, At::Sample(12_000), DeckCmd::Rate { ratio: 1.05 })
+            .unwrap();
+        for &(after, ratio) in [(0, 1.0)].iter().chain(toggles) {
+            engine
+                .send(DeckId::A, At::Sample(base + after), DeckCmd::Rate { ratio })
+                .unwrap();
+        }
+        let mut buf = Vec::new();
+        for _ in 0..80 {
+            buf.extend(out.render(512));
+        }
+        let r: Vec<f32> = buf.iter().skip(1).step_by(2).copied().collect();
+        for s in [left(&buf), r] {
+            // The bound is the steady state at 1.05, plus 10% for the fade.
+            let own = max_step(&s[20_000..34_000]);
+            let step = max_step(&s[35_900..37_000]);
+            assert!(
+                step <= own * 1.1,
+                "{base} {toggles:?}: step {step} vs steady {own}"
+            );
         }
     }
 }

@@ -80,6 +80,8 @@ pub use decode::{DecodeError, SourceInfo, open_source, supported};
 pub use events::{EngineEvent, EventRx};
 pub use output::{ErrorTx, OfflineOutput, Output, OutputError, RenderFn};
 pub use stretch::Stretch;
+#[doc(hidden)]
+pub use stretch::preroll_count;
 pub use time::{At, SampleTime};
 
 use command::{Msg, Op, Target};

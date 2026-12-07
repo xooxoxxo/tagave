@@ -124,6 +124,8 @@ pub(crate) struct Mark {
 struct SeekState {
     generation: u64,
     frame: u64,
+    /// Frames written for `generation`.
+    written: u64,
     /// A feeder parked in [`SourceFeeder::wait_for_seek`].
     waiter: Option<std::thread::Thread>,
 }
@@ -143,6 +145,7 @@ impl SeekControl {
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         s.generation += 1;
         s.frame = frame;
+        s.written = 0;
         if let Some(t) = &s.waiter {
             t.unpark();
         }
@@ -152,6 +155,13 @@ impl SeekControl {
     /// The newest generation requested.
     pub fn generation(&self) -> u64 {
         self.current().0
+    }
+
+    /// Frames the feeder has written for the newest generation, played or
+    /// not.
+    pub fn written(&self) -> u64 {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.written
     }
 
     /// (generation, frame) of the newest seek.
@@ -295,6 +305,10 @@ impl SourceFeeder {
         // Cannot fail: free_frames() checked the room.
         let _ = self.samples.push_entire_slice(&interleaved[..n * 2]);
         self.position += n as u64;
+        let mut s = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.generation == self.generation {
+            s.written += n as u64;
+        }
         n
     }
 
@@ -645,6 +659,10 @@ struct Flow {
     zeros_left: usize,
     flushed: bool,
     tail_pos: usize,
+    /// The stretcher ran dry and rewound: an underrun until it primes
+    /// again, which needs new frames in the ring (the history alone would
+    /// only replay what was just taken).
+    refill: bool,
     /// Crossfade frames left, and its direction.
     fade_left: usize,
     fade_to_direct: bool,
@@ -836,16 +854,22 @@ impl Deck {
                     f.primed = false;
                     f.bridge = true;
                 } else if f.fade_to_direct {
-                    f.fade_left = 0;
+                    // Turn the fade around from its current weight.
+                    f.fade_left = FADE - f.fade_left;
                     f.fade_to_direct = false;
                 }
             } else if f.stretching {
                 if f.primed {
-                    f.fade_left = FADE;
-                    f.fade_to_direct = true;
+                    if !f.fade_to_direct {
+                        // From the weight of a fade in still running (0
+                        // left: fully stretched, a whole fade back).
+                        f.fade_left = FADE - f.fade_left;
+                        f.fade_to_direct = true;
+                    }
                 } else {
                     f.stretching = false;
                     f.bridge = false;
+                    f.refill = false;
                 }
             }
         } else {
@@ -864,6 +888,7 @@ impl Deck {
             f.stretching = ratio != 1.0;
             f.primed = false;
             f.bridge = false;
+            f.refill = false;
         }
         f.fade_left = 0;
         f.fade_to_direct = false;
@@ -1015,7 +1040,9 @@ impl Deck {
             }
             if got < m && !end && priming {
                 self.gap = true;
-            } else if got < m && !end && self.reader.acked {
+            } else if (got < m || self.flow.refill) && !end && self.reader.acked {
+                // `refill`: the stretcher ran dry in this block (its output
+                // is still whole) or is waiting for new frames since.
                 if !self.underrun {
                     self.underrun = true;
                     ctx.emit(EngineEvent::Underrun { deck: self.id });
@@ -1124,9 +1151,20 @@ fn to_direct(f: &mut Flow, reader: &Reader, src: Option<&mut LoadedSource>) {
 }
 
 /// True when a pre-roll's worth of frames can be taken now: the history to
-/// replay plus the ring hold it, or the source ends before it.
+/// replay plus the ring hold it, or the source ends before it. After a dry
+/// rewind (`refill`) the ring must hold new frames: the rest of the
+/// pre-roll beyond the history, plus a block's input.
 fn can_prime(f: &Flow, reader: &mut Reader, src: &mut DeckSource, frames: usize) -> bool {
-    if f.replay + src.samples.slots() / 2 >= frames || reader.at_end {
+    let ring = src.samples.slots() / 2;
+    let mut want = frames.saturating_sub(f.replay);
+    if f.refill {
+        // Also a block's input beyond the pre-roll, so a trickling feeder
+        // does not pre-roll, run dry and rewind every block; but never more
+        // than a small ring can reach.
+        let half = src.samples.buffer().capacity() / 4;
+        want = (want + STRETCH_IN_FRAMES).min(half.max(want)).max(1);
+    }
+    if ring >= want || reader.at_end {
         return true;
     }
     if let Some(t) = src.total_frames
@@ -1183,6 +1221,7 @@ fn fill(
             pre[got * 2..].fill(0.0);
             src.stretch.preroll(pre, ratio);
             f.primed = true;
+            f.refill = false;
             f.frac = 0.0;
             if end {
                 start_tail(f, reader, src, d - got);
@@ -1193,7 +1232,9 @@ fn fill(
                 f.fade_to_direct = false;
             }
         } else if !f.bridge {
-            return (0, false, true);
+            // Waiting for the first pre-roll is not an underrun; waiting for
+            // new frames after the stretcher ran dry is.
+            return (0, false, !f.refill);
         }
     }
     if !f.stretching || !f.primed {
@@ -1209,10 +1250,10 @@ fn fill(
         );
         return (got, end, false);
     }
-    let first = f.heard.round().max(0.0) as u64;
+    let first = f.heard;
     let (got, end) = stretched(f, reader, src, seg, m, ratio, ctx, deck);
     if f.fade_left > 0 || f.fade_to_direct {
-        crossfade(f, reader, src, seg, got, first);
+        crossfade(f, reader, src, seg, got, first, ratio);
     }
     if f.fade_to_direct && f.fade_left == 0 && !end {
         to_direct(f, reader, Some(src));
@@ -1270,6 +1311,7 @@ fn stretched(
             f.replay = (reader.position.saturating_sub(heard) as usize).min(src.hist.len);
             f.primed = false;
             f.bridge = false;
+            f.refill = true;
             f.fade_left = 0;
             src.stretch.reset();
         }
@@ -1315,16 +1357,28 @@ fn stretched(
     }
 }
 
-/// Mixes direct output (from the history, from source frame `first`) with
-/// the stretched output in `seg` over the running crossfade.
+/// Mixes direct output (from the history, from source frame `first` on at
+/// `ratio` frames per output frame, so it follows the audible frame
+/// exactly) with the stretched output in `seg` over the running crossfade.
+/// A fade to direct also slides the audible frame onto a whole frame, where
+/// direct output takes over.
 fn crossfade(
     f: &mut Flow,
     reader: &Reader,
     src: &LoadedSource,
     seg: &mut [f32],
     n: usize,
-    first: u64,
+    first: f64,
+    ratio: f64,
 ) {
+    let left = f.fade_left.max(1) as f64;
+    let off = if f.fade_to_direct {
+        first.round() - first
+    } else {
+        0.0
+    };
+    let slide = |k: usize| off * (k as f64 / left).min(1.0);
+    f.heard += slide(n);
     for (k, frame) in seg.as_chunks_mut::<2>().0[..n].iter_mut().enumerate() {
         let w = if f.fade_left == 0 {
             1.0
@@ -1333,8 +1387,15 @@ fn crossfade(
         };
         // The stretched weight rises into stretch mode, falls out of it.
         let ws = if f.fade_to_direct { 1.0 - w } else { w };
-        let back = reader.position.saturating_sub(first + k as u64) as usize;
-        let d = src.hist.frame(back).unwrap_or(*frame);
+        let p = (first + k as f64 * ratio + slide(k)).max(0.0);
+        let i = p.floor();
+        let t = (p - i) as f32;
+        let back = reader.position.saturating_sub(i as u64) as usize;
+        let d = match (src.hist.frame(back), src.hist.frame(back.saturating_sub(1))) {
+            (Some(a), Some(b)) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+            (Some(a), None) => a,
+            _ => *frame,
+        };
         frame[0] = frame[0] * ws + d[0] * (1.0 - ws);
         frame[1] = frame[1] * ws + d[1] * (1.0 - ws);
         f.fade_left = f.fade_left.saturating_sub(1);

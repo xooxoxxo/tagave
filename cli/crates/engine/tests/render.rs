@@ -1158,3 +1158,89 @@ fn failed_reopen_then_new_rate_reports_changed() {
         }
     );
 }
+
+#[test]
+fn a_dry_stretched_deck_reports_one_underrun_and_waits_for_data() {
+    // At 1.05 the feeder stops writing mid-play. The deck must say so once
+    // (Underrun), stay silent without pre-rolling again on every block, and
+    // play on when the feeder resumes. It starts at 1.5, so at the stall
+    // the history holds more than a pre-roll at 1.05: that alone must not
+    // count as new data.
+    let (engine, mut events, mut out) = engine();
+    let sine = |i: u64| {
+        let v = (i as f32 * std::f32::consts::TAU * 1000.0 / RATE as f32).sin() * 0.5;
+        (v, v)
+    };
+    let (a, mut fa) = source(16_384, None, Box::new(sine));
+    engine.load(DeckId::A, a).unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Rate { ratio: 1.5 })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
+        .unwrap();
+    engine
+        .send(DeckId::A, At::Sample(10_240), DeckCmd::Rate { ratio: 1.05 })
+        .unwrap();
+    let start = tagave_engine::preroll_count();
+    render(&mut out, &mut [&mut fa], 512 * 40, 512);
+    assert_eq!(
+        tagave_engine::preroll_count() - start,
+        1,
+        "one pre-roll to start"
+    );
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Underrun { .. }))
+    );
+
+    // The feeder stalls: the ring (16 384 frames) runs dry within 32 blocks.
+    let dry_from = tagave_engine::preroll_count();
+    let mut buf = vec![0.0f32; 512 * 2];
+    let mut calls = 0;
+    for _ in 0..80 {
+        calls += heap_calls(|| out.render_into(&mut buf));
+    }
+    assert_eq!(calls, 0, "the render callback touched the heap");
+    assert_eq!(
+        tagave_engine::preroll_count() - dry_from,
+        0,
+        "pre-rolled while dry"
+    );
+    assert!(buf.iter().all(|v| *v == 0.0), "silent while dry");
+    let ev = drain(&mut events);
+    let underruns = ev
+        .iter()
+        .filter(|e| matches!(e, EngineEvent::Underrun { deck: DeckId::A }))
+        .count();
+    assert_eq!(underruns, 1, "{ev:?}");
+
+    // A trickle (64 frames a block) is not enough to start again.
+    for _ in 0..20 {
+        let pos = fa.feeder.position();
+        let few: Vec<f32> = (pos..pos + 64).flat_map(|i| [sine(i).0; 2]).collect();
+        assert_eq!(fa.feeder.write(&few), 64);
+        calls += heap_calls(|| out.render_into(&mut buf));
+    }
+    assert_eq!(calls, 0, "the render callback touched the heap");
+    assert_eq!(tagave_engine::preroll_count() - dry_from, 0, "trickle");
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Underrun { .. }))
+    );
+
+    // The feeder resumes: one pre-roll, then sound, and no new underrun.
+    let resumed = tagave_engine::preroll_count();
+    let tail = render(&mut out, &mut [&mut fa], 512 * 40, 512);
+    assert_eq!(tagave_engine::preroll_count() - resumed, 1);
+    let l = left(&tail);
+    let rms = (l[10_240..].iter().map(|v| v * v).sum::<f32>() / (l.len() - 10_240) as f32).sqrt();
+    assert!((rms - 0.354).abs() < 0.05, "rms {rms} after resuming");
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Underrun { .. }))
+    );
+}
