@@ -166,6 +166,8 @@ async function beforeEnd<T>(end: number, p: Promise<T>, late: () => T): Promise<
   }
 }
 
+const TUNNEL_PENDING = 'a tunnel change was cut off and is not put back yet. Start the updater in the install folder (docker compose up -d updater), or run ./install-tagave.sh disable-tunnel there';
+const TUNNEL_UNSAVED = 'could not write .updater/tunnel.json, so nothing was started: check the disk space and the rights of the .updater folder, then try again';
 const LOCK_UNWRITABLE = 'could not write .updater/repair.lock, so nothing was started: check the disk space and the rights of the .updater folder, then try again';
 
 /** Which run holds the one run slot while it starts. */
@@ -465,7 +467,7 @@ export class UpdaterService {
   /**
    * tunnel.json: a run still `running` was cut off (tunnel runs run only in
    * this service). With its snapshot it is put back, or resumed at confirm
-   * when its deadline is still ahead; without one (it never got past
+   * when the sign-in is saved or its deadline is still ahead; without one (it never got past
    * preflight) it fails, as nothing had changed. Never throws.
    */
   private async loadTunnelRun(): Promise<void> {
@@ -481,26 +483,35 @@ export class UpdaterService {
     if (run.status !== 'running') return tidyEndedRun(this.opts.installDir, run);
     const snap = await readTunnelSnapshot(this.opts.installDir);
     if (!snap || snap.runId !== run.id || snap.action !== run.action) {
-      const at = this.now().toISOString();
-      const step = run.steps.find((s) => s.status === 'running');
-      if (step) Object.assign(step, { status: 'failed', finishedAt: at });
-      for (const s of run.steps) if (s.status === 'pending') s.status = 'skipped';
-      Object.assign(run, { status: 'failed', finishedAt: at, confirmBy: null, reason: `${RESTARTED_DURING_TUNNEL}. Press Turn ${run.action === 'disable' ? 'off' : 'on'} again.` });
-      run.log.push({ at, level: 'error', message: 'the updater restarted in the middle of this run' });
-      await this.saveTunnelRun(run).catch(() => undefined);
+      await this.failCutOff(run, `Press Turn ${run.action === 'disable' ? 'off' : 'on'} again.`);
       return;
     }
     const confirm = run.steps.find((s) => s.id === 'confirm');
-    const resume = run.action === 'disable' && confirm?.status === 'running' && !snap.done.includes('confirm')
-      && run.confirmBy !== null && Date.parse(run.confirmBy) > this.now().getTime();
+    const resume = run.action === 'disable' && !snap.done.includes('confirm')
+      && (snap.done.includes('signed in') || (confirm?.status === 'running' && run.confirmBy !== null && Date.parse(run.confirmBy) > this.now().getTime()));
     this.tunnelAction = run.action;
     this.startTunnelActive(this.recoverTunnel(run, snap, resume), null);
   }
 
+  /** A cut-off tunnel run with nothing to put back: failed, `then` after the reason. */
+  private async failCutOff(run: TunnelRun, then: string): Promise<TunnelRun> {
+    const at = this.now().toISOString();
+    const step = run.steps.find((s) => s.status === 'running');
+    if (step) Object.assign(step, { status: 'failed', finishedAt: at });
+    for (const s of run.steps) if (s.status === 'pending') s.status = 'skipped';
+    Object.assign(run, { status: 'failed', finishedAt: at, confirmBy: null, reason: `${RESTARTED_DURING_TUNNEL}. ${then}` });
+    run.log.push({ at, level: 'error', message: 'the updater restarted in the middle of this run' });
+    await this.saveTunnelRun(run).catch(() => undefined);
+    return run;
+  }
+
   /** Puts back (or resumes) a cut-off tunnel run under .updater/repair.lock. */
-  private async recoverTunnel(run: TunnelRun, snap: TunnelSnapshot, resume: boolean): Promise<TunnelRun> {
+  private async recoverTunnel(run: TunnelRun, found: TunnelSnapshot, resume: boolean): Promise<TunnelRun> {
     const release = await this.tunnelLock();
     try {
+      // Read again under the lock: install-tagave.sh disable-tunnel, run meanwhile, took it away.
+      const snap = await readTunnelSnapshot(this.opts.installDir);
+      if (snap?.runId !== found.runId) return await this.failCutOff(run, 'The tunnel was turned off with install-tagave.sh since.');
       if (resume) {
         const op = new TunnelOffOperation(this.tunnelDeps(), run, { deleteToken: snap.deleteToken });
         this.tunnelOp = op;
@@ -740,10 +751,14 @@ export class UpdaterService {
       if (got === null) return { ok: false, status: 503, error: LOCK_UNWRITABLE };
       if (typeof got !== 'function') return this.heldElsewhere(got);
       release = got;
-      if (await this.tunnelCutOff()) {
-        await release();
-        return this.heldElsewhere('tunnel');
-      }
+    } else if ((await this.lock?.heldBy()) === 'tunnel') {
+      // An update takes no lock, but writes the same .env as the installer's tunnel commands.
+      return this.heldElsewhere('tunnel');
+    }
+    const pending = await this.settleTunnel();
+    if (pending) {
+      await release?.();
+      return pending;
     }
     // No await from here on: the checks and the claim are one step. The
     // healer sets attempting() with no await after its busy() (moving())
@@ -790,18 +805,35 @@ export class UpdaterService {
   }
 
   /**
-   * For the installer's one-off, which loads no tunnel run: tunnel.json says
-   * one runs (under 1 h old) though nobody holds the lock. The updater died in
-   * it and puts .env back from its snapshot, so nothing may change .env first.
+   * Before any start, with no tunnel run active here: what the last one left
+   * on disk. Saved as running, with its snapshot: the updater died in it and
+   * puts the whole .env back when it starts (the installer's one-off does
+   * not), so nothing may change .env first, whatever its age. One that ended
+   * here but could not be saved is saved now. An ended run's leftovers go.
    */
-  private async tunnelCutOff(): Promise<boolean> {
-    if (this.tunnelRun) return false;
+  private async settleTunnel(): Promise<RefusedStart | null> {
+    // A recovery that began during this claim's awaits: claim() refuses for it.
+    if (this.tunnelActive) return null;
+    let run: TunnelRun | null;
     try {
-      const run = JSON.parse((await readText(this.tunnelPath)) ?? 'null') as TunnelRun | null;
-      return run?.status === 'running' && this.now().getTime() - Date.parse(run.startedAt) < ELSEWHERE_MS;
+      run = JSON.parse((await readText(this.tunnelPath)) ?? 'null') as TunnelRun | null;
     } catch {
-      return false; /* an unreadable state file is ignored */
+      return null; /* an unreadable state file is ignored */
     }
+    if (!run) return null;
+    if (run.status === 'running') {
+      if ((await readTunnelSnapshot(this.opts.installDir))?.runId !== run.id) return null;
+      const ended = this.tunnelRun;
+      if (ended?.id !== run.id || ended.status === 'running') return { ok: false, status: 409, error: TUNNEL_PENDING };
+      try {
+        await this.saveTunnelRun(ended);
+      } catch {
+        return { ok: false, status: 503, error: TUNNEL_UNSAVED };
+      }
+      run = ended;
+    }
+    await tidyEndedRun(this.opts.installDir, run);
+    return null;
   }
 
   private claimedRefusal(kind: Claim): RefusedStart {
@@ -1413,10 +1445,10 @@ export class UpdaterService {
     return this.withClaim('tunnel', () => this.beginTunnel('disable', publicUrl, { token: null, playerLocalOnly: false, deleteToken }));
   }
 
-  /** The owner signed in at the return address: the run, only while run `runId` waits at confirm. */
-  confirmTunnel(runId: string): TunnelRun | null {
+  /** The owner signed in at the return address: the run, only while run `runId` waits at confirm. Throws when the sign-in cannot be saved. */
+  async confirmTunnel(runId: string): Promise<TunnelRun | null> {
     const op = this.tunnelOp;
-    return op instanceof TunnelOffOperation && op.run.id === runId && op.confirm() ? op.run : null;
+    return op instanceof TunnelOffOperation && op.run.id === runId && (await op.confirm()) ? op.run : null;
   }
 
   private async beginTunnel(action: TunnelRun['action'], publicUrl: string, input: { token: string | null; playerLocalOnly: boolean; deleteToken: boolean }): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
@@ -1671,7 +1703,12 @@ export class UpdaterService {
     if (req.method === 'POST' && path === '/v1/tunnel/confirm') {
       const runId = text('runId');
       if (!runId) return send(400, { error: 'runId is required' });
-      const run = this.confirmTunnel(runId);
+      let run: TunnelRun | null;
+      try {
+        run = await this.confirmTunnel(runId);
+      } catch (err) {
+        return send(503, { error: `the sign-in could not be saved: ${(err as Error).message}` });
+      }
       return run ? send(200, { run }) : send(409, { error: 'that run is not waiting for a sign-in' });
     }
     if (req.method === 'POST' && path === '/v1/release') {

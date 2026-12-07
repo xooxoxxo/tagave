@@ -117,6 +117,18 @@ describe('tunnelOnEnv', () => {
     expect(envGet(tunnelOnEnv('TAGAVE_PLAYER_BIND=\n', { ...o, playerLocalOnly: true }), 'TAGAVE_PLAYER_BIND')).toBe('127.0.0.1');
   });
 
+  it("keeps the player's bind as written unless the choice changes, IPv6 included", () => {
+    const set = (bind: string, playerLocalOnly: boolean) => envGet(tunnelOnEnv(`TAGAVE_PLAYER_BIND=${bind}\n`, { publicUrl: 'https://music.example.com', tunnelUser: '', playerLocalOnly }), 'TAGAVE_PLAYER_BIND');
+    for (const bind of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
+      expect(set(bind, true)).toBe(bind);
+      expect(set(bind, false)).toBe('');
+    }
+    for (const bind of ['', '0.0.0.0', '[::]', '[fd00::10]']) {
+      expect(set(bind, false)).toBe(bind);
+      expect(set(bind, true)).toBe('127.0.0.1');
+    }
+  });
+
   it('normalises the address and refuses one with a path', () => {
     const out = tunnelOnEnv('', { publicUrl: ' HTTPS://Music.Example.com/ ', tunnelUser: '', playerLocalOnly: true });
     expect(envGet(out, 'PUBLIC_URL')).toBe('https://music.example.com');

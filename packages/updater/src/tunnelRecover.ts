@@ -12,28 +12,34 @@
  *   - the token: a pasted token not yet swapped in goes (.tunnel-token.new),
  *     and the old file is as it was (put back from .tunnel-token.bak when a
  *     swap stopped between its renames; its owner and mode as the snapshot
- *     says). A token swapped in while the tunnel was on stays (R4: Cloudflare
+ *     says). A token swapped in while cloudflared ran stays (R4: Cloudflare
  *     may refuse the old one), with the TAGAVE_TUNNEL_USER that can read
- *     it; with the tunnel off before, the old file is put back, or the new
+ *     it; when it did not run before, the old file is put back, or the new
  *     one removed when there was none;
  *   - .env as the snapshot holds it;
- *   - cloudflared recreated when the tunnel was on before (turn on), removed
- *     when it was off; turn off never stopped it before the sign-in;
+ *   - cloudflared recreated when it ran before (turn on), removed when it
+ *     did not, whatever the profile says; turn off never stopped it before
+ *     the sign-in;
  *   - the app (and a player that ran before) brought up on that .env, and the app healthy.
- *   The run ends `rolled_back`, "The updater restarted during the run".
+ *   The run ends `rolled_back`, "The updater restarted during the run", with
+ *   leftChanged when the check connector could not be removed.
+ *
+ * Turn on with its last step done (only the ending was not saved): nothing
+ * is rolled back, the run ends `succeeded`.
  *
  * Turn off after the sign-in: the return address is proven, so it stays.
  *   - .env still had the profile (the stop had not written it), or .env
  *     cannot be read (nothing is inferred from it, and the token is never
- *     deleted on a guess): cloudflared is started again, as a failed stop
- *     does (tunnelOff.ts stopFailed), and the run ends `failed`, naming
- *     disable-tunnel;
+ *     deleted on a guess): cloudflared is started again when it ran before,
+ *     as a failed stop does (tunnelOff.ts stopFailed), and the run ends
+ *     `failed`, naming disable-tunnel;
  *   - .env had lost the profile ('stopped'): only deleting the token was
  *     left; it is done when asked, and the run ends `succeeded`.
  *
- * The snapshot, and .tunnel-token.bak, go after anything but a roll back
- * that did not finish. A turn off waiting at confirm with time left is not
- * recovered here: TunnelOffOperation.resume() waits again.
+ * The snapshot, and .tunnel-token.bak, go once the ending is saved, after
+ * anything but a roll back that did not finish. A turn off waiting at
+ * confirm with time left, or with the sign-in saved, is not recovered here:
+ * TunnelOffOperation.resume() goes on with it.
  */
 import * as nodeFs from 'node:fs/promises';
 import { join } from 'node:path';
@@ -41,7 +47,7 @@ import type { TunnelRun } from '@tagave/shared/tunnel';
 import { readText, writeFileAtomic } from './envFile.js';
 import { withTunnelUser } from './tunnelEnv.js';
 import {
-  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NEW_TOKEN, WAY_OUT, andThen, hasProfile, projectOf, readTunnelSnapshot, tail, type TunnelBaseDeps,
+  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NEW_TOKEN, STAYS_STOPPED, WAY_OUT, checkLeft, hasProfile, projectOf, readTunnelSnapshot, tail, type TunnelBaseDeps,
   type TunnelSnapshot,
 } from './tunnelBase.js';
 
@@ -91,10 +97,15 @@ export class TunnelRecovery extends TunnelRunBase {
     if (onDisk === null) this.log('warn', '.env cannot be read: the stop is not taken as done');
     const stopped = this.run.action === 'disable'
       && (this.snap.done.includes('stopped') || (this.snap.done.includes('confirm') && onDisk !== null && !hasProfile(onDisk, 'tunnel')));
-    if (cut) this.end(cut.id, stopped ? 'done' : 'failed');
+    const on = this.run.action === 'enable' && this.snap.done.includes('verify');
+    if (cut) this.end(cut.id, stopped || on ? 'done' : 'failed');
     for (const s of this.run.steps) if (s.status === 'pending' && s.id !== 'rollback') s.status = 'skipped';
     try {
-      if (stopped) await this.finishStop();
+      if (on) {
+        this.end('rollback', 'skipped');
+        this.run.status = 'succeeded';
+        this.log('info', `the tunnel is on: tagave answers at ${this.run.publicUrl}`);
+      } else if (stopped) await this.finishStop();
       else if (this.run.action === 'disable' && this.snap.done.includes('confirm')) await this.keepReturnAddress();
       else await this.rollBack();
     } catch (err) {
@@ -106,8 +117,8 @@ export class TunnelRecovery extends TunnelRunBase {
     this.run.confirmBy = null;
     this.run.finishedAt = this.now().toISOString();
     // Saved as ended first: until then a second recovery may need .bak and the snapshot.
-    await this.persist();
-    if (this.run.status === 'rolled_back' && this.run.action === 'enable') {
+    const saved = await this.saveEnd();
+    if (saved && this.run.status !== 'rollback_failed' && this.run.action === 'enable') {
       await unlinkIfThere(this.bakPath).catch((err: Error) => this.log('warn', `could not delete ${TOKEN_BAK}; delete it by hand: ${err.message}`));
     }
     await this.settleSnapshot();
@@ -131,20 +142,21 @@ export class TunnelRecovery extends TunnelRunBase {
   private async keepReturnAddress(): Promise<void> {
     const at = `${RESTARTED_DURING_TUNNEL}. tagave answers at ${this.run.publicUrl}`;
     // A Docker that cannot even be asked reads like one that refused: the reason names the way out.
-    const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']).catch((err: Error) => ({ code: -1, stdout: '', stderr: err.message }));
+    const up = this.ran ? await this.compose(['up', '-d', '--no-deps', 'tunnel']).catch((err: Error) => ({ code: -1, stdout: '', stderr: err.message })) : null;
     this.end('rollback', 'skipped');
     this.run.status = 'failed';
-    this.run.reason = this.scrub(up.code === 0
-      ? `${at}; cloudflared was started again, and .env still has the tunnel profile. ${WAY_OUT}`
+    this.run.reason = this.scrub(up === null
+      ? `${at}; ${STAYS_STOPPED}, and .env still has the tunnel profile. ${WAY_OUT}`
+      : up.code === 0
+      ?`${at}; cloudflared was started again, and .env still has the tunnel profile. ${WAY_OUT}`
       : `${at}; cloudflared could not be started again (${tail(up.stderr, 3)}). ${WAY_OUT}`);
     this.log('warn', `kept ${this.run.publicUrl}: the sign-in there worked`);
   }
 
   // -- roll back -------------------------------------------------------------------
 
-  /** The token as the snapshot says, keeping one that was swapped in while the tunnel was on (R4): true when it kept the new one. */
+  /** The token as the snapshot says, keeping one that was swapped in while cloudflared ran (R4): true when it kept the new one. */
   private async restoreToken(): Promise<boolean> {
-    const wasOn = hasProfile(this.snap.env, 'tunnel');
     const noted = this.snap.done.includes('token swapped')
       // cut off between the swap's renames: done once the .new file is gone and the token is there
       || (this.snap.done.includes('swapping') && !(await exists(this.newPath)) && (await exists(this.tokenPath)));
@@ -158,7 +170,7 @@ export class TunnelRecovery extends TunnelRunBase {
         this.log('info', `put back ${TOKEN_FILE} from ${TOKEN_BAK}`);
       }
       await this.restoreOwner();
-    } else if (wasOn) {
+    } else if (this.ran) {
       this.log('info', `the new token stays in ${TOKEN_FILE} (Cloudflare may refuse the old one already)`);
       return true;
     } else if (this.snap.token.existed) {
@@ -184,29 +196,31 @@ export class TunnelRecovery extends TunnelRunBase {
   private async rollBack(): Promise<void> {
     this.begin('rollback');
     const enable = this.run.action === 'enable';
+    const project = projectOf(this.snap.env);
     let keptNew = false;
+    let left = false;
     try {
       if (enable) {
-        await this.dropCheck(projectOf(this.snap.env));
+        left = (await this.dropCheck(project)) !== null;
         keptNew = await this.restoreToken();
       }
       const back = keptNew ? withTunnelUser(this.snap.env, this.snap.tunnelUser) : this.snap.env;
       await writeFileAtomic(this.envPath, back, false);
       this.log('info', back === this.snap.env ? 'put back .env as it was' : 'put back .env as it was, but for TAGAVE_TUNNEL_USER: it goes with the new token');
       if (enable) {
-        const wasOn = hasProfile(this.snap.env, 'tunnel');
-        const res = wasOn
+        const res = this.ran
           ? await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel'])
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
-        if (res.code !== 0) throw new Error(`docker compose could not ${wasOn ? 'recreate' : 'remove'} cloudflared (${tail(res.stderr, 3)})`);
+        if (res.code !== 0) throw new Error(`docker compose could not ${this.ran ? 'recreate' : 'remove'} cloudflared (${tail(res.stderr, 3)})`);
       }
       this.appRestarted = this.appServices(this.snap);
       await this.restartAppAgain();
-      this.end('rollback', 'done');
+      this.end('rollback', left ? 'failed' : 'done');
       this.run.status = 'rolled_back';
-      this.run.leftChanged = keptNew;
-      this.run.reason = keptNew ? andThen(RESTARTED_DURING_TUNNEL, KEPT_NEW_TOKEN) : RESTARTED_DURING_TUNNEL;
-      this.log('warn', `rolled back: the tunnel is ${hasProfile(this.snap.env, 'tunnel') ? 'on' : 'off'} as before`);
+      this.run.leftChanged = keptNew || left;
+      const extra = [...(keptNew ? [KEPT_NEW_TOKEN] : []), ...(left ? [checkLeft(project)] : [])];
+      this.run.reason = extra.length ? `${RESTARTED_DURING_TUNNEL}. ${extra.join(' ')}` : RESTARTED_DURING_TUNNEL;
+      this.log('warn', `rolled back: the tunnel is ${this.ran ? 'on' : hasProfile(this.snap.env, 'tunnel') ? 'stopped' : 'off'} as before`);
     } catch (err) {
       const message = (err as Error).message;
       this.end('rollback', 'failed');

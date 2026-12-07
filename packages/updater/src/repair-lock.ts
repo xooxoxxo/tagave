@@ -7,6 +7,9 @@
  * each process already keeps its own runs apart (the service's claim, the
  * healer's queue), and this file keeps the processes apart.
  *
+ * install-tagave.sh holds it too, as a tunnel run, for enable-tunnel and
+ * disable-tunnel (tunnel_lock there: the same body and staleness rules).
+ *
  * .updater/repair.lock is created exclusively (O_EXCL) by whoever starts and
  * removed when it ends. The holder writes the time into it again every
  * beatMs. A lock whose time is older than staleMs was left by a process that
@@ -90,6 +93,12 @@ export class RepairLock {
       /* the folder cannot be written: not taken */
     }
     return { ok: false, holder: null };
+  }
+
+  /** Who holds the lock now, without taking it; null when nobody does (or it is stale). */
+  async heldBy(): Promise<LockHolder | null> {
+    const seen = await this.read(this.path);
+    return seen === 'missing' || (await this.stale(seen)) ? null : seen?.holder ?? 'repair';
   }
 
   /** The lock's body; null when it cannot be read as one (half written, or not ours); 'missing' when there is none. */

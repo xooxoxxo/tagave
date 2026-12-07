@@ -74,12 +74,13 @@ export interface TunnelSnapshot {
   token: { existed: boolean; mode: number | null; uid: number | null; gid: number | null };
   /** Turn on: TAGAVE_TUNNEL_USER that can read the new token file ('' or 0:0). */
   tunnelUser: string;
-  /** The services the run may recreate that .env had on before it: app, player, tunnel. */
+  /** Which of app, player and tunnel really ran before the run: a connector the owner had stopped is not started again. */
   running: string[];
   /**
    * The steps the run completed and the points it got past, in order: step
-   * ids, and 'swapping' / 'token swapped' (the token swap began / is done:
-   * the new token stays) and 'stopped' (turn off wrote .env without the profile).
+   * ids, and 'swapping' / 'token swapped' (the token swap began / is done),
+   * 'signed in' (turn off: the sign-in at the return address was taken) and
+   * 'stopped' (turn off wrote .env without the profile).
    */
   done: string[];
   /** The last entry of `done`. */
@@ -140,6 +141,13 @@ export function newTunnelRun(id: string, action: 'enable' | 'disable', publicUrl
   };
 }
 
+/** Appended to the reason of a run whose check connector could not be removed. */
+export const checkLeft = (project: string) =>
+  `The check connector ${checkName(project)} may still run. Remove it with docker rm -f ${checkName(project)}, or turn the tunnel off with ./install-tagave.sh disable-tunnel in the install folder.`;
+
+/** Why a connector that was stopped before the run is not started. */
+export const STAYS_STOPPED = 'cloudflared was stopped before the run and stays so';
+
 export class StepFailed extends Error {}
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -174,6 +182,10 @@ export async function writePrivate(path: string, content: string): Promise<void>
     }
     await nodeFs.chmod(tmp, 0o600);
     await nodeFs.rename(tmp, path);
+    // The rename too outlives a power cut, where the file system can do that.
+    const folder = await nodeFs.open(dirname(path), 'r').catch(() => null);
+    await folder?.sync().catch(() => undefined);
+    await folder?.close().catch(() => undefined);
   } catch (err) {
     await nodeFs.unlink(tmp).catch(() => undefined);
     throw err;
@@ -207,7 +219,9 @@ export abstract class TunnelRunBase {
   private readonly secrets: string[] = [];
   /** The services this run restarted, for the roll back. */
   protected appRestarted: string[] = [];
-  private saving: Promise<void> = Promise.resolve();
+  private saving: Promise<boolean> = Promise.resolve(true);
+  /** The run's ending is in tunnel.json: until then a restart needs the snapshot and the token's backup. */
+  private endSaved = false;
   /** Taken before the run's first change (takeSnapshot); null before. */
   protected snapshot: TunnelSnapshot | null = null;
 
@@ -234,10 +248,17 @@ export abstract class TunnelRunBase {
     return redact(masked);
   }
 
-  protected persist(): Promise<void> {
+  /** True once saved. A failure does not stop the run. */
+  protected persist(): Promise<boolean> {
     const snapshot = structuredClone(this.run);
-    this.saving = this.saving.then(() => this.base.save(snapshot)).catch(() => undefined);
+    this.saving = this.saving.then(() => this.base.save(snapshot)).then(() => true, () => false);
     return this.saving;
+  }
+
+  /** Saves the ended run, once: false while tunnel.json still says it runs (the next start saves it, settleTunnel in server.ts). */
+  protected async saveEnd(): Promise<boolean> {
+    if (!this.endSaved) this.endSaved = this.run.status !== 'running' && (await this.persist());
+    return this.endSaved;
   }
 
   protected log(level: UpdateLogLine['level'], message: string): void {
@@ -298,12 +319,16 @@ export abstract class TunnelRunBase {
     await writePrivate(this.snapshotPath, `${JSON.stringify(this.snapshot, null, 2)}\n`);
   }
 
-  /** Before the run's first change: .env as it is, the token file's mode and owner, what runs. A failure ends the run with nothing changed. */
-  protected async takeSnapshot(env: string, extra: Partial<Pick<TunnelSnapshot, 'deleteToken' | 'tunnelUser'>> = {}): Promise<void> {
-    // The containers themselves, not the profiles: a player the owner stopped stays stopped.
+  /** The services whose containers run (not the profiles: a player the owner stopped stays stopped). */
+  protected async servicesUp(): Promise<string[]> {
     const ps = await this.docker(['compose', 'ps', '--services', '--status', 'running', '--status', 'restarting'], { quiet: true, timeoutMs: 30_000 });
     if (ps.code !== 0) this.fail(`could not read what runs: ${tail(ps.stderr, 3)}`);
-    const up = ps.stdout.split('\n').map((s) => s.trim());
+    return ps.stdout.split('\n').map((s) => s.trim());
+  }
+
+  /** Before the run's first change: .env as it is, the token file's mode and owner, what runs. A failure ends the run with nothing changed. */
+  protected async takeSnapshot(env: string, extra: Partial<Pick<TunnelSnapshot, 'deleteToken' | 'tunnelUser'>> = {}): Promise<void> {
+    const up = await this.servicesUp();
     const st = await nodeFs.stat(this.tokenPath).catch(() => null);
     this.snapshot = {
       runId: this.run.id,
@@ -328,14 +353,24 @@ export abstract class TunnelRunBase {
   /** `point` reached, written down before the run goes on; nothing before the snapshot. */
   protected async note(point: string): Promise<void> {
     if (!this.snapshot) return;
-    this.snapshot.done.push(point);
-    this.snapshot.lastStep = point;
-    await this.writeSnapshot();
+    const before = this.snapshot;
+    this.snapshot = { ...before, done: [...before.done, point], lastStep: point };
+    try {
+      await this.writeSnapshot();
+    } catch (err) {
+      this.snapshot = before;
+      throw err;
+    }
   }
 
-  /** Once the run ended any way but rollback_failed (kept then, for the hand repair): its own snapshot goes, never an earlier run's. */
+  /** cloudflared ran before the run. */
+  protected get ran(): boolean {
+    return this.snapshot?.running.includes('tunnel') ?? false;
+  }
+
+  /** Once the run is saved as ended, any way but rollback_failed (kept then, for the hand repair): its own snapshot goes, never an earlier run's. */
   protected async settleSnapshot(): Promise<void> {
-    if (!this.snapshot || this.run.status === 'running' || this.run.status === 'rollback_failed') return;
+    if (!this.snapshot || this.run.status === 'rollback_failed' || !(await this.saveEnd())) return;
     try {
       await nodeFs.unlink(this.snapshotPath);
     } catch (err) {
@@ -354,15 +389,18 @@ export abstract class TunnelRunBase {
     throw new StepFailed(`could not check for a container named ${name}: ${tail(res.stderr, 3)}`);
   }
 
-  /** The check connector gone, when it is this install's. A failure is told, not thrown: turning the tunnel off removes it too. */
-  protected async dropCheck(project: string): Promise<void> {
+  /** The check connector gone, when it is this install's: null once Docker says so, else why it may still run. Never throws. */
+  protected async dropCheck(project: string): Promise<string | null> {
     const name = checkName(project);
     try {
-      if ((await this.checkOwner(project)) !== 'ours') return;
+      if ((await this.checkOwner(project)) !== 'ours') return null;
       const res = await this.docker(['rm', '-f', name], { timeoutMs: 30_000 });
-      if (res.code !== 0) throw new Error(tail(res.stderr, 3));
+      if ((await this.checkOwner(project)) !== 'ours') return null;
+      throw new Error(tail(res.stderr, 3) || 'it is still there');
     } catch (err) {
-      this.log('warn', `could not remove this install's ${name}; remove it by hand: docker rm -f ${name} (${(err as Error).message})`);
+      const why = (err as Error).message;
+      this.log('warn', `could not remove this install's ${name}; remove it by hand: docker rm -f ${name} (${why})`);
+      return why;
     }
   }
 
@@ -458,7 +496,7 @@ export abstract class TunnelRunBase {
       }
     }
     this.run.finishedAt = this.now().toISOString();
-    await this.persist();
+    await this.saveEnd();
     return this.run;
   }
 }

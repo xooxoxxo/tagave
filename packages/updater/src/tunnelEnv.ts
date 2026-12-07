@@ -72,6 +72,11 @@ export function isOtherTunnel(oldToken: string, newToken: string): boolean {
   return a !== null && b !== null && (a.account !== b.account || a.tunnel !== b.tunnel);
 }
 
+/** The token can be read and names its tunnel. */
+export const namesTunnel = (token: string): boolean => tunnelOfToken(token) !== null;
+
+const LOOPBACK_BINDS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+
 /**
  * merge_origins EXCLUDE LIST... in install-tagave.sh: the origins of the
  * comma-separated lists, once each and in order, lower case, without
@@ -129,16 +134,16 @@ export function tunnelOnEnv(env: string, o: { publicUrl: string; tunnelUser: str
   }
   const origins = mergeOrigins(publicUrl, mergeOrigins(dropOld, envGet(env, 'ALLOWED_ORIGINS') ?? ''), keepOld);
 
-  let bind = envGet(env, 'TAGAVE_PLAYER_BIND') ?? '127.0.0.1';
-  if (o.playerLocalOnly) bind = '127.0.0.1';
-  else if (bind === '127.0.0.1' || bind === 'localhost' || bind === '::1') bind = '';
+  const bind = envGet(env, 'TAGAVE_PLAYER_BIND');
+  const bindIsLocal = bind === null || LOOPBACK_BINDS.includes(bind.trim().toLowerCase());
 
   let out = withTunnelProfile(env);
   out = envSet(out, 'PUBLIC_URL', publicUrl);
   out = envSet(out, 'ALLOWED_ORIGINS', origins);
   out = envSet(out, 'TAGAVE_TUNNEL_URL', TUNNEL_URL);
   out = envSet(out, 'TAGAVE_TUNNEL_USER', o.tunnelUser);
-  out = envSet(out, 'TAGAVE_PLAYER_BIND', bind);
+  // A bind that already is what was chosen stays as written (an IPv6 one too).
+  if (bind === null || bindIsLocal !== o.playerLocalOnly) out = envSet(out, 'TAGAVE_PLAYER_BIND', o.playerLocalOnly ? '127.0.0.1' : '');
   out = envSet(out, 'ALLOW_INSECURE_HTTP', 'false');
   // Only when the tunnel was off, replacing any older value: with it on (the
   // installer's enable-tunnel never writes this key) PUBLIC_URL is a tunnel address.

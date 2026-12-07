@@ -46,6 +46,8 @@ interface FakeOptions {
   check?: 'left' | 'stuck';
   /** `docker compose up tunnel` fails. */
   upTunnelFails?: boolean;
+  /** cloudflared's container exists but is stopped. */
+  tunnelStopped?: boolean;
   /** The player's container is stopped. */
   playerStopped?: boolean;
 }
@@ -55,7 +57,7 @@ function fakeDocker(o: FakeOptions = {}) {
   const calls: Array<{ args: string[]; opts?: RunOptions }> = [];
   let tunnel = !o.absent;
   /** cloudflared runs (it can exist stopped). */
-  let up = !o.absent;
+  let up = !o.absent && !o.tunnelStopped;
   let leftover = o.leftover ?? false;
   let check = o.check !== undefined;
   const docker = async (args: string[], opts?: RunOptions): Promise<CommandResult> => {
@@ -158,7 +160,7 @@ describe('tunnel turn off', () => {
       if (!confirmRunning(op)) return;
       waitingSince ??= t - ms;
       if (confirmAfter !== null && t - waitingSince >= confirmAfter) {
-        for (let i = 0; i < (input.confirmCalls ?? 1); i++) confirms.push(op.confirm());
+        for (let i = 0; i < (input.confirmCalls ?? 1); i++) confirms.push(await op.confirm());
       }
     };
     const deps: TunnelBaseDeps = {
@@ -276,7 +278,7 @@ describe('tunnel turn off', () => {
     expect(l.some((x) => x.includes(' rm ') || x.startsWith('rm '))).toBe(false);
     expect(l.filter((x) => x === 'compose up -d app player')).toHaveLength(2);
     expect(run.confirmBy).toBeNull();
-    expect(op.confirm()).toBe(false);
+    expect(await op.confirm()).toBe(false);
   });
 
   it('disable: a sign-in just before the deadline still stops cloudflared', async () => {
@@ -307,7 +309,7 @@ describe('tunnel turn off', () => {
     const duringRollback: boolean[] = [];
     const health = async () => {
       const op = holder.op!;
-      if (op.run.steps.find((s) => s.id === 'rollback')!.status === 'running') duringRollback.push(op.confirm());
+      if (op.run.steps.find((s) => s.id === 'rollback')!.status === 'running') duringRollback.push(await op.confirm());
       return { ok: true, detail: 'ok' };
     };
     const { op } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null }, health);
@@ -323,16 +325,16 @@ describe('tunnel turn off', () => {
     let duringSwitch: boolean | null = null;
     const holder: { op?: TunnelOffOperation } = {};
     const health = async () => {
-      duringSwitch ??= holder.op!.confirm();
+      duringSwitch ??= await holder.op!.confirm();
       return { ok: true, detail: 'ok' };
     };
     const { op } = start(fake, { deleteToken: false }, health);
     holder.op = op;
-    expect(op.confirm()).toBe(false);
+    expect(await op.confirm()).toBe(false);
     const run = await op.execute();
     expect(run.status).toBe('succeeded');
     expect(duringSwitch).toBe(false);
-    expect(op.confirm()).toBe(false);
+    expect(await op.confirm()).toBe(false);
   });
 
   it('disable: the snapshot is taken before the switch, says confirm and stopped, never holds the token, and goes at the end', async () => {
@@ -357,10 +359,88 @@ describe('tunnel turn off', () => {
     expect((first['done'] as string[]).filter((d) => d !== 'preflight')).toEqual([]);
     expect((await stat(snapPath).catch(() => null))).toBeNull();
     const dones = texts.map((t) => (JSON.parse(t) as { done: string[] }).done);
-    expect(dones.at(-1)).toEqual(['preflight', 'switch', 'confirm', 'stopped', 'stop']);
+    expect(dones.at(-1)).toEqual(['preflight', 'switch', 'signed in', 'confirm', 'stopped', 'stop']);
     // 'stopped' is on disk before the token goes
     expect(dones.some((d) => d.includes('stopped'))).toBe(true);
     for (const t of texts) expect(t).not.toContain(TOKEN);
+  });
+
+  // Codex r2: the page stops asking after a 200, so a 200 must outlive this process
+  it('disable: confirm() answers only once the sign-in is in the snapshot; one that cannot be saved is refused and can be sent again', async () => {
+    const snapPath = join(dir, '.updater', 'tunnel-snapshot.json');
+    const seen: string[][] = [];
+    let first: unknown = null;
+    const holder: { op?: TunnelOffOperation } = {};
+    const { op } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null }, undefined, {
+      sleep: async () => {
+        const text = await readFile(snapPath, 'utf8');
+        if (first === null) {
+          await rm(snapPath);
+          await mkdir(snapPath);
+          first = await holder.op!.confirm().catch((err: unknown) => err);
+          await rm(snapPath, { recursive: true });
+          await writeFile(snapPath, text);
+          return;
+        }
+        expect(await holder.op!.confirm()).toBe(true);
+        seen.push((JSON.parse(await readFile(snapPath, 'utf8')) as { done: string[] }).done);
+      },
+    });
+    holder.op = op;
+    expect((await op.execute()).status).toBe('succeeded');
+    expect(first).toBeInstanceOf(Error);
+    expect(seen).toEqual([['preflight', 'switch', 'signed in']]);
+  });
+
+  it('disable: a sign-in after the deadline, before the wait looks again, is refused', async () => {
+    let t = Date.parse('2026-12-06T10:00:00Z');
+    const holder: { op?: TunnelOffOperation } = {};
+    const answers: boolean[] = [];
+    const { op } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null }, undefined, {
+      now: () => new Date(t),
+      sleep: async () => { t += 10 * 60_000 + 1; answers.push(await holder.op!.confirm()); },
+    });
+    holder.op = op;
+    expect((await op.execute()).status).toBe('rolled_back');
+    expect(answers).toEqual([false]);
+  });
+
+  it('disable: a sign-in taken in time counts though the deadline passes while it is saved', async () => {
+    let t = Date.parse('2026-12-06T10:00:00Z');
+    const holder: { op?: TunnelOffOperation } = {};
+    let answer: Promise<boolean> | null = null;
+    const { op } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null }, undefined, {
+      now: () => new Date(t),
+      sleep: async () => { answer ??= holder.op!.confirm(); t += 11 * 60_000; },
+    });
+    holder.op = op;
+    expect((await op.execute()).status).toBe('succeeded');
+    expect(await answer!).toBe(true);
+  });
+
+  it('disable: resume() with the sign-in saved goes on to the stop, past the deadline too', async () => {
+    const { op, now } = start(fakeDocker(), { deleteToken: false, confirmAfterMs: null });
+    await writeFile(join(dir, '.env'), ENV_ON.replace(/^PUBLIC_URL=.*$/m, `PUBLIC_URL=${BACK}`));
+    op.run.confirmBy = new Date(now().getTime() - 60_000).toISOString();
+    const run = await op.resume({ runId: 'off1', action: 'disable', env: ENV_ON, token: { existed: true, mode: 0o600, uid: 0, gid: 0 }, tunnelUser: '', running: ['app', 'tunnel'], done: ['preflight', 'switch', 'signed in'], lastStep: 'signed in', deleteToken: false });
+    expect(run.status).toBe('succeeded');
+    expect(envGet(await env(), 'COMPOSE_PROFILES')).not.toContain('tunnel');
+  });
+
+  it('disable: a cloudflared the owner had stopped is not started after a failed stop', async () => {
+    const fake = fakeDocker({ tunnelStopped: true, rmFails: true });
+    const run = await turnOff(fake, { deleteToken: false });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toMatch(WAY_OUT_RE);
+    expect(run.reason).not.toContain('started again');
+    expect(fake.lines().some((l) => l.includes('up -d --no-deps tunnel'))).toBe(false);
+    expect(fake.running()).toBe(false);
+  });
+
+  it('disable: the end cannot be saved: the snapshot stays', async () => {
+    const run = await start(fakeDocker(), { deleteToken: false }, undefined, { save: async (r) => { if (r.status !== 'running') throw new Error('ENOSPC'); } }).op.execute();
+    expect(run.status).toBe('succeeded');
+    expect(await stat(join(dir, '.updater', 'tunnel-snapshot.json')).catch(() => null)).not.toBeNull();
   });
 
   it('disable: resume() at confirm after a restart waits until the saved deadline, and confirm() works again', async () => {

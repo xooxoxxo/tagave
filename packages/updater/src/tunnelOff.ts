@@ -40,7 +40,7 @@
  * Right before the switch the run writes .updater/tunnel-snapshot.json
  * (tunnelBase.ts), and each step done after it ('stopped' once .env lost
  * the profile). An updater that restarts while the run waits at confirm,
- * with time left, resumes the wait (resume()); otherwise tunnelRecover.ts
+ * with time left or the sign-in saved, resumes it (resume()); otherwise tunnelRecover.ts
  * puts the install back from the snapshot.
  */
 import * as nodeFs from 'node:fs/promises';
@@ -48,7 +48,7 @@ import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TUNNEL_BACK_ADDRESS_RE, originOf, tunnelOffEnv, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
-import { CHECK_LABEL, TOKEN_BAK, TOKEN_FILE, TunnelRunBase, WAY_OUT, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
+import { CHECK_LABEL, TOKEN_BAK, TOKEN_FILE, STAYS_STOPPED, TunnelRunBase, WAY_OUT, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export interface TunnelOffInput {
   /** Delete secrets/tunnel-token too, once cloudflared is gone. */
@@ -67,8 +67,10 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** No cloudflared of this install is left (the stop checked). */
   private cloudflaredGone = false;
   private envWritten = false;
-  /** Set by confirm() while the run waits at confirm; the wait reads it. */
+  /** Set by confirm() once the sign-in is in the snapshot; the wait reads it. */
   private confirmed = false;
+  /** The sign-in is being written to the snapshot. */
+  private confirming: Promise<void> | null = null;
   /** The stop wrote .env with the profile out (set once the write succeeded). */
   private stopEnvWritten = false;
 
@@ -91,7 +93,8 @@ export class TunnelOffOperation extends TunnelRunBase {
 
   /**
    * Picks the run up again at confirm after the updater restarted (R6): the
-   * run's saved confirmBy still ahead, .env as the switch wrote it, and the
+   * sign-in already in the snapshot (the stop follows at once), or the run's
+   * saved confirmBy still ahead; .env as the switch wrote it, and the
    * snapshot holding .env from before. confirm() works again from here; the
    * stop, the timeout and their endings are the same as in execute().
    */
@@ -99,6 +102,7 @@ export class TunnelOffOperation extends TunnelRunBase {
     this.snapshot = snapshot;
     this.originalEnv = snapshot.env;
     this.envWritten = true;
+    this.confirmed = snapshot.done.includes('signed in');
     await this.maskSavedToken();
     // What the switch restarted, for a roll back.
     this.appRestarted = this.appServices(snapshot);
@@ -117,11 +121,20 @@ export class TunnelOffOperation extends TunnelRunBase {
 
   /**
    * The owner signed in at the return address. True only while the run waits
-   * at confirm (the stop then follows); false before, after, or once it ended.
+   * at confirm, its deadline included, and once the sign-in is in the snapshot,
+   * so a restart goes on to the stop; false before, after, or once it ended.
+   * Throws when the sign-in cannot be saved: the caller may try again.
    */
-  confirm(): boolean {
+  async confirm(): Promise<boolean> {
     if (this.run.status !== 'running' || this.step('confirm').status !== 'running') return false;
-    this.confirmed = true;
+    if (this.confirmed) return true;
+    if (!this.confirming) {
+      if (!(this.now().getTime() <= Date.parse(this.run.confirmBy ?? ''))) return false;
+      this.confirming = this.note('signed in')
+        .then(() => { this.confirmed = true; })
+        .finally(() => { this.confirming = null; });
+    }
+    await this.confirming;
     return true;
   }
 
@@ -192,7 +205,12 @@ export class TunnelOffOperation extends TunnelRunBase {
     await this.persist();
     try {
       while (!this.confirmed) {
-        if (this.now().getTime() >= deadline) this.fail(`Nobody signed in at ${this.run.publicUrl} within 10 minutes`);
+        if (this.now().getTime() >= deadline) {
+          // One taken in time and still being saved counts.
+          await this.confirming?.catch(() => undefined);
+          if (this.confirmed) break;
+          this.fail(`Nobody signed in at ${this.run.publicUrl} within 10 minutes`);
+        }
         await this.sleep(this.base.config.pollMs);
       }
     } finally {
@@ -275,7 +293,7 @@ export class TunnelOffOperation extends TunnelRunBase {
    * A stop failure after the owner signed in at the return address: that
    * address is proven, so .env stays as the switch wrote it (going back to the
    * tunnel's https address could leave no way to sign in). cloudflared is
-   * started again when this run stopped it, so the profile-on .env still holds;
+   * started again when it ran before and this run stopped it, so the profile-on .env still holds;
    * the token is kept. The run ends `failed`. Every ending that leaves the
    * tunnel profile on in .env names the way out (WAY_OUT).
    */
@@ -285,6 +303,8 @@ export class TunnelOffOperation extends TunnelRunBase {
     let reason: string;
     if (this.stopEnvWritten) {
       reason = `${at} and cloudflared is removed, but ${cause}`;
+    } else if (this.tunnelStopped && !this.ran) {
+      reason = `${at}; ${what}. ${STAYS_STOPPED}; .env still has the tunnel profile. ${WAY_OUT}`;
     } else if (this.tunnelStopped) {
       const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
       reason = up.code === 0
@@ -313,7 +333,7 @@ export class TunnelOffOperation extends TunnelRunBase {
       this.end('rollback', 'done');
       this.run.status = 'rolled_back';
       this.run.reason = this.scrub(reason);
-      this.log('warn', 'rolled back: the tunnel is on as before');
+      this.log('warn', `rolled back: the tunnel is ${this.ran ? 'on' : 'stopped'} as before`);
     } catch (err) {
       const message = (err as Error).message;
       this.end('rollback', 'failed');
