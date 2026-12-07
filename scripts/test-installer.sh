@@ -788,7 +788,12 @@ case "$1" in
     exit 0 ;;
   # FAKE_TUNNEL_LEFT=1: a cloudflared container with this install's labels stays
   # listed. FAKE_TUNNEL_ORPHAN=1: one is listed until "docker rm" removes it.
+  # FAKE_TUNNEL_CHECK=1: the updater's check connector is, the same way.
   ps)
+    case "$*" in *label=tagave.updater.tunnel-check=*)
+      if [ "${FAKE_TUNNEL_CHECK:-0}" = 1 ] && [ ! -e "$FAKE_STATE/orphan-removed" ]; then echo fakeid-check; fi
+      exit 0 ;;
+    esac
     case "$*" in *com.docker.compose.service=tunnel*)
       if [ "${FAKE_TUNNEL_LEFT:-0}" = 1 ] || { [ "${FAKE_TUNNEL_ORPHAN:-0}" = 1 ] && [ ! -e "$FAKE_STATE/orphan-removed" ]; }; then
         echo fakeid-orphan
@@ -953,6 +958,12 @@ FAKE_TUNNEL_ORPHAN=1 tunfake disable-tunnel --dir "$work/tun-orphan" --yes --del
   || { cat "$work/tun-orphan-off.log" >&2; fail "disable-tunnel, orphaned cloudflared"; }
 grep -qx 'rm --force fakeid-orphan' "$work/tun-docker.log" || { cat "$work/tun-docker.log" >&2; fail "disable-tunnel: did not remove a cloudflared the compose files no longer declare"; }
 project="$(env_value COMPOSE_PROJECT_NAME "$work/tun-orphan/.env")"
+# a check connector the updater left serves the tunnel too
+rm -f "$work/tun-state/orphan-removed"
+FAKE_TUNNEL_CHECK=1 tunfake disable-tunnel --dir "$work/tun-orphan" --yes >"$work/tun-check-off.log" 2>&1 \
+  || { cat "$work/tun-check-off.log" >&2; fail "disable-tunnel, a check connector left"; }
+grep -qx 'rm --force fakeid-check' "$work/tun-docker.log" || { cat "$work/tun-docker.log" >&2; fail "disable-tunnel: did not remove the updater's check connector"; }
+grep -qF "label=tagave.updater.tunnel-check=$project" "$work/tun-docker.log" || fail "disable-tunnel: did not look for the check connector by this install's project"
 grep -qF "label=com.docker.compose.project=$project" "$work/tun-docker.log" || fail "disable-tunnel: did not look for cloudflared by this install's project label"
 [ ! -e "$work/tun-orphan/secrets/tunnel-token" ] || fail "disable-tunnel --delete-data: kept the token after removing an orphan"
 : >"$work/tun-docker.log"

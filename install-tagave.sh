@@ -3065,12 +3065,14 @@ tunnel_connected() {
 }
 
 # tunnel_containers: ids of this install's cloudflared containers, found by
-# compose's labels, so one an older compose file left behind counts too.
+# compose's labels, so one an older compose file left behind counts too, and a
+# check connector the updater left (packages/updater/src/tunnelBase.ts).
 tunnel_containers() {
   local project
   project="$(env_get COMPOSE_PROJECT_NAME "$INSTALL_DIR/.env")"
   docker ps -a -q --filter "label=com.docker.compose.project=${project:-$PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=tunnel"
+    --filter "label=com.docker.compose.service=tunnel" \
+    && docker ps -a -q --filter "label=tagave.updater.tunnel-check=${project:-$PROJECT_NAME}"
 }
 
 # remove_tunnel_container: stops and removes cloudflared. No container is
