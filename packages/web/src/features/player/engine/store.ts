@@ -244,6 +244,8 @@ export const rt = {
   preloaded: null as PreloadedTrack | null,
   lastRequest: null as LastPlayRequest | null,
   generation: 0,
+  /** plays started on this device (a button here, or a claim sent): a handoff being read gives way to a newer one */
+  plays: 0,
   lastPositionState: 0,
   handoffTimer: null as ReturnType<typeof setTimeout> | null,
   deckOwner: null as DeckOwner | null,

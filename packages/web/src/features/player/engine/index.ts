@@ -103,6 +103,7 @@ export {
   queueRevision,
   mirrorRemote,
   restAt,
+  asCommand,
   takeOver,
   handOff,
   playHere,

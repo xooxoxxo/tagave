@@ -440,6 +440,40 @@ describe('another device plays (play in one place)', () => {
       expect((engine.mediaElements() as unknown as FakeAudio[])[0]!.src).toBe(src);
     });
 
+    it('a track left the library since: the place the server resolves now, not the command\'s', async () => {
+      const engine = await boot();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 7, index: 0, positionMs: 20_000 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      expect(engine.usePlayerStore.getState()).toMatchObject({ index: 0, position: 20 });
+    });
+
+    it('a play pressed here while the queue is read wins; a command from another device does not', async () => {
+      const engine = await boot();
+      const ids = () => engine.usePlayerStore.getState().queue?.tracks.map((t) => t.localTrackId);
+      const during = async (act: () => void) => {
+        engine.usePlayerStore.setState({ queue: queue(['c', 'd', 'e']), index: 0, queueId: 'q1', status: 'paused' });
+        let reply = (_: Response) => {};
+        fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => { reply = r; }));
+        const over = engine.takeOver(1, 20, { revision: 7 });
+        act();
+        reply(answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+        await over;
+      };
+      for (const act of [() => engine.playAt(2), () => engine.play(), () => engine.next(), () => engine.playHere()]) {
+        await during(act);
+        expect(ids()).toEqual(['c', 'd', 'e']);
+      }
+      await flush();
+      await during(() => {
+        fetchMock.mockImplementationOnce(async () => answer({ status: 500 }, 500));
+        void engine.playAlbum({ albumId: 'al', title: 'Al', coverUrl: null } as never);
+      });
+      expect(ids()).toEqual(['c', 'd', 'e']);
+      await flush();
+      await during(() => engine.asCommand(() => engine.next()));
+      expect(ids()).toEqual(['a', 'b']);
+    });
+
     it('without a revision (an older tab sent it) it claims, as before', async () => {
       const engine = await boot();
       fetchMock.mockClear();

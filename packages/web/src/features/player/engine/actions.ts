@@ -45,6 +45,7 @@ import { clearHandoff, ensureElements, loadTrack, startPlayback } from './transp
 
 /** Stops what is loaded, before a new album or playlist starts. */
 function resetForNew(): number {
+  rt.plays++;
   ensureElements();
   clearHandoff();
   leaveCurrent();
@@ -218,6 +219,7 @@ export function play() {
     set({ status: 'playing' });
     return;
   }
+  rt.plays++;
   if (rt.deckOwner) { rt.deckOwner.play(); return; }
   ensureElements();
   const a = el();
@@ -278,6 +280,7 @@ export function toggle() {
 export function next() {
   const s = get();
   if (rt.remoteCtl) { rt.remoteCtl.send('next'); return; }
+  rt.plays++;
   if (rt.deckOwner) { rt.deckOwner.next(); return; }
   if (!s.queue) return;
   const n = nextPlayable(s.queue.tracks, s.index);
@@ -289,6 +292,7 @@ export function next() {
 export function previous() {
   const s = get();
   if (rt.remoteCtl) { rt.remoteCtl.send('previous'); return; }
+  rt.plays++;
   if (rt.deckOwner) { rt.deckOwner.previous(); return; }
   if (!s.queue || s.index < 0) return;
   const action = previousAction(s.queue.tracks, s.index, s.position);
@@ -357,6 +361,7 @@ export function setVolume(v: number) {
 
 /** Retry after an error: the same track from where it stopped, or the album's queue again. */
 export function retry() {
+  rt.plays++;
   const s = get();
   if (s.retry === 'queue' && rt.lastRequest) {
     const r = rt.lastRequest;
@@ -376,6 +381,7 @@ export function playAt(index: number) {
   }
   const track = s.queue?.tracks[index];
   if (!track || !track.available || index === s.index) return;
+  rt.plays++;
   if (rt.deckOwner) { rt.deckOwner.playAt(index); return; }
   leaveCurrent();
   loadTrack(index);

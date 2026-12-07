@@ -29,7 +29,7 @@ import {
 import { api } from '../../lib/api/api';
 import { SharedStream } from '../../lib/api/sharedStream';
 import {
-  currentTrack, handOff, isRemote, mirrorRemote, next, pause, play, playAt, playHere, playsHere, previous, queueRevision, restAt, seek, setRemoteControl,
+  asCommand, currentTrack, handOff, isRemote, mirrorRemote, next, pause, play, playAt, playHere, playsHere, previous, queueRevision, restAt, seek, setRemoteControl,
   setVolume, syncQueue, takeOver, usePlayerStore, type PlayerState, type RemoteState,
 } from './engine';
 import { deviceId, deviceName, onDeviceIdChange, setDeviceName } from './deviceIdentity';
@@ -193,6 +193,11 @@ function execute(c: PlayerCommandEvent) {
   }
   // a command for a device that does not play (it moved on meanwhile) would only bounce back
   if (isRemote()) return;
+  asCommand(() => command(c));
+  sendState(true);
+}
+
+function command(c: PlayerCommandEvent) {
   switch (c.action) {
     case 'play': play(); break;
     case 'pause': pause(); break;
@@ -202,7 +207,6 @@ function execute(c: PlayerCommandEvent) {
     case 'volume': if (c.value != null) setVolume(c.value); break;
     case 'index': if (c.index != null) playAt(c.index); break;
   }
-  sendState(true);
 }
 
 // ---- the menu ----

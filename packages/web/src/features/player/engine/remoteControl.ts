@@ -114,6 +114,13 @@ export function restAt(m: RemoteState) {
   setPlaybackState('paused');
 }
 
+/** Runs another device's command: not a play pressed here (rt.plays), so a handoff being read stands. */
+export function asCommand(run: () => void): void {
+  const { plays } = rt;
+  run();
+  rt.plays = plays;
+}
+
 /**
  * Playback was handed here (another device chose this one): the queue as it
  * is now, from the entry and second it was at, playing. This device plays
@@ -126,6 +133,7 @@ export function restAt(m: RemoteState) {
  */
 export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<void> {
   const { revision } = opts;
+  const { plays } = rt;
   // this device's own claim first, so its revision is known
   if (revision !== undefined && rt.claiming) await rt.claiming;
   if (revision === undefined) leaveRemote();
@@ -135,11 +143,11 @@ export async function takeOver(index: number, positionSec: number, opts: { autop
   if (revision !== undefined) {
     // unread, the copy here is not the queue handed over
     if (!view || view.deviceId !== deviceId()) return;
-    if (view.revision !== revision) {
-      if (rt.claimed && rt.revision === view.revision) return;
-      // edited since: the place as it is now
-      at = { index: view.index, positionSec: view.positionMs / 1000 };
-    }
+    if (view.revision !== revision && rt.claimed && rt.revision === view.revision) return;
+    // a play pressed here while the queue was read is the newer one
+    if (rt.plays !== plays) return;
+    // the place as the server resolves it now: tracks may have left since the command
+    at = { index: view.index, positionSec: view.positionMs / 1000 };
     leaveRemote();
   }
   if (view) {
