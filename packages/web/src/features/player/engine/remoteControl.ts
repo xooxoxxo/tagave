@@ -5,7 +5,7 @@
  */
 import type { QueueStateView } from '@tagave/shared';
 import { api } from '../../../lib/api/api';
-import { randomId } from '../deviceIdentity';
+import { deviceId, randomId } from '../deviceIdentity';
 import { setPlaybackState } from './mediaSession';
 import { adopt, persistNow, unload } from './queueSync';
 import { get, rt, set, type PlayerState, type PlayerStatus, type QueueEntry, type RemoteControl, type RemoteState } from './store';
@@ -119,11 +119,29 @@ export function restAt(m: RemoteState) {
  * is now, from the entry and second it was at, playing. This device plays
  * from now on, even when the browser waits for a tap first ("Tap to play
  * here").
+ *
+ * With `revision` (the server's handoff) the queue already names this device:
+ * it saves on that revision and claims nothing. When another device played
+ * since, or this one did, the handoff is superseded and changes nothing.
  */
-export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean } = {}): Promise<void> {
-  leaveRemote();
+export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<void> {
+  const { revision } = opts;
+  // this device's own claim first, so its revision is known
+  if (revision !== undefined && rt.claiming) await rt.claiming;
+  if (revision === undefined) leaveRemote();
   let view: QueueStateView | null = null;
   try { view = await api.get<QueueStateView>('/me/player/queue'); } catch { /* the copy here, then */ }
+  let at = { index, positionSec };
+  if (revision !== undefined) {
+    // unread, the copy here is not the queue handed over
+    if (!view || view.deviceId !== deviceId()) return;
+    if (view.revision !== revision) {
+      if (rt.claimed && rt.revision === view.revision) return;
+      // edited since: the place as it is now
+      at = { index: view.index, positionSec: view.positionMs / 1000 };
+    }
+    leaveRemote();
+  }
   if (view) {
     rt.claimed = false;
     unload();
@@ -131,13 +149,14 @@ export async function takeOver(index: number, positionSec: number, opts: { autop
   }
   const tracks = get().queue?.tracks ?? [];
   if (tracks.length === 0) return;
-  const i = Math.min(Math.max(index, 0), tracks.length - 1);
+  const i = Math.min(Math.max(at.index, 0), tracks.length - 1);
   if (!get().queueId) set({ queueId: randomId() });
   const autoplay = opts.autoplay !== false;
-  loadTrack(i, { offset: positionSec, autoplay });
+  loadTrack(i, { offset: at.positionSec, autoplay });
   if (!autoplay) set({ needsTap: true });
   rt.claimed = true;
-  void persistNow({ mode: 'play' });
+  // a save is refused (409) once another device plays, and this one then goes quiet
+  void persistNow({ mode: revision === undefined ? 'play' : 'save' });
 }
 
 /**

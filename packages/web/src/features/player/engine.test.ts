@@ -380,6 +380,76 @@ describe('another device plays (play in one place)', () => {
     expect(a.paused).toBe(false);
   });
 
+  describe('a handoff with its revision', () => {
+    const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const view = (patch: Record<string, unknown>) => ({
+      items: [{ ...track('a'), origin: 'context' }, { ...track('b'), origin: 'context' }], context: null, index: 1, positionMs: 20_000, updatedAt: 'now', ...patch,
+    });
+    const writes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([, init]) => JSON.parse(String(init!.body)) as Record<string, unknown>);
+
+    it('plays where it says, and saves on that revision instead of claiming', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      await flush();
+      expect(engine.usePlayerStore.getState().index).toBe(1);
+      expect(engine.playsHere()).toBe(true);
+      expect(writes()).toEqual([expect.objectContaining({ mode: 'save', revision: 7, index: 1 })]);
+    });
+
+    it('another device played since: nothing loads, nothing is written', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: 'mac-tab-00001', revision: 8 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      await flush();
+      expect(engine.playsHere()).toBe(false);
+      expect(writes()).toEqual([]);
+    });
+
+    it('another device plays between the read and the save: refused, this one goes quiet', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+      fetchMock.mockImplementationOnce(async () => answer({ status: 409, title: 'Conflict' }, 409));
+      fetchMock.mockImplementationOnce(async () => answer({ deviceId: 'mac-tab-00001', revision: 8, updatedAt: 'now' }));
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: 'mac-tab-00001', revision: 8 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      for (let i = 0; i < 10; i++) await flush();
+      expect(engine.playsHere()).toBe(false);
+      expect(writes().map((w) => w['mode'])).toEqual(['save']);
+    });
+
+    it('the queue was edited since, still on this device: the place as it is now', async () => {
+      const engine = await boot();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 8, index: 0, positionMs: 5000 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      expect(engine.usePlayerStore.getState().index).toBe(0);
+    });
+
+    it('this device pressed play since: it plays on', async () => {
+      const engine = await boot();
+      engine.usePlayerStore.setState({ queue: queue(['c', 'd']), index: 0, queueId: 'q1', status: 'paused' });
+      fetchMock.mockImplementationOnce(async () => answer({ revision: 8, updatedAt: 'now' }));
+      engine.playHere();
+      const src = (engine.mediaElements() as unknown as FakeAudio[])[0]!.src;
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 8 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      expect(engine.usePlayerStore.getState().queue?.tracks.map((t) => t.localTrackId)).toEqual(['c', 'd']);
+      expect((engine.mediaElements() as unknown as FakeAudio[])[0]!.src).toBe(src);
+    });
+
+    it('without a revision (an older tab sent it) it claims, as before', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: 'mac-tab-00001', revision: 7 })));
+      await engine.takeOver(1, 20);
+      await flush();
+      expect(writes().map((w) => w['mode'])).toEqual(['play']);
+    });
+  });
+
   it('a refused autoplay shows "Tap to play here"', async () => {
     const engine = await boot();
     engine.usePlayerStore.setState({ queue: queue(['a', 'b']), index: -1, queueId: 'q1' });

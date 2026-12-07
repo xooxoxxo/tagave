@@ -15,7 +15,9 @@
  *   POST   /api/v1/me/player/handoff            play a queue on another device of the person's: the queue is written
  *                                               (mode play, that device) and a transfer command sent; 404 and no
  *                                               change when it is already offline at the check (a device that leaves
- *                                               between the check and the write still gets the queue: logged)
+ *                                               between the check and the write still gets the queue: logged).
+ *                                               The command names the revision written, so a target that gets it
+ *                                               late leaves a device that played since alone
  *
  * Everything is per person: a stream hears only its person's devices, and a
  * command reaches only their own.
@@ -24,21 +26,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { playerCommandSchema, playerDeviceIdSchema, playerDeviceStateSchema, playerHandoffSchema } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getSql } from '../../db.js';
-import { getAuthHandle } from '../../middleware/auth.js';
+import { getBoss } from '../../boss.js';
 import { permission, requirePlayer } from '../../lib/playerAccess.js';
 import { connectPresenceBus, playerPresence } from '../../lib/playerPresence.js';
-import { writeQueue } from '../../lib/playQueue.js';
-
-export const EVENTS_PING_MS = 15_000;
-
-/** The session still signs its person in: it exists, has not expired, and the person is active. */
-export async function sessionStillValid(sessionId: string): Promise<boolean> {
-  const { sql } = getAuthHandle();
-  const rows = await sql`
-    select 1 from auth_sessions s join users u on u.id = s.user_id
-     where s.id = ${sessionId} and s.expires_at > now() and u.disabled_at is null and u.removed_at is null`;
-  return rows.length > 0;
-}
+import { resolveItems, writeQueue } from '../../lib/playQueue.js';
+import { EVENTS_PING_MS, endIfSignedOut } from '../../lib/streamSession.js';
+import { guarded } from './playerQueue.js';
 
 /** PUT /me/player/device per person: about 4 a second, with a burst of 8 (the heartbeats of a few tabs plus their changes). */
 export const DEVICE_RATE_PER_SEC = 4;
@@ -69,7 +62,6 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
 
   fastify.get('/me/player/events', permission('player.use'), async (request: FastifyRequest, reply: FastifyReply) => {
     const user = requirePlayer(request);
-    const sessionId = request.sessionId;
     // the stream may close while the bus and the queue's row are read: nothing is left behind then
     let closed = false;
     let cleanup = () => {};
@@ -111,17 +103,12 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
     });
     const ping = setInterval(() => {
       write(': ping\n\n');
-      if (!sessionId) return;
       // signed out (Settings, `tagave logout`), expired, or the person turned off: the stream ends
-      sessionStillValid(sessionId).then(
-        (valid) => {
-          if (valid || closed) return;
-          finish();
-          try { reply.raw.end(); } catch { /* gone */ }
-        },
-        // the database did not answer: the next ping asks again
-        (err) => request.log.warn({ err }, 'player events: session check failed'),
-      );
+      endIfSignedOut(request, () => {
+        if (closed) return;
+        finish();
+        try { reply.raw.end(); } catch { /* gone */ }
+      });
     }, EVENTS_PING_MS);
     cleanup = () => {
       clearInterval(ping);
@@ -183,7 +170,11 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
     // checked before anything is written: an offline device leaves the queue as it was
     if (!presence.hasDevice(user.id, h.deviceId)) throw new ApiError(404, 'Not Found', 'That device is not online');
     const index = Math.min(h.index, h.items.length - 1);
-    const saved = await writeQueue(getSql(), user.id, { items: h.items, context: h.context, index, positionMs: h.positionMs, deviceId: h.deviceId, mode: 'play' });
+    // where the target will find itself once tracks gone from the library drop out (readQueue does the same)
+    const sql = getSql();
+    const cursor = await guarded(async () => resolveItems({ sql, boss: await getBoss().catch(() => null) }, h.items, index, h.positionMs));
+    if (cursor.index < 0) throw new ApiError(400, 'Bad Request', 'items: none of these tracks is in the library');
+    const saved = await writeQueue(sql, user.id, { items: h.items, context: h.context, index, positionMs: h.positionMs, deviceId: h.deviceId, mode: 'play' });
     // mode play always writes (its upsert has no condition), so saved.ok is always true here
     if (!saved.ok) throw new Error('writeQueue refused a play');
     // the device left between the check and the write: the queue names it anyway (any device can take it back)
@@ -192,7 +183,7 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
     await presence.publish({
       t: 'command',
       userId: user.id,
-      command: { to: h.deviceId, from: null, action: 'transfer', value: h.positionMs / 1000, index },
+      command: { to: h.deviceId, from: null, action: 'transfer', value: cursor.positionMs / 1000, index: cursor.index, revision: saved.revision },
     });
     return { revision: saved.revision };
   });

@@ -188,7 +188,7 @@ function execute(c: PlayerCommandEvent) {
   if (c.action === 'transfer') {
     // a page in the background starts nothing by itself: it waits for a tap
     const hidden = globalThis.document?.visibilityState === 'hidden';
-    void takeOver(c.index ?? 0, c.value ?? 0, { autoplay: !hidden }).then(() => sendState());
+    void takeOver(c.index ?? 0, c.value ?? 0, { autoplay: !hidden, revision: c.revision }).then(() => sendState());
     return;
   }
   // a command for a device that does not play (it moved on meanwhile) would only bounce back

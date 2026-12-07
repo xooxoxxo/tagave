@@ -108,6 +108,12 @@ export interface PlayerCommandEvent {
   action: PlayerCommandAction;
   value: number | null;
   index: number | null;
+  /**
+   * A transfer from POST /me/player/handoff: the queue revision it wrote, with
+   * this device as the one that plays. Superseded once another device plays.
+   * Absent on a command another device sent.
+   */
+  revision?: number;
 }
 
 export const PLAYER_EVENT_TYPES = ['hello', 'devices', 'queue', 'command'] as const;

@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { EVENTS_PING_MS } from '../../lib/streamSession.js';
 
 /** The queue's row read when a stream opens: held until the test lets it go. */
 let rowGate: { promise: Promise<unknown[]>; resolve: (rows: unknown[]) => void } | null = null;
@@ -70,7 +71,7 @@ describe('player device routes: guards', () => {
     rowGate.resolve([]);
     await new Promise((r) => setTimeout(r, 50));
     expect(presence.playerPresence().subscriberCount('anna')).toBe(0);
-    expect(intervals.mock.calls.filter((c) => c[1] === routes.EVENTS_PING_MS)).toHaveLength(0);
+    expect(intervals.mock.calls.filter((c) => c[1] === EVENTS_PING_MS)).toHaveLength(0);
   });
 
   it('a stream that closes later is cleaned up too', async () => {
