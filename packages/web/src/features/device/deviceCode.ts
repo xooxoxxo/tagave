@@ -5,6 +5,8 @@
  * back to it (connectReturn.ts). The page forgets it.
  */
 const KEY = 'tagave-device-code';
+/** connectReturn.ts's remembered consent request: only the latest of the two is kept. */
+export const CONSENT_KEY = 'tagave-connect-request';
 /** Better Auth's user code: eight letters and digits. */
 const CODE_RE = /^[A-Z0-9]{8}$/;
 /** The device code's life (auth: deviceAuthorization expiresIn). */
@@ -28,6 +30,7 @@ export function isUserCode(input: unknown): input is string {
 /** Remember the /device page, and its code when that is well formed. */
 export function rememberDeviceCode(code: unknown, now = Date.now()): void {
   try {
+    sessionStorage.removeItem(CONSENT_KEY);
     sessionStorage.setItem(KEY, JSON.stringify({ code: isUserCode(code) ? normaliseUserCode(code) : null, at: now }));
   } catch {
     /* storage blocked: sign-in lands on Home */
@@ -69,4 +72,25 @@ export function forgetDeviceCode(): void {
   } catch {
     /* nothing to forget */
   }
+}
+
+/**
+ * The code the open /device page is on, when the address does not say: one
+ * typed there, or null for the entry form after "Different code". Sign-in
+ * comes back to it. Undefined: the address is right.
+ */
+let onPage: string | null | undefined;
+
+export function showDeviceCode(code: string | null | undefined): void {
+  onPage = code;
+}
+
+/** The page closed. */
+export function leaveDevicePage(): void {
+  onPage = undefined;
+}
+
+/** The code the page is on, given the address's. */
+export function pageDeviceCode(fromAddress: unknown): unknown {
+  return onPage === undefined ? fromAddress : onPage;
 }

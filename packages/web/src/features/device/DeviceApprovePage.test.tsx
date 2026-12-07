@@ -9,9 +9,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { isStepUpRequired } from '../settings/users/useStepUpAction';
 import { DeviceApprove, DeviceShell, type DeviceApproveProps } from './DeviceApprove';
 import { createDeviceApproval, deviceApi, type DeviceApi, type StepUpRun } from './useDeviceApproval';
-import { displayUserCode, normaliseUserCode, rememberDeviceCode, rememberedDeviceCode } from './deviceCode';
+import { displayUserCode, normaliseUserCode, leaveDevicePage, rememberDeviceCode, rememberedDeviceCode } from './deviceCode';
 import { authRedirect } from '../../app/shell/authRedirect';
-import { signInTarget } from '../onboarding/connectReturn';
+import { rememberConsentRequest, signInTarget } from '../onboarding/connectReturn';
 
 const ACCOUNT = 'deniz@example.com';
 const STEP_UP = { status: 403, type: 'about:blank', title: 'Step-up required', detail: 'Confirm it is you.' };
@@ -82,6 +82,7 @@ beforeEach(() => {
   memoryStorage();
 });
 afterEach(() => {
+  leaveDevicePage();
   delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
   vi.useRealTimers();
 });
@@ -116,6 +117,47 @@ describe('signed out', () => {
     const { router } = await import('../../app/router');
     const match = router.matchRoutes('/device', { user_code: 23456789 }).at(-1);
     expect(match?.search).toMatchObject({ user_code: '23456789' });
+  });
+
+  it('the terminal\'s link keeps a code like 234567E2 (its dash keeps it from reading as a number)', async () => {
+    const { router } = await import('../../app/router');
+    const search = router.options.parseSearch!('?user_code=2345-67E2');
+    const { c, calls } = flow({ claim: [claimed('234567E2')] });
+    await c.start((router.matchRoutes('/device', search).at(-1)!.search as { user_code: string }).user_code);
+    expect(calls).toEqual([['claim', '234567E2']]);
+  });
+
+  it('the latest of /device and a consent page is where sign-in goes', () => {
+    const request = `mcq_${'a'.repeat(43)}`;
+    const out = { signedIn: false, signedOut: true };
+    authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, out);
+    authRedirect({ pathname: '/connect/consent', search: { request } }, out);
+    expect(signInTarget()).toEqual({ to: '/connect/consent', search: { request } });
+    expect(authRedirect({ pathname: '/', search: {} }, { signedIn: true, signedOut: false, firstLoad: true })).toBeNull();
+    authRedirect({ pathname: '/device', search: {} }, out);
+    expect(signInTarget()).toEqual({ to: '/device', search: {} });
+    // the abandoned one does not come back once this one is done
+    rememberConsentRequest('not a request');
+    expect(signInTarget()).toEqual({ to: '/device', search: {} });
+  });
+
+  it('the session ends on a typed code: sign-in comes back to that code, not the address\'s', async () => {
+    const lapse = (search: object) => {
+      authRedirect({ pathname: '/device', search }, { signedIn: false, signedOut: true });
+      return signInTarget();
+    };
+    const { c } = flow({ claim: [claimed()], approve: [{ status: 401 }] });
+    await c.start('ABCDEFGH');
+    expect(lapse({ user_code: 'ABCDEFGH' })).toEqual({ to: '/device', search: { user_code: 'ABCD-EFGH' } });
+    c.differentCode();
+    expect(lapse({ user_code: 'ABCDEFGH' })).toEqual({ to: '/device', search: {} });
+    c.setCode('wdjb-mjht');
+    await c.submit();
+    await c.decide('approve');
+    expect(lapse({ user_code: 'ABCDEFGH' })).toEqual({ to: '/device', search: { user_code: 'WDJB-MJHT' } });
+    // the page is gone: the next visit goes by its address
+    leaveDevicePage();
+    expect(lapse({ user_code: 'ABCDEFGH' })).toEqual({ to: '/device', search: { user_code: 'ABCD-EFGH' } });
   });
 
   it('a login-service (OIDC) sign-in lands on Home first: the first load there goes on to /device', () => {
@@ -211,6 +253,38 @@ describe('a code from the link', () => {
     const { c: c2 } = flow({ claim: [{ ...claimed(), account: undefined }] });
     await c2.start('WDJBMJHT');
     expect(c2.getState().step).toMatchObject({ step: 'enter', error: 'That did not work. Try again.' });
+  });
+
+  it('a late answer for an earlier link changes nothing', async () => {
+    const answers = new Map<string, { resolve: (v: ReturnType<typeof claimed>) => void; reject: (e: unknown) => void }>();
+    const decided: string[] = [];
+    let finish = () => {};
+    const api: DeviceApi = {
+      claim: (code) => new Promise((resolve, reject) => { answers.set(code, { resolve, reject }); }),
+      decide: (code) => { decided.push(code); return new Promise<unknown>((r) => { finish = () => r({}); }); },
+    };
+    const c = createDeviceApproval({ api, run: fakeRun(true).run, framed: false });
+    const shown = () => (c.getState().step as { request?: { userCode: string } }).request?.userCode;
+    const first = c.start('AAAAAAAA');
+    const second = c.start('BBBBBBBB');
+    answers.get('BBBBBBBB')!.resolve(claimed('BBBBBBBB'));
+    await second;
+    answers.get('AAAAAAAA')!.resolve(claimed('AAAAAAAA'));
+    await first;
+    expect(shown()).toBe('BBBB-BBBB');
+    const approving = c.decide('approve');
+    expect(decided).toEqual(['BBBBBBBB']);
+    // a decision's answer after the page moved on, and a late failure
+    const third = c.start('CCCCCCCC');
+    const fourth = c.start('DDDDDDDD');
+    answers.get('DDDDDDDD')!.resolve(claimed('DDDDDDDD'));
+    await fourth;
+    finish();
+    await approving;
+    answers.get('CCCCCCCC')!.reject(EXPIRED);
+    await third;
+    expect(shown()).toBe('DDDD-DDDD');
+    expect(c.getState().pending).toBeNull();
   });
 
   it('a terminal name is text, never markup', async () => {

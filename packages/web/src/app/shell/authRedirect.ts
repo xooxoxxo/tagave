@@ -7,7 +7,7 @@
  * /device page is next.
  */
 import { rememberConsentRequest, signInTarget, type SignInTarget } from '../../features/onboarding/connectReturn';
-import { deviceTarget, rememberDeviceCode } from '../../features/device/deviceCode';
+import { deviceTarget, pageDeviceCode, rememberDeviceCode } from '../../features/device/deviceCode';
 
 export type AuthTarget = SignInTarget | { to: '/login' } | { to: '/onboarding' };
 
@@ -24,7 +24,7 @@ export function authRedirect(
   if (auth.signedOut && !isAuthPage && !isInvitePage) {
     if (pathname === '/connect/consent') rememberConsentRequest(search['request']);
     // inside another site's frame a code is never carried through sign-in
-    if (pathname === '/device' && !auth.framed) rememberDeviceCode(search['user_code']);
+    if (pathname === '/device' && !auth.framed) rememberDeviceCode(pageDeviceCode(search['user_code']));
     return { to: '/login' };
   }
   if (auth.signedIn && isAuthPage) {

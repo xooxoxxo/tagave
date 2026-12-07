@@ -11,7 +11,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useStepUpAction } from '../settings/users/useStepUpAction';
 import type { DevicePending, DeviceStep } from './DeviceApprove';
-import { displayUserCode, forgetDeviceCode, isUserCode, normaliseUserCode } from './deviceCode';
+import { displayUserCode, forgetDeviceCode, isUserCode, leaveDevicePage, normaliseUserCode, showDeviceCode } from './deviceCode';
 
 /** GET /api/auth/device: client_id, client_name and account (whose sign-in claimed it) only for the person who claimed the code. */
 export interface DeviceClaim {
@@ -147,7 +147,11 @@ export function createDeviceApproval(deps: {
   // the code being decided on (normalised) and the terminal's name
   let current: { code: string; terminalName: string } | null = null;
 
+  // a new link, code or "Different code": answers still on their way for the last one no longer count
+  let turn = 0;
+
   const claim = async (input: string) => {
+    const mine = ++turn;
     const code = normaliseUserCode(input);
     if (!isUserCode(code)) {
       set({ step: { step: 'enter', code: input, error: NO_SUCH_CODE }, pending: null, error: null });
@@ -157,6 +161,7 @@ export function createDeviceApproval(deps: {
     set({ pending: 'continue', error: null });
     try {
       const res = await deps.api.claim(code);
+      if (mine !== turn) return;
       if (res.client_id === undefined) {
         // Better Auth names the client only to the person who claimed the code
         set({ step: { step: 'enter', code: displayUserCode(code), error: SOMEONE_ELSE }, pending: null });
@@ -181,6 +186,7 @@ export function createDeviceApproval(deps: {
         pending: null,
       });
     } catch (err) {
+      if (mine !== turn) return;
       if (isExpired(err)) {
         set({ step: { step: 'expired', code: displayUserCode(code) }, pending: null });
       } else if (isUnknownCode(err)) {
@@ -201,6 +207,8 @@ export function createDeviceApproval(deps: {
     },
     start: async (code) => {
       current = null;
+      turn++;
+      if (!deps.framed) showDeviceCode(undefined);
       // back on /device signed in: the code is in the address now, so the
       // remembered one has done its job (a later sign-in or load of Home stays put)
       if (!deps.framed) forgetDeviceCode();
@@ -215,16 +223,19 @@ export function createDeviceApproval(deps: {
     },
     submit: async () => {
       if (state.step.step !== 'enter' || state.pending) return;
+      if (!deps.framed && isUserCode(state.step.code)) showDeviceCode(normaliseUserCode(state.step.code));
       await claim(state.step.code);
     },
     decide: async (decision) => {
       if (deps.framed || !current || state.step.step !== 'confirm' || state.pending) return;
       const { code, terminalName } = current;
+      const mine = turn;
       set({ pending: decision, error: null });
       try {
         const send = () => deps.api.decide(code, decision);
         // the dialog names the code, never the terminal's self-chosen name
         const done = decision === 'approve' ? await deps.run(`Approve terminal ${displayUserCode(code)}`, send) : await send();
+        if (mine !== turn) return;
         if (done === undefined && decision === 'approve') {
           // the step-up dialog was closed: nothing was sent
           set({ pending: null });
@@ -233,6 +244,7 @@ export function createDeviceApproval(deps: {
         forgetDeviceCode();
         set({ step: { step: decision === 'approve' ? 'approved' : 'denied', terminalName }, pending: null });
       } catch (err) {
+        if (mine !== turn) return;
         if (isExpired(err)) {
           set({ step: { step: 'expired', code: displayUserCode(code) }, pending: null });
         } else if (isSignedOut(err)) {
@@ -244,6 +256,8 @@ export function createDeviceApproval(deps: {
     },
     differentCode: () => {
       current = null;
+      turn++;
+      if (!deps.framed) showDeviceCode(null);
       set({ step: { step: 'enter', code: '' }, pending: null, error: null });
     },
   };
@@ -264,5 +278,7 @@ export function useDeviceApproval({ code, signedIn, framed }: { code: string | u
   useEffect(() => {
     if (signedIn && !framed) void flow.start(code);
   }, [flow, code, signedIn, framed]);
+  // only when the page closes: App's redirect to /login still reads the code it was on
+  useEffect(() => leaveDevicePage, []);
   return { state, flow, dialog };
 }

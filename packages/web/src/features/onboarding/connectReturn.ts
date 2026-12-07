@@ -2,11 +2,11 @@
  * A Music Connections consent page opened while signed out: the request is
  * remembered for this tab (for as long as the request itself lives), and
  * signing in comes back to it instead of Home. The consent page forgets it.
- * A terminal's /device page is remembered the same way (device/deviceCode.ts).
+ * A terminal's /device page is remembered the same way (device/deviceCode.ts);
+ * remembering one forgets the other.
  */
-import { deviceTarget, type DeviceTarget } from '../device/deviceCode';
+import { CONSENT_KEY as KEY, deviceTarget, forgetDeviceCode, type DeviceTarget } from '../device/deviceCode';
 
-const KEY = 'tagave-connect-request';
 const REQUEST_RE = /^mcq_[A-Za-z0-9_-]{43}$/;
 /** The api's REQUEST_TTL_S. */
 const KEEP_MS = 10 * 60 * 1000;
@@ -17,6 +17,7 @@ export function isConsentRequestId(id: unknown): id is string {
 
 export function rememberConsentRequest(id: unknown, now = Date.now()): void {
   if (!isConsentRequestId(id)) return;
+  forgetDeviceCode();
   try {
     sessionStorage.setItem(KEY, JSON.stringify({ id, at: now }));
   } catch {
