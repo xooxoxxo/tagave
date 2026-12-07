@@ -242,6 +242,45 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('play in one place: events and c
       }
     });
 
+    it('the target leaves during the write: 404, the previous player keeps its queue, and nobody hears of it', async () => {
+      const a = await open(base, anna);
+      const mac = `mac-${randomUUID()}`;
+      const term = `term-${randomUUID()}`;
+      const row = async () => (await sql`select items, idx, position_ms, device_id, revision, updated_at from player_queue_state where user_id = ${anna}`)[0];
+      try {
+        await a.next('hello');
+        await app.inject({ method: 'PUT', url: '/api/v1/me/player/device', headers: as(anna), payload: device(term) });
+        await a.next('devices', (d) => d.devices.some((x: any) => x.deviceId === term));
+        await app.inject({ method: 'PUT', url: '/api/v1/me/player/queue', headers: as(anna), payload: { items: items(), context: null, index: 0, positionMs: 0, deviceId: mac, mode: 'play' } });
+        const was = await row();
+        await a.next('queue', (q) => q.revision === Number(was.revision));
+        const heard = a.heard.length;
+        let res: Promise<{ statusCode: number; json: () => any }> | undefined;
+        // the queue's row is held, so the handoff's write waits while the target leaves
+        await sql.begin(async (tx: any) => {
+          await tx`select 1 from player_queue_state where user_id = ${anna} for update`;
+          const [{ pid }] = await tx`select pg_backend_pid() as pid`;
+          res = handoff({ deviceId: term, items: [{ id: songs[0]!.id, origin: 'context' }], context: null, index: 0, positionMs: 0 });
+          let blocked = false;
+          for (let i = 0; i < 100 && !blocked; i++) {
+            await new Promise((r) => setTimeout(r, 20));
+            blocked = (await sql`select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid))`).length > 0;
+          }
+          expect(blocked).toBe(true);
+          expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/player/device/${term}`, headers: as(anna) })).statusCode).toBe(200);
+          await vi.waitFor(() => expect(a.heard.filter((h) => h.type === 'devices').at(-1)!.data.devices.find((x: any) => x.deviceId === term)?.online).toBe(false));
+        });
+        const answer = await res!;
+        expect(answer.statusCode).toBe(404);
+        expect(answer.json().detail).toBe('That device is not online');
+        expect(await row()).toEqual(was);
+        await new Promise((r) => setTimeout(r, 200));
+        expect(a.heard.slice(heard).filter((h) => h.type === 'queue' || h.type === 'command')).toEqual([]);
+      } finally {
+        a.close();
+      }
+    });
+
     it('tracks gone from the library: the command names the place the target will read; none left, 400 and no change', async () => {
       const a = await open(base, anna);
       const term = `term-${randomUUID()}`;
