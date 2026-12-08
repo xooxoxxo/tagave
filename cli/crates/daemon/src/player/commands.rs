@@ -80,6 +80,7 @@ impl Player {
                     VolTo::Abs(volume) => volume.min(100),
                     VolTo::Rel(by) => (i16::from(self.volume) + i16::from(by)).clamp(0, 100) as u8,
                 };
+                self.parts.volume.send_replace(self.volume);
                 self.send_volume();
                 self.changed();
             }
@@ -141,7 +142,7 @@ impl Player {
             return self.play_entry(first, TrackReason::Play);
         };
         self.queue.set_broken(cur.uid, false);
-        self.ensure_output()?;
+        self.begin_output()?;
         self.own(false);
         self.set_state(PlayState::Playing);
         self.sound();
@@ -256,7 +257,7 @@ impl Player {
             ..Voice::new(uid)
         }));
         self.set_state(PlayState::Playing);
-        if let Err(err) = self.ensure_output() {
+        if let Err(err) = self.begin_output() {
             self.halt(err.clone());
             self.track_changed(reason);
             return Err(err);
@@ -291,7 +292,7 @@ impl Player {
                 now.name != before.name,
             )
         };
-        if output && self.live.is_some() {
+        if output && (self.live.is_some() || self.opening.is_some()) {
             self.close_output();
             if self.state == PlayState::Playing {
                 match self.ensure_output() {

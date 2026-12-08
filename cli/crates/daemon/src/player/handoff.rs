@@ -6,7 +6,7 @@
 //! pressed here or a play on another device ends the one being read.
 
 use tagave_api::{CommandAction, CommandEvent, DeviceView, QueueState};
-use tagave_proto::{ErrorBody, QueueJumpArgs, SeekTo, TrackReason, VolTo};
+use tagave_proto::{ErrorBody, PlayState, QueueJumpArgs, SeekTo, TrackReason, VolTo};
 
 use super::commands::not_found;
 use super::shared::{ANY, Handoff};
@@ -108,7 +108,12 @@ impl Player {
             }
         }
         if let Err(why) = self.ensure_output() {
-            self.parts.hub.error(why);
+            if self.state == PlayState::Playing {
+                // a play here waited for the same output
+                self.halt(why);
+            } else {
+                self.parts.hub.error(why);
+            }
             self.shared.read_after(ANY);
             return false;
         }

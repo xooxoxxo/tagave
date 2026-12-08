@@ -46,7 +46,7 @@ use tagave_proto::{
     TrackReason, VolTo,
 };
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::clock::Clock;
 use crate::config::Config;
@@ -59,7 +59,7 @@ use crate::queue::{Queue, view};
 use crate::report::{MAX_MS, Reporter};
 use crate::session::{Accounts, Session};
 use crate::{DaemonError, SharedConfig, random};
-use decks::{Live, Voice};
+use decks::{Live, Opening, Voice};
 pub(crate) use edits::{Edit, Plan};
 use handover::Join;
 use shared::Shared;
@@ -218,6 +218,8 @@ pub(crate) struct Parts {
     pub rt: Handle,
     pub player: PlayerTx,
     pub wakes: Arc<Wakes>,
+    /// The volume to start with; changes are kept (see `volume`).
+    pub volume: watch::Sender<u8>,
 }
 
 pub(crate) struct Player {
@@ -239,6 +241,8 @@ pub(crate) struct Player {
     /// A next track whose load failed for now: tried again when it is due.
     held: Option<u64>,
     live: Option<Live>,
+    /// An output on its way. `live` is `None` meanwhile.
+    opening: Option<Opening>,
     /// Since when nothing plays, on the clock.
     idle_since: Duration,
     /// The configured output that was not found.
@@ -258,20 +262,22 @@ pub(crate) struct Player {
 
 impl Player {
     pub fn new(parts: Parts) -> Self {
+        let volume = *parts.volume.borrow();
         Self {
             asleep: parts.clock.asleep(),
+            volume,
             parts,
             shared: Shared::default(),
             session: None,
             queue: Queue::default(),
             queue_id: String::new(),
             state: PlayState::Stopped,
-            volume: 100,
             cur: None,
             next: None,
             stamped: None,
             held: None,
             live: None,
+            opening: None,
             idle_since: Duration::ZERO,
             missing_output: None,
             loads: 0,
@@ -301,6 +307,7 @@ impl Player {
     fn run(mut self, messages: Receiver<Msg>) {
         loop {
             let msg = match &self.live {
+                None if self.opening.is_some() => messages.recv_timeout(TICK),
                 None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(_) if self.state == PlayState::Playing => messages.recv_timeout(TICK),
                 Some(_) => messages.recv_timeout(PAUSED_TICK),
@@ -381,6 +388,7 @@ impl Player {
 
     fn tick(&mut self) {
         self.notice_sleep();
+        self.follow_opening();
         self.follow_engine();
         self.place_loaded();
         self.start_when_ready();

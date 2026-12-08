@@ -441,7 +441,7 @@ fn read(path: &Path) -> Result<DocumentMut, ConfigError> {
 
 /// Writes a new file and moves it into place. A symlink (a dotfiles folder)
 /// stays one: its target is replaced.
-fn replace(path: &Path, text: &str) -> Result<(), ConfigError> {
+pub(crate) fn replace(path: &Path, text: &str) -> Result<(), ConfigError> {
     let folder = path.parent().unwrap_or(Path::new("/"));
     DirBuilder::new()
         .recursive(true)

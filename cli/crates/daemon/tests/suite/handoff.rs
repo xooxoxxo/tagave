@@ -1,5 +1,7 @@
 //! Commands from other devices, and the queue being handed to this one.
 
+use std::sync::atomic::Ordering;
+
 use serde_json::{Value, json};
 
 use crate::rig::{item, until};
@@ -63,6 +65,9 @@ async fn other_commands_act_only_while_this_device_plays() {
         (&status_now["position_ms"], &status_now["volume"]),
         (&json!(90_000), &json!(70))
     );
+    // kept for the next daemon too
+    let kept = || std::fs::read_to_string(&rig.paths.volume).unwrap_or_default();
+    until(|| kept() == "70\n").await;
     presence(&rig).command(DESK, "index", Value::Null, json!(0));
     shows(&rig, "Desk 1 playing").await;
     kitchen_plays(&rig, &[4, 5], 0);
@@ -73,6 +78,20 @@ async fn other_commands_act_only_while_this_device_plays() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(status(&rig).await, "Kitchen 4 playing");
     assert!(silent(&rig).await);
+}
+
+/// Unlike `play`, it waits for the output: the other device plays on until
+/// there is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn here_moves_nothing_to_an_output_that_fails_late() {
+    let rig = desk().await;
+    kitchen_plays(&rig, &[4, 5], 0);
+    shows(&rig, "Kitchen 4 playing").await;
+    rig.sound.slow_ms.store(400, Ordering::Release);
+    rig.sound.refuses.store(true, Ordering::Release);
+    assert_eq!(rig.code("devices.here", json!({})).await, "output_lost");
+    assert_eq!(status(&rig).await, "Kitchen 4 playing");
+    assert!(!modes(&rig).contains(&"play".to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

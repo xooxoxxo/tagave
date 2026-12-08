@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use tagave_engine::{At, Curve, DeckCmd, DeckId, Engine, EventRx, SampleTime, SeekControl};
+use tagave_engine::{At, Curve, DeckCmd, DeckId, Engine, EventRx, Opened, SampleTime, SeekControl};
 use tagave_proto::{ErrorBody, ErrorCode, PlayState};
 
 use super::{Player, Settled};
@@ -16,6 +17,10 @@ use crate::loader::Loaded;
 /// A start waits for a tenth of a second of audio, so that a slow network
 /// does not chop it up, but never longer than this.
 const FILL_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a command waits for the output. A missing device is known by then;
+/// opening one takes about three times as long.
+const QUICK: Duration = Duration::from_millis(100);
 
 /// The engine, while its output is open.
 pub(super) struct Live {
@@ -30,6 +35,26 @@ pub(super) struct Live {
     pub free_at: [SampleTime; 2],
     /// The output lost the device, or refuses commands.
     pub broken: bool,
+}
+
+/// An output that was just opened, by a thread of its own.
+pub(super) struct NewOutput {
+    engine: Engine,
+    events: EventRx,
+    opened: Option<Opened>,
+    /// The configured device.
+    wanted: Option<String>,
+}
+
+pub(super) type Opening = Receiver<Result<NewOutput, ErrorBody>>;
+
+fn lost(message: impl Into<String>) -> ErrorBody {
+    ErrorBody::new(ErrorCode::OutputLost, message)
+}
+
+/// The thread that opened the output died.
+fn no_answer() -> ErrorBody {
+    lost("The audio output failed")
 }
 
 /// An entry that plays or is about to.
@@ -186,16 +211,83 @@ impl Player {
         }
     }
 
-    /// Opens the configured output, if none is open.
+    /// Opens the configured output, if none is open, and waits for it.
     pub(super) fn ensure_output(&mut self) -> Result<(), ErrorBody> {
-        if self.live.is_some() {
+        self.open_output()?;
+        match self.opening.take() {
+            Some(opening) => self.opened(opening.recv().unwrap_or_else(|_| Err(no_answer()))),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts to open it. A failure that comes at once, as without a sound
+    /// device, is the answer; `follow_opening` sees to the rest.
+    pub(super) fn begin_output(&mut self) -> Result<(), ErrorBody> {
+        if self.opening.is_some() {
+            return Ok(());
+        }
+        self.open_output()?;
+        let Some(opening) = &self.opening else {
+            return Ok(());
+        };
+        let result = match opening.recv_timeout(QUICK) {
+            Err(RecvTimeoutError::Timeout) => return Ok(()),
+            result => result.unwrap_or_else(|_| Err(no_answer())),
+        };
+        self.opening = None;
+        self.opened(result)
+    }
+
+    /// On a thread of its own: a device can take long.
+    fn open_output(&mut self) -> Result<(), ErrorBody> {
+        if self.live.is_some() || self.opening.is_some() {
             return Ok(());
         }
         let wanted = self.parts.config.read().output.clone();
         let output = self.parts.audio.output(wanted.clone());
-        let (engine, events) = Engine::new(output.output)
-            .map_err(|err| ErrorBody::new(ErrorCode::OutputLost, err.to_string()))?;
-        let opened = (output.opened)();
+        let (tx, rx) = channel();
+        let open = move || {
+            let opened = Engine::new(output.output).map(|(engine, events)| NewOutput {
+                engine,
+                events,
+                opened: (output.opened)(),
+                wanted,
+            });
+            // closes again when nobody wants it any more
+            let _ = tx.send(opened.map_err(|err| lost(err.to_string())));
+        };
+        thread::Builder::new()
+            .name("tagave-output".into())
+            .spawn(open)
+            .map_err(|err| lost(err.to_string()))?;
+        self.opening = Some(rx);
+        Ok(())
+    }
+
+    /// An output that took its time is there, or failed.
+    pub(super) fn follow_opening(&mut self) {
+        let Some(opening) = &self.opening else { return };
+        let result = match opening.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            result => result.unwrap_or_else(|_| Err(no_answer())),
+        };
+        self.opening = None;
+        let playing = self.state == PlayState::Playing;
+        match self.opened(result) {
+            Ok(()) if playing => self.sound(),
+            Ok(()) => {}
+            Err(why) if playing => self.halt(why),
+            Err(why) => self.parts.hub.error(why),
+        }
+    }
+
+    fn opened(&mut self, new: Result<NewOutput, ErrorBody>) -> Result<(), ErrorBody> {
+        let NewOutput {
+            engine,
+            events,
+            opened,
+            wanted,
+        } = new?;
         let missing = wanted.filter(|_| opened.as_ref().is_some_and(|opened| opened.fell_back));
         let device = opened.map(|opened| opened.name);
         if let (Some(missing), Some(device)) = (&missing, &device) {
@@ -234,6 +326,7 @@ impl Player {
             cur.unload();
         }
         self.live = None;
+        self.opening = None;
     }
 
     pub(super) fn release_when_idle(&mut self) {
@@ -247,7 +340,11 @@ impl Player {
     }
 
     /// Makes the current entry sound: starts its deck, or loads it first.
+    /// While the output opens it waits for that: a load needs the rate.
     pub(super) fn sound(&mut self) {
+        if self.live.is_none() {
+            return;
+        }
         let now = self.parts.clock.now();
         let Some(cur) = &mut self.cur else { return };
         if let Sound::On(slot) = &mut cur.sound {
@@ -373,7 +470,7 @@ impl Player {
             let sound = voice.as_ref().map(|voice| &voice.sound);
             matches!(sound, Some(Sound::Loading { .. }))
         };
-        if loading(&self.cur) || loading(&self.next) {
+        if self.opening.is_some() || loading(&self.cur) || loading(&self.next) {
             return Settled::No;
         }
         if self.state != PlayState::Playing {

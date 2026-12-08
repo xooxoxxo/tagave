@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -84,6 +84,8 @@ pub struct Sound {
     pub closes: Arc<AtomicUsize>,
     /// It does not open.
     pub refuses: Arc<AtomicBool>,
+    /// How long it takes to open, or not to.
+    pub slow_ms: Arc<AtomicU64>,
     /// Asking for the device names panics, on the player's thread.
     pub panics: Arc<AtomicBool>,
     errors: Arc<Mutex<Option<ErrorTx>>>,
@@ -97,6 +99,7 @@ impl Sound {
             opens: Arc::default(),
             closes: Arc::default(),
             refuses: Arc::default(),
+            slow_ms: Arc::default(),
             panics: Arc::default(),
             errors: Arc::default(),
             devices: Arc::new(Mutex::new(vec!["Speakers", "USB DAC"])),
@@ -119,6 +122,8 @@ impl Sound {
 
 impl Output for Sound {
     fn open(&mut self, render: RenderFn, errors: ErrorTx) -> Result<u32, OutputError> {
+        let slow = self.slow_ms.load(Ordering::Acquire);
+        std::thread::sleep(Duration::from_millis(slow));
         if self.refuses.load(Ordering::Acquire) {
             return Err(OutputError::NoDevice);
         }
@@ -351,6 +356,7 @@ pub fn paths(dir: &Path) -> Paths {
         cache: dir.join("cache"),
         creds: dir.join("credentials"),
         servers: dir.join("servers"),
+        volume: dir.join("volume"),
     }
 }
 

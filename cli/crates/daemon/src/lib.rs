@@ -36,6 +36,7 @@ mod resolve;
 mod session;
 mod socket;
 mod sync;
+mod volume;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -154,6 +155,7 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
     ));
     let (reporter, reports) = Reporter::start(&rt, accounts.clone(), opts.tuning);
     let wakes = Arc::new(Wakes::default());
+    let (volume, mut keeper) = volume::Keeper::new(opts.paths.volume);
     let (thread, died) = Player::new(player::Parts {
         config: config.clone(),
         hub: hub.clone(),
@@ -165,6 +167,7 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         rt,
         player: player.clone(),
         wakes: wakes.clone(),
+        volume,
     })
     .start(messages)?;
     let (devices, jobs) = Devices::new(
@@ -203,11 +206,13 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         () = socket::serve(&socket.listener, dispatcher) => Ok(()),
         () = stop => Ok(()),
         () = Box::pin(devices.run(jobs)) => Ok(()),
+        never = keeper.run() => match never {},
         // its sender is dropped with the thread
         _ = died => Err(DaemonError::PlayerDied),
     };
     let place = player.get(Msg::Quit).await.flatten();
     let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+    keeper.save();
     // A new daemon can start from here on. The socket file goes while the lock
     // is still held, so it is never the new daemon's.
     drop(socket);

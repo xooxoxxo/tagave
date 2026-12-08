@@ -43,6 +43,7 @@ pub fn paths(home: &Path) -> Paths {
         cache: home.join("cache"),
         creds: config.join("credentials"),
         servers: home.join(state).join("tagave/servers"),
+        volume: home.join(state).join("tagave/volume"),
     }
 }
 

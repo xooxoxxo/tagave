@@ -231,7 +231,7 @@ impl Player {
     ) -> Result<Plan, ErrorBody> {
         let quiet = turn < self.quiet;
         if !quiet {
-            self.ensure_output()?;
+            self.begin_output()?;
         }
         self.session = Some(session);
         self.queue.insert(0, tracks.to_vec(), &Origin::Queued);

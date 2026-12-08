@@ -339,6 +339,83 @@ async fn volume_is_kept_across_outputs() {
     assert_eq!(heard[heard.len() - 1].0, 0.0);
 }
 
+/// A daemon whose files are in `home`, which outlives it.
+async fn daemon_in(home: &std::path::Path) -> Rig {
+    let (dir, paths) = (tempfile::tempdir().unwrap(), rig::paths(home));
+    Rig::at(dir, paths, fake::Fake::default(), "", rig::TUNING).await
+}
+
+fn kept_volume(rig: &Rig) -> String {
+    let text = std::fs::read_to_string(&rig.paths.volume);
+    text.unwrap_or_default().trim().into()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_volume_outlives_the_daemon() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rig = daemon_in(home.path()).await;
+    assert_eq!(rig.ok("status", json!({})).await["volume"], 100);
+    rig.ok("volume", json!({ "to": { "abs": 30 } })).await;
+    // a crash: nothing is done on the way out
+    rig::until(|| kept_volume(&rig) == "30").await;
+    rig.daemon.abort();
+    let _ = (&mut rig.daemon).await;
+    let mut rig = daemon_in(home.path()).await;
+    assert_eq!(rig.ok("status", json!({})).await["volume"], 30);
+    // the last of many, right before it quits
+    for volume in 31..40 {
+        rig.ok("volume", json!({ "to": { "abs": volume } })).await;
+    }
+    rig.ok("quit", json!({})).await;
+    (&mut rig.daemon).await.unwrap().unwrap();
+    assert_eq!(kept_volume(&rig), "39");
+    let files = std::fs::read_dir(home.path()).unwrap();
+    let files = files.filter(|f| {
+        f.as_ref()
+            .unwrap()
+            .path()
+            .to_string_lossy()
+            .contains("volume")
+    });
+    assert_eq!(files.count(), 1, "no half-written file stays");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_volume_key_writes_now_and_then() {
+    let home = tempfile::tempdir().unwrap();
+    let rig = daemon_in(home.path()).await;
+    rig.ok("volume", json!({ "to": { "abs": 10 } })).await;
+    rig::until(|| kept_volume(&rig) == "10").await;
+    let since = std::time::Instant::now();
+    let mut client = rig.client().await;
+    for _ in 0..5 {
+        let louder = json!({ "to": { "rel": 5 } });
+        client.call("volume", louder).await.unwrap();
+    }
+    let kept = kept_volume(&rig);
+    if since.elapsed() < Duration::from_millis(700) {
+        assert_eq!(kept, "10");
+    }
+    rig::until(|| kept_volume(&rig) == "35").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_volume_file_means_100() {
+    for (text, volume) in [
+        ("", 100),
+        ("loud", 100),
+        ("101", 100),
+        ("-1", 100),
+        ("0\n", 0),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(rig::paths(home.path()).volume, text).unwrap();
+        let rig = daemon_in(home.path()).await;
+        let status = rig.ok("status", json!({})).await;
+        assert_eq!(status["volume"], volume, "{text:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_output_pauses_and_play_comes_back() {
     let rig = Rig::new(vec![track(1, "a", 1, 60_000)]).await;
@@ -416,6 +493,65 @@ async fn a_play_without_a_sound_device_is_an_error() {
     rig.sound.refuses.store(false, Ordering::Release);
     rig.ok("play", json!({})).await;
     assert_eq!(track_of(*rig.hear(200).await.last().unwrap()), 2);
+}
+
+/// Paused for so long that the output was released; it now takes `slow_ms`.
+async fn released(slow_ms: u64) -> Rig {
+    let rig = Rig::new(vec![track(1, "a", 1, 60_000)]).await;
+    rig.play_album("a").await;
+    rig.hear(1000).await;
+    rig.ok("pause", json!({})).await;
+    rig.clock.advance(Duration::from_secs(3600));
+    until_closed(&rig).await;
+    rig.sound.slow_ms.store(slow_ms, Ordering::Release);
+    rig
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_answers_before_a_slow_output_is_open() {
+    let rig = released(3000).await;
+    let asked = std::time::Instant::now();
+    rig.ok("play", json!({})).await;
+    assert!(rig.now().await.starts_with("0 playing"));
+    rig.ok("seek", json!({ "to": { "abs": 1500 } })).await;
+    rig.ok("volume", json!({ "to": { "abs": 50 } })).await;
+    assert!(asked.elapsed() < Duration::from_millis(2500));
+    assert!(!rig.sound.is_open());
+    let heard = rig.hear(500).await;
+    // 2 s is frame 16 000, at half the level
+    let last = heard[heard.len() - 1];
+    assert!((7500..=8010).contains(&count(last)), "{last:?}");
+    assert_eq!(rig.sound.opens.load(Ordering::Acquire), 2);
+    rig.reported(&["now_playing 1"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_while_the_output_opens_holds() {
+    let rig = released(500).await;
+    rig.ok("play", json!({})).await;
+    rig.ok("pause", json!({})).await;
+    rig::until(|| rig.sound.is_open()).await;
+    let heard = rig.hear(300).await;
+    assert!(heard.iter().all(|frame| *frame == (0.0, 0.0)));
+    assert!(rig.now().await.starts_with("0 paused"));
+    rig.ok("play", json!({})).await;
+    assert_eq!(track_of(*rig.hear(300).await.last().unwrap()), 1);
+    assert_eq!(rig.sound.opens.load(Ordering::Acquire), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_output_that_fails_late_is_an_event_and_pauses() {
+    let rig = released(1000).await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
+    rig.sound.refuses.store(true, Ordering::Release);
+    let place = rig.now().await;
+    rig.play_album("a").await;
+    assert_eq!(events.next("error").await["code"], "output_lost");
+    assert_eq!(rig.now().await, "0 paused 0", "after {place}");
+    rig.sound.refuses.store(false, Ordering::Release);
+    rig.ok("play", json!({})).await;
+    assert_eq!(track_of(*rig.hear(300).await.last().unwrap()), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

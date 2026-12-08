@@ -17,6 +17,8 @@ pub struct Paths {
     /// The addresses this machine signed in to. `tagave` keeps the list, in a
     /// folder that a restart does not empty.
     pub servers: PathBuf,
+    /// The player's volume, kept across restarts in the same folder.
+    pub volume: PathBuf,
 }
 
 /// The paths of this person on this machine.
@@ -51,5 +53,6 @@ pub fn paths() -> Paths {
         cache,
         creds: config.join("credentials"),
         servers: state.join("servers"),
+        volume: state.join("volume"),
     }
 }
