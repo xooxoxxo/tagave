@@ -752,9 +752,10 @@ export class UpdaterService {
       if (got === null) return { ok: false, status: 503, error: LOCK_UNWRITABLE };
       if (typeof got !== 'function') return this.heldElsewhere(got);
       release = got;
-    } else if ((await this.lock?.heldBy()) === 'tunnel') {
-      // An update takes no lock, but writes the same .env as the installer's tunnel commands.
-      return this.heldElsewhere('tunnel');
+    } else {
+      // An update takes no lock, but writes the same .env as the installer's tunnel commands and its update.
+      const held = await this.lock?.heldBy();
+      if (held === 'tunnel' || held === 'update') return this.heldElsewhere(held);
     }
     const pending = await this.settleTunnel();
     if (pending) {
@@ -800,7 +801,7 @@ export class UpdaterService {
 
   /** The refusal for what another process does: it names the kind of run, as the lock says no more. */
   private heldElsewhere(holder: LockHolder): RefusedStart {
-    if (holder === 'repair') return this.claimedRefusal('repair');
+    if (holder === 'repair' || holder === 'update') return this.claimedRefusal(holder);
     const error = holder === 'heal' ? HEALING_ERROR : holder === 'tunnel' ? 'the tunnel is being changed' : 'a module is being turned on or off';
     return { ok: false, status: 409, error };
   }

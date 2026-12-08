@@ -7,8 +7,10 @@
  * each process already keeps its own runs apart (the service's claim, the
  * healer's queue), and this file keeps the processes apart.
  *
- * install-tagave.sh holds it too, as a tunnel run, for enable-tunnel and
- * disable-tunnel (tunnel_lock there: the same body and staleness rules).
+ * install-tagave.sh holds it too, as a tunnel run for enable-tunnel and
+ * disable-tunnel, and as 'update' for update (tunnel_lock there: the same body
+ * and staleness rules). An updater from before a holder's name existed takes
+ * it for a repair's and judges it by its file time, which each beat renews.
  *
  * .updater/repair.lock is created exclusively (O_EXCL) by whoever starts and
  * removed when it ends. The holder writes the time into it again every
@@ -27,9 +29,9 @@ import { mkdirKeepingOwner } from './safe-write.js';
 
 export const REPAIR_LOCK_FILE = '.updater/repair.lock';
 
-/** Who holds the lock: a repair (any trigger), a self-heal attempt, a module run or a tunnel run. */
-export type LockHolder = 'repair' | 'heal' | 'module' | 'tunnel';
-const HOLDERS: readonly unknown[] = ['repair', 'heal', 'module', 'tunnel'] satisfies LockHolder[];
+/** Who holds the lock: a repair (any trigger), a self-heal attempt, a module run, a tunnel run or install-tagave.sh update. */
+export type LockHolder = 'repair' | 'heal' | 'module' | 'tunnel' | 'update';
+const HOLDERS: readonly unknown[] = ['repair', 'heal', 'module', 'tunnel', 'update'] satisfies LockHolder[];
 
 /** Ends a hold: removes the lock when it is still this one. Safe to call twice. */
 export type Release = () => Promise<void>;

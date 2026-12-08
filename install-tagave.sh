@@ -540,11 +540,12 @@ RELEASE_VERSION=""  # the version they are for
 RELEASE_WHY=""      # why they could not be checked
 
 # The updater's cross-process lock, .updater/repair.lock, held by enable-tunnel
-# and disable-tunnel as a tunnel run: the same body and rules as
+# and disable-tunnel as a tunnel run, and by update: the same body and rules as
 # packages/updater/src/repair-lock.ts (written again every 20 s; not written
 # for 90 s, or its file not changed for that long when the body cannot be
 # read, it was left behind and is taken over).
 TUNNEL_LOCK=""        # the lock file while this run holds it
+TUNNEL_LOCK_HOLDER=tunnel
 TUNNEL_LOCK_TOKEN=""
 TUNNEL_LOCK_BEAT=""   # process that writes the time again
 
@@ -552,7 +553,7 @@ TUNNEL_LOCK_BEAT=""   # process that writes the time again
 lock_field() { sed -n 's/.*"'"$2"'":"\([^"]*\)".*/\1/p' "$1" 2>/dev/null || true; }
 
 # lock_body TOKEN: always the same length for one TOKEN, so it can be written in place.
-lock_body() { printf '{"token":"%s","holder":"tunnel","at":"%s"}' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+lock_body() { printf '{"token":"%s","holder":"%s","at":"%s"}' "$1" "$TUNNEL_LOCK_HOLDER" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
 
 # lock_live FILE: somebody holds the lock FILE (BSD date and GNU stat first: each fails cleanly on the other).
 lock_live() {
@@ -573,9 +574,24 @@ lock_live() {
 # lock_id FILE: which file is there, and when it was last written.
 lock_id() { stat -c '%i %Y' "$1" 2>/dev/null || stat -f '%i %m' "$1" 2>/dev/null || true; }
 
-# tunnel_lock: takes the lock for the rest of this run, or stops before any change.
+# refuse_held_lock: stops when somebody holds the lock, saying who.
+refuse_held_lock() {
+  local lock="$INSTALL_DIR/.updater/repair.lock" holder
+  lock_live "$lock" || return 0
+  holder="$(lock_field "$lock" holder)"
+  if [ -z "$holder" ] && tunnel_run_saved; then holder=tunnel; fi
+  case "$holder" in
+    tunnel) holder="The tunnel is being changed" ;;
+    module) holder="A module is being turned on or off" ;;
+    update) holder="An update is running" ;;
+    *) holder="A repair is running" ;;
+  esac
+  die "$holder on this install. Nothing changed. Wait until it is done, then run this again (Settings > Remote access shows a tunnel run; a turn-off waits up to 10 minutes for a sign-in). One that was cut off lets go after 90 seconds."
+}
+
+# tunnel_lock: takes the lock until tunnel_unlock, or stops before any change.
 tunnel_lock() {
-  local dir="$INSTALL_DIR/.updater" lock token seen holder tries=0
+  local dir="$INSTALL_DIR/.updater" lock token seen tries=0
   lock="$dir/repair.lock"
   token="install-$$-$RANDOM$RANDOM"
   if [ ! -d "$dir" ]; then
@@ -587,15 +603,7 @@ tunnel_lock() {
     tries=$((tries + 1))
     [ "$tries" -lt 4 ] || die "could not write $lock. Nothing changed; check the disk space, or run this again with sudo."
     seen="$(lock_id "$lock")"
-    if lock_live "$lock"; then
-      holder="$(lock_field "$lock" holder)"
-      case "$holder" in
-        tunnel) holder="The tunnel is being changed" ;;
-        module) holder="A module is being turned on or off" ;;
-        *) holder="A repair is running" ;;
-      esac
-      die "$holder on this install. Nothing changed. Wait until it is done, then run this again (Settings > Remote access shows a tunnel run; a turn-off waits up to 10 minutes for a sign-in). One that was cut off lets go after 90 seconds."
-    fi
+    refuse_held_lock
     # Left behind: removed only while it is still the file that looked stale.
     if [ -n "$seen" ] && [ "$seen" = "$(lock_id "$lock")" ]; then rm -f "$lock" || true; fi
   done
@@ -628,16 +636,13 @@ refuse_cut_off_tunnel() {
   fi
 }
 
-# refuse_tunnel_run: for update, which takes no lock itself (its one-off
-# containers do): stops while a tunnel run writes .env, or a cut-off one waits.
-refuse_tunnel_run() {
-  local lock="$INSTALL_DIR/.updater/repair.lock" holder
-  if lock_live "$lock"; then
-    holder="$(lock_field "$lock" holder)"
-    if [ "$holder" = tunnel ] || { [ -z "$holder" ] && tunnel_run_saved; }; then
-      die "The tunnel is being changed on this install. Nothing changed. Wait until it is done (Settings > Remote access shows it; a turn-off waits up to 10 minutes for a sign-in), then run this again."
-    fi
-  fi
+# lock_update: update's hold, from before its backup through its last write to
+# .env: a tunnel run in between would save the old .env and could put it back.
+# Not on the music computer: no tunnel or module run writes .env there.
+lock_update() {
+  [ "$ROLE" != "files" ] || return 0
+  TUNNEL_LOCK_HOLDER=update
+  tunnel_lock
   refuse_cut_off_tunnel
 }
 
@@ -2704,6 +2709,7 @@ pin_in_place() {
     say "  Dry run: nothing changed."
     return 0
   fi
+  lock_update
   set_env_version "$INSTALL_DIR/.env" "$TARGET"
   set_env_version "$INSTALL_DIR/$WORKER_ENV_NAME" "$TARGET"
   apply_release_pins "$TARGET"
@@ -2850,7 +2856,8 @@ run_update() {
   say "${C_BOLD}tagave update${C_OFF}"
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
   load_install
-  [ "$DRY_RUN" = "1" ] || refuse_tunnel_run
+  # Now, not only once the question is answered (lock_update).
+  if [ "$DRY_RUN" != "1" ]; then refuse_held_lock; refuse_cut_off_tunnel; fi
   check_docker
   MANIFEST_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/tagave-manifest.XXXXXX")"
   trap cleanup_temps EXIT
@@ -2914,7 +2921,7 @@ update_app_computer() {
     return 0
   fi
   confirm "Update to $TARGET now?"
-  refuse_tunnel_run # one may have begun while this waited for an answer
+  lock_update
 
   step "Backing up"
   save_configuration
@@ -2962,6 +2969,8 @@ update_app_computer() {
   # A player that does not come back is reported, not rolled back: tagave
   # itself runs fine without it.
   [ -z "$PLAYER_IMAGE_AFTER" ] || wait_for_player || true
+  # The layout move runs in its own container, which takes the lock itself. Nothing here writes .env from now on.
+  tunnel_unlock
   # An app computer has no music folder to move.
   [ "$ROLE" = "app" ] || move_music_layout
 

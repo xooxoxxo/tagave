@@ -995,11 +995,26 @@ cut_off() {
   printf 'new\n' >"$1/secrets/.tunnel-token.new"
   printf 'old\n' >"$1/secrets/.tunnel-token.bak"
 }
-# A docker that notes the lock it is called under, then goes on to the stand-in.
+# A docker that notes the lock it is called under, then goes on to the stand-in; an mv that notes it for .env.
+# calls.log: "LOCK <- what ran", LOCK being none when there is none. LOCK_PLANT: a lock that appears when the images are looked up.
 mkdir -p "$work/lockbin"
-# shellcheck disable=SC2016 # the stand-in script must keep its variables literal
-printf '#!/bin/sh\ncat "$LOCK_DIR/.updater/repair.lock" >>"$LOCK_DIR/locks.log" 2>/dev/null || echo none >>"$LOCK_DIR/locks.log"\ncase "$*" in "compose up -d app") sleep "${LOCK_SLEEP:-0}" ;; esac\nexec "$LOCK_NEXT/docker" "$@"\n' >"$work/lockbin/docker"
-chmod +x "$work/lockbin/docker"
+cat >"$work/lockbin/docker" <<'FAKE'
+#!/bin/sh
+lock="$LOCK_DIR/.updater/repair.lock"
+cat "$lock" >>"$LOCK_DIR/locks.log" 2>/dev/null || echo none >>"$LOCK_DIR/locks.log"
+printf '%s <- %s\n' "$(cat "$lock" 2>/dev/null || echo none)" "$*" >>"$LOCK_DIR/calls.log"
+case "$*" in
+  "compose up -d app") sleep "${LOCK_SLEEP:-0}" ;;
+  manifest*) [ -z "${LOCK_PLANT:-}" ] || cp "$LOCK_PLANT" "$lock" ;;
+esac
+exec "$LOCK_NEXT/docker" "$@"
+FAKE
+cat >"$work/lockbin/mv" <<'FAKE'
+#!/bin/sh
+case "$*" in */.env) printf '%s <- write .env\n' "$(cat "$LOCK_DIR/.updater/repair.lock" 2>/dev/null || echo none)" >>"$LOCK_DIR/calls.log" ;; esac
+exec /bin/mv "$@"
+FAKE
+chmod +x "$work/lockbin/docker" "$work/lockbin/mv"
 tunlock() {
   LOCK_DIR="$work/tun-lock" LOCK_NEXT="$work/bin" PATH="$work/lockbin:$work/bin:$work/nonroot:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/tun-docker.log" FAKE_STATE="$work/tun-state" \
     TAGAVE_TEST_DOCKER_SECURITY=name=seccomp TAGAVE_TEST_TUNNEL_WAIT=2 "$installer" "$@" --dir "$work/tun-lock" --yes </dev/null
@@ -1010,7 +1025,7 @@ lock="$work/tun-lock/.updater/repair.lock"
 denied=(denied); [ "$(id -u)" != 0 ] || denied=()
 for cmd in enable-tunnel disable-tunnel; do
   args=(); [ "$cmd" = disable-tunnel ] || args=("${tunnel_args[@]}")
-  for holder in tunnel module repair heal unreadable ${denied[@]+"${denied[@]}"}; do
+  for holder in tunnel module repair heal update unreadable ${denied[@]+"${denied[@]}"}; do
     cp "$work/tun-lock/.env" "$work/tun-lock-env"
     lock_file "$work/tun-lock" "$holder" 60
     cp "$lock" "$work/lock-before"
@@ -1108,22 +1123,121 @@ update_refused() {
   cmp -s "$work/upd/.env" "$work/upd-lock-env" || fail "update: changed .env $1"
   [ ! -d "$work/upd/backups" ] || fail "update: wrote a backup $1"
 }
-lock_file "$work/upd" tunnel 5
-update_refused "while the tunnel is changed" 'Nothing changed.*run this again'
+lock="$work/upd/.updater/repair.lock"
+for held in 'tunnel:The tunnel is being changed' 'module:A module is being turned' 'repair:A repair is running' 'heal:A repair is running' 'update:An update is running' 'unreadable:A repair is running' ${denied[@]+"denied:A repair is running"}; do
+  lock_file "$work/upd" "${held%%:*}" 60
+  cp "$lock" "$work/lock-before"
+  [ "${held%%:*}" != denied ] || chmod 000 "$lock"
+  update_refused "under a live lock (${held%%:*})" "${held#*:}.*Nothing changed.*run this again"
+  fake update --dir "$work/upd" --dry-run >"$work/upd-lock.log" 2>&1 || { cat "$work/upd-lock.log" >&2; fail "update --dry-run: refused under a live lock"; }
+  if ! { chmod 600 "$lock" && cmp -s "$lock" "$work/lock-before"; }; then fail "update: touched another's lock (${held%%:*})"; fi
+done
 cut_off "$work/upd" running
 lock_file "$work/upd" unreadable 5
-update_refused "while the tunnel is changed (its lock cannot be read)" 'Nothing changed.*run this again'
-rm -f "$work/upd/.updater/repair.lock"
+update_refused "while the tunnel is changed (its lock cannot be read)" 'The tunnel is being changed.*Nothing changed.*run this again'
+rm -f "$lock"
 update_refused "over a cut-off tunnel run" 'cut off.*Nothing changed.*disable-tunnel'
-# Not refused: a roll back that did not finish is never put back later, and a repair's lock is no tunnel run's.
+# A roll back that did not finish is never put back later: the updates below run over one.
 cut_off "$work/upd" rollback_failed
-lock_file "$work/upd" repair 5
-cp -R "$work/upd" "$work/upd-lock"
-fake update --dir "$work/upd-lock" --yes >"$work/upd-lock.log" 2>&1 || { cat "$work/upd-lock.log" >&2; fail "update after a tunnel roll back that did not finish"; }
-cmp -s "$work/upd/.updater/repair.lock" "$work/upd-lock/.updater/repair.lock" || fail "update: touched a lock"
+
+# upd_lock: a fresh copy of the install; updlock ARGS...: update on it, noting the lock at every docker call and .env write.
+lock="$work/upd-lock/.updater/repair.lock"
+upd_lock() {
+  rm -rf "$work/upd-lock"
+  cp -R "$work/upd" "$work/upd-lock"
+  printf '0.4.1' >"$work/state/version"
+}
+lock_env=(LOCK_DIR="$work/upd-lock" LOCK_NEXT="$work/bin" PATH="$work/lockbin:$work/bin:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/docker.log" FAKE_STATE="$work/state"
+  TAGAVE_RELEASES_API="$releases" TAGAVE_RELEASE_ASSETS_URL="file://$work/no-release-assets")
+updlock() { env "${lock_env[@]}" "$installer" update --dir "$work/upd-lock" --yes "$@" </dev/null >"$work/upd-lock.log" 2>&1; }
+# held_for FROM TO: one lock of update's own from the first call matching FROM through the last matching TO.
+held_for() {
+  python3 - "$work/upd-lock/calls.log" "$1" "$2" <<'PY' || { cat "$work/upd-lock/calls.log" >&2; fail "update: not under its own lock from '$1' to '$2'"; }
+import re, sys
+calls = [m.groups() for m in (re.match(r'(none|\{.*?\}|) <- (.*)', l) for l in open(sys.argv[1], errors='replace')) if m]
+first = [i for i, c in enumerate(calls) if re.search(sys.argv[2], c[1])]
+last = [i for i, c in enumerate(calls) if re.search(sys.argv[3], c[1])]
+if not first or not last or first[0] > last[-1]: sys.exit('no such calls')
+bodies = [re.fullmatch(r'\{"token":"(install-[^"]+)","holder":"update","at":"[0-9-]+T[0-9:]+Z"\}', c[0]) for c in calls[first[0]:last[-1] + 1]]
+sys.exit(0 if all(bodies) and len({b.group(1) for b in bodies}) == 1 else 1)
+PY
+}
+for holder in none tunnel update unreadable ${denied[@]+"${denied[@]}"}; do
+  upd_lock
+  [ "$holder" = none ] || lock_file "$work/upd-lock" "$holder" 95
+  [ "$holder" != denied ] || chmod 000 "$lock"
+  updlock --version 0.39.0 || { cat "$work/upd-lock.log" >&2; fail "update: did not go on (lock before it: $holder, stale)"; }
+  # from the backup, over every .env write, until healthy
+  held_for 'pg_dump' 'write \.env'
+  held_for 'pg_dump' 'compose exec -T app node'
+  grep '<- write .env' "$work/upd-lock/calls.log" | grep -qv '"holder":"update"' && fail "update: wrote .env without the lock"
+  grep -q '^none <- run .*cli.js music-layout --apply$' "$work/upd-lock/calls.log" || { cat "$work/upd-lock/calls.log" >&2; fail "update: its one-off updater container did not find the lock free"; }
+  [ ! -e "$lock" ] || fail "update: left its lock behind"
+  grep -q 'Terminated' "$work/upd-lock.log" && fail "update: prints about its heartbeat"
+done
+# One that appears between the first check and the question's answer.
+upd_lock
+lock_file "$work/upd" tunnel 5
+mv "$work/upd/.updater/repair.lock" "$work/lock-plant"
+if LOCK_PLANT="$work/lock-plant" updlock; then fail "update: went on under a lock taken while it asked"; fi
+grep -q 'The tunnel is being changed.*Nothing changed' "$work/upd-lock.log" || { cat "$work/upd-lock.log" >&2; fail "update: a lock taken while it asked is not named"; }
+if [ -d "$work/upd-lock/backups" ] || ! cmp -s "$work/upd-lock/.env" "$work/upd-lock-env" || ! cmp -s "$lock" "$work/lock-plant"; then fail "update: changed something under a lock taken while it asked"; fi
+# A folder it cannot write (root writes any).
+if [ "$(id -u)" != 0 ]; then
+  upd_lock
+  chmod 500 "$work/upd-lock/.updater"
+  if updlock; then fail "update: went on without a lock"; fi
+  chmod 700 "$work/upd-lock/.updater"
+  grep -q 'Nothing changed.*sudo' "$work/upd-lock.log" || { cat "$work/upd-lock.log" >&2; fail "update: an unwritable .updater does not name sudo"; }
+  if [ -d "$work/upd-lock/backups" ] || ! cmp -s "$work/upd-lock/.env" "$work/upd-lock-env"; then fail "update: changed something without a lock"; fi
+fi
+# Released when it fails, and when it is stopped (the signal goes to the whole group, as Ctrl-C does).
+upd_lock
+if FAKE_UP_KEEPS_OLD=1 TAGAVE_HEALTH_TIMEOUT=0 updlock; then fail "update: went on although the app never ran 0.5.0"; fi
+held_for 'pg_dump' 'compose exec -T app node'
+[ ! -e "$lock" ] || fail "update: a failure left the lock"
+for sig in INT TERM HUP; do
+  upd_lock
+  env "${lock_env[@]}" LOCK_SLEEP=20 python3 - "$sig" "$work/upd-lock/calls.log" "$work/upd-lock.log" "$installer" update --dir "$work/upd-lock" --yes <<'PY' || fail "update: SIG$sig did not stop it"
+import os, signal, subprocess, sys, time
+sig, calls, log, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+with open(log, 'wb') as out:
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    end = time.monotonic() + 60
+    while time.monotonic() < end and not (os.path.exists(calls) and 'update","at"' in open(calls).read() and '<- compose up -d app\n' in open(calls).read()):
+        time.sleep(0.1)
+    os.killpg(p.pid, getattr(signal, 'SIG' + sig))
+    try:
+        sys.exit(1 if p.wait(15) == 0 else 0)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        sys.exit(1)
+PY
+  held_for 'pg_dump' 'compose up -d app'
+  [ ! -e "$lock" ] || fail "update: SIG$sig left the lock"
+done
+# Pinning 'latest' in place writes .env too; a dry run takes no lock and makes no .updater.
+upd_lock
+rm -rf "$work/upd-lock/.updater"
+sed 's/^TAGAVE_VERSION=.*/TAGAVE_VERSION=latest/' "$work/upd-lock/.env" >"$work/upd-pin.env"
+cp "$work/upd-pin.env" "$work/upd-lock/.env"
+for target in 0.4.1 0.5.0; do
+  updlock --version "$target" --dry-run || { cat "$work/upd-lock.log" >&2; fail "update --dry-run to $target"; }
+done
+[ ! -e "$work/upd-lock/.updater" ] || fail "update --dry-run: wrote in .updater"
+lock_file "$work/upd-lock" module 5
+if updlock --version 0.4.1; then fail "update: pinned in place under another's lock"; fi
+cmp -s "$work/upd-lock/.env" "$work/upd-pin.env" || fail "update: pinned .env under another's lock"
+rm -rf "$work/upd-lock/.updater"
+: >"$work/upd-lock/calls.log"
+updlock --version 0.4.1 || { cat "$work/upd-lock.log" >&2; fail "update: pin in place"; }
+[ "$(env_value TAGAVE_VERSION "$work/upd-lock/.env")" = 0.4.1 ] || fail "update: did not pin in place"
+held_for 'write \.env' 'write \.env'
+[ ! -e "$lock" ] || fail "update: pinning in place left the lock"
+
 rm -rf "$work/upd/.updater" "$work/upd/secrets" "$work/upd-lock"
 printf '0.4.1' >"$work/state/version"
-pass "update refuses while the tunnel is changed or a cut-off tunnel run waits, not after a failed roll back"
+pass "update holds the updater's lock from its backup until healthy, refuses a live one or a cut-off tunnel run, takes over a stale one and always lets go"
 
 # Dumps from four earlier updates, plus files the pruning must leave alone.
 mkdir -p "$work/upd/backups"

@@ -1981,6 +1981,18 @@ describe('updater HTTP API', () => {
       expect(await service.start('0.8.0')).toMatchObject({ status: 422 });
     });
 
+    it("while install-tagave.sh update holds the lock, an update, a tunnel run, a module run and a repair are refused, naming an update", async () => {
+      await mkdir(join(dir, STATE_DIR), { recursive: true });
+      // as the installer writes it
+      await writeFile(join(dir, STATE_DIR, 'repair.lock'), `{"token":"install-1-2","holder":"update","at":"${new Date().toISOString().slice(0, 19)}Z"}`);
+      const refused = { ok: false, status: 409, error: 'an update is already running' };
+      expect(await service.start('0.8.0')).toEqual(refused);
+      expect(await service.startTunnelOn('https://music.example.com', TOKEN, true)).toEqual(refused);
+      expect(await service.startModule('player', 'enable', false)).toEqual(refused);
+      expect(await service.startRepair('owner')).toEqual(refused);
+      expect(tunnelCalls).toEqual([]);
+    });
+
     it('an end that could not be saved: the next start saves it and tidies up; refused while it still cannot', async () => {
       await signedRelease();
       const ended = tunnelRun({ status: 'rolled_back', finishedAt: new Date().toISOString() });

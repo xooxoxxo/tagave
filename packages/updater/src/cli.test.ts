@@ -198,7 +198,7 @@ describe('cli.js music-layout', () => {
 
   it('--apply while a module run or a tunnel run holds the lock: names no repair', async () => {
     await writeFile(join(dir, '.env'), ENV);
-    for (const holder of ['module', 'tunnel'] as const) {
+    for (const holder of ['module', 'tunnel', 'update'] as const) {
       const held = await new RepairLock({ installDir: dir }).acquire(holder);
       out = [];
       expect(await run(true)).toBe(0);
