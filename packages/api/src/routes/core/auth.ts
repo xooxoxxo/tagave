@@ -3,10 +3,11 @@ import { uuidv7 } from 'uuidv7';
 import { sql } from 'drizzle-orm';
 import { users } from '@tagave/db';
 import { getDb } from '../../db.js';
-import { APIError, LEGACY_SESSION_COOKIE, fromNodeHeaders } from '@tagave/auth';
+import { APIError, LEGACY_SESSION_COOKIE } from '@tagave/auth';
 import { setupRequestSchema, loginRequestSchema } from '@tagave/shared/auth';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { forwardSetCookies, getAuthHandle, toSessionUser, tryGetAuthHandle } from '../../middleware/auth.js';
+import { authRequestHeaders, forwardSetCookies, getAuthHandle, hasBearer, toSessionUser, tryGetAuthHandle } from '../../middleware/auth.js';
+import { signOutTerminal } from '../../lib/terminalSessions.js';
 import { createAuthSecurityRoutes } from './authSecurity.js';
 import { createStepUpRoutes } from './stepUp.js';
 import { createOidcAuthRoutes } from './oidc.js';
@@ -125,7 +126,7 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
       }
       const res = await auth.api.createOwner({
         body: { email: body.email, password: body.password, name: body.displayName },
-        headers: fromNodeHeaders(request.headers),
+        headers: authRequestHeaders(request),
         returnHeaders: true,
       });
       const user = res.response.user;
@@ -162,7 +163,7 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
     try {
       result = await auth.api.signInEmail({
         body: { email: body.email, password: body.password },
-        headers: fromNodeHeaders(request.headers),
+        headers: authRequestHeaders(request),
         returnHeaders: true,
       });
     } catch (err) {
@@ -185,17 +186,28 @@ export async function createAuthRoutes(fastify: FastifyInstance) {
   // Kept for one release: signs out of Better Auth and drops any legacy session.
   fastify.post('/logout', async (request: FastifyRequest, reply: FastifyReply) => {
     const { auth, sql } = getAuthHandle();
+    const bearer = hasBearer(request);
+    // a bearer is a terminal's or nobody's: a browser's token never ends its session from here
+    if (bearer && request.clientKind !== 'terminal') throw new ApiError(401, 'Unauthorized', 'Authentication required', '/api/v1/auth/logout');
     const legacy = request.cookies[LEGACY_SESSION_COOKIE];
     if (legacy && /^[0-9a-f-]{36}$/i.test(legacy)) {
       await sql`delete from sessions where id = ${legacy}`;
     }
+    // a terminal: deleted with its audit row, or an error (Better Auth's signOut hides a failed delete)
+    if (request.clientKind === 'terminal' && request.sessionId && request.user) {
+      await signOutTerminal(sql, request.user.id, request.sessionId, true);
+      request.log.info({ event: 'auth.device_session.revoked', userId: request.user.id, sessionId: request.sessionId, current: true }, 'terminal signed out');
+    }
+    // a bearer gets no cookie headers at all
+    if (bearer) return reply.status(200).send({ success: true });
     try {
-      const res = await auth.api.signOut({ headers: fromNodeHeaders(request.headers), returnHeaders: true });
+      const res = await auth.api.signOut({ headers: authRequestHeaders(request), returnHeaders: true });
       forwardSetCookies(reply, res.headers);
     } catch (err) {
       request.log.debug({ err }, 'logout: no Better Auth session to end');
     }
-    reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' }).status(200).send({ success: true });
+    reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
+    reply.status(200).send({ success: true });
   });
 
   // Get current user endpoint

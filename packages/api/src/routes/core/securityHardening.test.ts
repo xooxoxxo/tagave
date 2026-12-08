@@ -334,7 +334,7 @@ describe('Auth rate limits & lockout unit tests (B-08, B-09)', () => {
     resetAccountSignInLimits();
     const fakeAuth = {
       api: {
-        getSession: vi.fn(async () => ({ user: { id: 'user-cp-1' }, session: { id: 'sess-1' } })),
+        getSession: vi.fn(async () => ({ user: { id: 'user-cp-1' }, session: { id: 'sess-1', clientKind: 'browser' } })),
       },
       handler: vi.fn(async () => new Response(JSON.stringify({ message: 'Invalid password' }), { status: 400 })),
     };

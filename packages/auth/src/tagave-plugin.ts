@@ -6,6 +6,20 @@ import type postgres from 'postgres';
 import * as z from 'zod';
 import { revokeAllTrustedDevices } from './trusted-devices.js';
 import { OIDC_PROVIDER_ID, waysIn } from './oidc.js';
+import { decideDeviceCode, endTerminalSignIns, type DeviceDecision } from './terminal-sessions.js';
+
+/** Better Auth's endpoints that can sign out a person's other sessions. */
+export const SIGNS_OUT_OTHERS: ReadonlySet<string> = new Set(['/change-password', '/revoke-other-sessions']);
+
+/** A refused device decision, in Better Auth's own words (the /device page reads them). */
+const DECISION_REFUSED: Record<Exclude<DeviceDecision, 'done'>, ['BAD_REQUEST' | 'FORBIDDEN' | 'UNAUTHORIZED', string, string]> = {
+  unknown: ['BAD_REQUEST', 'invalid_request', 'Invalid user code'],
+  expired: ['BAD_REQUEST', 'expired_token', 'User code has expired'],
+  decided: ['BAD_REQUEST', 'invalid_request', 'Device code already processed'],
+  unclaimed: ['BAD_REQUEST', 'invalid_request', 'Device code has not been claimed'],
+  someone_else: ['FORBIDDEN', 'access_denied', 'This code belongs to another person.'],
+  signed_out: ['UNAUTHORIZED', 'unauthorized', 'Authentication required'],
+};
 
 /** Deleting this passkey would leave the account no way in (or an owner only the login service). */
 export const LAST_WAY_IN = 'LAST_WAY_IN';
@@ -96,6 +110,27 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
             return ctx.json({ status: true });
           }),
         },
+        {
+          // Approving or denying a terminal: the decision and its audit row
+          // are one transaction, on a code still pending. Answers in place of
+          // the device plugin's endpoints, after Better Auth's origin check
+          // and rate limit; the api's guard (deviceAuth.ts) ran before.
+          matcher: (ctx) => ctx.path === '/device/approve' || ctx.path === '/device/deny',
+          handler: createAuthMiddleware(async (ctx) => {
+            const userCode = (ctx.body as { userCode?: unknown } | undefined)?.userCode;
+            // the plugin's own schema refuses it
+            if (typeof userCode !== 'string') return;
+            const session = await getSessionFromCtx(ctx);
+            if (!session) throw new APIError('UNAUTHORIZED', { error: 'unauthorized', error_description: 'Authentication required' });
+            const status = ctx.path === '/device/approve' ? 'approved' : 'denied';
+            const decision = await decideDeviceCode(sql, { userId: session.user.id, sessionId: session.session.id, userCode, status });
+            if (decision !== 'done') {
+              const [code, error, error_description] = DECISION_REFUSED[decision];
+              throw new APIError(code, { error, error_description });
+            }
+            return ctx.json({ success: true });
+          }),
+        },
       ],
       after: [
         {
@@ -135,6 +170,18 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
             if (returned instanceof Error || (returned instanceof Response && !returned.ok)) return;
             const userId = ctx.context.session?.user.id;
             if (userId) await revokeAllTrustedDevices(sql, userId);
+          }),
+        },
+        {
+          // Other sessions were signed out: the terminal sign-ins not yet
+          // taken end too, and a terminal that got in meanwhile.
+          matcher: (ctx) => SIGNS_OUT_OTHERS.has(ctx.path ?? ''),
+          handler: createAuthMiddleware(async (ctx) => {
+            const returned = ctx.context.returned;
+            if (returned instanceof Error || (returned instanceof Response && !returned.ok)) return;
+            if (ctx.path === '/change-password' && !(ctx.body as { revokeOtherSessions?: unknown } | undefined)?.revokeOtherSessions) return;
+            const userId = ctx.context.session?.user.id;
+            if (userId) await sql.begin((tx) => endTerminalSignIns(tx, userId, userId));
           }),
         },
         {
@@ -253,7 +300,7 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
 
       /**
        * A used set-password link: the new password replaces the old one,
-       * every session and trusted device of the account ends, the login
+       * every session, device code and trusted device of the account ends, the login
        * service is unlinked, and (when the
        * owner asked) the authenticator app and passkeys go too. Then this
        * browser is signed in.
@@ -275,7 +322,10 @@ export const tagavePlugin = (sql: postgres.Sql, rpId: string) =>
           } else {
             await ctx.context.internalAdapter.linkAccount({ userId, providerId: 'credential', accountId: userId, password: hash });
           }
-          await ctx.context.internalAdapter.deleteUserSessions(userId);
+          await sql.begin(async (tx) => {
+            await endTerminalSignIns(tx, userId, userId);
+            await tx`delete from auth_sessions where user_id = ${userId}`;
+          });
           await revokeAllTrustedDevices(sql, userId);
           // Every reset unlinks the login service: an identity someone else
           // linked to this account must not keep a way in. The person links

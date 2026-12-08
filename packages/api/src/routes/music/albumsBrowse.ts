@@ -51,6 +51,8 @@ const decidedExists = (clause: ReturnType<typeof sql>) => sql`exists (
   select 1 from album_matches am
   where am.local_album_id = ${localAlbums.id} and am.status in ('auto', 'confirmed') and ${clause})`;
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Album grid filters (spec BRW-1 + Focus 2.0) shared by the list, queue, and facets
  * endpoints. Own rating / review state / listens live per release group (REV-3)
@@ -94,6 +96,15 @@ export function albumQueryParts(
   // Unresolved artists are listed by their shown name (numbering stripped,
   // VA spellings folded, migration 0028), so the filter matches the same way.
   if (artist) conds.push(sql`tagave_display_artist(${localAlbums.artistGuess}) = tagave_display_artist(${artist}::text)`);
+  // One artist by id (the CLI, an artist's albums): every release group that
+  // credits them, in any position, so a credit under another album artist
+  // counts. A malformed id matches nothing.
+  const artistId = str(q['artistId']);
+  if (artistId) {
+    if (!UUID_RE.test(artistId)) conds.push(sql`false`);
+    else conds.push(sql`exists (select 1 from release_group_artists rga
+      where rga.release_group_id = ${localAlbums.releaseGroupId} and rga.artist_id = ${artistId}::uuid)`);
+  }
   // "Show albums in this folder" (album page): the folder itself or anything
   // below it, relative to the scan root as dir_paths are.
   const folder = str(q['folder'])?.replace(/\/+$/, '');
@@ -102,7 +113,7 @@ export function albumQueryParts(
   // can exist under two roots). A malformed id matches nothing.
   const root = str(q['root']);
   if (root) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(root)) conds.push(sql`false`);
+    if (!UUID_RE.test(root)) conds.push(sql`false`);
     else conds.push(sql`exists (select 1 from local_tracks lt join files af on af.id = lt.audio_file_id
       where lt.local_album_id = ${localAlbums.id} and af.scan_root_id = ${root}::uuid)`);
   }

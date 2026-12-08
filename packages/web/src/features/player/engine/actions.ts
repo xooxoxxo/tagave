@@ -45,6 +45,7 @@ import { clearHandoff, ensureElements, loadTrack, startPlayback } from './transp
 
 /** Stops what is loaded, before a new album or playlist starts. */
 function resetForNew(): number {
+  rt.plays++;
   ensureElements();
   clearHandoff();
   leaveCurrent();
@@ -218,7 +219,7 @@ export function play() {
     set({ status: 'playing' });
     return;
   }
-  if (rt.deckOwner) { rt.deckOwner.play(); return; }
+  if (rt.deckOwner) { if (rt.deckOwner.play()) rt.plays++; return; }
   ensureElements();
   const a = el();
   if (!s.queue || !a) return;
@@ -226,25 +227,27 @@ export function play() {
   djGesture();
   if (s.status === 'error') { retry(); return; }
   if (rt.sink) {
-    if (!rt.cur) { if (s.index >= 0) loadTrack(s.index, { offset: s.position }); return; }
+    if (!rt.cur) { if (s.index >= 0) { rt.plays++; loadTrack(s.index, { offset: s.position }); } return; }
     if (rt.cur.completed) {
       // the queue played out on the receiver: start it over
       const first = startIndex(s.queue.tracks, null);
-      if (first >= 0) { leaveCurrent(); loadTrack(first); }
+      if (first >= 0) { rt.plays++; leaveCurrent(); loadTrack(first); }
       return;
     }
+    rt.plays++;
     set({ status: 'buffering' });
     rt.sink.play();
     return;
   }
   // nothing loaded yet (a queue taken over from the server): from where it stopped
-  if (!rt.cur || !a.getAttribute('src')) { if (s.index >= 0) loadTrack(s.index, { offset: s.position }); return; }
+  if (!rt.cur || !a.getAttribute('src')) { if (s.index >= 0) { rt.plays++; loadTrack(s.index, { offset: s.position }); } return; }
   if (a.ended) {
     // the album finished: start it over
     const first = startIndex(s.queue.tracks, null);
-    if (first >= 0) { leaveCurrent(); loadTrack(first); }
+    if (first >= 0) { rt.plays++; leaveCurrent(); loadTrack(first); }
     return;
   }
+  rt.plays++;
   set({ status: a.readyState >= 3 ? 'playing' : 'buffering' });
   startPlayback(a);
 }
@@ -278,10 +281,11 @@ export function toggle() {
 export function next() {
   const s = get();
   if (rt.remoteCtl) { rt.remoteCtl.send('next'); return; }
-  if (rt.deckOwner) { rt.deckOwner.next(); return; }
+  if (rt.deckOwner) { if (rt.deckOwner.next()) rt.plays++; return; }
   if (!s.queue) return;
   const n = nextPlayable(s.queue.tracks, s.index);
   if (n < 0) return;
+  rt.plays++;
   leaveCurrent();
   loadTrack(n);
 }
@@ -289,10 +293,16 @@ export function next() {
 export function previous() {
   const s = get();
   if (rt.remoteCtl) { rt.remoteCtl.send('previous'); return; }
-  if (rt.deckOwner) { rt.deckOwner.previous(); return; }
+  if (rt.deckOwner) { if (rt.deckOwner.previous()) rt.plays++; return; }
   if (!s.queue || s.index < 0) return;
   const action = previousAction(s.queue.tracks, s.index, s.position);
-  if (action.kind === 'restart') { seek(0); if (s.status === 'paused') play(); return; }
+  if (action.kind === 'restart') {
+    if (rt.cur) rt.plays++;
+    seek(0);
+    if (s.status === 'paused') play();
+    return;
+  }
+  rt.plays++;
   leaveCurrent();
   loadTrack(action.index);
 }
@@ -329,6 +339,7 @@ export function seek(sec: number) {
     return;
   }
   if (plan.kind === 'native') {
+    rt.cur.startAt = plan.time;
     try { a.currentTime = plan.time; } catch { /* not seekable yet */ }
     set({ position: plan.time });
   } else {
@@ -337,8 +348,9 @@ export function seek(sec: number) {
     const wasPaused = a.paused && s.status !== 'loading' && s.status !== 'buffering';
     rt.generation++;
     rt.cur.base = plan.offset;
-    set({ position: plan.offset, status: wasPaused ? 'paused' : 'buffering' });
-    assignSrc(a, track.localTrackId, rt.cur.format, plan.offset, () => { if (!wasPaused) startPlayback(a); });
+    // still loading: the old track's late `pause` event is not the listener pausing (onPause)
+    set({ position: plan.offset, status: wasPaused ? 'paused' : s.status === 'loading' ? 'loading' : 'buffering' });
+    assignSrc(a, track.localTrackId, rt.cur.format, plan.offset, () => { if (get().status !== 'paused') startPlayback(a); });
   }
   updatePositionState();
 }
@@ -364,7 +376,9 @@ export function retry() {
     else void playTracks(r.ids, r.context, { startTrackId: r.startTrackId, shuffle: r.shuffle });
     return;
   }
-  if (s.queue && s.index >= 0) loadTrack(s.index, { offset: s.position, keepSession: true, ...(rt.cur?.format && rt.cur.triedFallback ? { format: rt.cur.format } : {}) });
+  if (!s.queue || s.index < 0) return;
+  rt.plays++;
+  loadTrack(s.index, { offset: s.position, keepSession: true, ...(rt.cur?.format && rt.cur.triedFallback ? { format: rt.cur.format } : {}) });
 }
 
 /** Plays the queue's track `index` now (a row in the queue view). */
@@ -377,6 +391,7 @@ export function playAt(index: number) {
   const track = s.queue?.tracks[index];
   if (!track || !track.available || index === s.index) return;
   if (rt.deckOwner) { rt.deckOwner.playAt(index); return; }
+  rt.plays++;
   leaveCurrent();
   loadTrack(index);
 }

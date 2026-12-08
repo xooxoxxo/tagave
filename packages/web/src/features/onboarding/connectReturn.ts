@@ -3,12 +3,14 @@
  * remembered for this tab (for as long as the request itself lives), and
  * signing in comes back to it instead of Home. The consent page forgets it.
  *
- * Any other page opened while signed out (Settings › Remote access, which a
- * turn-off's "Sign in at <address>" link opens) is remembered the same way,
- * as a same-origin relative path only, and signing in comes back to it. The
- * shell forgets it once a signed-in page shows.
+ * A terminal's /device page is remembered the same way (device/deviceCode.ts).
+ * So is any other page opened while signed out (Settings › Remote access,
+ * which a turn-off's "Sign in at <address>" link opens), as a same-origin
+ * relative path only; the shell forgets that one once a signed-in page shows.
+ * Only the latest of the three is kept.
  */
-const KEY = 'tagave-connect-request';
+import { CONSENT_KEY as KEY, deviceTarget, forgetDeviceCode, pageDeviceCode, rememberDeviceCode, type DeviceTarget } from '../device/deviceCode';
+
 const REQUEST_RE = /^mcq_[A-Za-z0-9_-]{43}$/;
 /** The api's REQUEST_TTL_S. */
 const KEEP_MS = 10 * 60 * 1000;
@@ -19,6 +21,7 @@ export function isConsentRequestId(id: unknown): id is string {
 
 export function rememberConsentRequest(id: unknown, now = Date.now()): void {
   if (!isConsentRequestId(id)) return;
+  forgetDeviceCode();
   try {
     sessionStorage.setItem(KEY, JSON.stringify({ id, at: now }));
   } catch {
@@ -49,8 +52,13 @@ export function forgetConsentRequest(): void {
 }
 
 const PATH_KEY = 'tagave-return-path';
-/** Pages a sign-in never comes back to. */
-const NOT_A_RETURN = new Set(['/', '/login', '/login/2fa', '/setup', '/connect/consent']);
+/** Pages a sign-in never comes back to by their path: /device and the consent page have their own way back. */
+const NOT_A_RETURN = new Set(['/', '/login', '/login/2fa', '/setup', '/connect/consent', '/device']);
+
+/** The page a path opens: the router decodes it and ignores extra slashes ("/%64evice/" is /device). */
+function pageOf(pathname: string): string {
+  return decodeURIComponent(pathname).replace(/\/+/g, '/').replace(/(.)\/$/, '$1');
+}
 
 /**
  * `raw` as a path on this origin ("/settings/remote-access?x=1"), or null:
@@ -63,7 +71,7 @@ export function safeReturnPath(raw: unknown): string | null {
   const base = 'http://tagave.invalid';
   try {
     const u = new URL(raw, base);
-    if (u.origin !== base || NOT_A_RETURN.has(u.pathname)) return null;
+    if (u.origin !== base || NOT_A_RETURN.has(pageOf(u.pathname))) return null;
     return `${u.pathname}${u.search}${u.hash}`;
   } catch {
     return null;
@@ -94,19 +102,32 @@ export function forgetReturnPath(): void {
 }
 
 /**
- * Signed out on `pathname` (`href`: the path with its search): remember where
- * to come back to after signing in. A consent page keeps its request; any
- * other page its path, when it is a safe one.
+ * Signed out on a page (`href`: its path with the search): remember where to
+ * come back to after signing in. /device keeps its code, a consent page its
+ * request, any other page its path, when it is a safe one.
  */
-export function rememberSignedOutPage(pathname: string, href: unknown, now = Date.now(), search?: { request?: unknown }): void {
-  if (pathname === '/connect/consent') {
-    rememberConsentRequest(search?.request, now);
-    return;
-  }
-  const path = safeReturnPath(href);
+export function rememberSignedOutPage(
+  { pathname, href, search }: { pathname: string; href: unknown; search?: unknown },
+  { framed = false, now = Date.now() }: { framed?: boolean | undefined; now?: number } = {},
+): void {
+  const asked = (search ?? {}) as { request?: unknown; user_code?: unknown };
+  let page = pathname;
   try {
-    if (path) sessionStorage.setItem(PATH_KEY, JSON.stringify({ path, at: now }));
-    else sessionStorage.removeItem(PATH_KEY);
+    page = pageOf(pathname);
+  } catch {
+    /* not decodable: no page of ours */
+  }
+  // inside another site's frame a code is never carried through sign-in, as a path neither
+  if (page === '/device' && framed) return;
+  forgetReturnPath();
+  if (page === '/device') return rememberDeviceCode(pageDeviceCode(asked.user_code), now);
+  if (page === '/connect/consent') return rememberConsentRequest(asked.request, now);
+  const path = safeReturnPath(href);
+  if (!path) return;
+  forgetConsentRequest();
+  forgetDeviceCode();
+  try {
+    sessionStorage.setItem(PATH_KEY, JSON.stringify({ path, at: now }));
   } catch {
     /* storage blocked: sign-in lands on Home */
   }
@@ -136,10 +157,12 @@ export function takeOidcReturn(now = Date.now()): boolean {
 }
 
 /** The page asked for goes as `href` (the router parses its search and hash; it wins over `to`). */
-export type SignInTarget = { to: '/connect/consent'; search: { request: string } } | { to: '/'; href: string } | { to: '/' };
+export type SignInTarget = { to: '/connect/consent'; search: { request: string } } | DeviceTarget | { to: '/'; href: string } | { to: '/' };
 
-/** Where a finished sign-in goes: the remembered consent page, else the page asked for, else Home. */
+/** Where a finished sign-in goes: the remembered /device or consent page, else the page asked for, else Home. */
 export function signInTarget(now = Date.now()): SignInTarget {
+  const device = deviceTarget(now);
+  if (device) return device;
   const request = rememberedConsentRequest(now);
   if (request) return { to: '/connect/consent', search: { request } };
   const path = rememberedReturnPath(now);

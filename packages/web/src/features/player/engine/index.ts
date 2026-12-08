@@ -103,7 +103,9 @@ export {
   queueRevision,
   mirrorRemote,
   restAt,
+  asCommand,
   takeOver,
+  playsStarted,
   handOff,
   playHere,
 } from './remoteControl';

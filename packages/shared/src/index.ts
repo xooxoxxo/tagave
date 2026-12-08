@@ -21,6 +21,7 @@ export {
   type LoginRequest,
   sessionUserSchema,
   type SessionUser,
+  type TerminalSessionView,
 } from './auth.js';
 
 // Roles and permissions

@@ -240,7 +240,7 @@ export function useAutoConfirm(view: TunnelView | undefined, origin: string): { 
 export async function signInAgain(): Promise<void> {
   // this device is signed out either way; /login sends a sign-out the server missed
   await signOut().catch(() => undefined);
-  rememberSignedOutPage(REMOTE_ACCESS_PATH, REMOTE_ACCESS_PATH);
+  rememberSignedOutPage({ pathname: REMOTE_ACCESS_PATH, href: REMOTE_ACCESS_PATH });
   window.location.assign('/login');
 }
 

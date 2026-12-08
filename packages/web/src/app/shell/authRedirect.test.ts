@@ -14,7 +14,7 @@ const PAGE = '/settings/remote-access';
 /** A tab: the app loaded at `at`, its shell effect run until it stays put. */
 async function load(at: string) {
   const root = createRootRoute();
-  const paths = ['/', '/login', '/login/2fa', '/setup', '/onboarding', '/connect/consent', '/invite/$token', '/albums', PAGE];
+  const paths = ['/', '/login', '/login/2fa', '/setup', '/onboarding', '/connect/consent', '/device', '/invite/$token', '/albums', PAGE];
   const router = createRouter({
     routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))),
     history: createMemoryHistory({ initialEntries: [at] }),
@@ -24,9 +24,9 @@ async function load(at: string) {
   });
   await router.load();
   const go = async (to: Parameters<typeof router.navigate>[0]) => { await router.navigate(to); await router.load(); };
-  const shell = async (signedIn: boolean, movedTo: string | null = null) => {
+  const shell = async (signedIn: boolean, movedTo: string | null = null, framed = false) => {
     for (let i = 0; i < 5; i++) {
-      const target = authRedirect(router.state.location, { signedIn, signedOut: !signedIn, movedTo });
+      const target = authRedirect(router.state.location, { signedIn, signedOut: !signedIn, movedTo, framed });
       if (!target) break;
       await go(target as Parameters<typeof router.navigate>[0]);
     }
@@ -78,6 +78,50 @@ describe('authRedirect', () => {
     await (await load(`/connect/consent?request=${REQUEST}`)).shell(false);
     expectOidcReturn();
     expect(await (await load('/')).shell(true)).toBe(`/connect/consent?request=${REQUEST}`);
+  });
+
+  // the three pages a sign-in comes back to, by each way to sign in
+  for (const page of [PAGE, `/connect/consent?request=${REQUEST}`, '/device?user_code=WDJB-MJHT']) {
+    it(`password, two-factor and login service all come back to ${page.split('?')[0]}`, async () => {
+      const password = await load(page);
+      expect(await password.shell(false)).toBe('/login');
+      await password.signIn();
+      expect(await password.shell(true)).toBe(page);
+
+      const twoFactor = await load(page);
+      await twoFactor.shell(false);
+      await twoFactor.go({ to: '/login/2fa' });
+      await twoFactor.shell(false);
+      await twoFactor.signIn();
+      expect(await twoFactor.shell(true)).toBe(page);
+
+      await (await load(page)).shell(false);
+      expectOidcReturn();
+      const back = await load('/');
+      expect(await back.shell(true)).toBe(page);
+      await back.go({ to: '/' });
+      expect(await back.shell(true)).toBe('/');
+    });
+  }
+
+  it('inside a frame a /device code is not carried through any sign-in', async () => {
+    for (const page of ['/device?user_code=WDJB-MJHT', '/device/?user_code=WDJB-MJHT', '/%64evice?user_code=WDJB-MJHT']) {
+      const tab = await load(page);
+      expect(await tab.shell(false, null, true), page).toBe('/login');
+      await tab.signIn();
+      expect(await tab.shell(true, null, true), page).toBe('/');
+      await (await load(page)).shell(false, null, true);
+      expectOidcReturn();
+      expect(await (await load('/')).shell(true, null, true), page).toBe('/');
+    }
+  });
+
+  it('the Remote access link after an unfinished /device visit: sign-in goes to Remote access', async () => {
+    await (await load('/device?user_code=WDJB-MJHT')).shell(false);
+    const tab = await load(PAGE);
+    await tab.shell(false);
+    await tab.signIn();
+    expect(await tab.shell(true)).toBe(PAGE);
   });
 
   it('an ordinary visit to Home does not jump, with a page still remembered', async () => {

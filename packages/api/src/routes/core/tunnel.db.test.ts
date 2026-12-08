@@ -423,11 +423,11 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
       expect(posts()).toEqual([]);
     });
 
-    it('a bearer session: refused, with or without a cookie next to it', async () => {
+    it("a browser's session sent as a bearer: refused, with or without a cookie next to it", async () => {
       const token = decodeURIComponent(Object.entries(jar).find(([k]) => k.includes('session_token'))![1]);
-      expect((await post('confirm', { runId: 'off1' }, { authorization: `Bearer ${token}` })).json()).toMatchObject(again);
+      expect((await post('confirm', { runId: 'off1' }, { authorization: `Bearer ${token}` })).statusCode).toBe(400);
       const alone = await app.inject({ method: 'POST', url: '/api/v1/tunnel/confirm', headers: { origin: TEST_PUBLIC_URL, authorization: `Bearer ${token}`, 'content-type': 'application/json' }, payload: { runId: 'off1' } });
-      expect([401, 403]).toContain(alone.statusCode);
+      expect(alone.statusCode).toBe(401);
       expect(posts()).toEqual([]);
     });
 

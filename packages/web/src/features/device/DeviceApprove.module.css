@@ -1,0 +1,164 @@
+/* /device: the consent card's frame (ConnectConsentPage.module.css). */
+.container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100dvh;
+  background: transparent;
+  padding: var(--space-md);
+}
+
+.card {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: var(--space-2xl) var(--space-xl);
+  width: 100%;
+  max-width: 480px;
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
+/* label / value pairs, hairline-divided */
+.facts {
+  margin: 0 0 var(--space-lg);
+  display: flex;
+  flex-direction: column;
+}
+
+.fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.fact:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.fact dt {
+  color: var(--ink-3);
+  font-size: var(--font-size-sm);
+  flex: 0 0 auto;
+}
+
+.fact dd {
+  margin: 0;
+  color: var(--ink);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sub {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--font-size-xs);
+}
+
+.mono {
+  font: var(--type-mono);
+  letter-spacing: 0.06em;
+}
+
+.error {
+  background-color: var(--surface-danger);
+  border: 1px solid var(--error);
+  color: var(--error);
+  padding: 0.75rem 1rem;
+  border-radius: var(--r-inner);
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--space-md);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.actions > * {
+  flex: 1 1 160px;
+}
+
+/* the code is the page's one large line */
+.centre {
+  text-align: center;
+}
+
+.eyebrow {
+  font: var(--type-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  margin-bottom: var(--space-sm);
+}
+
+.bigCode {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-size: clamp(30px, 9vw, 40px);
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+  margin-bottom: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.headline {
+  font: var(--type-headline);
+  color: var(--ink);
+  margin-bottom: var(--space-sm);
+  overflow-wrap: anywhere;
+}
+
+.match {
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--space-xl);
+}
+
+.bigInput {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  letter-spacing: 0.14em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.card > :last-child,
+.centre > :last-child {
+  margin-bottom: 0;
+}
+
+.spaced {
+  margin-top: var(--space-lg);
+}
+
+/* the heading block above the rows: the gap a heading keeps from its row group
+   (SettingsGroup's row-gap); its own last line keeps no margin of its own */
+.centre.lead {
+  margin-bottom: var(--space-md);
+}
+
+.different {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-md);
+}
+
+@media (max-width: 480px) {
+  .card {
+    padding: var(--space-xl) var(--space-lg);
+  }
+}

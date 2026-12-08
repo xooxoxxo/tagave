@@ -118,7 +118,7 @@ export async function buildAuthApp(
     instance.addHook('preHandler', async (request, reply) => {
       if (!request.user) await reply.status(401).send({ status: 401, title: 'Unauthorized' });
     });
-    instance.get('/api/v1/probe', { config: { permission: 'self' } }, async (request) => ({ user: request.user, sessionId: request.sessionId }));
+    instance.get('/api/v1/probe', { config: { permission: 'self' } }, async (request) => ({ user: request.user, sessionId: request.sessionId, clientKind: request.clientKind }));
     if (protectedRoutes) await protectedRoutes(instance);
   });
   await app.ready();

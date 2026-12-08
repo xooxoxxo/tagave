@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useMe } from '../../lib/auth/useAuth';
 import { REMOTE_ACCESS_PATH, movedAddress, tunnelKey } from '../../features/settings/useTunnel';
+import { isFramed } from '../../lib/framed';
 import { authRedirect } from './authRedirect';
 import styles from './App.module.css';
 
@@ -18,7 +19,7 @@ export function App() {
 
   useEffect(() => {
     if (isLoading) return;
-    const target = authRedirect(location, { signedIn: Boolean(user) && !isError, signedOut: isError, movedTo });
+    const target = authRedirect(location, { signedIn: Boolean(user) && !isError, signedOut: isError, movedTo, framed: isFramed() });
     if (target) navigate(target as never);
     // movedTo is read when the sign-in state or the page changes: a roll back
     // clears it just before the session is seen again (useSessionBack)

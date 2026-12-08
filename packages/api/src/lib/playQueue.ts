@@ -64,27 +64,37 @@ interface StateRow {
 
 const EMPTY: QueueStateView = { items: [], context: null, index: -1, positionMs: 0, deviceId: null, revision: 0, updatedAt: null };
 
-/** The person's queue with each track resolved; a track gone from the library drops out (the index follows). */
-export async function readQueue(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null }, userId: string): Promise<QueueStateView> {
-  const [row] = await deps.sql<StateRow[]>`select items, context, idx, position_ms, device_id, revision, updated_at from player_queue_state where user_id = ${userId}`;
-  if (!row) return EMPTY;
-  const items = Array.isArray(row.items) ? row.items : [];
+/** A queue's entries with each track resolved; a track gone from the library drops out (the index follows). */
+export async function resolveItems(
+  deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null },
+  items: ReadonlyArray<{ id: string; origin: QueueOrigin }>,
+  at: number,
+  place: number,
+): Promise<Pick<QueueStateView, 'items' | 'index' | 'positionMs'>> {
   const tracks = new Map((await queueTracks(deps, items.map((i) => i.id))).map((t) => [t.localTrackId, t]));
   const out: QueueStateView['items'] = [];
   let index = -1;
   items.forEach((it, i) => {
     const t = tracks.get(it.id);
     if (!t) return;
-    if (i === row.idx) index = out.length;
+    if (i === at) index = out.length;
     out.push({ ...t, origin: it.origin });
   });
   // the playing track left the library: the next one still there takes its place, at its start
-  let positionMs = row.position_ms;
-  if (index < 0 && row.idx >= 0) {
-    index = Math.min(out.length - 1, items.slice(0, row.idx).filter((it) => tracks.has(it.id)).length);
+  let positionMs = place;
+  if (index < 0 && at >= 0) {
+    index = Math.min(out.length - 1, items.slice(0, at).filter((it) => tracks.has(it.id)).length);
     positionMs = 0;
   }
-  return { items: out, context: row.context, index, positionMs, deviceId: row.device_id, revision: Number(row.revision), updatedAt: new Date(row.updated_at).toISOString() };
+  return { items: out, index, positionMs };
+}
+
+/** The person's queue, resolved (resolveItems). */
+export async function readQueue(deps: { sql: Sql; boss: Pick<PgBoss, 'send'> | null }, userId: string): Promise<QueueStateView> {
+  const [row] = await deps.sql<StateRow[]>`select items, context, idx, position_ms, device_id, revision, updated_at from player_queue_state where user_id = ${userId}`;
+  if (!row) return EMPTY;
+  const resolved = await resolveItems(deps, Array.isArray(row.items) ? row.items : [], row.idx, row.position_ms);
+  return { ...resolved, context: row.context, deviceId: row.device_id, revision: Number(row.revision), updatedAt: new Date(row.updated_at).toISOString() };
 }
 
 export type WriteOutcome =
