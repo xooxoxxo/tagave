@@ -3823,12 +3823,14 @@ dependencies = [
  "clap",
  "crossterm",
  "keyring",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",
  "tagave-api",
  "tagave-proto",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]
@@ -3854,6 +3856,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "getrandom 0.4.3",
+ "icu_normalizer",
  "libc",
  "serde",
  "serde_json",

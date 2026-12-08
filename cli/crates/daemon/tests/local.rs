@@ -7,6 +7,8 @@
 mod fake;
 #[path = "suite/length.rs"]
 mod length;
+#[path = "suite/names.rs"]
+mod names;
 #[path = "suite/network.rs"]
 mod network;
 #[path = "suite/plays.rs"]

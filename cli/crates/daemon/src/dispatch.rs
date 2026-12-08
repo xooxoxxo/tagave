@@ -1,14 +1,15 @@
 //! Runs one command. What needs the server happens here, in the client's own
 //! task; the player thread only gets the result.
 //!
-//! C8 turns words into an [`ItemRef`] where [`Dispatcher::find`] refuses them.
 //! What another device has to do with is in `remote`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use tagave_api::ApiError;
 use tagave_proto::{
     Command, ConfigData, ErrorBody, ErrorCode, ItemRef, PlayArgs, PlayData, QueueAddArgs, Queued,
+    SearchData,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -16,6 +17,7 @@ use crate::SharedConfig;
 use crate::device::Devices;
 use crate::hub::Hub;
 use crate::items::{self, Found};
+use crate::lookup::{self, Name};
 use crate::player::{Added, Answer, Ask, Edit, Msg, PlayerTx};
 use crate::session::{Accounts, Session};
 use crate::sync::Job;
@@ -75,7 +77,19 @@ impl Dispatcher {
                     .await
             }
             Command::OutputsList(_) => self.ask(Ask::Outputs).await,
-            Command::Resolve(_) | Command::Search(_) => Err(later("searching")),
+            Command::Resolve(args) => {
+                let session = self.accounts.session(true).await?;
+                let library = self.library(&session).await?;
+                let found = lookup::matches(&session, &library, &args.into()).await;
+                data(&self.done(&session, found)??.resolved())
+            }
+            Command::Search(args) => {
+                let session = self.accounts.session(true).await?;
+                let library = self.library(&session).await?;
+                let found = lookup::search(&session, &library, &args.into()).await;
+                let results = self.done(&session, found)?;
+                data(&SearchData { results })
+            }
             Command::Status(_) => {
                 self.accounts.session(false).await?;
                 let _ = self.ready(false).await;
@@ -116,9 +130,11 @@ impl Dispatcher {
                 None
             }
         };
-        let item = args.item;
-        let found = self.find(&session, &item, args.shuffle, true).await?;
-        let context = item.as_ref().and_then(|item| found.context(item));
+        let name = Name::new(args.kind, &args.query, args.pick, args.first);
+        let (item, found) = self
+            .find(&session, args.item, name, args.shuffle, true)
+            .await?;
+        let context = found.context(&item);
         if let Some(target) = target {
             return self.hand_off(&session, turn, &target, found, context).await;
         }
@@ -140,7 +156,8 @@ impl Dispatcher {
 
     async fn add(&self, turn: u64, args: QueueAddArgs, next: bool) -> Answer {
         let session = self.accounts.session(true).await?;
-        let found = self.find(&session, &args.item, false, false).await?;
+        let name = Name::new(args.kind, &args.query, args.pick, args.first);
+        let (_, found) = self.find(&session, args.item, name, false, false).await?;
         let truncated = found.truncated;
         let edit = Edit::Add {
             turn,
@@ -169,24 +186,39 @@ impl Dispatcher {
         rx.await.map_err(|_| no_answer())?
     }
 
+    /// The tracks of `item`, or of what `name` means.
     async fn find(
         &self,
         session: &Arc<Session>,
-        item: &Option<ItemRef>,
+        item: Option<ItemRef>,
+        name: Name,
         shuffle: bool,
         with_rest: bool,
-    ) -> Result<Found, ErrorBody> {
-        let item = item.as_ref().ok_or_else(|| later("playing by name"))?;
+    ) -> Result<(ItemRef, Found), ErrorBody> {
         let _coming = Coming::new(&self.coming);
+        let library = self.library(session).await?;
+        let item = match item {
+            Some(item) => item,
+            None => {
+                let found = lookup::matches(session, &library, &name).await;
+                self.done(session, found)??.one(&name)?
+            }
+        };
+        let found = items::find(session, &library, &item, shuffle, with_rest).await;
+        Ok((item, self.done(session, found)?))
+    }
+
+    async fn library(&self, session: &Arc<Session>) -> Result<String, ErrorBody> {
         let wanted = self.config.read().library.clone();
-        let library = session.library(wanted).await.inspect_err(|err| {
+        session.library(wanted).await.inspect_err(|err| {
             if err.code == ErrorCode::NotSignedIn {
                 self.accounts.reject(session);
             }
-        })?;
-        items::find(session, &library, item, shuffle, with_rest)
-            .await
-            .map_err(|err| self.accounts.failed(session, &err))
+        })
+    }
+
+    fn done<T>(&self, session: &Arc<Session>, answer: Result<T, ApiError>) -> Result<T, ErrorBody> {
+        answer.map_err(|err| self.accounts.failed(session, &err))
     }
 
     /// Asks the player thread.
@@ -203,10 +235,6 @@ fn queued(Added { tracks, of }: Added, truncated: bool) -> Queued {
         total: (!truncated).then_some(of),
         truncated: truncated || tracks < of,
     }
-}
-
-fn later(what: &str) -> ErrorBody {
-    bad(format!("This version cannot do that yet: {what}"))
 }
 
 pub(crate) fn bad(message: String) -> ErrorBody {

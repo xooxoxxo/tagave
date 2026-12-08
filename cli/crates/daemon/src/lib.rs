@@ -3,7 +3,7 @@
 //! [`run`] takes the socket, serves clients (`socket`, `dispatch`) and plays
 //! the queue. Playback belongs to one thread (`player`), which owns the audio
 //! engine and never waits for the network: tracks are found in the client's
-//! task (`items`), opened on threads of their own (`loader`, `fetch`,
+//! task (`lookup`, `items`), opened on threads of their own (`loader`, `fetch`,
 //! `cache`) and handed over as messages. Events go out through `hub`.
 //!
 //! The daemon is one of the person's devices (`device`), shares their queue
@@ -17,9 +17,11 @@ mod device;
 mod dispatch;
 mod errors;
 mod fetch;
+mod fold;
 mod hub;
 mod items;
 mod loader;
+mod lookup;
 mod loudness;
 mod names;
 mod output;
@@ -29,6 +31,7 @@ mod queue;
 mod random;
 mod remote;
 mod report;
+mod resolve;
 mod session;
 mod socket;
 mod sync;
@@ -45,9 +48,11 @@ use tokio::sync::Notify;
 pub use clock::Clock;
 pub use config::{ByteSize, Config, ConfigError, Keys, Layout, Normalize, Theme};
 pub use fetch::Tuning;
+pub use fold::fold;
 pub use output::{Audio, OpenOutput, SystemAudio};
 pub use paths::{Paths, paths};
 pub use player::{Probe, Settled};
+pub use resolve::{Candidate, Decision, decide};
 pub use session::LoadCreds;
 pub use socket::MAX_LINE;
 

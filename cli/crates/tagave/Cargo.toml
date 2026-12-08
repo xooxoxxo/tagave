@@ -18,3 +18,9 @@ tokio.workspace = true
 keyring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# columns in the pick list
+unicode-width.workspace = true
+
+[dev-dependencies]
+# a pseudo-terminal
+libc.workspace = true

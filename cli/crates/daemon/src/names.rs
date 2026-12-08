@@ -2,6 +2,8 @@
 
 use tagave_proto::{DeviceView as DeviceRow, ErrorBody, ErrorCode};
 
+use crate::fold::fold;
+
 /// An id, a number in the list, `here`, or a loose name.
 pub(crate) fn find<'a>(rows: &'a [DeviceRow], name: &str) -> Result<&'a DeviceRow, ErrorBody> {
     let name = name.trim();
@@ -17,16 +19,10 @@ pub(crate) fn find<'a>(rows: &'a [DeviceRow], name: &str) -> Result<&'a DeviceRo
     if let Some(row) = exact {
         return Ok(row);
     }
-    let words = |text: &str| {
-        let text = text.to_lowercase();
-        let words = text.split(|c: char| !c.is_alphanumeric());
-        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-        words.join(" ")
-    };
-    let wanted = words(name);
+    let wanted = fold(name);
     // the same, its start, the start of a word, anywhere
     let tier = |row: &DeviceRow| {
-        let name = words(&row.name);
+        let name = fold(&row.name);
         let inside = format!(" {wanted}");
         let tiers = [
             name == wanted,
@@ -67,6 +63,7 @@ mod tests {
             ("old-phone", "Old phone", false),
             ("studio-01", "Studio A", true),
             ("studio-02", "Studio B", true),
+            ("bureau-01", "Büro Süd", true),
         ];
         let row = |(n, (id, name, online)): (u32, &(&str, &str, bool))| DeviceRow {
             n,
@@ -91,6 +88,8 @@ mod tests {
             ("phone", "phone-001"),
             ("old", "old-phone"),
             ("studio b", "studio-02"),
+            ("buro sud", "bureau-01"),
+            ("BÜRO", "bureau-01"),
         ] {
             assert_eq!(id(name), Ok(wanted), "{name}");
         }

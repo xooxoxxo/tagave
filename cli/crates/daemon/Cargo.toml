@@ -20,6 +20,8 @@ serde_json.workspace = true
 toml_edit.workspace = true
 # ids and shuffling
 getrandom.workspace = true
+# names without their accents
+icu_normalizer.workspace = true
 libc.workspace = true
 
 [dev-dependencies]

@@ -90,6 +90,14 @@ pub struct Trouble {
 pub struct World {
     pub presence: presence::Presence,
     pub tracks: Vec<Track>,
+    /// What every search finds, as the server sends it, best first.
+    pub albums: Vec<Value>,
+    pub artists: Vec<Value>,
+    pub songs: Vec<Value>,
+    /// `kind query` of each search.
+    pub searches: Vec<String>,
+    /// Id and name; `None` is tagave with its playlists turned off.
+    pub playlists: Option<Vec<(String, String)>>,
     pub opus: Vec<u8>,
     /// Transcodes that come before `opus`, one per request.
     pub opus_first: Vec<Vec<u8>>,
@@ -191,6 +199,8 @@ impl Fake {
             .route("/player/albums/{id}/queue", get(album))
             .route("/libraries/{id}/albums/queue", post(artist))
             .route("/player/tracks", post(tracks))
+            .route("/libraries/{id}/search", get(search))
+            .route("/me/playlists", get(playlists))
             .route("/me/playlists/{id}", get(playlist))
             .route("/player/stream/{id}", get(stream))
             .route("/player/events", post(events))
@@ -355,6 +365,56 @@ async fn tracks(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value
     let ids = body["ids"].as_array().unwrap().iter();
     let found = ids.flat_map(|id| pick(&world, |track| json!(track_id(track.n)) == *id));
     Json(json!({ "tracks": found.collect::<Vec<_>>() }))
+}
+
+/// routes/core/search.ts.
+async fn search(
+    State(fake): State<Fake>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let mut world = fake.world();
+    let kind = query.get("kind").map(String::as_str);
+    let q = query["q"].trim();
+    world
+        .searches
+        .push(format!("{} {q}", kind.unwrap_or("all")));
+    let short = q.encode_utf16().count() < 2;
+    let group = |name: &str, rows: &[Value]| {
+        let wanted = !short && kind.is_none_or(|kind| kind == name);
+        let most = if kind.is_some() { 24 } else { 8 };
+        let rows = rows.iter().take(if wanted { most } else { 0 });
+        rows.cloned().collect::<Vec<_>>()
+    };
+    let mut found = json!({ "albums": group("albums", &world.albums),
+        "artists": group("artists", &world.artists), "tracks": group("tracks", &world.songs) });
+    if kind.is_none() {
+        found["credits"] = json!([]);
+    }
+    Json(found)
+}
+
+pub fn album_hit(id: &str, title: &str, artist: &str, rank: u8, title_rank: u8) -> Value {
+    json!({ "id": id, "title": title, "artist": artist, "year": 1959, "state": "matched",
+        "trackCount": 5, "rank": rank, "titleRank": title_rank, "filesOffline": false })
+}
+
+pub fn artist_hit(id: Option<&str>, name: &str, rank: u8) -> Value {
+    json!({ "id": id, "name": name, "albumCount": 2, "rank": rank })
+}
+
+pub fn track_hit(n: u32, title: &str, album: &str, rank: u8) -> Value {
+    json!({ "id": track_id(n), "title": title, "albumId": album, "albumTitle": album,
+        "artist": "Ada", "rank": rank })
+}
+
+async fn playlists(State(fake): State<Fake>) -> Response {
+    let Some(lists) = fake.world().playlists.clone() else {
+        return problem(409, "Conflict", "Playlists are turned off.");
+    };
+    let lists = lists.iter().map(
+        |(id, name)| json!({ "id": id, "name": name, "tracks": 3, "durationMs": 0, "mine": true }),
+    );
+    Json(json!({ "playlists": lists.collect::<Vec<_>>() })).into_response()
 }
 
 /// `1-3-2`: those tracks, and one that is not in the library.

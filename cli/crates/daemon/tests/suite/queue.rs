@@ -228,21 +228,6 @@ async fn tracks_that_are_not_available_are_passed_over() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn what_comes_later_says_so() {
-    let rig = Rig::new(album(1)).await;
-    for (cmd, args) in [
-        ("play", json!({ "query": ["blue"] })),
-        ("queue.add", json!({ "kind": "album", "query": ["blue"] })),
-        ("resolve", json!({ "query": ["blue"] })),
-        ("search", json!({ "query": ["blue"] })),
-    ] {
-        let (code, message) = rig.call(cmd, args).await.unwrap_err();
-        assert_eq!(code, "bad_args", "{cmd}");
-        assert!(message.contains("cannot do that yet"), "{cmd}: {message}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_server_without_a_player() {
     let rig = Rig::new(album(1)).await;
     rig.fake.world().no_player = true;
