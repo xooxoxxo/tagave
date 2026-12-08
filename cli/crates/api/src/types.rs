@@ -298,10 +298,12 @@ pub struct QueueState {
     pub device_id: Option<String>,
     /// 0 when there is no queue.
     pub revision: u64,
-    /// When it was last written, by the server's clock, as
-    /// `2026-12-08T10:15:00.000Z`.
     #[serde(default)]
-    pub updated_at: Option<String>,
+    pub(crate) updated_at: Option<String>,
+    /// How long ago it was last written when the server answered, up to a
+    /// second too little. Both times are the server's.
+    #[serde(skip)]
+    pub age_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

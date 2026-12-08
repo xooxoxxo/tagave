@@ -31,6 +31,12 @@ async fn plays_unheard(rig: &Rig) {
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
+/// The last queue write was a while ago.
+fn long_ago(rig: &Rig) {
+    let mut presence = presence(rig);
+    presence.queue.as_mut().unwrap().updated -= Duration::from_secs(5);
+}
+
 /// `heard`: the kitchen's play reaches this terminal's stream.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_play_that_failed_is_not_sent_over_a_newer_one() {
@@ -92,7 +98,7 @@ async fn a_play_that_failed_still_wins_over_older_ones() {
             presence(&rig).quietly = true;
             presence(&rig).writes_as(KITCHEN, "play", &[3], 0);
             presence(&rig).quietly = false;
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            long_ago(&rig);
         }
         plays_unheard(&rig).await;
         if !unheard {
@@ -263,4 +269,226 @@ async fn a_play_before_the_first_read_leaves_the_queue_known() {
     owns(&rig, DESK).await;
     rig.ok("queue.remove", json!({ "indexes": [1] })).await;
     assert_eq!(queue(&rig).await.0, "[1] 3");
+}
+
+/// Only how long ago things happened counts, not what the clocks say.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_clock_does_not_decide_which_play_is_newer() {
+    for clock_off in [-600, 600] {
+        for newer in [false, true] {
+            let rig = desk_with(SLOW).await;
+            presence(&rig).clock_off = clock_off;
+            let kitchen = || {
+                presence(&rig).quietly = true;
+                presence(&rig).writes_as(KITCHEN, "play", &[3], 0);
+                presence(&rig).quietly = false;
+            };
+            if !newer {
+                kitchen();
+                long_ago(&rig);
+            }
+            plays_unheard(&rig).await;
+            if newer {
+                kitchen();
+            }
+            presence(&rig).queue_writes = Writes::Work;
+            let before = presence(&rig).reads;
+            until(|| presence(&rig).reads > before).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let wanted = if newer {
+                "kitchen-1 [3]"
+            } else {
+                "desk-0001 [4, 5]"
+            };
+            assert_eq!(kept(&rig), wanted, "{clock_off}");
+            assert_eq!(silent(&rig).await, newer);
+        }
+    }
+}
+
+/// The kitchen's play was heard while the one here waited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_that_had_to_wait_gives_way_to_one_that_was_heard() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    until(|| modes(&rig).contains(&"save".to_string())).await;
+    let writes = modes(&rig).len();
+    presence(&rig).hold_writes = true;
+    rig.ok("next", json!({})).await;
+    until(|| modes(&rig).len() > writes).await;
+    rig.play_album("b").await;
+    kitchen_plays(&rig, &[1, 2, 3], 1);
+    long_ago(&rig);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // longer ago than the play here, going by the clocks
+    rig.clock.advance(Duration::from_secs(2));
+    presence(&rig).hold_writes = false;
+    shows(&rig, "Kitchen 2 playing").await;
+    assert_eq!(kept(&rig), format!("{KITCHEN} [1, 2, 3]"));
+}
+
+/// Heard of or not, an edit is no play.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_that_failed_wins_over_an_edit_of_the_old_queue() {
+    for (holder, heard) in [
+        (KITCHEN, true),
+        (KITCHEN, false),
+        (DESK, true),
+        (DESK, false),
+    ] {
+        let rig = desk_with(SLOW).await;
+        if holder == DESK {
+            plays(&rig, "a").await;
+            until(|| modes(&rig).contains(&"save".to_string())).await;
+        } else {
+            kitchen_plays(&rig, &[1, 2, 3], 1);
+            shows(&rig, "Kitchen 2 playing").await;
+            assert_eq!(queue(&rig).await.0, "1 [2] 3");
+        }
+        plays_unheard(&rig).await;
+        presence(&rig).quietly = !heard;
+        presence(&rig).edits(&[1, 2, 3, 5]);
+        presence(&rig).quietly = false;
+        presence(&rig).queue_writes = Writes::Work;
+        until_kept(&rig, &format!("{DESK} [4, 5]")).await;
+        assert_eq!(crate::heard(&rig).await, 4, "{holder} {heard}");
+    }
+}
+
+/// The phone added a track while this terminal was paused.
+#[tokio::test(flavor = "multi_thread")]
+async fn play_from_paused_keeps_what_another_device_added() {
+    for heard in [false, true] {
+        let rig = desk().await;
+        plays(&rig, "a").await;
+        rig.ok("pause", json!({})).await;
+        until(|| presence(&rig).beats.last().unwrap()["playing"] == false).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let reads = presence(&rig).reads;
+        presence(&rig).hold_reads = 1;
+        presence(&rig).quietly = !heard;
+        presence(&rig).edits(&[1, 2, 3, 4]);
+        presence(&rig).quietly = false;
+        if heard {
+            until(|| presence(&rig).reads > reads).await;
+        }
+        rig.ok("play", json!({})).await;
+        // it does not wait for the queue
+        assert_eq!(crate::heard(&rig).await, 1);
+        presence(&rig).hold_reads = 0;
+        until_queue(&rig, "[1] 2 3 4").await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(kept(&rig), format!("{DESK} [1, 2, 3, 4]"), "{heard}");
+        assert_eq!(status(&rig).await, "Desk 1 playing");
+        assert_eq!(modes(&rig).iter().filter(|mode| *mode == "play").count(), 1);
+    }
+}
+
+/// The same, with the queue read failing first.
+#[tokio::test(flavor = "multi_thread")]
+async fn play_from_paused_during_an_outage_keeps_what_was_added() {
+    let rig = desk_with(SLOW).await;
+    plays(&rig, "a").await;
+    rig.ok("pause", json!({})).await;
+    until(|| presence(&rig).beats.last().unwrap()["playing"] == false).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    presence(&rig).proxy = Some(503);
+    rig.ok("play", json!({})).await;
+    presence(&rig).quietly = true;
+    presence(&rig).edits(&[1, 2, 3, 4]);
+    presence(&rig).quietly = false;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    presence(&rig).proxy = None;
+    until_queue(&rig, "[1] 2 3 4").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(kept(&rig), format!("{DESK} [1, 2, 3, 4]"));
+    assert_eq!(status(&rig).await, "Desk 1 playing");
+}
+
+/// A play in the kitchen while the queue is read is newer than the one here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_elsewhere_wins_over_one_whose_queue_is_being_read() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    rig.ok("pause", json!({})).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let reads = presence(&rig).reads;
+    presence(&rig).hold_reads = 1;
+    rig.ok("play", json!({})).await;
+    until(|| presence(&rig).reads > reads).await;
+    kitchen_plays(&rig, &[4, 5], 0);
+    presence(&rig).hold_reads = 0;
+    shows(&rig, "Kitchen 4 playing").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(kept(&rig), format!("{KITCHEN} [4, 5]"));
+}
+
+/// Real waits: 1 s and 2 s are the stream's own. Several at once, because the
+/// order in which the daemon looks at things differs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_ends_after_its_hello_still_waits() {
+    let gap = || async {
+        let fake = fake::Fake::default();
+        fake.world().tracks = tracks();
+        fake.world().presence.short_streams = true;
+        let rig = Rig::join(fake, &format!("device_id = \"{DESK}\""), TUNING).await;
+        until(|| presence(&rig).opened.len() >= 3).await;
+        let opened = presence(&rig).opened.clone();
+        opened[2] - opened[1]
+    };
+    let gaps = tokio::join!(gap(), gap(), gap(), gap(), gap(), gap());
+    for gap in [gaps.0, gaps.1, gaps.2, gaps.3, gaps.4, gaps.5] {
+        assert!(gap >= Duration::from_millis(1950), "{gap:?}");
+    }
+}
+
+/// The kitchen started another queue and went away. Real wait: the read takes
+/// longer than the 3 s that other commands wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn play_waits_for_a_newer_queue_that_is_not_read_yet() {
+    let case = |cmd, wanted| async move {
+        let rig = desk().await;
+        kitchen_moved_on(&rig).await;
+        let play = rig.ok(cmd, json!({}));
+        let server = async {
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            presence(&rig).hold_reads = 0;
+        };
+        tokio::join!(play, server);
+        assert_eq!(heard(&rig).await, wanted, "{cmd}");
+        until_kept(&rig, &format!("{DESK} [4, 5]")).await;
+    };
+    tokio::join!(
+        case("play", 4),
+        case("toggle", 4),
+        case("next", 5),
+        case("devices.here", 4)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn play_fails_when_a_newer_queue_cannot_be_read() {
+    let rig = desk_with(Tuning {
+        lookup: Duration::from_millis(400),
+        ..TUNING
+    })
+    .await;
+    kitchen_moved_on(&rig).await;
+    assert_eq!(rig.code("play", json!({})).await, "server");
+    assert_eq!(kept(&rig), format!("{KITCHEN} [4, 5]"));
+    assert!(silent(&rig).await);
+    presence(&rig).hold_reads = 0;
+}
+
+/// It plays a queue that this terminal knows of and cannot read, and is gone.
+async fn kitchen_moved_on(rig: &Rig) {
+    kitchen_plays(rig, &[1, 2], 0);
+    shows(rig, "Kitchen 1 playing").await;
+    assert_eq!(queue(rig).await.0, "[1] 2");
+    let reads = presence(rig).reads;
+    presence(rig).hold_reads = 1;
+    presence(rig).writes_as(KITCHEN, "play", &[4, 5], 0);
+    until(|| presence(rig).reads > reads).await;
+    presence(rig).offline(KITCHEN);
+    shows(rig, "Desk 1 paused").await;
 }

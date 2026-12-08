@@ -57,13 +57,35 @@ impl Dispatcher {
     /// Waits until the queue here is the server's; `save`: and the server has
     /// this device's place.
     pub async fn settle(&self, save: bool) -> Result<(), ErrorBody> {
+        self.settle_within(READY, save).await
+    }
+
+    async fn settle_within(&self, limit: Duration, save: bool) -> Result<(), ErrorBody> {
         self.ready(true).await?;
         let (tx, rx) = oneshot::channel();
         self.devices.send_job(Job::Settle(save, tx));
-        match timeout(READY, rx).await {
+        match timeout(limit, rx).await {
             Ok(Ok(settled)) => settled,
             _ => Err(no_answer()),
         }
+    }
+
+    /// For a command that may go on with the queue that rests here: the place,
+    /// and whether that queue is the server's. One that is known to be newer is
+    /// waited for, or the command fails.
+    async fn rested(&self) -> Result<(Place, Result<(), ErrorBody>), ErrorBody> {
+        let place = self.place().await?;
+        if place.holds {
+            return Ok((place, Ok(())));
+        }
+        let known = self.settle(false).await;
+        let place = self.place().await?;
+        if known.is_ok() || place.holds || place.remote.is_some() || !place.unread {
+            return Ok((place, known));
+        }
+        self.settle_within(self.devices.tuning.lookup, false)
+            .await?;
+        Ok((self.place().await?, Ok(())))
     }
 
     async fn place(&self) -> Result<Place, ErrorBody> {
@@ -129,12 +151,14 @@ impl Dispatcher {
         self.devices.nudge();
         // what this device has needs nobody else
         if !self.place().await?.holds {
-            let known = match key {
+            let (place, known) = match key {
                 // these can start the queue that rests here
-                Key::Toggle | Key::Next | Key::Previous | Key::Jump(_) => self.settle(false).await,
-                _ => self.ready(true).await,
+                Key::Toggle | Key::Next | Key::Previous | Key::Jump(_) => self.rested().await?,
+                _ => {
+                    let known = self.ready(true).await;
+                    (self.place().await?, known)
+                }
             };
-            let place = self.place().await?;
             if !place.holds && place.at.is_none() && !matches!(key, Key::Volume(_)) {
                 known?;
             }
@@ -229,11 +253,7 @@ impl Dispatcher {
             None => None,
         };
         self.devices.nudge();
-        let known = match self.place().await?.holds {
-            true => Ok(()),
-            false => self.settle(false).await,
-        };
-        let place = self.place().await?;
+        let (place, known) = self.rested().await?;
         match (target, place.remote) {
             (Some(None), Some(_)) => return self.here().await,
             (Some(Some(target)), remote)
@@ -258,8 +278,7 @@ impl Dispatcher {
 
     pub async fn here(&self) -> Answer {
         self.accounts.session(true).await?;
-        let known = self.settle(false).await;
-        let place = self.place().await?;
+        let (place, known) = self.rested().await?;
         if !place.holds {
             // not over a queue that nobody here has seen
             known?;

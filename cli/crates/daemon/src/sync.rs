@@ -227,6 +227,9 @@ impl Devices {
             (Wants::Read(n), Ok(queue)) => self.tell(session, News::Read(n, Box::new(queue))),
             (_, Ok(_)) => {}
             (_, Err(err)) => {
+                if let Wants::Check(n) = wants {
+                    self.tell(session, News::Unchecked(n));
+                }
                 let why = errors::body(&err);
                 self.world.send_modify(|world| world.down = Some(why));
                 return Err(err);

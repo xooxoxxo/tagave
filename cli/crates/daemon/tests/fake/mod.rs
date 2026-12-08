@@ -250,6 +250,18 @@ fn iso(ms: i64) -> String {
     )
 }
 
+/// A `Date` header: whole seconds.
+fn http_date(ms: i64) -> String {
+    let iso = iso(ms);
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(ms / 86_400_000 % 7) as usize];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = months[iso[5..7].parse::<usize>().unwrap() - 1];
+    let (year, date, time) = (&iso[..4], &iso[8..10], &iso[11..19]);
+    format!("{day}, {date} {month} {year} {time} GMT")
+}
+
 /// middleware/errorHandler.ts, `ApiError.toJSON`.
 fn problem(status: u16, title: &str, detail: &str) -> Response {
     let body = json!({ "title": title, "status": status, "detail": detail });

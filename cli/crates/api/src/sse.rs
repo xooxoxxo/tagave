@@ -57,7 +57,8 @@ impl SseStream {
         self.0.next().await
     }
 
-    /// The server answers again: a reconnect that waits is made now.
+    /// The server answers again: a reconnect that waits is made now. One that
+    /// is being made is followed by the next at once, should it fail.
     pub fn hurry(&mut self) {
         self.0.hurry();
     }
@@ -87,6 +88,8 @@ struct Reader<S> {
     retry: Duration,
     /// Reconnects since the last settled connection.
     tries: usize,
+    /// The next one does not wait if the one being made fails.
+    hurried: bool,
 }
 
 enum State<S> {
@@ -119,6 +122,7 @@ impl<S: Chunks> Reader<S> {
             ready: VecDeque::new(),
             retry: Duration::ZERO,
             tries: 0,
+            hurried: false,
         }
     }
 
@@ -136,9 +140,13 @@ impl<S: Chunks> Reader<S> {
                     Ok(source) => {
                         self.parser = Parser::default();
                         self.state = State::open(source);
+                        self.hurried = false;
                     }
                     Err(err) => {
                         self.wait();
+                        if std::mem::take(&mut self.hurried) {
+                            self.hurry();
+                        }
                         if !passes(&err) {
                             return Err(err);
                         }
@@ -173,8 +181,10 @@ impl<S: Chunks> Reader<S> {
     }
 
     fn hurry(&mut self) {
-        if let State::Waiting(until) = &mut self.state {
-            *until = Instant::now();
+        match &mut self.state {
+            State::Waiting(until) => *until = Instant::now(),
+            State::Connecting(_) => self.hurried = true,
+            State::Open { .. } => {}
         }
     }
 

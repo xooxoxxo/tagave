@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{
-    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue, RANGE,
+    AUTHORIZATION, CONTENT_TYPE, DATE, HeaderMap, HeaderValue, InvalidHeaderValue, RANGE,
     WWW_AUTHENTICATE,
 };
 use reqwest::{Method, Response, Url, redirect};
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::types::*;
-use crate::{ApiError, Creds, Result, SseStream, access};
+use crate::{ApiError, Creds, Result, SseStream, access, when};
 
 #[cfg(test)]
 mod tests;
@@ -233,7 +233,16 @@ impl Client {
     }
 
     pub async fn queue(&self) -> Result<QueueState> {
-        self.get(&["me", "player", "queue"], &[]).await
+        let url = self.api(&["me", "player", "queue"]);
+        let response = self.success(Call::new(Method::GET, url)).await?;
+        let date = response.headers().get(DATE).cloned();
+        let mut queue: QueueState = read_json(response).await?;
+        let date = date.as_ref().and_then(|date| date.to_str().ok());
+        let written = queue.updated_at.as_deref();
+        queue.age_ms = date
+            .zip(written)
+            .and_then(|(date, at)| when::age_ms(date, at));
+        Ok(queue)
     }
 
     /// [`ApiError::Conflict`] when the queue changed since `w.revision`, or

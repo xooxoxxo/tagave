@@ -164,3 +164,26 @@ async fn a_reconnect_can_be_hurried() {
     assert_eq!(events.next().await, Ok(PlayerEvent::Hello));
     assert_eq!(*seen.lock().unwrap(), [1, 3, 7, 8]);
 }
+
+/// The network changed while a reconnect hung.
+#[tokio::test(start_paused = true)]
+async fn a_hurry_during_a_reconnect_counts_once_it_fails() {
+    let tries = Arc::new(Mutex::new(Vec::new()));
+    let (seen, start) = (tries.clone(), Instant::now());
+    let connect = move || -> Connecting<Script> {
+        seen.lock().unwrap().push(start.elapsed().as_secs());
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Err(ApiError::Net("timed out".into()))
+        })
+    };
+    let first = connection(&[], false).unwrap();
+    let mut events = Reader::new(first, Box::new(connect));
+    let early = tokio::time::timeout(Duration::from_secs(5), events.next()).await;
+    assert!(early.is_err());
+    events.hurry();
+    let late = tokio::time::timeout(Duration::from_secs(25), events.next()).await;
+    assert!(late.is_err());
+    // at once after the first one, and after 4 s again
+    assert_eq!(*tries.lock().unwrap(), [1, 11, 25]);
+}

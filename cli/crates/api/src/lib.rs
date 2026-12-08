@@ -11,6 +11,7 @@ mod error;
 mod login;
 mod sse;
 mod types;
+mod when;
 
 pub use client::Client;
 pub use creds::{Creds, CredsError, Secret, Storage, delete_creds, load_creds, save_creds};

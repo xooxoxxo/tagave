@@ -56,6 +56,8 @@ pub(crate) enum News {
     TakeOver(u64, Result<Box<QueueState>, ErrorBody>),
     /// For [`Wants::Check`].
     Checked(u64, Box<QueueState>),
+    /// The same, when it could not be read.
+    Unchecked(u64),
     /// The answer to [`Player::claim_write`]: the revision written.
     Claimed(u64, Result<u64, NotDone>),
     /// The answer to [`Player::save_write`].
@@ -87,6 +89,8 @@ pub(crate) struct Place {
     pub presses: u64,
     /// Another queue is on its way to this device.
     pub handed: bool,
+    /// The server has a newer queue than the copy here.
+    pub unread: bool,
 }
 
 pub(super) struct Handoff {
@@ -262,6 +266,7 @@ impl Player {
                 .map(|index| (index, position)),
             presses: self.shared.presses,
             handed: self.shared.is_handed(),
+            unread: self.shared.read.is_some(),
         }
     }
 
@@ -413,6 +418,7 @@ impl Player {
             }
             News::TakeOver(n, queue) => self.take_over(n, queue),
             News::Checked(n, queue) => self.checked(n, *queue),
+            News::Unchecked(n) => self.unchecked(n),
             News::GivenUp => {
                 // music must not start long after it was sent here
                 self.shared.handoff = None;
@@ -425,6 +431,9 @@ impl Player {
                     if self.shared.holds && self.shared.revision > 0 {
                         self.shared.reached(revision);
                         self.note_known(self.me());
+                        if let Some(claim) = &mut self.shared.claim {
+                            claim.heard = revision;
+                        }
                     }
                     self.shared.saved = moved;
                 }
@@ -438,7 +447,7 @@ impl Player {
                     // a clear starts the revisions again
                     self.shared.played = self.shared.played.min(revision);
                     self.edited(change.queue);
-                    let device = self.shared.known.take().map(|(device, _)| device);
+                    let device = self.shared.known.take().map(|known| known.device);
                     self.note_known(device.unwrap_or_else(|| self.me()));
                 }
             }
@@ -535,16 +544,20 @@ impl Player {
                 revision,
             });
         }
-        if let Some(claim) = &s.claim {
+        if let Some(claim) = &mut s.claim {
+            if event.mode != QueueChange::Play && revision == claim.heard + 1 {
+                claim.heard = revision;
+            }
             match event.mode {
-                // a save or an edit is no play
                 QueueChange::Play if mine => {
                     s.meanwhile = s.meanwhile.filter(|other| *other > revision);
                 }
-                QueueChange::Play if claim.stage == Stage::Doubt => {
+                QueueChange::Play if matches!(claim.stage, Stage::Held | Stage::Doubt) => {
                     self.taken_meanwhile(revision);
                 }
                 QueueChange::Play => s.meanwhile = Some(revision),
+                // once the claim is through, unless that is the newer write
+                QueueChange::Edit if mine => s.read_after(revision),
                 _ => {}
             }
             return;
@@ -578,7 +591,11 @@ impl Player {
             device_id,
             revision: queue.revision,
         });
-        s.known = queue.device_id.clone().map(|device| (device, ids(&queue)));
+        s.known = queue.device_id.clone().map(|device| Known {
+            device,
+            context: queue.context.clone(),
+            ids: ids(&queue),
+        });
         let index = usize::try_from(queue.index).ok();
         let playing = self.state == PlayState::Playing;
         if s.holds && mine {

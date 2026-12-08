@@ -247,6 +247,8 @@ impl Devices {
                     self.wakes.beat.notify_one();
                     if std::mem::replace(&mut connected, true) {
                         self.back();
+                        // it is the one that came back
+                        ups.mark_unchanged();
                     }
                 }
                 PlayerEvent::Devices(event) => {

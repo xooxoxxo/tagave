@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::{Fake, Json, World, iso, problem, track_id};
+use super::{Fake, Json, World, http_date, iso, problem, track_id};
 
 /// `DEVICES_THROTTLE_MS`.
 const THROTTLE: Duration = Duration::from_millis(250);
@@ -82,6 +82,10 @@ pub struct Presence {
     pub answers: HashMap<String, &'static str>,
     /// The streams are not told of writes.
     pub quietly: bool,
+    /// How far the server's clock is ahead, in seconds.
+    pub clock_off: i64,
+    /// Each event stream ends right after its hello.
+    pub short_streams: bool,
     /// Connections are closed without an answer.
     pub away: bool,
     /// When the event stream was asked for.
@@ -236,6 +240,16 @@ impl Presence {
         self.write(&body).expect("written")
     }
 
+    /// Another device changes the entries; who plays stays, and where.
+    pub fn edits(&mut self, tracks: &[u32]) {
+        let old = self.queue.clone().unwrap();
+        let item = |n: &u32| json!({ "id": track_id(*n), "origin": "context" });
+        let items: Vec<_> = tracks.iter().map(item).collect();
+        let body = json!({ "items": items, "context": old.context, "index": old.index,
+            "positionMs": 0, "deviceId": "phone-001", "mode": "edit" });
+        self.write(&body).expect("written");
+    }
+
     pub fn clear(&mut self) {
         self.queue = None;
         self.active = None;
@@ -336,10 +350,10 @@ fn view(world: &World) -> Value {
         entry["origin"] = item["origin"].clone();
         entry
     });
-    let updated = queue.updated.duration_since(SystemTime::UNIX_EPOCH);
+    let updated = unix_ms(queue.updated) + world.presence.clock_off * 1000;
     json!({ "items": items.collect::<Vec<_>>(), "context": queue.context, "index": index,
         "positionMs": place, "deviceId": queue.device, "revision": queue.revision,
-        "updatedAt": iso(updated.unwrap().as_millis() as i64) })
+        "updatedAt": iso(updated) })
 }
 
 /// A proxy's answer, without tagave's body.
@@ -348,7 +362,12 @@ pub fn away(status: u16) -> Response {
     (status, "<html>No backend</html>").into_response()
 }
 
-pub async fn read_queue(State(fake): State<Fake>) -> Json<Value> {
+fn unix_ms(time: SystemTime) -> i64 {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
+    since.unwrap().as_millis() as i64
+}
+
+pub async fn read_queue(State(fake): State<Fake>) -> Response {
     let (view, held) = {
         let mut world = fake.world();
         world.presence.reads += 1;
@@ -358,7 +377,8 @@ pub async fn read_queue(State(fake): State<Fake>) -> Json<Value> {
     while held && fake.world().presence.hold_reads > 0 {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    Json(view)
+    let now = unix_ms(SystemTime::now()) + fake.world().presence.clock_off * 1000;
+    ([("date", http_date(now))], Json(view)).into_response()
 }
 
 pub async fn write_queue(State(fake): State<Fake>, Json(body): Json<Value>) -> Response {
@@ -452,6 +472,10 @@ pub async fn events(State(fake): State<Fake>) -> Response {
         let row = presence.queue.as_ref();
         presence.active = row.map(|queue| (queue.device.clone(), queue.revision));
         let _ = to.send("event: hello\ndata: {}\n\n".into());
+        if presence.short_streams {
+            let headers = [("content-type", "text/event-stream")];
+            return (headers, "event: hello\ndata: {}\n\n").into_response();
+        }
         let devices = presence.snapshot();
         let _ = to.send(format!("event: devices\ndata: {devices}\n\n"));
         presence.streams.push(to);

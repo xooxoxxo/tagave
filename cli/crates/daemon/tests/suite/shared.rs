@@ -270,6 +270,8 @@ async fn a_play_while_an_edit_is_written_keeps_the_edit() {
     presence(&rig).offline(KITCHEN);
     shows(&rig, "Desk 1 paused").await;
     presence(&rig).hold_writes = true;
+    // `play` would wait for a queue that it knows to be newer
+    presence(&rig).quietly = true;
     let add = rig.ok("queue.add", json!({ "item": item("album", "b") }));
     let play = async {
         until(|| !presence(&rig).writes.is_empty()).await;

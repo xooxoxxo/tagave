@@ -40,7 +40,7 @@ impl Player {
             // another device may have played unnoticed while this one was
             // paused, and a handoff has changed the server's queue
             if before.is_none() || self.shared.is_handed() {
-                self.own(true);
+                self.own_again();
             }
             self.pressed();
         }

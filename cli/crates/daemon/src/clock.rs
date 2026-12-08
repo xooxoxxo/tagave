@@ -25,6 +25,24 @@ impl Clock {
         self.start.elapsed() + Duration::from_millis(self.skipped_ms.load(Ordering::Acquire))
     }
 
+    /// The same, for lengths of time: it also counts while the machine sleeps.
+    pub(crate) fn with_sleep(&self) -> Duration {
+        #[cfg(target_os = "macos")]
+        let clock = libc::CLOCK_MONOTONIC;
+        #[cfg(not(target_os = "macos"))]
+        let clock = libc::CLOCK_BOOTTIME;
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a timespec to write to
+        if unsafe { libc::clock_gettime(clock, &mut now) } != 0 {
+            return self.now();
+        }
+        let skipped = Duration::from_millis(self.skipped_ms.load(Ordering::Acquire));
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32) + skipped
+    }
+
     /// Moves the clock and its clones forward.
     pub fn advance(&self, by: Duration) {
         self.skipped_ms
