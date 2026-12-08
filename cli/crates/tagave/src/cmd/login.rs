@@ -7,15 +7,17 @@ use qrcode::{EcLevel, QrCode};
 use serde_json::json;
 use tagave::client::{Client, wait_for_end};
 use tagave::out::{self, Failure, Waiting};
-use tagave::{machine, secret, servers};
+use tagave::servers::{self, Note};
+use tagave::{machine, secret};
 use tagave_api::{ApiError, Creds, CredsError, DeviceCode, LoginError, Storage, Url, device_login};
 use tagave_daemon::{Config, api_error, creds_error, paths};
 use tagave_proto::{Command, ConfigSetArgs, ErrorBody, ErrorCode};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
 
-/// How long the server may take to sign this terminal out.
-const SIGN_OUT: Duration = Duration::from_secs(10);
+/// How long the server may take to say who this is, or to sign this terminal
+/// out.
+const ANSWER: Duration = Duration::from_secs(10);
 const UNCONFIRMED: &str = "Server sign-out not confirmed: Settings › Security › Terminals";
 /// Black on white, whatever the terminal's colours: not every camera reads a
 /// code in reverse.
@@ -77,14 +79,15 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     })?);
 
     let client = tagave_api::Client::new(server.clone(), creds.clone());
-    let storage = keep(&server, &creds, &stored).inspect_err(|_| {
+    // before it is stored: a proxy may keep the token from the server
+    let kept = rt.block_on(person(&client)).and_then(|person| {
+        let storage = keep(&server, &creds, &stored)?;
+        Ok((person, storage))
+    });
+    let (person, storage) = kept.inspect_err(|_| {
         // nobody has this sign-in now
         rt.block_on(sign_out(&client));
     })?;
-    let person = match rt.block_on(client.me()) {
-        Ok(me) => format!(" as {}", out::clean(&me.email)),
-        Err(_) => String::new(),
-    };
     out::line(format!(
         "Signed in{person} · this terminal is \"{}\"",
         out::clean(&config.name)
@@ -95,23 +98,53 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     Ok(())
 }
 
+/// ` as ada@example.com`. Empty when the server or the network fails: the
+/// sign-in itself may be fine.
+async fn person(client: &tagave_api::Client) -> Result<String, Failure> {
+    match tokio::time::timeout(ANSWER, client.me()).await {
+        Ok(Ok(me)) => Ok(format!(" as {}", out::clean(&me.email))),
+        Ok(Err(
+            err @ (ApiError::Unauthorized
+            | ApiError::AccessLogin
+            | ApiError::AccessDenied
+            | ApiError::BadCredentials
+            | ApiError::Redirect
+            // a proxy's
+            | ApiError::Http(401 | 403, _)),
+        )) => Err(Failure::new(api_error(&err).message)),
+        _ => Ok(String::new()),
+    }
+}
+
 /// Stores the sign-in and has the daemon use it. After an error this machine
 /// has the one from before, which the daemon may still be using.
 fn keep(server: &Url, creds: &Creds, before: &Creds) -> Result<Storage, Failure> {
     // before the token, so that `logout` finds it whatever happens here
-    let new = servers::add(server).map_err(|err| {
+    let place = match machine::has_keychain() {
+        true => Storage::Keychain,
+        false => Storage::File,
+    };
+    let mut noted = None;
+    let listed = servers::change(|list| {
+        noted = list.get(server);
+        list.set(server, Some(Note::with(noted, place)));
+    });
+    listed.map_err(|err| {
         let list = paths().servers;
         Failure::new(format!("{}: {err}", list.display()))
     })?;
-    let forget = || {
-        if new {
-            let _ = servers::forget(server);
-        }
+    let note = |note| {
+        let _ = servers::change(|list| list.set(server, note));
     };
     let storage = machine::save_creds(server, creds).map_err(|err| {
-        forget();
+        note(noted);
         unstored(&err)
     })?;
+    note(Some(match storage {
+        // this cleared the file's
+        Storage::Keychain => Note::KEYCHAIN,
+        Storage::File => Note::with(noted, storage),
+    }));
     // also when it is the same: the daemon then reads the credentials again
     let set = Command::ConfigSet(ConfigSetArgs {
         key: "server".into(),
@@ -122,7 +155,7 @@ fn keep(server: &Url, creds: &Creds, before: &Creds) -> Result<Storage, Failure>
         if before.token.is_some() {
             let _ = machine::save_creds(server, before);
         } else if machine::delete_creds(server).is_ok() {
-            forget();
+            note(noted);
         }
     })?;
     Ok(storage)
@@ -160,7 +193,7 @@ fn show(code: &DeviceCode) {
 
 /// False when the server did not confirm it.
 async fn sign_out(client: &tagave_api::Client) -> bool {
-    let done = tokio::time::timeout(SIGN_OUT, client.sign_out_current()).await;
+    let done = tokio::time::timeout(ANSWER, client.sign_out_current()).await;
     matches!(done, Ok(Ok(())))
 }
 
@@ -174,20 +207,33 @@ pub fn logout() -> Result<(), Failure> {
     // without the list there may be others
     let mut confirmed = listed.is_ok();
     let listed = listed.unwrap_or_default();
-    let mut all = listed.clone();
-    all.extend(Config::load_server(&paths().config).filter(|server| !listed.contains(server)));
+    let mut all: Vec<Url> = listed.0.iter().map(|(server, _)| server.clone()).collect();
+    all.extend(Config::load_server(&paths().config).filter(|server| !all.contains(server)));
 
     let mut deleted = Ok(());
     let mut clients = Vec::new();
+    let mut notes = Vec::new();
     for server in all {
         let stored = machine::load_creds(&server);
         let gone = machine::delete_creds(&server);
         let found = !matches!(&stored, Ok(creds) if creds.token.is_none());
-        // it may be in a keychain that cannot be reached from here
-        let hidden = !found && listed.contains(&server) && !machine::has_keychain();
-        confirmed &= stored.is_ok() && !hidden;
-        if gone.is_ok() && !hidden {
-            let _ = servers::forget(&server);
+        let keychain = machine::has_keychain();
+        // one token may be in a keychain that cannot be reached from here
+        let note = listed.get(&server);
+        let hidden = match note {
+            Some(note) if note == Note::default() => !keychain && !found,
+            Some(note) => !keychain && note.keychain,
+            None => false,
+        };
+        // with two tokens only the file's was read
+        let two = note.is_some_and(|note| note.keychain && note.file);
+        confirmed &= stored.is_ok() && !hidden && !two;
+        if gone.is_ok() {
+            let left = note.filter(|_| hidden).map(|note| Note {
+                file: false,
+                ..note
+            });
+            notes.push((server.clone(), left));
         }
         deleted = deleted.and(gone);
         if let Ok(creds) = stored
@@ -196,6 +242,11 @@ pub fn logout() -> Result<(), Failure> {
             clients.push(tagave_api::Client::new(server, creds));
         }
     }
+    let _ = servers::change(|list| {
+        for (server, left) in &notes {
+            list.set(server, *left);
+        }
+    });
     // something may have started it again, with the credentials
     let stopped = stop();
     if !clients.is_empty() {

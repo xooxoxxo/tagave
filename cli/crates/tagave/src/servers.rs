@@ -1,50 +1,97 @@
-//! The addresses this machine signed in to, one on a line. `logout` goes
-//! through them: the config only knows the last one.
+//! The addresses this machine signed in to, one on a line, each with where its
+//! token is: `https://music.example keychain file`. `logout` goes through
+//! them: the config only knows the last one.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
-use tagave_api::Url;
+use tagave_api::{Storage, Url};
 use tagave_daemon::{Config, paths};
 
+/// How long another `login` or `logout` may hold the list. Then this one goes
+/// on without the lock.
+const LOCK: Duration = Duration::from_secs(1);
+
+/// Where a token may be. Neither: not known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Note {
+    pub keychain: bool,
+    pub file: bool,
+}
+
+impl Note {
+    pub const KEYCHAIN: Self = Self {
+        keychain: true,
+        file: false,
+    };
+    const FILE: Self = Self {
+        keychain: false,
+        file: true,
+    };
+
+    /// The note once a token may be in this place too.
+    pub fn with(before: Option<Self>, storage: Storage) -> Self {
+        match (before, storage) {
+            (None, Storage::Keychain) => Self::KEYCHAIN,
+            (None, Storage::File) => Self::FILE,
+            (Some(note), Storage::Keychain) => Self {
+                keychain: true,
+                ..note
+            },
+            (Some(note), Storage::File) => Self {
+                // there may still be one in the keychain
+                file: note != Self::default(),
+                ..note
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct List(pub Vec<(Url, Note)>);
+
+impl List {
+    pub fn get(&self, server: &Url) -> Option<Note> {
+        let found = self.0.iter().find(|(url, _)| url == server);
+        found.map(|(_, note)| *note)
+    }
+
+    /// `None` takes it off the list.
+    pub fn set(&mut self, server: &Url, note: Option<Note>) {
+        let at = self.0.iter().position(|(url, _)| url == server);
+        match (at, note) {
+            (Some(at), Some(note)) => self.0[at].1 = note,
+            (None, Some(note)) => self.0.push((server.clone(), note)),
+            (_, None) => self.0.retain(|(url, _)| url != server),
+        }
+    }
+}
+
 /// Lines that are no address are left out.
-pub fn list() -> io::Result<Vec<Url>> {
+pub fn list() -> io::Result<List> {
     let text = match fs::read(paths().servers) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(List::default()),
         text => text?,
     };
-    let address = |line: &str| {
+    let entry = |line: &str| {
+        let mut words = line.split_whitespace();
         let mut config = Config::default();
-        config.set("server", line).ok()?;
-        config.server
+        config.set("server", words.next()?).ok()?;
+        let mut note = Note::default();
+        for word in words {
+            note.keychain |= word == "keychain";
+            note.file |= word == "file";
+        }
+        Some((config.server?, note))
     };
     let text = String::from_utf8_lossy(&text);
-    Ok(text.lines().filter_map(address).collect())
+    Ok(List(text.lines().filter_map(entry).collect()))
 }
 
-/// False when it was there already.
-pub fn add(server: &Url) -> io::Result<bool> {
-    let mut servers = list()?;
-    if servers.contains(server) {
-        return Ok(false);
-    }
-    servers.push(server.clone());
-    write(&servers)?;
-    Ok(true)
-}
-
-pub fn forget(server: &Url) -> io::Result<()> {
-    let mut servers = list()?;
-    if !servers.contains(server) {
-        return Ok(());
-    }
-    servers.retain(|other| other != server);
-    write(&servers)
-}
-
-/// A new file that is moved into place, so it is never half a list.
-fn write(servers: &[Url]) -> io::Result<()> {
+pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
     let path = paths().servers;
     if let Some(folder) = path.parent() {
         DirBuilder::new()
@@ -52,11 +99,44 @@ fn write(servers: &[Url]) -> io::Result<()> {
             .mode(0o700)
             .create(folder)?;
     }
+    let _lock = lock(&path.with_extension("lock"));
+    let before = list()?;
+    let mut servers = before.clone();
+    edit(&mut servers);
+    if servers == before {
+        return Ok(());
+    }
+    write(&path, &servers)
+}
+
+fn lock(path: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .ok()?;
+    let deadline = Instant::now() + LOCK;
+    while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Some(file)
+}
+
+/// A new file that is moved into place, so it is never half a list.
+fn write(path: &Path, servers: &List) -> io::Result<()> {
+    let mut text = String::new();
+    for (server, note) in &servers.0 {
+        text += &server.origin().ascii_serialization();
+        for (noted, word) in [(note.keychain, " keychain"), (note.file, " file")] {
+            if noted {
+                text += word;
+            }
+        }
+        text += "\n";
+    }
     let new = path.with_extension(std::process::id().to_string());
-    let text: String = servers
-        .iter()
-        .map(|server| server.origin().ascii_serialization() + "\n")
-        .collect();
     let written = OpenOptions::new()
         .write(true)
         .create(true)
@@ -64,7 +144,7 @@ fn write(servers: &[Url]) -> io::Result<()> {
         .mode(0o600)
         .open(&new)
         .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| fs::rename(&new, &path));
+        .and_then(|()| fs::rename(&new, path));
     written.inspect_err(|_| {
         let _ = fs::remove_file(&new);
     })

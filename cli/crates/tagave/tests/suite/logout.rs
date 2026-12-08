@@ -15,6 +15,10 @@ async fn served() -> (Fake, String, Home) {
     (fake, server, home)
 }
 
+fn list(home: &Home) -> String {
+    fs::read_to_string(home.paths().servers).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn whatever_the_server_answers() {
     let (fake, server, home) = served().await;
@@ -51,19 +55,85 @@ async fn of_every_server() {
     for server in [&first, &second] {
         assert_eq!(home.run(&["login", server]).await.code, 0);
     }
-    let list = fs::read_to_string(home.paths().servers).unwrap();
-    assert_eq!(list.replace('\n', "/"), format!("{first}{second}"));
-    // a keychain that cannot be reached now keeps its place on the list
-    let mut away = command(home.path(), &["logout"]);
-    away.env("TAGAVE_TEST", "away");
-    finish(away, "").await.says(UNCONFIRMED);
-    assert_eq!(fs::read_to_string(home.paths().servers).unwrap(), list);
+    let (one, two) = (first.trim_end_matches('/'), second.trim_end_matches('/'));
+    assert_eq!(list(&home), format!("{one} file\n{two} file\n"));
     // the first server answers last
     old.world().sign_out_status = Some(500);
     home.run(&["logout"]).await.says(UNCONFIRMED);
     assert!(!home.paths().creds.exists());
     assert_eq!((old.world().sign_outs, new.world().sign_outs), (1, 1));
-    assert_eq!(fs::read_to_string(home.paths().servers).unwrap(), "");
+    assert_eq!(list(&home), "");
+}
+
+/// `desk` is at the desktop; without it, over ssh, its keychain is out of reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_a_keychain_that_is_out_of_reach() {
+    let (fake, server, home) = served().await;
+    fs::remove_file(home.paths().creds).unwrap();
+    let origin = server.trim_end_matches('/');
+    let desk = async |args: &[&str]| {
+        let mut desk = command(home.path(), args);
+        desk.env("TAGAVE_TEST", "desk");
+        finish(desk, "").await
+    };
+    assert_eq!(desk(&["login", &server]).await.code, 0);
+    assert_eq!(list(&home), format!("{origin} keychain\n"));
+    home.run(&["logout"]).await.says(UNCONFIRMED);
+    assert_eq!(fake.world().sign_outs, 0);
+
+    assert_eq!(home.run(&["login", &server]).await.code, 0);
+    assert_eq!(list(&home), format!("{origin} keychain file\n"));
+    home.run(&["logout"]).await.says(UNCONFIRMED);
+    assert!(!home.paths().creds.exists());
+    assert_eq!(fake.world().sign_outs, 1);
+    assert_eq!(list(&home), format!("{origin} keychain\n"));
+    desk(&["logout"]).await.says("Signed out\n");
+    assert_eq!(fake.world().sign_outs, 2);
+    assert_eq!(list(&home), "");
+
+    // both at once: only one of the two tokens can be read
+    assert_eq!(desk(&["login", &server]).await.code, 0);
+    assert_eq!(home.run(&["login", &server]).await.code, 0);
+    desk(&["logout"]).await.says(UNCONFIRMED);
+    assert_eq!(list(&home), "");
+}
+
+/// On a machine without a keychain, with nothing stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_list_notes() {
+    let home = Home::new(None);
+    let servers = home.paths().servers;
+    fs::create_dir_all(servers.parent().unwrap()).unwrap();
+    for (line, wanted, left) in [
+        ("http://nas file\n", "Signed out\n", ""),
+        ("http://nas\n", UNCONFIRMED, "http://nas\n"),
+        ("http://nas keyc", UNCONFIRMED, "http://nas keyc"),
+    ] {
+        fs::write(&servers, line).unwrap();
+        home.run(&["logout"]).await.says(wanted);
+        assert_eq!(list(&home), left);
+    }
+}
+
+/// And while another one holds the list for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn side_by_side() {
+    let fake = Fake::default();
+    let home = Home::new(None);
+    let mut servers = Vec::new();
+    for _ in 0..6 {
+        servers.push(fake.serve().await);
+    }
+    let logins: Vec<_> = servers.iter().map(|server| ["login", server]).collect();
+    let logins = futures_util::future::join_all(logins.iter().map(|args| home.run(args)));
+    assert!(logins.await.iter().all(|login| login.code == 0));
+    assert_eq!(list(&home).lines().count(), 6);
+
+    let lock = fs::File::create(home.paths().servers.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(home.run(&["login", &servers[0]]).await.code, 0);
+    home.run(&["logout"]).await.says("Signed out\n");
+    assert_eq!(list(&home), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -72,7 +142,7 @@ async fn with_a_bad_config_or_list() {
     let list = home.paths().servers;
     fs::create_dir_all(list.parent().unwrap()).unwrap();
     let config = format!("server = \"{server}\"\ncrossfade = 99\n");
-    let half = b"http\n\xff\xfe\nhttps://mus".to_vec();
+    let half = b"http\n\xff\xfe\nhttps://".to_vec();
     let good = server.clone().into_bytes();
     for (n, config, text) in [(1, config.as_str(), half), (2, "server = [", good)] {
         sign_in(home.path(), &[&server]);

@@ -144,3 +144,17 @@ async fn without_the_person_s_name() {
          Credentials: ~/.config/tagave/credentials\n"
     ));
 }
+
+/// As behind a proxy that keeps the `Authorization` header to itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_the_server_does_not_take() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(None);
+    fake.world().signed_out = true;
+    let failed = home.run(&["login", &server]).await;
+    assert_eq!((failed.code, &*failed.err), (1, "Not signed in\n"));
+    assert_eq!(failed.out, CODE);
+    assert!(!home.paths().creds.exists() && !home.paths().servers.exists());
+    home.run(&["config", "get", "server"]).await.says("");
+}
