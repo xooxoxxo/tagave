@@ -19,7 +19,7 @@ Every listener streams through Cloudflare, you included if you use the public ad
 You need a Cloudflare account (the free plan is enough) and a domain on it. The examples use `music.example.com`.
 
 1. **Create the tunnel.** In the Cloudflare dashboard, open **Networking › Tunnels** and press **Create a tunnel**. Give it a name. Cloudflare shows an install command with a long token in it. Copy only the token: the long string at the end of the command. You do not run the command: tagave runs `cloudflared` for you.
-2. **Add the route.** Open the tunnel, then **Routes › Add route › Published application**. Set **Subdomain** to `music`, **Domain** to `example.com`, leave the path empty, and set **Service URL** to `http://app:3000`. Press **Add route**.
+2. **Add the route.** Leave the install-command screen and go back to **Networking › Tunnels**. Click the tunnel's name, then its **Routes** tab, **Add route › Published application**. (**Networking › Routes** is another page, for private networks.) Set **Subdomain** to `music`, **Domain** to `example.com`, leave the path empty, and set **Service URL** to `http://app:3000`. Press **Add route**.
 3. **Turn it on in tagave.** Open **Settings › Remote access**, enter **Address** (`https://music.example.com`), paste **Tunnel token**, and press **Turn on** ([From Settings](#from-settings)). This needs the [in-app updater](security.md#the-in-app-updater). Or, from the install folder:
 
    ```sh
