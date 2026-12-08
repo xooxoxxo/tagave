@@ -314,7 +314,8 @@ impl Dispatcher {
         let transfer = CommandAction::Transfer { index, position_ms };
         self.post(session, &target, transfer).await?;
         let blocked = self.started(&target, since, None).await?;
-        self.ask(Ask::GiveUp(place.presses)).await?;
+        let moved = Ask::MovedTo(target.id.clone(), place.presses, place.owner);
+        self.ask(moved).await?;
         played(target, blocked, None)
     }
 

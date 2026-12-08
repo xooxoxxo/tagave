@@ -307,7 +307,10 @@ impl Devices {
                     continue;
                 }
             };
-            match &event {
+            // before `world`: whoever waits for that asks the player next
+            let news = News::Event(event.clone());
+            self.player.send(Msg::News(session.clone(), news));
+            match event {
                 PlayerEvent::Hello => {
                     // the server may have forgotten this device
                     self.wakes.beat.notify_one();
@@ -323,7 +326,7 @@ impl Devices {
                         world.heard.map(|_| world.data(&self.config))
                     };
                     self.world.send_modify(|world| {
-                        world.devices = event.devices.clone();
+                        world.devices = event.devices;
                         world.heard = Some(Instant::now());
                     });
                     let data = self.world.borrow().data(&self.config);
@@ -334,8 +337,6 @@ impl Devices {
                 }
                 _ => {}
             }
-            self.player
-                .send(Msg::News(session.clone(), News::Event(event)));
         }
     }
 

@@ -134,8 +134,9 @@ pub(crate) enum Ask {
     Elsewhere(u64),
     /// Keep music that is on its way to this device from starting.
     HoldBack,
-    /// Go quiet, unless someone pressed play here since ([`Place::presses`]).
-    GiveUp(u64),
+    /// The music went to this device: go quiet, unless someone pressed play
+    /// here since. With [`Place::presses`] and [`Place::owner`].
+    MovedTo(String, u64, Option<String>),
     /// Another device got this command.
     Sent(String, CommandAction),
     Outputs,

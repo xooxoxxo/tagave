@@ -220,6 +220,54 @@ async fn music_that_is_sent_plays_on_until_the_other_device_has_it() {
     assert!(silent(&rig).await);
 }
 
+/// A device plays before the server has its queue write, and until then the
+/// server's events name the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_send_the_new_device_is_shown_at_once() {
+    for (answer, state) in [("playing", "playing"), ("blocked", "paused")] {
+        let rig = desk().await;
+        joins(&rig, KITCHEN).await;
+        joins(&rig, PHONE).await;
+        for device in [KITCHEN, PHONE] {
+            presence(&rig).answers.insert(device.into(), answer);
+        }
+        plays(&rig, "a").await;
+        let mut events = rig.client().await;
+        events.subscribe(&["track"]).await;
+        rig.ok("devices.send", json!({ "to": "kitchen" })).await;
+        assert_eq!(status(&rig).await, format!("Kitchen 1 {state}"));
+        assert_eq!(events.next("track").await["reason"], "transfer");
+        // an event that still names this terminal changes nothing
+        presence(&rig).tell_devices();
+        let names = async || rig.ok("status", json!({})).await["device"]["name"].clone();
+        for _ in 0..30 {
+            assert_eq!(names().await, "Kitchen");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        presence(&rig).writes_as(KITCHEN, "play", &[1, 2, 3], 0);
+        // between two others
+        rig.ok("devices.send", json!({ "to": "phone" })).await;
+        assert_eq!(status(&rig).await, format!("Phone 1 {state}"));
+        // a play elsewhere counts at once
+        kitchen_plays(&rig, &[4, 5], 0);
+        shows(&rig, "Kitchen 4 playing").await;
+    }
+}
+
+/// It started, and never wrote the queue: the server's word counts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_the_server_never_hears_of_is_not_shown_for_good() {
+    let rig = desk().await;
+    joins(&rig, KITCHEN).await;
+    presence(&rig).answers.insert(KITCHEN.into(), "playing");
+    plays(&rig, "a").await;
+    rig.ok("devices.send", json!({ "to": "kitchen" })).await;
+    assert_eq!(status(&rig).await, "Kitchen 1 playing");
+    rig.clock.advance(Duration::from_secs(11));
+    presence(&rig).browser(KITCHEN, None, false, 0);
+    shows(&rig, "Desk 1 paused").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn here_brings_the_music_to_this_terminal() {
     let rig = desk().await;

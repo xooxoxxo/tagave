@@ -28,6 +28,8 @@ use crate::session::Session;
 
 /// How often the place is saved while music plays.
 const SAVE_EVERY: Duration = Duration::from_secs(10);
+/// How long a device that was sent the music may take to write the queue.
+const SENT: Duration = Duration::from_secs(10);
 /// A read that no revision settles.
 pub(super) const ANY: u64 = u64::MAX;
 
@@ -87,6 +89,8 @@ pub(crate) struct Place {
     pub at: Option<(u32, u64)>,
     /// See [`Shared::presses`].
     pub presses: u64,
+    /// Whose queue it is.
+    pub owner: Option<String>,
     /// Another queue is on its way to this device.
     pub handed: bool,
     /// The server has a newer queue than the copy here.
@@ -132,6 +136,9 @@ pub(super) struct Shared {
     pub presses: u64,
     pub devices: Vec<DeviceView>,
     pub active: Option<ActiveDevice>,
+    /// `active` has the music that was sent to it. Until this time only a
+    /// newer play changes that: the server may not have its queue write yet.
+    sent_until: Option<Duration>,
     /// The other device's track that the queue was read for, and the revision
     /// it was missing from: reading that again does not help.
     missing: Option<(String, u64)>,
@@ -160,6 +167,11 @@ impl Shared {
         self.meanwhile = None;
         self.handoff = None;
         self.waiting.clear();
+    }
+
+    fn owner(&self) -> Option<String> {
+        let active = self.active.as_ref();
+        active.map(|active| active.device_id.clone())
     }
 
     pub fn is_handed(&self) -> bool {
@@ -265,6 +277,7 @@ impl Player {
                 .ok()
                 .map(|index| (index, position)),
             presses: self.shared.presses,
+            owner: self.shared.owner(),
             handed: self.shared.is_handed(),
             unread: self.shared.read.is_some(),
         }
@@ -380,10 +393,29 @@ impl Player {
         });
     }
 
-    /// The target of `devices.send` has the music.
-    pub(super) fn give_up(&mut self, presses: u64) {
-        if self.shared.holds && self.shared.presses == presses && self.shared.claim.is_none() {
+    /// `to`, the target of `devices.send`, has the music. `presses` and
+    /// `owner` are from the [`Place`] before that.
+    pub(super) fn moved_to(&mut self, to: String, presses: u64, owner: Option<String>) {
+        if self.shared.presses != presses || self.shared.claim.is_some() {
+            return;
+        }
+        let held = self.shared.holds;
+        if held {
             self.lose();
+        }
+        let s = &mut self.shared;
+        // unless it was written already, or another device played since
+        if s.owner() == owner && owner.as_ref() != Some(&to) {
+            s.active = Some(ActiveDevice {
+                device_id: to,
+                revision: s.active.as_ref().map_or(s.revision, |a| a.revision),
+            });
+            s.sent_until = Some(self.parts.clock.now() + SENT);
+            self.follow_place(false);
+        }
+        if self.remote().is_some() {
+            self.show(TrackReason::Transfer);
+        } else if held {
             self.changed();
         }
     }
@@ -456,9 +488,14 @@ impl Player {
     }
 
     fn devices(&mut self, event: DevicesEvent) {
-        self.shared.devices = event.devices;
-        self.shared.active = event.active;
-        self.shared.heard = self.parts.clock.now();
+        let now = self.parts.clock.now();
+        let s = &mut self.shared;
+        s.devices = event.devices;
+        s.sent_until = s.sent_until.filter(|until| now < *until);
+        if s.sent_until.is_none() {
+            s.active = event.active;
+        }
+        s.heard = now;
         self.follow_place(true);
         self.show(TrackReason::Other);
     }
@@ -527,6 +564,7 @@ impl Player {
             s.revision = 0;
             s.played = 0;
             s.active = None;
+            s.sent_until = None;
             s.known = None;
             s.claim_cleared();
             s.read_after(ANY);
@@ -534,7 +572,10 @@ impl Player {
         };
         let revision = event.revision;
         let mine = device_id == self.parts.config.read().device_id;
-        if s.active.as_ref().is_none_or(|a| a.revision <= revision) {
+        if event.mode == QueueChange::Play {
+            s.sent_until = None;
+        }
+        if s.sent_until.is_none() && s.active.as_ref().is_none_or(|a| a.revision <= revision) {
             s.active = Some(ActiveDevice {
                 device_id,
                 revision,
@@ -580,6 +621,7 @@ impl Player {
         s.revision = queue.revision;
         // a clear starts the revisions again
         s.played = s.played.min(queue.revision);
+        s.sent_until = None;
         s.active = queue.device_id.clone().map(|device_id| ActiveDevice {
             device_id,
             revision: queue.revision,

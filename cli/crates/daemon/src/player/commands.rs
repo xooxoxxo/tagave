@@ -124,7 +124,7 @@ impl Player {
                     self.shared.hold_back();
                 }
             }
-            Ask::GiveUp(presses) => self.give_up(presses),
+            Ask::MovedTo(to, presses, owner) => self.moved_to(to, presses, owner),
             Ask::Sent(device, action) => self.sent(&device, action),
         }
         Ok(None)
