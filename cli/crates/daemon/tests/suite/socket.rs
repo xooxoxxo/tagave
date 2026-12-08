@@ -10,6 +10,7 @@ use serde_json::json;
 use tagave_daemon::{DaemonError, MAX_LINE, run};
 use tokio::io::AsyncWriteExt;
 
+use crate::fake::Fake;
 use crate::rig::{Client, Rig, item, opts, paths, track, until};
 
 fn mode(path: &Path) -> u32 {
@@ -40,6 +41,7 @@ async fn of_daemons_that_start_together_one_wins() {
         let daemons: Vec<_> = (0..8).map(|_| start()).collect();
         until(|| daemons.iter().filter(|daemon| daemon.is_finished()).count() == 7).await;
         // the one left has a socket that works
+        until(|| std::os::unix::net::UnixStream::connect(&socket).is_ok()).await;
         Client::connect(&socket)
             .await
             .call("quit", json!({}))
@@ -83,7 +85,7 @@ async fn a_stale_socket_is_replaced_and_the_new_one_is_private() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_that_is_a_symlink_or_not_ours_is_refused() {
+async fn a_folder_that_is_a_symlink_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("elsewhere")).unwrap();
     symlink(dir.path().join("elsewhere"), dir.path().join("run")).unwrap();
@@ -95,15 +97,6 @@ async fn a_folder_that_is_a_symlink_or_not_ours_is_refused() {
     assert_eq!(
         fs::read_dir(dir.path().join("elsewhere")).unwrap().count(),
         0
-    );
-
-    // root's; the check comes before anything is made in it
-    let mut not_ours = opts(dir.path(), &Arc::default());
-    not_ours.paths.socket = "/usr/tagave-test.sock".into();
-    let refused = run(not_ours).await;
-    assert!(
-        matches!(&refused, Err(DaemonError::Socket(why)) if why.contains("someone else")),
-        "{refused:?}"
     );
 }
 
@@ -236,4 +229,81 @@ async fn a_proxy_s_401_is_an_error_and_not_a_sign_out() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(rig.fake.world().calls.len(), calls, "no retries");
     assert_eq!(rig.now().await, "-1 stopped 0");
+}
+
+/// A sign-in on `server` while the daemon reads the credentials for another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_server_is_used_at_once() {
+    let (old, new) = (Fake::default(), Fake::default());
+    old.world().tracks = vec![track(1, "old", 1, 5000)];
+    new.world().tracks = vec![track(1, "new", 1, 5000)];
+    let (old, new) = (old.serve().await, new.serve().await);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        format!("server = \"{old}\"\n"),
+    )
+    .unwrap();
+    // `Wait` holds back the old server's credentials, `Locked` refuses them
+    let keychain = Arc::new(Mutex::new("wait"));
+    let mut opts = opts(
+        dir.path(),
+        &Arc::new(Mutex::new(Some(crate::fake::TOKEN.into()))),
+    );
+    let (read, state, first) = (opts.creds.clone(), keychain.clone(), old.clone());
+    let reading = Arc::new(Mutex::new(false));
+    let started = reading.clone();
+    opts.creds = Arc::new(move |server| {
+        while server.as_str() == first && *state.lock().unwrap() == "wait" {
+            *started.lock().unwrap() = true;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if server.as_str() == first && *state.lock().unwrap() == "locked" {
+            return Err(tagave_api::CredsError::Locked);
+        }
+        read(server)
+    });
+    let socket = opts.paths.socket.clone();
+    let daemon = tokio::spawn(run(opts));
+    until(|| socket.exists()).await;
+    let (mut a, mut b) = (
+        Client::connect(&socket).await,
+        Client::connect(&socket).await,
+    );
+    let set = |server: &str| json!({ "key": "server", "value": server });
+    let play = |album: &str| json!({ "item": item("album", album) });
+
+    let status = a.call("status", json!({}));
+    let change = async {
+        until(|| *reading.lock().unwrap()).await;
+        b.call("config.set", set(&new)).await.unwrap();
+        *keychain.lock().unwrap() = "open";
+    };
+    let _ = tokio::join!(status, change);
+    b.call("play", play("new"))
+        .await
+        .expect("not the old server's session");
+
+    // a line edited by hand comes in with any other change
+    let config = dir.path().join("config.toml");
+    let text = fs::read_to_string(&config).unwrap().replace(&new, &old);
+    fs::write(&config, text).unwrap();
+    b.call("config.set", json!({ "key": "name", "value": "Desk" }))
+        .await
+        .unwrap();
+    b.call("play", play("old"))
+        .await
+        .expect("the edited server");
+
+    // a locked keychain holds back its own server only
+    b.call("config.set", set(&new)).await.unwrap();
+    *keychain.lock().unwrap() = "locked";
+    b.call("config.set", set(&old)).await.unwrap();
+    b.call("status", json!({})).await.unwrap_err();
+    b.call("config.set", set(&new)).await.unwrap();
+    b.call("status", json!({}))
+        .await
+        .expect("the new server is not locked");
+    b.call("quit", json!({})).await.unwrap();
+    assert_eq!(daemon.await.unwrap(), Ok(()));
 }

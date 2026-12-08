@@ -44,6 +44,15 @@ fn wait_ready(src: &DeckSource, frames: usize) {
     std::thread::sleep(Duration::from_millis(20));
 }
 
+/// Waits until all of a short fixture is decoded, its end mark included.
+fn wait_whole(src: &DeckSource) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !src.control().ended() {
+        assert!(Instant::now() < deadline, "the decoder stalled");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn drain(events: &mut EventRx) -> Vec<EngineEvent> {
     std::iter::from_fn(|| events.try_recv()).collect()
 }
@@ -74,7 +83,7 @@ fn play(name: &str) -> (Vec<f32>, SourceInfo, u64) {
     let mut out = OfflineOutput::new(RATE);
     let (engine, mut events) = Engine::new(Box::new(out.clone())).expect("engine opens");
     let (src, info) = open(name, RATE);
-    wait_ready(&src, 47_000);
+    wait_whole(&src);
     engine.load(DeckId::A, src).unwrap();
     engine
         .send(DeckId::A, At::Now, DeckCmd::Start { ramp: false })
@@ -485,7 +494,7 @@ fn seek_error_profile(name: &str) -> Vec<f64> {
     let mut out = OfflineOutput::new(RATE);
     let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
     let (src, _) = open_with(name, RATE, 4.0);
-    wait_ready(&src, 47_000);
+    wait_whole(&src);
     let control = src.control();
     engine.load(DeckId::A, src).unwrap();
     engine
@@ -963,8 +972,8 @@ fn back_to_back(first: &str, second: &str) -> (Vec<f32>, usize, SourceInfo) {
     assert_eq!(ib.frames, Some(44_100), "{ib:?}");
     let end_a = ia.output_frames(RATE).expect("known length");
     assert_eq!(end_a, 48_000);
-    wait_ready(&a, 47_000);
-    wait_ready(&b, 47_000);
+    wait_whole(&a);
+    wait_whole(&b);
     engine.load(DeckId::A, a).unwrap();
     engine.load(DeckId::B, b).unwrap();
     engine

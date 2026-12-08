@@ -127,6 +127,8 @@ struct SeekState {
     frame: u64,
     /// Frames written for `generation`.
     written: u64,
+    /// The feeder has written all of `generation`.
+    ended: bool,
     /// A feeder parked in [`SourceFeeder::wait_for_seek`].
     waiter: Option<std::thread::Thread>,
 }
@@ -156,6 +158,7 @@ impl SeekControl {
         s.generation += 1;
         s.frame = frame;
         s.written = 0;
+        s.ended = false;
         if let Some(t) = &s.waiter {
             t.unpark();
         }
@@ -165,6 +168,13 @@ impl SeekControl {
     /// The newest generation requested.
     pub fn generation(&self) -> u64 {
         self.current().0
+    }
+
+    /// The feeder has written all there is of the newest generation, be it
+    /// the whole source or less.
+    pub fn ended(&self) -> bool {
+        let state = &self.shared.state;
+        state.lock().unwrap_or_else(|p| p.into_inner()).ended
     }
 
     /// Frames the feeder has written for the newest generation, played or
@@ -357,6 +367,7 @@ impl SourceFeeder {
             failed: false,
         };
         self.finished = self.marks.push(mark).is_ok();
+        self.tell_ended();
         self.finished
     }
 
@@ -375,7 +386,16 @@ impl SourceFeeder {
             failed: true,
         };
         self.finished = self.marks.push(mark).is_ok();
+        self.tell_ended();
         self.finished
+    }
+
+    fn tell_ended(&self) {
+        let state = &self.control.shared.state;
+        let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.generation == self.generation {
+            s.ended = self.finished;
+        }
     }
 
     /// Frames `write` can take now.

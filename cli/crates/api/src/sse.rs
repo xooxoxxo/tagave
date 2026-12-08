@@ -177,7 +177,7 @@ impl<S: Chunks> Reader<S> {
 /// The server or the network is away for now.
 fn passes(err: &ApiError) -> bool {
     match err {
-        ApiError::Net(_) | ApiError::PlayerServer(_) => true,
+        ApiError::Connect(_) | ApiError::Net(_) | ApiError::PlayerServer(_) => true,
         ApiError::Http(status, _) => *status >= 500 || matches!(status, 408 | 429),
         _ => false,
     }

@@ -5,7 +5,7 @@
 //! C7 takes over where [`elsewhere`] refuses `on`, and `devices.*`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tagave_proto::{
     Command, ConfigData, ErrorBody, ErrorCode, ItemRef, PlayArgs, PlayData, QueueAddArgs, Queued,
@@ -24,13 +24,32 @@ pub(crate) struct Dispatcher {
     pub hub: Arc<Hub>,
     pub player: PlayerTx,
     pub quit: Arc<Notify>,
-    /// Numbers the plays and stops in the order they came in: a play whose
-    /// tracks arrive after a newer one was served is dropped.
+    /// Numbers the commands in the order they came in, so that tracks which
+    /// arrive late do not undo a newer command.
     pub turns: AtomicU64,
+    /// Plays and adds whose tracks are being looked up.
+    pub coming: AtomicUsize,
+}
+
+struct Coming<'a>(&'a AtomicUsize);
+
+impl<'a> Coming<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for Coming<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Dispatcher {
     pub async fn run(&self, command: Command) -> Answer {
+        // before anything that waits
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
         match command {
             Command::ConfigGet(args) => {
                 let value = self.config.read().get(&args.key);
@@ -41,13 +60,12 @@ impl Dispatcher {
                 })
             }
             Command::ConfigSet(args) => {
-                self.config
-                    .set(&args.key, &args.value)
-                    .map_err(|err| bad(err.to_string()))?;
-                if args.key == "server" {
+                let before = self.config.set(&args.key, &args.value);
+                let before = before.map_err(|err| bad(err.to_string()))?;
+                if before.server != self.config.read().server {
                     self.accounts.forget();
                 }
-                self.ask(Ask::ConfigChanged(args.key)).await
+                self.ask(Ask::ConfigChanged(Box::new(before))).await
             }
             Command::OutputsList(_) => self.ask(Ask::Outputs).await,
             Command::Resolve(_) | Command::Search(_) => Err(later("searching")),
@@ -60,25 +78,24 @@ impl Dispatcher {
                 if args.item.is_none() && args.query.is_empty() {
                     return self.ask(Ask::Resume).await;
                 }
-                self.play(session, args).await
+                self.play(turn, session, args).await
             }
-            Command::QueueAdd(args) => self.add(args, false).await,
-            Command::QueueNext(args) => self.add(args, true).await,
+            Command::QueueAdd(args) => self.add(turn, args, false).await,
+            Command::QueueNext(args) => self.add(turn, args, true).await,
             command => {
                 self.accounts.session(false).await?;
-                let turn = matches!(command, Command::Stop(_) | Command::QueueClear(_));
-                let ask = local(command)?;
-                if turn {
-                    let turn = self.turn();
-                    return self.ask(Ask::Stopping(turn, Box::new(ask))).await;
+                let pause = matches!(command, Command::Pause(_));
+                let coming = self.coming.load(Ordering::Acquire) > 0;
+                match self.ask(local(command, turn)?).await {
+                    // it holds back the music that is on its way
+                    Err(err) if pause && coming && err.code == ErrorCode::NotFound => Ok(None),
+                    answer => answer,
                 }
-                self.ask(ask).await
             }
         }
     }
 
-    async fn play(&self, session: Arc<Session>, args: PlayArgs) -> Answer {
-        let turn = self.turn();
+    async fn play(&self, turn: u64, session: Arc<Session>, args: PlayArgs) -> Answer {
         let found = self.find(&session, args.item, args.shuffle, true).await?;
         let truncated = found.truncated;
         let ask = Ask::Play {
@@ -93,11 +110,12 @@ impl Dispatcher {
         })
     }
 
-    async fn add(&self, args: QueueAddArgs, next: bool) -> Answer {
+    async fn add(&self, turn: u64, args: QueueAddArgs, next: bool) -> Answer {
         let session = self.accounts.session(true).await?;
         let found = self.find(&session, args.item, false, false).await?;
         let truncated = found.truncated;
         let ask = Ask::Add {
+            turn,
             session,
             found,
             next: next || args.next,
@@ -125,6 +143,7 @@ impl Dispatcher {
         with_rest: bool,
     ) -> Result<Found, ErrorBody> {
         let item = item.ok_or_else(|| later("playing by name"))?;
+        let _coming = Coming::new(&self.coming);
         let wanted = self.config.read().library.clone();
         let library = session.library(wanted).await.inspect_err(|err| {
             if err.code == ErrorCode::NotSignedIn {
@@ -136,10 +155,6 @@ impl Dispatcher {
             .map_err(|err| self.accounts.failed(session, &err))
     }
 
-    fn turn(&self) -> u64 {
-        self.turns.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
     async fn ask(&self, ask: Ask) -> Answer {
         let (tx, rx) = oneshot::channel();
         self.player.send(Msg::Ask(ask, tx));
@@ -148,21 +163,21 @@ impl Dispatcher {
 }
 
 /// The commands the player thread answers by itself.
-fn local(command: Command) -> Result<Ask, ErrorBody> {
+fn local(command: Command, turn: u64) -> Result<Ask, ErrorBody> {
     let (on, ask) = match command {
         Command::Status(_) => (None, Ask::Status),
-        Command::Pause(args) => (args.on, Ask::Pause),
-        Command::Toggle(args) => (args.on, Ask::Toggle),
+        Command::Pause(args) => (args.on, Ask::Pause(turn)),
+        Command::Toggle(args) => (args.on, Ask::Toggle(turn)),
         Command::Next(args) => (args.on, Ask::Next),
         Command::Previous(args) => (args.on, Ask::Previous),
         Command::Seek(args) => (args.on, Ask::Seek(args.to)),
         Command::Volume(args) => (args.on, Ask::Volume(args.to)),
-        Command::Stop(args) => (args.on, Ask::Stop),
+        Command::Stop(args) => (args.on, Ask::Stop(turn)),
         Command::QueueList(_) => (None, Ask::Queue),
         Command::QueueRemove(args) => (None, Ask::Remove(args)),
         Command::QueueMove(args) => (None, Ask::Move(args)),
         Command::QueueJump(args) => (None, Ask::Jump(args)),
-        Command::QueueClear(_) => (None, Ask::Clear),
+        Command::QueueClear(_) => (None, Ask::Clear(turn)),
         other => return Err(bad(format!("{}: not here", other.name().as_str()))),
     };
     elsewhere(&on)?;

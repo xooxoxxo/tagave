@@ -45,7 +45,9 @@ impl Socket {
     pub fn bind(path: &Path) -> Result<Self, DaemonError> {
         let failed = |err: io::Error| DaemonError::Socket(format!("{}: {err}", path.display()));
         let folder = path.parent().unwrap_or(Path::new("/"));
-        private_folder(folder).map_err(failed)?;
+        // SAFETY: no arguments, cannot fail.
+        let me = unsafe { libc::geteuid() };
+        private_folder(folder, me).map_err(failed)?;
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
@@ -93,8 +95,9 @@ impl Drop for Socket {
     }
 }
 
-/// Makes the folder, or takes one that is ours, and closes it to others.
-fn private_folder(folder: &Path) -> io::Result<()> {
+/// Makes the folder, or takes one that belongs to `me`, and closes it to
+/// others.
+fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -110,8 +113,7 @@ fn private_folder(folder: &Path) -> io::Result<()> {
             _ => err,
         })?;
     let meta = dir.metadata()?;
-    // SAFETY: no arguments, cannot fail.
-    if meta.uid() != unsafe { libc::geteuid() } {
+    if meta.uid() != me {
         return Err(refused("its folder belongs to someone else"));
     }
     if meta.mode() & 0o7777 != 0o700 {
@@ -252,5 +254,25 @@ fn reply(id: u64, result: Result<Option<Value>, ErrorBody>) -> Reply {
         ok: error.is_none(),
         data,
         error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn somebody_else_s_folder_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("run");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
+        let mode = || fs::metadata(&folder).unwrap().mode() & 0o7777;
+        let owner = fs::metadata(&folder).unwrap().uid();
+        let refused = private_folder(&folder, owner + 1).unwrap_err();
+        assert!(refused.to_string().contains("someone else"), "{refused}");
+        assert_eq!(mode(), 0o755);
+        private_folder(&folder, owner).unwrap();
+        assert_eq!(mode(), 0o700);
     }
 }

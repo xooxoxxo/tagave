@@ -28,7 +28,7 @@ mod socket;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use tagave_proto::DeviceRef;
@@ -62,6 +62,8 @@ pub enum DaemonError {
     Socket(String),
     Config(ConfigError),
     Thread(String),
+    /// The player's thread ended by itself.
+    PlayerDied,
 }
 
 impl DaemonError {
@@ -80,6 +82,7 @@ impl fmt::Display for DaemonError {
             Self::AlreadyRunning => f.write_str("The player is already running"),
             Self::Socket(detail) => f.write_str(detail),
             Self::Config(err) => err.fmt(f),
+            Self::PlayerDied => f.write_str("The player failed"),
             Self::Thread(detail) => write!(f, "could not start a thread: {detail}"),
         }
     }
@@ -114,6 +117,9 @@ impl DaemonOpts {
     }
 }
 
+/// How long quitting may wait for the play events to go out.
+const FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Runs the player until `quit` or a signal.
 pub async fn run(opts: DaemonOpts) -> Result<()> {
     let socket = Socket::bind(&opts.paths.socket)?;
@@ -130,11 +136,12 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         hub.clone(),
         Box::new(move || ended.send(Msg::SignedOut)),
     ));
-    let thread = Player::new(player::Parts {
+    let (reporter, reports) = Reporter::start(&rt, accounts.clone(), opts.tuning);
+    let (thread, died) = Player::new(player::Parts {
         config: config.clone(),
         hub: hub.clone(),
         accounts: accounts.clone(),
-        reporter: Reporter::start(&rt, accounts.clone()),
+        reporter,
         audio: opts.audio,
         clock: opts.clock,
         tuning: opts.tuning,
@@ -151,6 +158,7 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         player: player.clone(),
         quit: quit.clone(),
         turns: AtomicU64::new(0),
+        coming: AtomicUsize::new(0),
     });
     let stop = async {
         tokio::select! {
@@ -161,13 +169,17 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
             () = signal(), if opts.signals => {}
         }
     };
-    tokio::select! {
-        () = socket::serve(&socket.listener, dispatcher) => {}
-        () = stop => {}
-    }
+    let ended = tokio::select! {
+        () = socket::serve(&socket.listener, dispatcher) => Ok(()),
+        () = stop => Ok(()),
+        // its sender is dropped with the thread
+        _ = died => Err(DaemonError::PlayerDied),
+    };
     player.send(Msg::Quit);
     let _ = tokio::task::spawn_blocking(move || thread.join()).await;
-    Ok(())
+    // the last play events
+    let _ = tokio::time::timeout(FLUSH, reports).await;
+    ended
 }
 
 async fn signal() {
@@ -206,13 +218,13 @@ impl SharedConfig {
     }
 
     /// Starts from the file, which the person may have edited since.
-    fn set(&self, key: &str, value: &str) -> Result<(), ConfigError> {
+    /// Returns the settings as they were.
+    fn set(&self, key: &str, value: &str) -> Result<Config, ConfigError> {
         let mut config = self.config.write().unwrap_or_else(|p| p.into_inner());
         let mut new = Config::load(&self.path)?;
         new.set(key, value)?;
         new.save(&self.path)?;
-        *config = new;
-        Ok(())
+        Ok(std::mem::replace(&mut config, new))
     }
 
     fn device(&self) -> DeviceRef {

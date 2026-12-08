@@ -4,11 +4,12 @@ use tagave_api::PlayEventKind;
 use tagave_engine::{At, Curve, DeckCmd, DeckId, EngineEvent};
 use tagave_proto::{Empty, ErrorBody, ErrorCode, EventBody, PlayState, TrackReason};
 
-use super::decks::{Sound, Voice, fade};
+use super::decks::{Slot, Sound, Voice, fade};
 use super::handover::Join;
 use super::{MAX_FAILURES, Player};
 use crate::errors::{Verdict, verdict};
 use crate::fetch::Failure;
+use crate::loader::is_short;
 
 impl Player {
     pub(super) fn follow_engine(&mut self) {
@@ -98,15 +99,16 @@ impl Player {
         cur.heard_ms += heard;
     }
 
-    /// The current track counts as played to its end.
-    fn completed(&mut self) {
+    /// The current track played to its end. `whole`: the next one was started
+    /// on its last frame, or fades in over the rest of it.
+    fn completed(&mut self, whole: bool) {
         if let Some(cur) = &mut self.cur {
-            if let Some(slot) = cur.slot_mut()
-                && let Some(total) = slot.total
-            {
-                let rest = total.saturating_sub(slot.frame);
+            if let Some(slot) = cur.slot_mut() {
+                // the last position is from a moment before the end
+                let end = slot.total.filter(|_| whole).unwrap_or(slot.decoded());
+                let rest = end.saturating_sub(slot.frame);
                 let rest = rest as f64 * 1000.0 / f64::from(slot.rate);
-                slot.frame = slot.frame.max(total);
+                slot.frame = slot.frame.max(end);
                 cur.heard_ms += rest;
             }
             if cur.reported {
@@ -118,8 +120,9 @@ impl Player {
     /// The next track, already on its deck, becomes the current one.
     /// With nothing stamped, it started late or just before it was called back.
     fn hand_over(&mut self) {
-        self.completed();
-        let fading = self.stamped.take() == Some(Join::Crossfade);
+        let join = self.stamped.take();
+        self.completed(join.is_some());
+        let fading = join == Some(Join::Crossfade);
         let old = std::mem::replace(&mut self.cur, self.next.take());
         if let Some(Sound::On(mut old)) = old.map(|old| old.sound) {
             old.playing = false;
@@ -175,25 +178,53 @@ impl Player {
             None if slot.seek_failed => return self.load_again("Cannot seek in this track"),
             None => {}
         }
+        if self.stopped_short(slot) {
+            if let Some(file) = &slot.cached {
+                // so that it is downloaded again
+                let _ = std::fs::remove_file(file);
+            }
+            let why = "The audio ends before the track does";
+            return self.track_failed(ErrorBody::new(ErrorCode::Server, why));
+        }
         let ready = self.next.as_ref().and_then(Voice::slot).map(|b| b.deck);
         if let Some(deck) = ready {
+            // a crossfade may be stamped for later
+            self.send(deck, At::Now, DeckCmd::Cancel);
             self.send(deck, At::Now, fade(1.0, 0, Curve::Linear));
             self.send(deck, At::Now, DeckCmd::Start { ramp: false });
             self.stamped = None;
             return self.hand_over();
         }
-        self.completed();
+        self.completed(false);
         if let Some(cur) = &mut self.cur {
             cur.reported = false;
         }
         self.go_on(TrackReason::Ended);
     }
 
+    /// The audio that ended is much shorter than both the file and the library
+    /// say. Either can be wrong by itself, so reaching one of them is enough.
+    /// Both can be wrong in the same way when they guess from the bit rate:
+    /// such a track has ended when all of its file was read.
+    fn stopped_short(&self, slot: &Slot) -> bool {
+        let uid = self.cur.as_ref().map(|cur| cur.uid);
+        let entry = uid.and_then(|uid| self.queue.get(uid));
+        let library = entry.and_then(|entry| entry.track.track.duration_ms);
+        let (Some(file), Some(library)) = (slot.total, library) else {
+            return false;
+        };
+        let has = slot.ms(slot.decoded());
+        let read = slot.net.as_ref().is_some_and(|net| net.at_end());
+        is_short(has, slot.ms(file)) && is_short(has, library) && !(slot.guessed && read)
+    }
+
     /// Plays what comes after the current entry, or stops at the end.
     fn go_on(&mut self, reason: TrackReason) {
         let next = self.cur.as_ref().and_then(|cur| self.queue.next(cur.uid));
         if let Some(next) = next {
-            return self.play_entry(next, reason);
+            // a failure is an event
+            let _ = self.play_entry(next, reason);
+            return;
         }
         self.leave();
         self.cur = None;

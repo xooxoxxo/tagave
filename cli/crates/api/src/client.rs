@@ -615,13 +615,18 @@ fn offline(err: ApiError) -> ApiError {
 
 /// The innermost cause, without the address: its query can hold a search.
 pub(crate) fn net(err: reqwest::Error) -> ApiError {
+    let kind = if err.is_connect() {
+        ApiError::Connect
+    } else {
+        ApiError::Net
+    };
     if err.is_timeout() {
-        return ApiError::Net("timed out".into());
+        return kind("timed out".into());
     }
     let err = err.without_url();
     let mut cause: &dyn std::error::Error = &err;
     while let Some(source) = cause.source() {
         cause = source;
     }
-    ApiError::Net(cause.to_string())
+    kind(cause.to_string())
 }

@@ -1,20 +1,22 @@
 //! Transcoded tracks, downloaded whole: a transcode takes no ranges, so it
 //! plays from a file.
 //!
-//! A file's name is built from the track's id, which must be a UUID, and its
-//! length. Nothing else the server sends becomes part of a path.
+//! A file's name is built from the track's id, which must be a UUID, and a
+//! hash of the original's length, ETag and time, so a replaced file is
+//! transcoded again. Nothing the server sends becomes part of a path as it is.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-use tagave_api::{ApiError, Client, PlayerTrack, StreamFormat};
+use tagave_api::{ApiError, Client, StreamFormat};
 use tokio::time::timeout;
 
 use crate::errors::{Verdict, verdict};
-use crate::fetch::Tuning;
+use crate::fetch::{Meta, Streams, Tuning};
 use crate::random;
 
 const KBPS: u16 = 320;
@@ -38,46 +40,81 @@ impl Cache {
         }
     }
 
-    fn path(&self, track: &PlayerTrack) -> Option<PathBuf> {
-        let id = &track.local_track_id;
-        let length = track.duration_ms.unwrap_or(0);
-        is_uuid(id).then(|| self.folder.join(format!("{id}-{length}.opus")))
-    }
-
-    /// The track as Opus, from the cache or the server. `max` is the most the
-    /// folder may hold; this track stays even when it is larger.
-    pub async fn opus(
+    /// Where the transcode of this track belongs. Asks the server for one
+    /// byte of the original, to see which file it is now.
+    pub async fn path(
         &self,
         client: &Client,
-        track: &PlayerTrack,
-        max: u64,
+        streams: &Streams,
+        track_id: &str,
         tuning: Tuning,
-    ) -> Result<File, ApiError> {
-        let path = self
-            .path(track)
-            .ok_or_else(|| ApiError::Http(404, "not a track id".into()))?;
-        if let Ok(file) = open(&path) {
-            // the oldest files go first: this one is used now
-            let _ = file.set_modified(SystemTime::now());
-            return Ok(file);
+    ) -> Result<PathBuf, ApiError> {
+        if !is_uuid(track_id) {
+            return Err(ApiError::Http(404, "not a track id".into()));
         }
+        let start = Instant::now();
+        let mut tries = 0;
+        let file = loop {
+            let _one = streams.one().await;
+            let request = client.stream(track_id, StreamFormat::Original, Some((0, Some(0))));
+            let err = match timeout(tuning.give_up, request).await {
+                Ok(Ok(response)) => break Meta::of(&response, 0),
+                Ok(Err(err)) => err,
+                Err(_) => quiet(),
+            };
+            if verdict(&err) != Verdict::Retry || !tuning.again(&mut tries, start).await {
+                return Err(err);
+            }
+        };
+        let mut hash = DefaultHasher::new();
+        file.hash(&mut hash);
+        let name = format!("{track_id}-{:016x}.opus", hash.finish());
+        Ok(self.folder.join(name))
+    }
+
+    pub fn get(&self, path: &Path) -> Option<File> {
+        let file = open(path).ok()?;
+        // the oldest files go first: this one is used now
+        let _ = file.set_modified(SystemTime::now());
+        Some(file)
+    }
+
+    /// Downloads a transcode. `None` when it broke off midway: the next try
+    /// starts from its first byte again.
+    pub async fn download(
+        &self,
+        client: &Client,
+        streams: &Streams,
+        track_id: &str,
+        tuning: Tuning,
+    ) -> Result<Option<Part>, ApiError> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.folder)
             .map_err(disk)?;
         let part = Part(self.folder.join(format!("{}.part", random::uuid())));
-        let id = &track.local_track_id;
-        let mut progress = Instant::now();
+        let start = Instant::now();
         let mut tries = 0;
-        while let Err(err) = download(client, id, &part.0, tuning, &mut progress).await {
-            if verdict(&err) != Verdict::Retry || !tuning.again(&mut tries, progress).await {
-                return Err(err);
+        loop {
+            let _one = streams.one().await;
+            let (size, result) = fetch(client, track_id, &part.0, tuning).await;
+            match result {
+                Ok(()) => return Ok(Some(part)),
+                Err(err) if verdict(&err) != Verdict::Retry => return Err(err),
+                Err(_) if size > 0 => return Ok(None),
+                Err(err) if !tuning.again(&mut tries, start).await => return Err(err),
+                Err(_) => {}
             }
         }
-        fs::rename(&part.0, &path).map_err(disk)?;
-        self.trim(max, &path);
-        open(&path).map_err(disk)
+    }
+
+    /// Keeps a download. `max` is the most the folder may hold; this file
+    /// stays even when it is larger.
+    pub fn keep(&self, part: &Part, path: &Path, max: u64) -> Result<(), ApiError> {
+        fs::rename(&part.0, path).map_err(disk)?;
+        self.trim(max, path);
+        Ok(())
     }
 
     /// Removes the oldest files until the rest fit in `max`.
@@ -97,8 +134,32 @@ impl Cache {
     }
 }
 
-/// A file that is removed unless it was renamed.
-struct Part(PathBuf);
+/// A download, removed unless it is kept.
+pub(crate) struct Part(PathBuf);
+
+impl Part {
+    /// Its length in ms, from the last page: an Ogg stream that was cut off
+    /// has no end mark, and the decoder then gives none.
+    pub fn length_ms(&self) -> Option<u64> {
+        // a page has at most 65 307 bytes
+        const TAIL: u64 = 2 * 65_307;
+        let mut file = self.open().ok()?;
+        let len = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail).ok()?;
+        let pages = tail.windows(14).rev().filter(|w| w.starts_with(b"OggS\0"));
+        let ends = pages.filter_map(|page| <[u8; 8]>::try_from(&page[6..]).ok());
+        // -1: no packet ends on that page
+        let end = ends.map(i64::from_le_bytes).find(|end| *end >= 0)?;
+        // always at 48 kHz; the pre-skip is a few ms
+        Some(end as u64 / 48)
+    }
+
+    pub fn open(&self) -> Result<File, ApiError> {
+        open(&self.0).map_err(disk)
+    }
+}
 
 impl Drop for Part {
     fn drop(&mut self) {
@@ -106,41 +167,47 @@ impl Drop for Part {
     }
 }
 
-async fn download(
+fn quiet() -> ApiError {
+    ApiError::Net("the audio stopped coming".into())
+}
+
+/// Returns how many bytes came, whatever happened then.
+async fn fetch(
     client: &Client,
     track_id: &str,
     part: &Path,
     tuning: Tuning,
-    progress: &mut Instant,
-) -> Result<(), ApiError> {
-    let quiet = || ApiError::Net("the audio stopped coming".into());
-    let _ = fs::remove_file(part);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(part)
-        .map_err(disk)?;
-    let format = StreamFormat::Opus { max_kbps: KBPS };
-    // a transcode may need a while to start
-    let request = client.stream(track_id, format, None);
-    let mut response = timeout(tuning.give_up, request)
-        .await
-        .map_err(|_| quiet())??;
+) -> (u64, Result<(), ApiError>) {
     let mut size = 0;
-    loop {
-        let chunk = match timeout(tuning.stall, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) if size > 0 => return Ok(()),
-            _ => return Err(quiet()),
-        };
-        *progress = Instant::now();
-        size += chunk.len() as u64;
-        if size > MAX_FILE {
-            return Err(ApiError::Http(416, "the track is too long".into()));
+    let result = async {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(part)
+            .map_err(disk)?;
+        let format = StreamFormat::Opus { max_kbps: KBPS };
+        // a transcode may need a while to start
+        let request = client.stream(track_id, format, None);
+        let response = timeout(tuning.give_up, request).await;
+        let mut response = response.map_err(|_| quiet())??;
+        loop {
+            let chunk = match timeout(tuning.stall, response.chunk()).await {
+                Ok(Ok(Some(chunk))) => chunk,
+                Ok(Ok(None)) if size > 0 => return Ok(()),
+                _ => return Err(quiet()),
+            };
+            size += chunk.len() as u64;
+            if size > MAX_FILE {
+                return Err(ApiError::Http(416, "the track is too long".into()));
+            }
+            file.write_all(&chunk).map_err(disk)?;
         }
-        file.write_all(&chunk).map_err(disk)?;
-    }
+    };
+    let result = result.await;
+    (size, result)
 }
 
 /// A full disk and the like: no track will play until it is fixed.

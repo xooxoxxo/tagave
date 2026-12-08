@@ -160,6 +160,8 @@ impl Player {
             control: loaded.control,
             total: loaded.total,
             net: loaded.net,
+            cached: loaded.cached,
+            guessed: loaded.guessed,
             _stop: stop,
             from: 0,
             frame: 0,

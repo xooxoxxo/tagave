@@ -8,6 +8,7 @@ use tagave_proto::{
 
 use super::decks::Voice;
 use super::{Added, Answer, Ask, Player};
+use crate::config::Config;
 use crate::dispatch::data;
 use crate::queue::view;
 
@@ -19,13 +20,15 @@ impl Player {
         match ask {
             Ask::Status => return data(&self.status()),
             Ask::Resume => self.resume()?,
-            Ask::Pause => self.pause()?,
-            Ask::Toggle if self.state == PlayState::Playing => self.pause()?,
-            Ask::Toggle => self.resume()?,
+            Ask::Toggle(_) if self.state != PlayState::Playing => self.resume()?,
+            Ask::Pause(turn) | Ask::Toggle(turn) => {
+                self.quiet = self.quiet.max(turn);
+                self.pause()?;
+            }
             Ask::Next => {
                 let next = self.cur.as_ref().and_then(|cur| self.queue.next(cur.uid));
                 let next = next.ok_or_else(|| not_found("No next track"))?;
-                self.play_entry(next, TrackReason::Next);
+                self.play_entry(next, TrackReason::Next)?;
             }
             Ask::Previous => self.previous()?,
             Ask::Seek(to) => self.seek(to)?,
@@ -37,11 +40,15 @@ impl Player {
                 self.send_volume();
                 self.changed();
             }
-            Ask::Stop => self.stop(),
-            Ask::Clear => self.clear(),
-            Ask::Stopping(turn, ask) => {
+            Ask::Stop(turn) => {
                 self.turn = self.turn.max(turn);
-                return self.ask(*ask);
+                self.quiet = self.quiet.max(turn);
+                self.stop();
+            }
+            Ask::Clear(turn) => {
+                self.turn = self.turn.max(turn);
+                self.emptied = self.emptied.max(turn);
+                self.clear();
             }
             Ask::Queue => {
                 let items = self.queue.entries().iter();
@@ -63,7 +70,7 @@ impl Player {
                     missing: live.and(self.missing_output.clone()),
                 });
             }
-            Ask::ConfigChanged(key) => self.config_changed(&key),
+            Ask::ConfigChanged(before) => self.config_changed(&before),
             // these come as `Msg::Add`
             Ask::Play { .. } | Ask::Add { .. } => {}
         }
@@ -71,25 +78,31 @@ impl Player {
     }
 
     pub(super) fn add(&mut self, ask: Ask) -> Result<Added, ErrorBody> {
-        let (session, found, turn) = match &ask {
+        let (session, found, turn, newest) = match &ask {
             Ask::Play {
                 session,
                 found,
                 turn,
-            } => (session, found, Some(*turn)),
-            Ask::Add { session, found, .. } => (session, found, None),
+            } => (session, found, *turn, self.turn),
+            Ask::Add {
+                session,
+                found,
+                turn,
+                ..
+            } => (session, found, *turn, self.emptied),
             _ => return Err(not_found("Nothing to add")),
         };
         if !self.parts.accounts.is_current(session) {
             return Err(ErrorBody::new(ErrorCode::NotSignedIn, "Not signed in"));
         }
-        if turn.is_some_and(|turn| turn < self.turn) {
+        if turn < newest {
             return Err(busy("Something else was played or stopped since"));
         }
         if !found.tracks.iter().any(|track| track.track.available) {
             return Err(not_found(why_not(&found.tracks)));
         }
         let of = found.tracks.len();
+        let quiet = turn < self.quiet;
         match ask {
             Ask::Play {
                 turn,
@@ -97,17 +110,19 @@ impl Player {
                 found,
             } => {
                 self.turn = turn;
+                self.emptied = turn;
                 self.leave();
                 self.cur = None;
                 self.session = Some(session);
                 self.failures = 0;
                 self.queue.replace(found.tracks);
-                self.start_queue();
+                self.start_queue(quiet)?;
             }
             Ask::Add {
                 session,
                 found,
                 next,
+                ..
             } => {
                 if self.queue.room() == 0 {
                     return Err(busy("The queue is full"));
@@ -127,7 +142,7 @@ impl Player {
                 let first = self.queue.insert(at, found.tracks);
                 self.session = Some(session);
                 if !started {
-                    self.start_queue();
+                    self.start_queue(quiet)?;
                 } else {
                     if self.cur.is_none() {
                         // played to its end: `play` goes on with the new ones
@@ -148,12 +163,20 @@ impl Player {
         })
     }
 
-    /// Plays a queue that was just filled.
-    fn start_queue(&mut self) {
+    /// Plays a queue that was just filled. `quiet`: someone paused since it
+    /// was asked for, so it waits for the next `play`.
+    fn start_queue(&mut self, quiet: bool) -> Result<(), ErrorBody> {
         self.new_queue_id();
         self.queue_changed();
-        if let Some(first) = self.queue.playable_from(0) {
-            self.play_entry(first, TrackReason::Play);
+        match self.queue.playable_from(0) {
+            Some(first) if quiet => {
+                self.cur = Some(Voice::new(first));
+                self.set_state(PlayState::Paused);
+                self.track_changed(TrackReason::Play);
+                Ok(())
+            }
+            Some(first) => self.play_entry(first, TrackReason::Play),
+            None => Ok(()),
         }
     }
 
@@ -162,11 +185,11 @@ impl Player {
             return Ok(());
         }
         self.failures = 0;
+        self.quiet = 0;
         let Some(cur) = &self.cur else {
             let first = self.queue.playable_from(0);
             let first = first.ok_or_else(|| not_found("Nothing to play"))?;
-            self.play_entry(first, TrackReason::Play);
-            return Ok(());
+            return self.play_entry(first, TrackReason::Play);
         };
         self.queue.set_broken(cur.uid, false);
         self.ensure_output()?;
@@ -193,7 +216,7 @@ impl Player {
         let cur = cur.ok_or_else(|| not_found("Nothing is playing"))?;
         let before = self.queue.previous(cur.uid);
         match before.filter(|_| cur.position_ms() <= RESTART_MS) {
-            Some(before) => self.play_entry(before, TrackReason::Previous),
+            Some(before) => self.play_entry(before, TrackReason::Previous)?,
             None => {
                 if self.state != PlayState::Stopped {
                     self.seek_to(0);
@@ -283,7 +306,8 @@ impl Player {
             before.dedup();
             match self.queue.playable_from(index as usize - before.len()) {
                 Some(uid) if self.state == PlayState::Playing => {
-                    self.play_entry(uid, TrackReason::Other);
+                    // the entries are gone either way; a failure is an event
+                    let _ = self.play_entry(uid, TrackReason::Other);
                 }
                 uid => {
                     self.cur = uid.map(Voice::new);
@@ -317,24 +341,25 @@ impl Player {
         let uid = entry.uid;
         self.queue.set_broken(uid, false);
         self.failures = 0;
-        self.play_entry(uid, TrackReason::Jump);
-        Ok(())
+        self.play_entry(uid, TrackReason::Jump)
     }
 
-    /// Plays an entry from its start, in place of the current one.
-    pub(super) fn play_entry(&mut self, uid: u64, reason: TrackReason) {
+    /// Plays an entry from its start, in place of the current one. Without a
+    /// sound device it becomes the current one, paused.
+    pub(super) fn play_entry(&mut self, uid: u64, reason: TrackReason) -> Result<(), ErrorBody> {
         self.call_back_handover();
         let ready = self.next.take_if(|next| next.uid == uid);
         self.leave();
         self.cur = Some(ready.unwrap_or_else(|| Voice::new(uid)));
         self.set_state(PlayState::Playing);
         if let Err(err) = self.ensure_output() {
-            self.halt(err);
+            self.halt(err.clone());
             self.track_changed(reason);
-            return;
+            return Err(err);
         }
         self.sound();
         self.track_changed(reason);
+        Ok(())
     }
 
     /// Silences the current track and the one prepared. One that was heard
@@ -351,21 +376,31 @@ impl Player {
         }
     }
 
-    fn config_changed(&mut self, key: &str) {
-        match key {
-            "output" if self.live.is_some() => {
-                self.close_output();
-                if self.state == PlayState::Playing {
-                    match self.ensure_output() {
-                        Ok(()) => self.sound(),
-                        Err(err) => self.halt(err),
-                    }
+    /// The file may have been edited by hand too, so any setting can differ.
+    fn config_changed(&mut self, before: &Config) {
+        let (output, crossfade, name) = {
+            let now = self.parts.config.read();
+            (
+                now.output != before.output,
+                now.crossfade_s != before.crossfade_s,
+                now.name != before.name,
+            )
+        };
+        if output && self.live.is_some() {
+            self.close_output();
+            if self.state == PlayState::Playing {
+                match self.ensure_output() {
+                    Ok(()) => self.sound(),
+                    Err(err) => self.halt(err),
                 }
             }
+        }
+        if crossfade {
             // planned again with the new length
-            "crossfade" => self.call_back_handover(),
-            "name" => self.changed(),
-            _ => {}
+            self.call_back_handover();
+        }
+        if name {
+            self.changed();
         }
     }
 }

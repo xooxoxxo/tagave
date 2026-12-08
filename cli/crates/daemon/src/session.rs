@@ -10,6 +10,7 @@ use tagave_proto::{ErrorBody, ErrorCode};
 use crate::SharedConfig;
 use crate::cache::Cache;
 use crate::errors;
+use crate::fetch::Streams;
 use crate::hub::Hub;
 use crate::loudness::Levels;
 
@@ -26,6 +27,7 @@ pub(crate) struct Session {
     /// Connections of its own: audio that waits for a deck would otherwise
     /// use up the HTTP/2 window it shares with the other calls.
     pub audio: Client,
+    pub streams: Streams,
     pub cache: Cache,
     pub levels: Levels,
     token: Secret,
@@ -72,6 +74,8 @@ pub(crate) struct Accounts {
     config: SharedConfig,
     load: LoadCreds,
     cache: Cache,
+    /// One cap, whoever is signed in.
+    streams: Streams,
     hub: Arc<Hub>,
     /// Tells the player that a sign-in ended.
     ended: Box<dyn Fn() + Send + Sync>,
@@ -92,6 +96,7 @@ impl Accounts {
             config,
             load,
             cache,
+            streams: Streams::default(),
             hub,
             ended,
             state: Mutex::default(),
@@ -122,42 +127,54 @@ impl Accounts {
         if let Some(session) = current() {
             return Ok(session);
         }
-        let found = self.look(urgent).await;
+        let found = loop {
+            if let Some(found) = self.look(urgent).await {
+                break found;
+            }
+        };
         if found.is_err() {
             self.hub.signed_out();
         }
         found
     }
 
-    async fn look(&self, urgent: bool) -> Result<Arc<Session>, ErrorBody> {
+    /// `None` when the server was changed meanwhile.
+    async fn look(&self, urgent: bool) -> Option<Result<Arc<Session>, ErrorBody>> {
         let signed_out = || ErrorBody::new(ErrorCode::NotSignedIn, "Not signed in");
         if let Some((since, why)) = &self.state().locked
             && !urgent
             && since.elapsed() < LOCKED_PAUSE
         {
-            return Err(why.clone());
+            return Some(Err(why.clone()));
         }
-        let server = self.config.read().server.clone().ok_or_else(signed_out)?;
+        let Some(server) = self.config.read().server.clone() else {
+            return Some(Err(signed_out()));
+        };
         let (load, from) = (self.load.clone(), server.clone());
         let creds = tokio::task::spawn_blocking(move || load(&from)).await;
+        // `forget` follows a change and waits for this lock
+        let mut state = self.state();
+        if self.config.read().server.as_ref() != Some(&server) {
+            return None;
+        }
         let creds = match creds {
             Ok(Ok(creds)) => creds,
             Ok(Err(err)) => {
                 let why = ErrorBody::new(ErrorCode::NotSignedIn, err.to_string());
-                self.state().locked = Some((Instant::now(), why.clone()));
-                return Err(why);
+                state.locked = Some((Instant::now(), why.clone()));
+                return Some(Err(why));
             }
-            Err(_) => return Err(signed_out()),
+            Err(_) => return Some(Err(signed_out())),
         };
-        let mut state = self.state();
         state.locked = None;
-        let token = creds.token.clone().ok_or_else(signed_out)?;
-        if state.rejected.as_ref() == Some(&token) {
-            return Err(signed_out());
-        }
+        let token = creds.token.clone();
+        let Some(token) = token.filter(|token| state.rejected.as_ref() != Some(token)) else {
+            return Some(Err(signed_out()));
+        };
         let session = Arc::new(Session {
             api: Client::new(server.clone(), creds.clone()),
             audio: Client::new(server, creds),
+            streams: self.streams.clone(),
             cache: self.cache.clone(),
             levels: Levels::default(),
             token,
@@ -165,7 +182,7 @@ impl Accounts {
         });
         state.session = Some(session.clone());
         self.hub.signed_in();
-        Ok(session)
+        Some(Ok(session))
     }
 
     /// tagave answered that this sign-in is over.
@@ -178,7 +195,11 @@ impl Accounts {
 
     /// Another server: its credentials are read at the next command.
     pub fn forget(&self) {
-        self.state().rejected = None;
+        {
+            let mut state = self.state();
+            state.rejected = None;
+            state.locked = None;
+        }
         self.end();
     }
 

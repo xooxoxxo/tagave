@@ -40,6 +40,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::clock::Clock;
+use crate::config::Config;
 use crate::fetch::Tuning;
 use crate::hub::Hub;
 use crate::items::Found;
@@ -81,16 +82,15 @@ pub(crate) enum Msg {
 pub(crate) enum Ask {
     Status,
     Resume,
-    Pause,
-    Toggle,
+    // with the command's turn (see `Dispatcher::turns`)
+    Pause(u64),
+    Toggle(u64),
     Next,
     Previous,
     Seek(SeekTo),
     Volume(VolTo),
-    Stop,
-    Clear,
-    /// `Stop` or `Clear`, with its turn (see `Dispatcher::turns`).
-    Stopping(u64, Box<Ask>),
+    Stop(u64),
+    Clear(u64),
     Queue,
     Remove(QueueRemoveArgs),
     Move(QueueMoveArgs),
@@ -101,13 +101,14 @@ pub(crate) enum Ask {
         found: Found,
     },
     Add {
+        turn: u64,
         session: Arc<Session>,
         found: Found,
         next: bool,
     },
     Outputs,
-    /// The key that was set.
-    ConfigChanged(String),
+    /// The settings before the change.
+    ConfigChanged(Box<Config>),
 }
 
 #[derive(Clone)]
@@ -194,8 +195,13 @@ pub(crate) struct Player {
     missing_output: Option<String>,
     loads: u64,
     failures: u32,
-    /// Plays with an older turn come too late.
+    /// Plays with an older turn come too late: something was played, stopped
+    /// or cleared since.
     turn: u64,
+    /// The same for adds: something was played or cleared.
+    emptied: u64,
+    /// Tracks with an older turn do not start: someone paused or stopped.
+    quiet: u64,
 }
 
 impl Player {
@@ -217,14 +223,25 @@ impl Player {
             loads: 0,
             failures: 0,
             turn: 0,
+            emptied: 0,
+            quiet: 0,
         }
     }
 
-    pub fn start(self, messages: Receiver<Msg>) -> Result<JoinHandle<()>, DaemonError> {
-        thread::Builder::new()
+    /// The receiver fails when the thread ends, however it does.
+    pub fn start(
+        self,
+        messages: Receiver<Msg>,
+    ) -> Result<(JoinHandle<()>, oneshot::Receiver<()>), DaemonError> {
+        let (alive, died) = oneshot::channel::<()>();
+        let thread = thread::Builder::new()
             .name("tagave-player".into())
-            .spawn(move || self.run(messages))
-            .map_err(|err| DaemonError::Thread(err.to_string()))
+            .spawn(move || {
+                let _alive = alive;
+                self.run(messages);
+            })
+            .map_err(|err| DaemonError::Thread(err.to_string()))?;
+        Ok((thread, died))
     }
 
     fn run(mut self, messages: Receiver<Msg>) {
@@ -249,6 +266,9 @@ impl Player {
                     let _ = reply.send(self.settled());
                 }
                 Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => {
+                    if self.cur.as_ref().is_some_and(|cur| cur.reported) {
+                        self.report(PlayEventKind::Skipped);
+                    }
                     self.close_output();
                     return;
                 }
@@ -313,6 +333,9 @@ impl Player {
     fn set_state(&mut self, state: PlayState) {
         if self.state != state {
             self.state = state;
+            if state == PlayState::Playing {
+                self.quiet = 0;
+            }
             self.idle_since = self.parts.clock.now();
         }
     }

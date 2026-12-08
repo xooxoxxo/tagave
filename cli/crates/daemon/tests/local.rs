@@ -3,8 +3,12 @@
 //! and only once the player is ready for it, so a slow machine changes nothing.
 
 mod fake;
+#[path = "suite/length.rs"]
+mod length;
 #[path = "suite/network.rs"]
 mod network;
+#[path = "suite/plays.rs"]
+mod plays;
 #[path = "suite/queue.rs"]
 mod queue;
 mod rig;
@@ -384,4 +388,25 @@ async fn another_output_takes_over_and_a_missing_one_is_reported() {
         (&outputs["active"], &outputs["missing"]),
         (&json!("USB DAC"), &json!(null))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_without_a_sound_device_is_an_error() {
+    let rig = Rig::new(vec![track(1, "a", 1, 5000), track(2, "a", 2, 5000)]).await;
+    rig.sound.refuses.store(true, Ordering::Release);
+    for (cmd, args) in [
+        ("queue.add", json!({ "item": item("album", "a") })),
+        ("play", json!({ "item": item("album", "a") })),
+        ("next", json!({})),
+        ("previous", json!({})),
+        ("queue.jump", json!({ "index": 1 })),
+        ("play", json!({})),
+    ] {
+        let answer = rig.call(cmd, args).await;
+        let code = answer.as_ref().map_err(|(code, _)| code.as_str());
+        assert_eq!(code, Err("output_lost"), "{cmd}");
+    }
+    rig.sound.refuses.store(false, Ordering::Release);
+    rig.ok("play", json!({})).await;
+    assert_eq!(track_of(*rig.hear(200).await.last().unwrap()), 2);
 }

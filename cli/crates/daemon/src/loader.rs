@@ -2,6 +2,7 @@
 //! the network, or Opus from the cache when the engine cannot play the
 //! original.
 
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -28,6 +29,16 @@ const LEVEL_WAIT: Duration = Duration::from_secs(1);
 /// loses nothing as Opus.
 const HE_AAC_CORE_RATE: u32 = 24_000;
 
+/// Downloads of a transcode that breaks off or is too short.
+const OPUS_TRIES: u32 = 5;
+
+/// Audio of `has` ms is cut short for a track of `wanted` ms: more than 2 s
+/// and more than 1% are missing. Rounding, encoder padding and the usual
+/// estimates stay well inside that.
+pub(crate) fn is_short(has: u64, wanted: u64) -> bool {
+    has + (wanted / 100).max(2000) < wanted
+}
+
 /// A track ready for a deck.
 pub(crate) struct Loaded {
     pub source: DeckSource,
@@ -37,6 +48,10 @@ pub(crate) struct Loaded {
     pub level_db: f32,
     /// `None` when it plays from the cache.
     pub net: Option<Arc<NetState>>,
+    /// The cache file it plays from.
+    pub cached: Option<PathBuf>,
+    /// MP3 and AAC without a length in the file get one from the bit rate.
+    pub guessed: bool,
 }
 
 #[derive(Debug)]
@@ -106,9 +121,12 @@ impl Job {
                 first => first?,
             }
         };
-        let ((source, info), net) = match original {
-            Some((opened, net)) => (opened, Some(net)),
-            None => (self.opus(rt, cancel)?, None),
+        let ((source, info), net, cached) = match original {
+            Some((opened, net)) => (opened, Some(net), None),
+            None => {
+                let (opened, path) = self.opus(rt, cancel)?;
+                (opened, None, Some(path))
+            }
         };
         Ok(Loaded {
             control: source.control(),
@@ -116,6 +134,8 @@ impl Job {
             level_db: level.recv_timeout(LEVEL_WAIT).unwrap_or(0.0),
             source,
             net,
+            cached,
+            guessed: matches!(info.codec.as_str(), "mp3" | "aac"),
         })
     }
 
@@ -123,7 +143,8 @@ impl Job {
     fn original(&self, rt: &Handle, cancel: &Cancel) -> Result<Option<Original>, LoadError> {
         let track = &self.track;
         let client = &self.session.audio;
-        let reader = NetReader::open(rt, client, &track.local_track_id, self.tuning, cancel);
+        let from = (client, &self.session.streams);
+        let reader = NetReader::open(rt, from, &track.local_track_id, self.tuning, cancel);
         let reader = match reader.ok_or(LoadError::Cancelled)? {
             Ok(reader) => reader,
             Err(Failure::Api(err)) => return Err(LoadError::Api(err)),
@@ -132,7 +153,12 @@ impl Job {
         let net = reader.state();
         let hint = track.mime.as_deref().or(track.container.as_deref());
         match self.decode(Box::new(reader), hint.unwrap_or_default()) {
-            Ok((_, info)) if info.codec == "aac" && info.rate <= HE_AAC_CORE_RATE => Ok(None),
+            Ok((_, info)) if info.codec == "aac" && info.rate <= HE_AAC_CORE_RATE => {
+                // its stream makes room for the transcode
+                net.close();
+                cancel.stop();
+                Ok(None)
+            }
             Ok(opened) => Ok(Some((opened, net))),
             Err(_) if cancel.is_cancelled() => Err(LoadError::Cancelled),
             Err(DecodeError::Setup(err)) => Err(LoadError::Audio(err)),
@@ -145,16 +171,54 @@ impl Job {
         }
     }
 
-    fn opus(&self, rt: &Handle, cancel: &Cancel) -> Result<Opened, LoadError> {
-        let (session, track) = (self.session.clone(), self.track.clone());
-        let (max, tuning) = (self.cache_max, self.tuning);
-        let download = async move {
-            let Session { cache, audio, .. } = &*session;
-            cache.opus(audio, &track, max, tuning).await
-        };
-        let file = cancel.wait(rt, download).ok_or(LoadError::Cancelled)?;
-        self.decode(Box::new(file.map_err(LoadError::Api)?), "opus")
-            .map_err(|err| LoadError::Audio(err.to_string()))
+    /// The transcode, from the cache or the server, and its cache file.
+    ///
+    /// A new one is kept only when it is as long as the library says. The
+    /// library can be wrong, so a short one also counts as whole when two
+    /// downloads are equally long.
+    fn opus(&self, rt: &Handle, cancel: &Cancel) -> Result<(Opened, PathBuf), LoadError> {
+        let (session, id) = (&self.session, &self.track.local_track_id);
+        let (cache, tuning) = (&session.cache, self.tuning);
+        let (with, track) = (session.clone(), id.clone());
+        let path = cancel.wait(rt, async move {
+            let Session { audio, streams, .. } = &*with;
+            with.cache.path(audio, streams, &track, tuning).await
+        });
+        let path = path.ok_or(LoadError::Cancelled)?.map_err(LoadError::Api)?;
+        if let Some(file) = cache.get(&path)
+            && let Ok(opened) = self.decode(Box::new(file), "opus")
+        {
+            return Ok((opened, path));
+        }
+        let mut lengths: Vec<u64> = Vec::new();
+        let mut tries = 0;
+        while tries < OPUS_TRIES {
+            let (with, track) = (session.clone(), id.clone());
+            let part = cancel.wait(rt, async move {
+                if tries > 0 {
+                    tuning.pause(&mut { tries }).await;
+                }
+                let Session { audio, streams, .. } = &*with;
+                with.cache.download(audio, streams, &track, tuning).await
+            });
+            tries += 1;
+            let part = part.ok_or(LoadError::Cancelled)?.map_err(LoadError::Api)?;
+            let Some(part) = part else { continue };
+            let file = part.open().map_err(LoadError::Api)?;
+            let opened = self.decode(Box::new(file), "opus");
+            let opened = opened.map_err(|err| LoadError::Audio(err.to_string()))?;
+            if let (Some(has), Some(wanted)) = (part.length_ms(), self.track.duration_ms)
+                && is_short(has, wanted)
+                && !lengths.iter().any(|other| other.abs_diff(has) <= 1000)
+            {
+                lengths.push(has);
+                continue;
+            }
+            let kept = cache.keep(&part, &path, self.cache_max);
+            kept.map_err(LoadError::Api)?;
+            return Ok((opened, path));
+        }
+        Err(LoadError::Audio("The transcode breaks off".into()))
     }
 
     fn decode(&self, reader: Box<dyn MediaSource>, hint: &str) -> Result<Opened, DecodeError> {

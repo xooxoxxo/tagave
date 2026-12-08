@@ -682,7 +682,7 @@ async fn a_refused_connection_is_net_without_the_address() {
     let c = Client::new(format!("http://127.0.0.1:{port}").parse().unwrap(), creds());
     let err = c.search(LIBRARY, "private words", None).await.unwrap_err();
     assert!(
-        matches!(&err, ApiError::Net(text) if text.contains("refused") && !text.contains("private")),
+        matches!(&err, ApiError::Connect(text) if text.contains("refused") && !text.contains("private")),
         "{err:?}"
     );
 }

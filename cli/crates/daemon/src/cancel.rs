@@ -26,6 +26,14 @@ impl Cancel {
         }
     }
 
+    /// Stops what runs now; more can be started.
+    pub fn stop(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        for task in state.tasks.drain(..) {
+            task.abort();
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).cancelled
     }

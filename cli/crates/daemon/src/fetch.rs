@@ -4,6 +4,9 @@
 //! pump) holds the response and passes its chunks over a short channel, so a
 //! full or paused deck stops the download.
 //!
+//! A reader has one response open at most, and [`Streams`] caps all of them:
+//! a decoder that looks at the end of the file first closes the start.
+//!
 //! When the stream breaks off or goes quiet, the pump asks again from the byte
 //! it reached and checks that the file is still the same one. After
 //! [`Tuning::give_up`] without a byte it stops, and [`NetState::failure`] says
@@ -17,7 +20,7 @@ use bytes::{Buf, Bytes};
 use tagave_api::{ApiError, Client, Response, StreamFormat};
 use tagave_engine::MediaSource;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{sleep, timeout};
 
@@ -48,13 +51,37 @@ impl Default for Tuning {
 impl Tuning {
     /// Waits before try `tries + 1`; false when it is time to stop.
     pub(crate) async fn again(&self, tries: &mut u32, progress: Instant) -> bool {
-        let wait = self.backoff * 2u32.pow((*tries).min(10));
-        *tries += 1;
         if progress.elapsed() >= self.give_up {
             return false;
         }
-        sleep(wait.min(Duration::from_secs(5))).await;
+        self.pause(tries).await;
         true
+    }
+
+    pub(crate) async fn pause(&self, tries: &mut u32) {
+        let wait = self.backoff * 2u32.pow((*tries).min(10));
+        *tries += 1;
+        sleep(wait.min(Duration::from_secs(5))).await;
+    }
+}
+
+/// The audio responses the daemon may have open: the track that plays and the
+/// next one. tagave gives a person four for all their devices. Two also leave
+/// room in the connection's HTTP/2 window when nobody reads them.
+#[derive(Clone)]
+pub(crate) struct Streams(Arc<Semaphore>);
+
+impl Default for Streams {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(2)))
+    }
+}
+
+impl Streams {
+    /// Held for as long as the response is.
+    pub async fn one(&self) -> Option<SemaphorePermit<'_>> {
+        // it is never closed
+        self.0.acquire().await.ok()
     }
 }
 
@@ -75,8 +102,8 @@ pub(crate) enum Failure {
 }
 
 /// What tells one version of a file from another.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Meta {
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub(crate) struct Meta {
     len: u64,
     etag: Option<Vec<u8>>,
     modified: Option<Vec<u8>>,
@@ -84,7 +111,7 @@ struct Meta {
 
 impl Meta {
     /// `None` without a length, or when the range is not the one asked for.
-    fn of(response: &Response, from: u64) -> Option<Self> {
+    pub fn of(response: &Response, from: u64) -> Option<Self> {
         let header = |name: &str| response.headers().get(name).map(|value| value.as_bytes());
         let len = if response.status().as_u16() == 206 {
             let range = std::str::from_utf8(header("content-range")?).ok()?;
@@ -115,6 +142,9 @@ struct Progress {
     /// Since when the decode thread hangs in a read.
     waiting: Option<Instant>,
     failure: Option<Failure>,
+    /// The decoder has read to here, and the file ends there.
+    at: u64,
+    len: u64,
 }
 
 /// What the player sees of a reader.
@@ -131,6 +161,17 @@ impl NetState {
         self.lock().failure.clone()
     }
 
+    /// Fails the reader, so that its decode thread ends.
+    pub fn close(&self) {
+        self.lock().failure.get_or_insert(Failure::Changed);
+    }
+
+    /// The decoder has read the file's last byte.
+    pub fn at_end(&self) -> bool {
+        let progress = self.lock();
+        progress.at >= progress.len
+    }
+
     /// The decode thread waits for the network and answers no seek.
     pub fn stalled(&self) -> bool {
         let waiting = self.lock().waiting;
@@ -141,6 +182,7 @@ impl NetState {
 #[derive(Clone)]
 struct Pump {
     client: Client,
+    streams: Streams,
     track_id: String,
     tuning: Tuning,
     state: Arc<NetState>,
@@ -174,6 +216,8 @@ impl Pump {
     ) -> Result<(), Failure> {
         let stall = self.tuning.stall;
         let quiet = || ApiError::Net("the audio stopped coming".into());
+        // before `response`, so it goes after it
+        let _one = self.streams.one().await;
         let mut progress = Instant::now();
         let mut tries = 0;
         loop {
@@ -268,9 +312,7 @@ pub(crate) struct NetReader {
     meta: Meta,
     head: Vec<u8>,
     pos: u64,
-    /// The one in use last. A probe looks at the end of the file and comes
-    /// back, so the one before it stays open too.
-    links: Vec<Link>,
+    link: Option<Link>,
 }
 
 impl NetReader {
@@ -278,27 +320,31 @@ impl NetReader {
     /// outside the runtime. `None` when cancelled.
     pub fn open(
         rt: &Handle,
-        client: &Client,
+        (client, streams): (&Client, &Streams),
         track_id: &str,
         tuning: Tuning,
         cancel: &Cancel,
     ) -> Option<Result<Self, Failure>> {
         let pump = Pump {
             client: client.clone(),
+            streams: streams.clone(),
             track_id: track_id.into(),
             tuning,
             state: Arc::default(),
         };
         let (first, meta) = oneshot::channel();
         let link = link(rt, cancel, &pump, 0, None, Some(first))?;
-        let reader = |meta| Self {
-            rt: rt.clone(),
-            pump,
-            cancel: cancel.clone(),
-            meta,
-            head: Vec::new(),
-            pos: 0,
-            links: vec![link],
+        let reader = |meta: Meta| {
+            pump.state.lock().len = meta.len;
+            Self {
+                rt: rt.clone(),
+                pump,
+                cancel: cancel.clone(),
+                meta,
+                head: Vec::new(),
+                pos: 0,
+                link: Some(link),
+            }
         };
         Some(meta.blocking_recv().ok()?.map(reader))
     }
@@ -311,18 +357,16 @@ impl NetReader {
     fn fill(&mut self) -> io::Result<&mut Link> {
         let pos = self.pos;
         let reachable = |link: &Link| (link.at..=link.at + SKIP).contains(&pos);
-        let link = match self.links.iter().position(reachable) {
-            Some(i) => self.links.remove(i),
+        let link = match self.link.take().filter(reachable) {
+            Some(link) => link,
             // the decoder tries a failed read again in its own ways
             None if self.pump.state.failure().is_some() => return Err(failed()),
             None => {
-                self.links.truncate(1);
                 let known = Some(self.meta.clone());
                 link(&self.rt, &self.cancel, &self.pump, pos, known, None).ok_or_else(failed)?
             }
         };
-        self.links.insert(0, link);
-        let link = &mut self.links[0];
+        let link = self.link.insert(link);
         loop {
             let ahead = (pos - link.at).min(link.chunk.len() as u64);
             link.chunk.advance(ahead as usize);
@@ -381,6 +425,7 @@ impl Read for NetReader {
             }
         };
         self.pos = pos + n as u64;
+        self.pump.state.lock().at = self.pos;
         Ok(n)
     }
 }

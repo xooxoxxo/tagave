@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::fake::{Trouble, track_id};
+use crate::fake::Trouble;
+use crate::length::cached;
 use crate::rig::{Rig, item, track, wav};
 use crate::{count, track_of};
 
@@ -35,21 +36,22 @@ async fn a_broken_stream_goes_on_from_the_byte_it_reached() {
         quiet_after: Some(40_960),
         ..Trouble::default()
     };
-    rig.fake.world().trouble = vec![cut(40_960), quiet];
+    // the first answer is closed when the decoder looks at the end
+    rig.fake.world().trouble = vec![Trouble::default(), cut(40_960), quiet];
     rig.play_album("a").await;
     let heard = rig.hear(5200).await;
     let start = heard.iter().position(|f| count(*f) == 200).unwrap();
     for (i, frame) in heard[start..start + 39_000].iter().enumerate() {
         assert_eq!(count(*frame), (200 + i as i32) % 20_000, "frame {i}");
     }
-    assert_eq!(
-        ranges(&rig),
-        [
-            "1 original bytes=0-",
-            "1 original bytes=40960-",
-            "1 original bytes=81920-"
-        ]
-    );
+    let ranges = ranges(&rig);
+    let from = |range: &String| {
+        let from = range.strip_prefix("1 original bytes=").unwrap();
+        from.strip_suffix('-').unwrap().parse::<usize>().unwrap()
+    };
+    let from: Vec<_> = ranges.iter().map(from).collect();
+    assert_eq!(from.len(), 4, "{from:?}");
+    assert_eq!(from[2..], [from[1] + 40_960, from[1] + 81_920]);
     rig.reported(&["now_playing 1", "completed 1"]).await;
 }
 
@@ -101,19 +103,19 @@ async fn a_stall_is_reported_and_the_track_goes_on_after_it() {
     let rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;
     let mut events = rig.client().await;
     events.subscribe(&["underrun", "error"]).await;
-    // 1.28 s of audio, then only errors
-    rig.fake.world().trouble = vec![cut(40_960)];
-    rig.fake.world().audio_status = Some((1, 503));
+    // up to 3.3 s of audio, then only errors
+    rig.fake.world().trouble = vec![Trouble::default(), cut(40_960)];
+    rig.fake.world().audio_status = Some((2, 503));
     rig.play_album("a").await;
     rig.settle().await;
-    rig.render(2000);
+    rig.render(4000);
     assert_eq!(events.event().await["event"], "underrun");
     // it keeps asking
     let asked = ranges(&rig).len();
     crate::rig::until(|| ranges(&rig).len() > asked + 1).await;
     assert!(rig.now().await.starts_with("0 playing"));
     rig.fake.world().audio_status = None;
-    let heard = rig.hear(4500).await;
+    let heard = rig.hear(4800).await;
     let last = heard.iter().rfind(|f| track_of(**f) == 1);
     assert_eq!(count(*last.unwrap()), 19_999, "the last frame, 39 999");
     rig.reported(&["now_playing 1", "completed 1"]).await;
@@ -121,12 +123,13 @@ async fn a_stall_is_reported_and_the_track_goes_on_after_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_that_stays_away_is_an_error_at_its_place() {
-    let tracks = vec![track(1, "a", 1, 5000), track(2, "a", 2, 5000)];
+    // long enough that the second one is not loaded yet
+    let tracks = vec![track(1, "a", 1, 20_000), track(2, "a", 2, 5000)];
     let rig = Rig::tuned(tracks, "", Duration::from_millis(100)).await;
     let mut events = rig.client().await;
     events.subscribe(&["error"]).await;
-    rig.fake.world().trouble = vec![cut(40_960)];
-    rig.fake.world().audio_status = Some((1, 503));
+    rig.fake.world().trouble = vec![Trouble::default(), cut(40_960)];
+    rig.fake.world().audio_status = Some((2, 503));
     rig.play_album("a").await;
     let playing = async {
         loop {
@@ -142,7 +145,7 @@ async fn a_stream_that_stays_away_is_an_error_at_its_place() {
     // not the next track, and not the start
     let now = rig.now().await;
     let place: u32 = now.strip_prefix("0 paused ").unwrap().parse().unwrap();
-    assert!((1000..=1280).contains(&place), "{now}");
+    assert!((1000..=3500).contains(&place), "{now}");
     let asked = ranges(&rig).len();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(ranges(&rig).len(), asked, "it stopped asking");
@@ -206,11 +209,7 @@ async fn a_codec_the_engine_lacks_comes_as_opus() {
         let loudest = heard.iter().map(|f| f.0).fold(0.0, f32::max);
         assert!(loudest > 0.05, "{album}: {loudest}");
         assert_eq!(ranges(&rig), wanted);
-        let file = rig
-            .dir
-            .path()
-            .join(format!("cache/{}-1000.opus", track_id(n)));
-        assert_eq!(fs::read(file).unwrap(), OPUS);
+        assert!(cached(&rig, n) == [OPUS]);
     }
 }
 
@@ -225,13 +224,8 @@ async fn the_oldest_cache_files_go_first() {
     // room for two
     let rig = Rig::with(tracks, &format!("cache_max = {}", OPUS.len() * 2)).await;
     rig.fake.world().opus = OPUS.into();
-    let cached = || {
-        let here = |n: &u32| {
-            rig.dir
-                .path()
-                .join(format!("cache/{}-1000.opus", track_id(*n)))
-                .exists()
-        };
+    let here = || {
+        let here = |n: &u32| !cached(&rig, *n).is_empty();
         (1..=3).filter(here).collect::<Vec<u32>>()
     };
     for (n, left) in [
@@ -242,7 +236,7 @@ async fn the_oldest_cache_files_go_first() {
     ] {
         rig.play_album(&format!("{n}")).await;
         rig.hear(100).await;
-        assert_eq!(cached(), left, "after {n}");
+        assert_eq!(here(), left, "after {n}");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -278,4 +272,43 @@ async fn a_cache_that_cannot_be_written_is_said_plainly() {
         message.starts_with("The cache folder failed: "),
         "{message}"
     );
+}
+
+/// ALAC in an MP4 whose index comes after 8 MB of nothing.
+fn index_last() -> Vec<u8> {
+    let file = include_bytes!("../../../engine/tests/fixtures/sine-alac.m4a");
+    let (audio, index) = file.split_at(22_279);
+    let gap = 8_000_000u32;
+    let mut out = audio.to_vec();
+    out.extend(gap.to_be_bytes());
+    out.extend(b"free");
+    out.resize(audio.len() + gap as usize, 0);
+    out.extend(index);
+    out
+}
+
+/// The person has four; two are for their other devices. `Open` in the fake
+/// notices a third.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_most_two_streams_are_open() {
+    // minutes long: what is not played stays at the server
+    let long = |n, album| track(n, album, 1, 400_000);
+    let mp4 = crate::fake::Track {
+        codec: "ALAC".into(),
+        file: index_last(),
+        ..track(3, "c", 1, 1000)
+    };
+    let rig = Rig::with(vec![long(1, "a"), long(2, "b"), mp4], "crossfade = 12").await;
+    for pair in ["1-2", "1-3"] {
+        rig.ok("play", json!({ "item": item("playlist", pair) }))
+            .await;
+        rig.hear(100).await;
+        for to in [100_000, 379_000] {
+            rig.ok("seek", json!({ "to": { "abs": to } })).await;
+            rig.hear(100).await;
+            assert!(!rig.fake.world().over, "{pair}: a third one at {to} ms");
+        }
+        let next = &pair[2..];
+        assert!(ranges(&rig).iter().any(|r| r.starts_with(next)), "{pair}");
+    }
 }

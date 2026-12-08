@@ -37,9 +37,10 @@ pub(crate) fn verdict(err: &ApiError) -> Verdict {
         ApiError::PlayerServer(detail) if detail.contains("could not find this track") => {
             Verdict::Track
         }
-        ApiError::Net(_) | ApiError::PlayerServer(_) | ApiError::Http(429 | 500..=599, _) => {
-            Verdict::Retry
-        }
+        ApiError::Connect(_)
+        | ApiError::Net(_)
+        | ApiError::PlayerServer(_)
+        | ApiError::Http(429 | 500..=599, _) => Verdict::Retry,
         ApiError::Http(404 | 409 | 410 | 416, _) => Verdict::Track,
         _ => Verdict::Stop,
     }

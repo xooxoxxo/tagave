@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use tokio::task::JoinHandle;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -86,6 +88,24 @@ pub struct Trouble {
 pub struct World {
     pub tracks: Vec<Track>,
     pub opus: Vec<u8>,
+    /// Transcodes that come before `opus`, one per request.
+    pub opus_first: Vec<Vec<u8>>,
+    /// Every transcode breaks off after this many bytes.
+    pub opus_cut: Option<usize>,
+    /// Audio answers open now.
+    streaming: usize,
+    /// Since when a third one waits.
+    crowded: Option<Instant>,
+    /// One was asked for while two were open, and neither closed.
+    pub over: bool,
+    /// Requests for one byte, to see which file it is.
+    pub versions: usize,
+    /// Each call gets a connection of its own.
+    pub no_keep_alive: bool,
+    /// An event is kept, and its connection closed without an answer.
+    pub events_unanswered: bool,
+    /// The `at` of each event.
+    pub event_at: Vec<Value>,
     pub signed_out: bool,
     /// Every call gets a proxy's 401.
     pub proxy_401: bool,
@@ -109,6 +129,39 @@ pub struct World {
     pub calls: Vec<(String, u16)>,
 }
 
+/// An open audio answer.
+struct Open(Fake);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let mut world = self.0.world();
+        world.streaming -= 1;
+        world.crowded = None;
+    }
+}
+
+impl Open {
+    /// A closed connection is noticed a moment later, so a third stream first
+    /// waits for one to go.
+    async fn new(fake: &Fake) -> Self {
+        loop {
+            {
+                let mut world = fake.world();
+                // a client that gives up and asks again does not start over
+                let since = *world.crowded.get_or_insert_with(Instant::now);
+                world.over |= world.streaming >= 2 && since.elapsed() > Duration::from_secs(2);
+                if world.streaming < 2 || world.over {
+                    world.crowded = None;
+                    world.streaming += 1;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Self(fake.clone())
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Fake(Arc<Mutex<World>>);
 
@@ -119,6 +172,12 @@ impl Fake {
 
     /// Starts serving; returns the address.
     pub async fn serve(&self) -> String {
+        let (address, _) = self.serve_on("127.0.0.1:0").await;
+        format!("http://{address}/")
+    }
+
+    /// Aborting the handle closes the port.
+    pub async fn serve_on(&self, address: &str) -> (SocketAddr, JoinHandle<()>) {
         let api = Router::new()
             .route("/libraries", get(libraries))
             .route("/capabilities", get(capabilities))
@@ -132,13 +191,13 @@ impl Fake {
             .layer(middleware::from_fn_with_state(self.clone(), gate))
             .with_state(self.clone());
         let app = Router::new().nest("/api/v1", api);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}/", listener.local_addr().unwrap());
-        tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
             let app = app.into_make_service_with_connect_info::<SocketAddr>();
             axum::serve(listener, app).await.unwrap();
         });
-        address
+        (address, serving)
     }
 }
 
@@ -169,7 +228,12 @@ async fn gate(
             return problem(401, "Unauthorized", "Authentication required");
         }
     }
-    next.run(request).await
+    let mut response = next.run(request).await;
+    if fake.world().no_keep_alive {
+        let close = axum::http::HeaderValue::from_static("close");
+        response.headers_mut().insert("connection", close);
+    }
+    response
 }
 
 async fn libraries() -> Json<Value> {
@@ -242,6 +306,11 @@ async fn events(State(fake): State<Fake>, Json(body): Json<Value>) -> StatusCode
     let kind = body["kind"].as_str().unwrap();
     world.events.push(format!("{kind} {n}"));
     world.played_ms.push(body["playedMs"].as_u64().unwrap());
+    world.event_at.push(body["at"].clone());
+    if world.events_unanswered {
+        drop(world);
+        std::panic::resume_unwind(Box::new("no answer"));
+    }
     assert_eq!(body["queueId"].as_str().unwrap().len(), 36);
     StatusCode::NO_CONTENT
 }
@@ -266,6 +335,7 @@ async fn stream(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
+    let open = Open::new(&fake).await;
     let mut world = fake.world();
     let range = headers.get("range").map(|range| range.to_str().unwrap());
     let format = query["format"].clone();
@@ -274,6 +344,15 @@ async fn stream(
     let request = format!("{n} {format}{rate} {}", range.unwrap_or("all"));
     let found = world.tracks.iter().find(|track| track_id(track.n) == id);
     let track = found.cloned();
+    if range == Some("bytes=0-0") {
+        world.versions += 1;
+        let Some(track) = track else {
+            return problem(404, "Not Found", "Track not found");
+        };
+        let all = format!("bytes 0-0/{}", track.file.len());
+        let headers = [("content-range", all), ("etag", track.etag)];
+        return (StatusCode::PARTIAL_CONTENT, headers, "x").into_response();
+    }
     let from = range.map(|range| {
         let from = range.strip_prefix("bytes=").unwrap().strip_suffix('-');
         from.unwrap().parse::<usize>().unwrap()
@@ -286,7 +365,9 @@ async fn stream(
             let old = world.tracks.iter_mut().find(|track| track.n == new.n);
             *old.unwrap() = new;
         }
-        return audio(&fake, track, Some(from), Trouble::default());
+        // a runtime that shuts down drops `open` at once, which takes this lock
+        drop(world);
+        return audio(open, track, Some(from), Trouble::default());
     }
     world.audio.push((request, peer.port()));
     if let Some((after, status)) = world.audio_status
@@ -295,7 +376,18 @@ async fn stream(
         return problem(status, "Error", "No audio today");
     }
     if format == "opus" {
-        return ([("content-type", "audio/ogg")], world.opus.clone()).into_response();
+        let opus = if world.opus_first.is_empty() {
+            world.opus.clone()
+        } else {
+            world.opus_first.remove(0)
+        };
+        let trouble = Trouble {
+            cut_after: world.opus_cut,
+            ..Trouble::default()
+        };
+        drop(world);
+        let body = body(open, opus.into(), trouble, false);
+        return ([("content-type", "audio/ogg")], body).into_response();
     }
     let Some(track) = track else {
         return problem(404, "Not Found", "Track not found");
@@ -305,10 +397,11 @@ async fn stream(
     } else {
         world.trouble.remove(0)
     };
-    audio(&fake, &track, from.filter(|_| !trouble.no_ranges), trouble)
+    drop(world);
+    audio(open, &track, from.filter(|_| !trouble.no_ranges), trouble)
 }
 
-fn audio(fake: &Fake, track: &Track, from: Option<usize>, trouble: Trouble) -> Response {
+fn audio(open: Open, track: &Track, from: Option<usize>, trouble: Trouble) -> Response {
     let len = track.file.len();
     let file = Bytes::from(track.file.clone()).slice(from.unwrap_or(0)..);
     let response = Response::builder()
@@ -321,19 +414,20 @@ fn audio(fake: &Fake, track: &Track, from: Option<usize>, trouble: Trouble) -> R
             .header("content-range", format!("bytes {from}-{}/{len}", len - 1)),
         None => response,
     };
-    response.body(body(fake.clone(), file, trouble)).unwrap()
+    response.body(body(open, file, trouble, true)).unwrap()
 }
 
 /// The audio in 4 KB chunks, with its trouble.
-fn body(fake: Fake, mut file: Bytes, trouble: Trouble) -> Body {
+fn body(open: Open, mut file: Bytes, trouble: Trouble, after_open: bool) -> Body {
     let (to, mut chunks) = tokio::sync::mpsc::channel::<Result<Bytes, &'static str>>(1);
     tokio::spawn(async move {
+        let open = open;
         let mut sent = 0;
         while !file.is_empty() {
             let troubled = [trouble.quiet_after, trouble.cut_after];
             if troubled.into_iter().flatten().any(|after| sent >= after) {
                 // not before the decoder has opened the file
-                while fake.world().tails == 0 {
+                while after_open && open.0.world().tails == 0 {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             }

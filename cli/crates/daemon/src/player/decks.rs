@@ -1,5 +1,6 @@
 //! The output, the two decks, and the tracks on them.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -63,6 +64,10 @@ pub(super) struct Slot {
     pub control: SeekControl,
     pub total: Option<u64>,
     pub net: Option<Arc<NetState>>,
+    /// The cache file it plays from.
+    pub cached: Option<PathBuf>,
+    /// `total` may be a guess from the bit rate.
+    pub guessed: bool,
     /// Stops its download when the slot goes.
     pub _stop: CancelOnDrop,
     /// The frame the last seek went to.
@@ -96,9 +101,14 @@ impl Slot {
         Some(end)
     }
 
+    /// The frame after the last one decoded so far.
+    pub fn decoded(&self) -> u64 {
+        self.from + self.control.written()
+    }
+
     /// Frames decoded and not played yet, or all that are left.
     pub fn has(&self, frames: u64) -> bool {
-        self.from + self.control.written() >= self.frame + frames || self.end().is_some()
+        self.decoded() >= self.frame + frames || self.end().is_some() || self.control.ended()
     }
 
     pub fn ms(&self, frames: u64) -> u64 {

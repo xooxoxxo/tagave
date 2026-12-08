@@ -32,7 +32,9 @@ pub enum ApiError {
     BadCredentials,
     /// Any other answer: its status, and the server's own line about it.
     Http(u16, String),
-    /// No answer: connection, TLS or timeout.
+    /// No connection was made, so the server did not get the request.
+    Connect(String),
+    /// No answer, or only part of one. The server may have got the request.
     Net(String),
 }
 
@@ -60,7 +62,9 @@ impl fmt::Display for ApiError {
                 write!(f, "The server answered {status}")
             }
             Self::Http(status, detail) => write!(f, "The server answered {status}: {detail}"),
-            Self::Net(detail) => write!(f, "The server did not answer: {detail}"),
+            Self::Connect(detail) | Self::Net(detail) => {
+                write!(f, "The server did not answer: {detail}")
+            }
         }
     }
 }

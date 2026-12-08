@@ -3,13 +3,15 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tagave_api::{Creds, Secret};
-use tagave_daemon::{Audio, Clock, DaemonOpts, OpenOutput, Paths, Probe, Settled, Tuning, run};
+use tagave_daemon::{
+    Audio, Clock, DaemonError, DaemonOpts, OpenOutput, Paths, Probe, Settled, Tuning, run,
+};
 use tagave_engine::{ErrorTx, OfflineOutput, Opened, Output, OutputError, RenderFn};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -73,6 +75,10 @@ pub struct Sound {
     out: OfflineOutput,
     pub opens: Arc<AtomicUsize>,
     pub closes: Arc<AtomicUsize>,
+    /// It does not open.
+    pub refuses: Arc<AtomicBool>,
+    /// Asking for the device names panics, on the player's thread.
+    pub panics: Arc<AtomicBool>,
     errors: Arc<Mutex<Option<ErrorTx>>>,
     devices: Arc<Vec<&'static str>>,
 }
@@ -83,6 +89,8 @@ impl Sound {
             out: OfflineOutput::new(RATE),
             opens: Arc::default(),
             closes: Arc::default(),
+            refuses: Arc::default(),
+            panics: Arc::default(),
             errors: Arc::default(),
             devices: Arc::new(vec!["Speakers", "USB DAC"]),
         }
@@ -104,6 +112,9 @@ impl Sound {
 
 impl Output for Sound {
     fn open(&mut self, render: RenderFn, errors: ErrorTx) -> Result<u32, OutputError> {
+        if self.refuses.load(Ordering::Acquire) {
+            return Err(OutputError::NoDevice);
+        }
         *self.errors.lock().unwrap() = Some(errors.clone());
         let rate = self.out.open(render, errors);
         self.opens.fetch_add(1, Ordering::AcqRel);
@@ -140,6 +151,9 @@ impl Audio for Sound {
     }
 
     fn names(&self) -> Vec<String> {
+        if self.panics.load(Ordering::Acquire) {
+            std::panic::resume_unwind(Box::new("no names"));
+        }
         self.devices.iter().map(|name| name.to_string()).collect()
     }
 }
@@ -151,6 +165,16 @@ pub struct Rig {
     pub clock: Clock,
     pub token: Arc<Mutex<Option<String>>>,
     probe: Probe,
+    /// What the daemon ends with.
+    pub daemon: tokio::task::JoinHandle<Result<(), DaemonError>>,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            assert!(!self.fake.world().over, "more than two streams at once");
+        }
+    }
 }
 
 impl Rig {
@@ -182,7 +206,7 @@ impl Rig {
             tuning: Tuning { give_up, ..TUNING },
             ..opts(dir.path(), &token)
         };
-        tokio::spawn(run(opts));
+        let daemon = tokio::spawn(run(opts));
         let rig = Self {
             dir,
             fake,
@@ -190,6 +214,7 @@ impl Rig {
             clock,
             token,
             probe,
+            daemon,
         };
         until(|| rig.socket().exists()).await;
         rig
@@ -230,6 +255,7 @@ impl Rig {
         let settled = async {
             let mut silent = 0;
             loop {
+                assert!(!self.fake.world().over, "more than two streams at once");
                 match self.probe.settled().await {
                     Settled::Yes => return,
                     Settled::No => {}

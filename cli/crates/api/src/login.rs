@@ -178,7 +178,7 @@ async fn poll(client: &Client, device_code: &Secret) -> Result<Poll, LoginError>
     let body =
         json!({ "grant_type": GRANT, "device_code": device_code.expose(), "client_id": CLIENT_ID });
     let response = match client.post_sign_in("/api/auth/device/token", &body).await {
-        Err(ApiError::Net(_)) => return failed(),
+        Err(ApiError::Connect(_) | ApiError::Net(_)) => return failed(),
         other => other?,
     };
     let status = response.status();
@@ -192,13 +192,13 @@ async fn poll(client: &Client, device_code: &Secret) -> Result<Poll, LoginError>
     if status.is_success() {
         return match read_json::<Granted>(response).await {
             Ok(granted) => Ok(Poll::Token(Secret::new(granted.access_token))),
-            Err(ApiError::Net(_)) => failed(),
+            Err(ApiError::Connect(_) | ApiError::Net(_)) => failed(),
             Err(err) => Err(err.into()),
         };
     }
     let refusal: Refusal = match read_json(response).await {
         Ok(refusal) => refusal,
-        Err(ApiError::Net(_)) => return failed(),
+        Err(ApiError::Connect(_) | ApiError::Net(_)) => return failed(),
         Err(_) => return Err(ApiError::Http(status.as_u16(), String::new()).into()),
     };
     match refusal.error.as_str() {
