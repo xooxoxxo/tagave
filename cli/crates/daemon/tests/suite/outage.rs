@@ -156,6 +156,69 @@ async fn play_on_a_paused_terminal_wins_over_a_play_it_missed() {
     }
 }
 
+/// After a wake the first read is slow, and the phone goes on saving its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn play_after_a_wake_keeps_the_music_when_the_read_is_slow() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    rig.ok("pause", json!({})).await;
+    until(|| presence(&rig).beats.last().unwrap()["playing"] == false).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    presence(&rig).quietly = true;
+    presence(&rig).writes_as(PHONE, "play", &[4, 5], 0);
+    presence(&rig).hold_reads = 1;
+    let reads = presence(&rig).reads;
+    // just before the read gets there
+    presence(&rig).writes_as(PHONE, "save", &[4, 5], 0);
+    rig.ok("play", json!({})).await;
+    until(|| presence(&rig).reads > reads).await;
+    rig.clock.advance(Duration::from_secs(3));
+    presence(&rig).quietly = false;
+    presence(&rig).hold_reads = 0;
+    until_kept(&rig, &format!("{DESK} [1, 2, 3]")).await;
+    assert_eq!(heard(&rig).await, 1);
+    assert_eq!(status(&rig).await, "Desk 1 playing");
+}
+
+/// The first one's answer comes after the second was asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_of_two_albums_wins_when_only_the_first_got_through() {
+    let rig = desk_with(SLOW).await;
+    presence(&rig).hold_writes = true;
+    rig.play_album("a").await;
+    owns(&rig, DESK).await;
+    // it got there late: its age does not tell
+    presence(&rig).queue.as_mut().unwrap().updated += Duration::from_secs(5);
+    rig.play_album("b").await;
+    presence(&rig).queue_writes = Writes::Fail;
+    let before = tries(&rig);
+    presence(&rig).hold_writes = false;
+    until(|| tries(&rig) > before).await;
+    presence(&rig).queue_writes = Writes::Work;
+    until_kept(&rig, &format!("{DESK} [4, 5]")).await;
+    assert_eq!(heard(&rig).await, 4);
+}
+
+/// Both would play until the next try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_play_gives_way_at_once_to_one_that_was_heard() {
+    let rig = desk_with(Tuning {
+        call: Duration::from_millis(500),
+        reconnect: Duration::from_secs(20),
+        ..TUNING
+    })
+    .await;
+    presence(&rig).hold_writes = true;
+    rig.play_album("b").await;
+    owns(&rig, DESK).await;
+    kitchen_plays(&rig, &[1, 2, 3], 1);
+    let gives_way = shows(&rig, "Kitchen 2 playing");
+    let gives_way = tokio::time::timeout(Duration::from_secs(5), gives_way).await;
+    presence(&rig).hold_writes = false;
+    gives_way.expect("not after the back-off");
+    assert!(silent(&rig).await);
+}
+
 /// tagave restarts behind a proxy that knows no backend for a moment.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxy_s_404_or_403_means_away() {
@@ -237,7 +300,7 @@ async fn a_connection_that_is_given_up_is_told_once() {
     assert_eq!(tried.len(), 1, "{tried:?}");
 }
 
-/// Another call hangs, so the play here waits to be sent for over a second.
+/// Another call hangs, so the play here waits to be sent for over 5 s.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_play_that_had_to_wait_is_not_sent_over_a_newer_one() {
     let rig = desk().await;
@@ -250,7 +313,7 @@ async fn a_play_that_had_to_wait_is_not_sent_over_a_newer_one() {
     rig.play_album("b").await;
     rig.ok("pause", json!({})).await;
     kitchen_plays(&rig, &[1, 2, 3], 1);
-    rig.clock.advance(Duration::from_secs(2));
+    rig.clock.advance(Duration::from_secs(6));
     presence(&rig).hold_writes = false;
     shows(&rig, "Kitchen 2 playing").await;
     assert_eq!(kept(&rig), format!("{KITCHEN} [1, 2, 3]"));
@@ -320,7 +383,7 @@ async fn a_play_that_had_to_wait_gives_way_to_one_that_was_heard() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     kitchen_plays(&rig, &[1, 2, 3], 1);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    rig.clock.advance(Duration::from_secs(2));
+    rig.clock.advance(Duration::from_secs(6));
     presence(&rig).hold_writes = false;
     shows(&rig, "Kitchen 2 playing").await;
     assert_eq!(kept(&rig), format!("{KITCHEN} [1, 2, 3]"));

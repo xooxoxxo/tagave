@@ -15,18 +15,20 @@
 //! | its play, heard           | `Check` at once    | the answer tells   | read again at once |
 //! | its play, unheard         | written over       | written over       | `decide`           |
 //! | transfer, server handoff  | dropped            | goes before it (2) | dropped            |
-//! | clear                     | sent within 1 s    | a read tells       | dropped            |
+//! | clear                     | sent within 5 s    | a read tells       | dropped            |
 //! | sign-out                  | dropped            | dropped            | dropped            |
-//! | failed write, lost answer | -                  | `Check`            | -                  |
+//! | failed write, lost answer | -                  | `Check` (5)        | -                  |
+//! | an older play got through | noted              | noted              | noted              |
 //! | refused write             | -                  | dropped            | -                  |
 //! | failed read               | -                  | -                  | tried again (3)    |
 //! | old back-off              | skipped            | -                  | skipped (4)        |
-//! | over 1 s, also asleep     | `Check`            | -                  | `decide` by age    |
+//! | over 5 s, also asleep     | `Check`            | -                  | `decide` by age    |
 //!
 //! 1. Paused, it leaves another device's queue alone.
 //! 2. If the write fails, the claim is dropped.
 //! 3. After another device's play was heard, that one has the music.
 //! 4. Not after this claim's own failure.
+//! 5. At once if another device's play was heard: both play until then.
 
 use std::time::Duration;
 
@@ -36,8 +38,10 @@ use tagave_proto::{PlayState, TrackReason};
 use super::Player;
 use super::shared::{ANY, NotDone, Shared, Wants};
 
-/// A play that waited this long to be sent is as doubtful as a failed one.
-const FRESH: Duration = Duration::from_secs(1);
+/// A play that waited longer than this to be sent is as doubtful as a failed
+/// one. After a wake the first call is often slow, and a browser that plays
+/// saves its place every 10 s, which makes its play look new.
+const FRESH: Duration = Duration::from_secs(5);
 
 /// The server's queue as it was: who had it, and what was in it.
 #[derive(Clone)]
@@ -122,7 +126,7 @@ impl Claim {
         }
     }
 
-    /// This device saved its place, so nothing else came before that.
+    /// This device wrote the queue, so nobody else has it.
     pub fn saved(&mut self, revision: u64) {
         self.heard = revision;
     }
@@ -132,13 +136,14 @@ impl Claim {
         let fresh = here.now.saturating_sub(self.pressed) <= FRESH;
         let send = match queue.device_id.as_deref() {
             Some(id) if id == here.me => {
-                if theirs.is_empty() {
+                if self.held && theirs.is_empty() {
                     return Verdict::Yield;
                 }
                 if theirs == here.ids {
                     return Verdict::Confirm;
                 }
-                if self.held || !newer {
+                // an emptied queue is nobody's newer play
+                if self.held || !(newer || theirs.is_empty()) {
                     return Verdict::Merge;
                 }
                 true
@@ -297,6 +302,8 @@ impl Player {
                 self.shared.known = None;
                 if newest {
                     self.confirmed(revision);
+                } else if let Some(claim) = &mut self.shared.claim {
+                    claim.saved(revision);
                 }
             }
             Err(_) if !newest => {}
@@ -308,7 +315,13 @@ impl Player {
                 self.taken_meanwhile(ANY);
             }
             Err(NotDone::No) => self.shared.claim = None,
-            Err(NotDone::Later) => self.shared.check_claim(),
+            Err(NotDone::Later) => {
+                self.shared.check_claim();
+                if let Some(other) = self.shared.meanwhile {
+                    // read without waiting for the back-off
+                    self.shared.claim_heard(other);
+                }
+            }
         }
     }
 

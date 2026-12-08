@@ -135,8 +135,8 @@ fn a_heard_play_makes_the_read_under_way_too_old() {
 fn a_claim_that_waited_is_not_sent_unread() {
     for (now, sent) in [
         (10_000, true),
-        (11_000, true),
-        (11_001, false),
+        (15_000, true),
+        (15_001, false),
         (9_000_000, false),
     ] {
         let mut shared = at(At::Ready);
@@ -148,7 +148,7 @@ fn a_claim_that_waited_is_not_sent_unread() {
     }
     let mut shared = at(At::Ready);
     shared.claim_cleared();
-    assert_eq!(shared.send_claim(ms(12_000)), None);
+    assert_eq!(shared.send_claim(ms(16_000)), None);
     assert_eq!(stage(&shared), None);
 }
 
@@ -173,7 +173,7 @@ fn what_a_read_decides() {
         since: 100,
     };
     const LATE: Case = Case {
-        since: 5000,
+        since: 6000,
         ..HELD
     };
     const NEW: Case = Case {
@@ -260,6 +260,18 @@ fn what_a_read_decides() {
             6,
             "x",
             Some(6000),
+            Send,
+        ),
+        (
+            "held, 3 s: unheard play, saved since",
+            Case {
+                since: 3000,
+                ..HELD
+            },
+            other,
+            7,
+            "x",
+            Some(0),
             Send,
         ),
         ("held, late: no age", LATE, other, 6, "x", None, Yield),
@@ -361,6 +373,15 @@ fn what_a_read_decides() {
             me,
             6,
             "a b c d",
+            Some(0),
+            Send,
+        ),
+        (
+            "new over mine: old queue emptied",
+            MINE,
+            me,
+            6,
+            "",
             Some(0),
             Send,
         ),

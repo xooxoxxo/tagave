@@ -74,7 +74,7 @@ async fn a_read_that_comes_late_goes_by_age() {
     until(|| modes(&rig).len() > writes).await;
     rig.ok("play", json!({})).await;
     unheard(&rig, &[4, 5]);
-    rig.clock.advance(Duration::from_secs(3));
+    rig.clock.advance(Duration::from_secs(6));
     presence(&rig).hold_writes = false;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(kept(&rig), format!("{KITCHEN} [4, 5]"));
