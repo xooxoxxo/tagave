@@ -107,8 +107,8 @@ pub(crate) enum Ask {
         next: bool,
     },
     Outputs,
-    /// The settings before the change.
-    ConfigChanged(Box<Config>),
+    /// The key that was set, and the settings before that.
+    ConfigChanged(String, Box<Config>),
 }
 
 #[derive(Clone)]

@@ -100,6 +100,10 @@ pub struct World {
     pub over: bool,
     /// Requests for one byte, to see which file it is.
     pub versions: usize,
+    /// They get this status; 0 is no answer at all.
+    pub versions_status: Option<u16>,
+    /// Events are kept and wait for their answer.
+    pub events_held: bool,
     /// Each call gets a connection of its own.
     pub no_keep_alive: bool,
     /// An event is kept, and its connection closed without an answer.
@@ -300,6 +304,14 @@ async fn playlist(Path(id): Path<String>) -> Json<Value> {
 }
 
 async fn events(State(fake): State<Fake>, Json(body): Json<Value>) -> StatusCode {
+    record(&fake, &body);
+    while fake.world().events_held {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    StatusCode::NO_CONTENT
+}
+
+fn record(fake: &Fake, body: &Value) {
     let mut world = fake.world();
     let id = body["localTrackId"].as_str().unwrap();
     let n: u32 = id.rsplit('-').next().unwrap().parse().unwrap();
@@ -312,7 +324,6 @@ async fn events(State(fake): State<Fake>, Json(body): Json<Value>) -> StatusCode
         std::panic::resume_unwind(Box::new("no answer"));
     }
     assert_eq!(body["queueId"].as_str().unwrap().len(), 36);
-    StatusCode::NO_CONTENT
 }
 
 async fn dj(State(fake): State<Fake>, Query(query): Query<HashMap<String, String>>) -> Response {
@@ -335,6 +346,10 @@ async fn stream(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
+    let one_byte = headers.get("range").is_some_and(|r| r == "bytes=0-0");
+    if one_byte && fake.world().versions_status == Some(0) {
+        return std::future::pending().await;
+    }
     let open = Open::new(&fake).await;
     let mut world = fake.world();
     let range = headers.get("range").map(|range| range.to_str().unwrap());
@@ -346,6 +361,9 @@ async fn stream(
     let track = found.cloned();
     if range == Some("bytes=0-0") {
         world.versions += 1;
+        if let Some(status) = world.versions_status {
+            return problem(status, "Error", "No audio today");
+        }
         let Some(track) = track else {
             return problem(404, "Not Found", "Track not found");
         };

@@ -410,3 +410,44 @@ async fn a_play_without_a_sound_device_is_an_error() {
     rig.ok("play", json!({})).await;
     assert_eq!(track_of(*rig.hear(200).await.last().unwrap()), 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_output_that_came_back_is_used_when_it_is_set_again() {
+    let rig = Rig::with(vec![track(1, "a", 1, 60_000)], "output = \"USB DAC\"").await;
+    *rig.sound.devices.lock().unwrap() = vec!["Speakers"];
+    rig.play_album("a").await;
+    rig.hear(100).await;
+    let active = async || rig.ok("outputs.list", json!({})).await["active"].clone();
+    assert_eq!(active().await, "Speakers");
+    *rig.sound.devices.lock().unwrap() = vec!["Speakers", "USB DAC"];
+    let same = json!({ "key": "output", "value": "USB DAC" });
+    rig.ok("config.set", same).await;
+    assert_eq!(active().await, "USB DAC");
+    let heard = rig.hear(200).await;
+    assert_eq!(track_of(*heard.last().unwrap()), 1, "it plays on");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_add_that_fails_leaves_the_queue_alone() {
+    let rig = Rig::new(vec![track(1, "a", 1, 5000), track(2, "a", 2, 5000)]).await;
+    let add = || json!({ "item": item("album", "a") });
+    rig.play_album("a").await;
+    let first = rig.ok("queue.list", json!({})).await["revision"].as_u64();
+    rig.ok("queue.clear", json!({})).await;
+    rig.clock.advance(Duration::from_secs(3600));
+    until_closed(&rig).await;
+    rig.sound.refuses.store(true, Ordering::Release);
+    for _ in 0..2 {
+        assert_eq!(rig.code("queue.add", add()).await, "output_lost");
+        let queue = rig.ok("queue.list", json!({})).await;
+        assert_eq!(queue, json!({ "revision": 0, "index": -1, "items": [] }));
+    }
+    assert_eq!(rig.now().await, "-1 stopped 0");
+    rig.sound.refuses.store(false, Ordering::Release);
+    rig.ok("queue.add", add()).await;
+    let queue = rig.ok("queue.list", json!({})).await;
+    assert_eq!(queue["items"].as_array().unwrap().len(), 2);
+    assert!(queue["revision"].as_u64() > first, "{queue}");
+    rig.hear(200).await;
+    assert!(rig.now().await.starts_with("0 playing"));
+}

@@ -28,6 +28,7 @@ const TUNING: Tuning = Tuning {
     stall: Duration::from_millis(300),
     give_up: Duration::from_secs(60),
     backoff: Duration::from_millis(10),
+    flush: Duration::from_secs(60),
 };
 
 /// A stereo WAV: left counts the frames, right is the track's number.
@@ -80,7 +81,7 @@ pub struct Sound {
     /// Asking for the device names panics, on the player's thread.
     pub panics: Arc<AtomicBool>,
     errors: Arc<Mutex<Option<ErrorTx>>>,
-    devices: Arc<Vec<&'static str>>,
+    pub devices: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl Sound {
@@ -92,7 +93,7 @@ impl Sound {
             refuses: Arc::default(),
             panics: Arc::default(),
             errors: Arc::default(),
-            devices: Arc::new(vec!["Speakers", "USB DAC"]),
+            devices: Arc::new(Mutex::new(vec!["Speakers", "USB DAC"])),
         }
     }
 
@@ -138,7 +139,7 @@ impl Audio for Sound {
     fn output(&self, device: Option<String>) -> OpenOutput {
         let found = device
             .as_deref()
-            .is_none_or(|name| self.devices.contains(&name));
+            .is_none_or(|name| self.devices.lock().unwrap().contains(&name));
         let name = device.filter(|_| found).unwrap_or("Speakers".into());
         let opened = Opened {
             name,
@@ -154,7 +155,8 @@ impl Audio for Sound {
         if self.panics.load(Ordering::Acquire) {
             std::panic::resume_unwind(Box::new("no names"));
         }
-        self.devices.iter().map(|name| name.to_string()).collect()
+        let devices = self.devices.lock().unwrap();
+        devices.iter().map(|name| name.to_string()).collect()
     }
 }
 

@@ -70,7 +70,7 @@ impl Player {
                     missing: live.and(self.missing_output.clone()),
                 });
             }
-            Ask::ConfigChanged(before) => self.config_changed(&before),
+            Ask::ConfigChanged(key, before) => self.config_changed(&key, &before),
             // these come as `Msg::Add`
             Ask::Play { .. } | Ask::Add { .. } => {}
         }
@@ -129,6 +129,10 @@ impl Player {
                 }
                 let tracks = of.min(self.queue.room());
                 let started = !self.queue.is_empty();
+                if !started && !quiet {
+                    // it will play: without a sound device nothing is added
+                    self.ensure_output()?;
+                }
                 let cur = self
                     .cur
                     .as_ref()
@@ -377,11 +381,11 @@ impl Player {
     }
 
     /// The file may have been edited by hand too, so any setting can differ.
-    fn config_changed(&mut self, before: &Config) {
+    fn config_changed(&mut self, key: &str, before: &Config) {
         let (output, crossfade, name) = {
             let now = self.parts.config.read();
             (
-                now.output != before.output,
+                key == "output" || now.output != before.output,
                 now.crossfade_s != before.crossfade_s,
                 now.name != before.name,
             )

@@ -36,6 +36,8 @@ pub struct Tuning {
     pub give_up: Duration,
     /// The wait before the second request; it doubles up to 5 s.
     pub backoff: Duration,
+    /// How long quitting may wait for the play events to go out.
+    pub flush: Duration,
 }
 
 impl Default for Tuning {
@@ -44,6 +46,7 @@ impl Default for Tuning {
             stall: Duration::from_secs(10),
             give_up: Duration::from_secs(45),
             backoff: Duration::from_millis(500),
+            flush: Duration::from_secs(2),
         }
     }
 }

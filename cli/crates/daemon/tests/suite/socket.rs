@@ -307,3 +307,20 @@ async fn a_new_server_is_used_at_once() {
     b.call("quit", json!({})).await.unwrap();
     assert_eq!(daemon.await.unwrap(), Ok(()));
 }
+
+/// As `tagave login` does for another account.
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_the_same_server_reads_the_credentials_again() {
+    let rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;
+    rig.play_album("a").await;
+    let server = rig.ok("config.get", json!({ "key": "server" })).await["value"].clone();
+    // a token the server does not know
+    *rig.token.lock().unwrap() = Some("other.sig".into());
+    rig.ok("config.set", json!({ "key": "server", "value": server }))
+        .await;
+    let play = rig
+        .call("play", json!({ "item": item("album", "a") }))
+        .await;
+    let code = play.map_err(|(code, _)| code);
+    assert_eq!(code, Err("not_signed_in".into()), "the old token was used");
+}

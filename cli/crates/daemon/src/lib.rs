@@ -117,9 +117,6 @@ impl DaemonOpts {
     }
 }
 
-/// How long quitting may wait for the play events to go out.
-const FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// Runs the player until `quit` or a signal.
 pub async fn run(opts: DaemonOpts) -> Result<()> {
     let socket = Socket::bind(&opts.paths.socket)?;
@@ -177,8 +174,11 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
     };
     player.send(Msg::Quit);
     let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+    // A new daemon can start from here on. The socket file goes while the lock
+    // is still held, so it is never the new daemon's.
+    drop(socket);
     // the last play events
-    let _ = tokio::time::timeout(FLUSH, reports).await;
+    let _ = tokio::time::timeout(opts.tuning.flush, reports).await;
     ended
 }
 

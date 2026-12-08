@@ -4,9 +4,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tagave_daemon::{DaemonError, run};
 use tokio::io::AsyncWriteExt;
 
-use crate::rig::{Rig, item, track, until};
+use crate::rig::{Rig, item, opts, track, until};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_event_is_tried_again_while_the_server_is_away() {
@@ -113,4 +114,27 @@ async fn after_a_pause_a_late_play_does_not_start() {
         rig.hear(200).await;
         assert!(rig.now().await.starts_with("0 playing"), "{case}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_daemon_can_start_while_the_old_one_sends_its_last_events() {
+    let mut rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;
+    rig.fake.world().events_held = true;
+    rig.play_album("a").await;
+    rig.hear(200).await;
+    until(|| rig.events().len() == 1).await;
+    rig.ok("quit", json!({})).await;
+    until(|| !rig.socket().exists()).await;
+    let new = tokio::spawn(run(opts(rig.dir.path(), &rig.token)));
+    until(|| rig.socket().exists()).await;
+    assert!(!rig.daemon.is_finished(), "the old one still waits");
+    rig.ok("status", json!({})).await;
+    rig.fake.world().events_held = false;
+    assert_eq!((&mut rig.daemon).await.unwrap(), Ok(()));
+    // it took neither the new socket nor the lock with it
+    rig.ok("status", json!({})).await;
+    let third = run(opts(rig.dir.path(), &rig.token)).await;
+    assert_eq!(third, Err(DaemonError::AlreadyRunning));
+    rig.ok("quit", json!({})).await;
+    assert_eq!(new.await.unwrap(), Ok(()));
 }

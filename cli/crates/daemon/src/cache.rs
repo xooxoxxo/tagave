@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tagave_api::{ApiError, Client, StreamFormat};
 use tokio::time::timeout;
@@ -20,6 +20,8 @@ use crate::fetch::{Meta, Streams, Tuning};
 use crate::random;
 
 const KBPS: u16 = 320;
+/// How long the server may take to answer when there is a cached transcode.
+const AWAY: Duration = Duration::from_secs(3);
 /// More than 12 hours at 320 kbps. A longer answer is not a track.
 const MAX_FILE: u64 = 2_000_000_000;
 
@@ -41,7 +43,8 @@ impl Cache {
     }
 
     /// Where the transcode of this track belongs. Asks the server for one
-    /// byte of the original, to see which file it is now.
+    /// byte of the original, to see which file it is now. While the server is
+    /// away, the newest transcode in the cache will do.
     pub async fn path(
         &self,
         client: &Client,
@@ -52,16 +55,24 @@ impl Cache {
         if !is_uuid(track_id) {
             return Err(ApiError::Http(404, "not a track id".into()));
         }
+        let cached = self.newest(track_id);
+        let patience = match cached {
+            Some(_) => tuning.give_up.min(AWAY),
+            None => tuning.give_up,
+        };
         let start = Instant::now();
         let mut tries = 0;
         let file = loop {
             let _one = streams.one().await;
             let request = client.stream(track_id, StreamFormat::Original, Some((0, Some(0))));
-            let err = match timeout(tuning.give_up, request).await {
+            let err = match timeout(patience, request).await {
                 Ok(Ok(response)) => break Meta::of(&response, 0),
                 Ok(Err(err)) => err,
                 Err(_) => quiet(),
             };
+            if let Some(cached) = cached.as_ref().filter(|_| verdict(&err) == Verdict::Retry) {
+                return Ok(cached.clone());
+            }
             if verdict(&err) != Verdict::Retry || !tuning.again(&mut tries, start).await {
                 return Err(err);
             }
@@ -70,6 +81,18 @@ impl Cache {
         file.hash(&mut hash);
         let name = format!("{track_id}-{:016x}.opus", hash.finish());
         Ok(self.folder.join(name))
+    }
+
+    fn newest(&self, track_id: &str) -> Option<PathBuf> {
+        let ours = |path: &Path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with(track_id))
+        };
+        let files = files(&self.folder, "opus").into_iter();
+        let newest = files
+            .filter(|(path, _, _)| ours(path))
+            .max_by_key(|(_, modified, _)| *modified);
+        newest.map(|(path, _, _)| path)
     }
 
     pub fn get(&self, path: &Path) -> Option<File> {

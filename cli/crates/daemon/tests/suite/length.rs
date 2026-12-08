@@ -244,3 +244,29 @@ async fn an_end_before_the_crossfade_leaves_the_next_track_at_full_level() {
     let dip = heard[start..].iter().position(|f| f.0 != 0.5);
     assert_eq!(dip, None, "frames after the start of track 2");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cached_track_plays_while_the_server_is_away() {
+    let rig = Rig::new(vec![dsd(1, "a", 3000)]).await;
+    rig.fake.world().opus = opus(3);
+    rig.play_album("a").await;
+    rig.hear(100).await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
+    // 0: it does not answer
+    for status in [503, 429, 0] {
+        rig.fake.world().versions_status = Some(status);
+        rig.play_album("a").await;
+        let heard = rig.hear(200).await;
+        let loudest = heard.iter().map(|f| f.0).fold(0.0, f32::max);
+        assert!(loudest > 0.05, "{status}: {loudest}");
+        assert_eq!(asked(&rig), 1, "{status}");
+    }
+    // an answer about the track or the person is not passed over
+    for status in [403, 404] {
+        rig.fake.world().versions_status = Some(status);
+        rig.play_album("a").await;
+        events.next("error").await;
+        assert_eq!(rig.now().await, "0 paused 0", "{status}");
+    }
+}
