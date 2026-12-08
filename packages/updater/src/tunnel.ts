@@ -37,7 +37,8 @@
  * when the switch did. A replaced token is not put back when cloudflared ran
  * before: Cloudflare may already refuse the old one, so the new token and the
  * cloudflared running on it stay, with the TAGAVE_TUNNEL_USER that can read
- * it. So while cloudflared runs, preflight asks it which tunnel it serves and
+ * it. For the same reason a cloudflared the run never began to replace is not
+ * recreated: it still serves on the old one. So while cloudflared runs, preflight asks it which tunnel it serves and
  * refuses a token, pasted or saved, of another one, or any token when it does
  * not say (refuseOtherTunnel). When cloudflared did not run before (off, or
  * stopped by the owner), it is removed and the token file is as it was (none,
@@ -52,7 +53,8 @@
  *
  * Right before its first change the run writes .updater/tunnel-snapshot.json
  * (tunnelBase.ts): .env, the token file's mode and owner, what runs, and
- * each step done ('swapping' and 'token swapped' around the swap). An
+ * each step done ('swapping' and 'token swapped' around the swap, 'replacing'
+ * right before cloudflared is recreated). An
  * updater that restarts in the middle puts the install back from it
  * (tunnelRecover.ts). It goes when the run ends, unless rollback_failed.
  *
@@ -69,7 +71,7 @@ import { envGet, envSet, readText, writeFileAtomic } from './envFile.js';
 import { digestFor, pinnedRef, type VerifiedRelease } from './release.js';
 import { pullVerified } from './modules.js';
 import { mkdirKeepingOwner } from './safe-write.js';
-import { CHECK_LABEL, CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NEW_TOKEN, andThen, checkLeft, checkName, hasProfile, projectOf, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
+import { CHECK_LABEL, CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NOT_USED, KEPT_NEW_TOKEN, andThen, checkLeft, checkName, hasProfile, projectOf, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
 import { TUNNEL_ADDRESS_RE, TUNNEL_ID_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, isOtherTunnel, tunnelConnectEnv, tunnelIdOf, tunnelOnEnv, tunnelTokenFrom, withTunnelUser } from './tunnelEnv.js';
 
 export interface TunnelDeps extends TunnelBaseDeps {
@@ -428,6 +430,8 @@ export class TunnelOperation extends TunnelRunBase {
     this.envWritten = true;
     await writeFileAtomic(this.envPath, this.pinned(tunnelConnectEnv(this.originalEnv!, this.tunnelUser())));
     this.log('info', `COMPOSE_PROFILES, TAGAVE_TUNNEL_URL and TAGAVE_TUNNEL_USER in .env (old file kept as .env.bak)`);
+    // Until this is on disk a roll back and a recovery leave the running cloudflared alone.
+    await this.note('replacing');
     this.tunnelStarted = true;
     const up = await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel']);
     if (up.code !== 0) this.fail(`docker compose could not start cloudflared: ${tail(up.stderr, 3)}`);
@@ -547,10 +551,10 @@ export class TunnelOperation extends TunnelRunBase {
         this.log('info', back === this.originalEnv ? 'put back .env as it was' : 'put back .env as it was, but for TAGAVE_TUNNEL_USER: it goes with the new token');
       }
       await this.restoreToken();
-      // Kept on the new token: recreated only when it never reported /ready on it.
-      const recreate = this.ran && (keptNew ? !this.tunnelReady : this.tunnelStarted);
+      // One this run never began to replace is left alone. Kept on the new token: recreated only when it never reported /ready on it.
+      const recreate = this.ran && !(keptNew && this.tunnelReady);
       // One the owner had stopped is not started again.
-      if (recreate || (!this.ran && this.tunnelStarted)) {
+      if (this.tunnelStarted && (recreate || !this.ran)) {
         const res = recreate
           ? await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel'])
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
@@ -563,8 +567,8 @@ export class TunnelOperation extends TunnelRunBase {
       this.run.status = 'rolled_back';
       // Not everything is as it was: the ending says so (the page shows it).
       this.run.leftChanged = keptNew || left;
-      this.run.reason = this.scrub(left ? andThen(reason, checkLeft(this.project)) : keptNew ? andThen(reason, KEPT_NEW_TOKEN) : reason);
-      this.log('warn', keptNew ? "rolled back: tagave's address is as before; the tunnel stays on, with the new token" : `rolled back: the tunnel is ${this.ran ? 'on' : this.wasOn ? 'stopped' : 'off'} as before`);
+      this.run.reason = this.scrub(left ? andThen(reason, checkLeft(this.project)) : keptNew ? andThen(reason, this.tunnelStarted ? KEPT_NEW_TOKEN : KEPT_NOT_USED) : reason);
+      this.log('warn', keptNew ? `rolled back: tagave's address is as before; the tunnel stays on, ${this.tunnelStarted ? 'with the new token' : 'cloudflared was not restarted'}` :`rolled back: the tunnel is ${this.ran ? 'on' : this.wasOn ? 'stopped' : 'off'} as before`);
     } catch (err) {
       const message = (err as Error).message;
       this.end('rollback', 'failed');

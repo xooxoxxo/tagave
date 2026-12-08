@@ -2172,6 +2172,27 @@ describe('updater HTTP API', () => {
         expect((await s.startRepair('owner')).ok).toBe(true);
       });
 
+      // Final review: Cloudflare may refuse the old token by now, but the connector already on it still serves.
+      const ps = (...up: string[]): Partial<UpdaterOptions> => ({
+        docker: (args, opts) => (args.join(' ') === 'compose ps --services --status running' ? Promise.resolve({ code: 0, stdout: `${up.join('\n')}\n`, stderr: '' }) : docker(args, opts)),
+      });
+      it.each([
+        ['while the check connector ran', false, ['preflight', 'token'], 'The updater restarted during the run'],
+        ['between the token swap and the replacement', true, ['preflight', 'token', 'swapping', 'token swapped'], 'The updater restarted during the run. The new token is kept. To use it, run docker compose up -d --force-recreate tunnel in the install folder.'],
+      ])('cut off %s: a running cloudflared is left alone; one that does not run is started, not recreated', async (_, swapped, done, reason) => {
+        for (const runs of [true, false]) {
+          if (swapped) await swappedFiles();
+          else await withToken();
+          tunnelCalls = [];
+          checkLabel = swapped ? null : 'tagave';
+          const s = await loadWith(atStep(tunnelRun(), 'connect'), onSnap({ done, lastStep: done.at(-1) }), ENV_ON, ps('app', 'player', ...(runs ? ['tunnel'] : [])));
+          await s.idle();
+          expect(tunnelCalls.map((c) => c.join(' '))).toEqual([...(swapped ? [] : ['rm -f tagave-tunnel-check']), ...(runs ? [] : ['compose --profile tunnel up -d --no-deps tunnel'])]);
+          expect(await readFile(tokenPath(), 'utf8')).toBe(`${swapped ? NEW_TOKEN : TOKEN}\n`);
+          expect(await readRun()).toMatchObject({ status: 'rolled_back', leftChanged: swapped, reason: runs ? reason : reason.replace(' To use it, run docker compose up -d --force-recreate tunnel in the install folder.', '') });
+        }
+      });
+
       it('a token swapped while the tunnel was on is kept; cloudflared recreated on it; .bak deleted', async () => {
         await mkdir(join(dir, 'secrets'), { recursive: true });
         await writeFile(tokenPath(), `${NEW_TOKEN}\n`, { mode: 0o600 });
@@ -2180,7 +2201,7 @@ describe('updater HTTP API', () => {
         const switched = ENV_ON.replace('https://music.example.com', 'https://new.example.com');
         const s = await loadWith(
           atStep(tunnelRun({ publicUrl: 'https://new.example.com' }), 'switch'),
-          snapshot({ env: before, token: { existed: true, mode: 0o600, uid: 65532, gid: 65532 }, running: ['app', 'player', 'tunnel'], done: ['preflight', 'token', 'swapping', 'token swapped', 'connect', 'reach'], lastStep: 'reach' }),
+          snapshot({ env: before, token: { existed: true, mode: 0o600, uid: 65532, gid: 65532 }, running: ['app', 'player', 'tunnel'], done: ['preflight', 'token', 'swapping', 'token swapped', 'replacing', 'connect', 'reach'], lastStep: 'reach' }),
           switched,
         );
         await s.idle();
@@ -2192,7 +2213,7 @@ describe('updater HTTP API', () => {
         expect(await readRun()).toMatchObject({ status: 'rolled_back', reason: 'The updater restarted during the run. The new token is kept.' });
       });
 
-      const swapDone = ['preflight', 'token', 'swapping', 'token swapped', 'connect'];
+      const swapDone = ['preflight', 'token', 'swapping', 'token swapped', 'replacing', 'connect'];
       const onSnap = (over: Record<string, unknown>) => snapshot({ env: ENV_ON, token: { existed: true, mode: 0o640, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }, running: ['app', 'player', 'tunnel'], done: swapDone, lastStep: 'connect', ...over });
       const swappedFiles = async (bak = true) => {
         await mkdir(join(dir, 'secrets'), { recursive: true });
@@ -2490,7 +2511,7 @@ describe('updater HTTP API', () => {
       it('the snapshot and the saved run never hold the token', async () => {
         await mkdir(join(dir, 'secrets'), { recursive: true });
         await writeFile(tokenPath(), `${TOKEN}\n`, { mode: 0o600 });
-        const s = await loadWith(atStep(tunnelRun(), 'reach'), snapshot({ env: ENV_ON, token: { existed: true, mode: 0o600, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }, running: ['app', 'tunnel'], done: ['preflight', 'token', 'connect'], lastStep: 'connect' }), ENV_ON);
+        const s = await loadWith(atStep(tunnelRun(), 'reach'), snapshot({ env: ENV_ON, token: { existed: true, mode: 0o600, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }, running: ['app', 'tunnel'], done: ['preflight', 'token', 'replacing', 'connect'], lastStep: 'connect' }), ENV_ON);
         await s.idle();
         for (const f of await readdir(join(dir, STATE_DIR))) {
           expect(await readFile(join(dir, STATE_DIR, f), 'utf8').catch(() => '')).not.toContain(TOKEN);

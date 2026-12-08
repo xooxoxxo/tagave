@@ -735,8 +735,9 @@ describe('tunnel turn on', () => {
       expect(before!.snap).toMatchObject({ runId: 'run1', action: 'enable', env: ENV_ON, running: ['app', 'player', 'tunnel'], deleteToken: false });
       expect(before!.snap['token']).toMatchObject({ existed: true, mode: 0o600 });
       expect(before!.snap['done']).toEqual(['preflight', 'token']);
-      expect(after!.snap['done']).toEqual(['preflight', 'token', 'swapping', 'token swapped']);
-      expect(after!.snap['lastStep']).toBe('token swapped');
+      // the replacement is on disk before it starts
+      expect(after!.snap['done']).toEqual(['preflight', 'token', 'swapping', 'token swapped', 'replacing']);
+      expect(after!.snap['lastStep']).toBe('replacing');
       for (const x of seen) {
         expect(x.text).not.toContain(TOKEN);
         expect(x.text).not.toContain(OLD_TOKEN);
@@ -927,6 +928,24 @@ describe('tunnel turn on', () => {
       await mkdir(join(dir, '.env.bak'));
       expect((await turnOn(fakeDocker({ rootless: true }), { token: TOKEN })).status).toBe('rolled_back');
       expect(await env()).toBe(ENV_ON.replace('TAGAVE_TUNNEL_USER=\n', 'TAGAVE_TUNNEL_USER=0:0\n'));
+    });
+
+    // Final review: until its replacement begins, the connector on the old token is left alone.
+    it.each([
+      ['.env.bak cannot be written', async () => { await mkdir(join(dir, '.env.bak')); }],
+      ["'replacing' cannot be saved", async () => {
+        vi.spyOn(TunnelOperation.prototype as unknown as { note: (point: string) => Promise<void> }, 'note').mockImplementation(async (point) => { if (point === 'replacing') throw new Error('ENOSPC'); });
+      }],
+    ])('a failure between the token swap and the replacement (%s): cloudflared is not recreated, the new token kept', async (_, breakIt) => {
+      await breakIt();
+      const fake = fakeDocker();
+      const run = await turnOn(fake, { token: TOKEN }).finally(() => vi.restoreAllMocks());
+      expect(run).toMatchObject({ status: 'rolled_back', leftChanged: true });
+      expect(run.reason).toMatch(/^unexpected error: .*\. The new token is kept\. To use it, run docker compose up -d --force-recreate tunnel in the install folder\.$/);
+      expect(run.log.at(-1)!.message).toBe("rolled back: tagave's address is as before; the tunnel stays on, cloudflared was not restarted");
+      expect(fake.lines().some((l) => /^compose .*(up|rm) /.test(l))).toBe(false);
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+      expect(await env()).toBe(ENV_ON);
     });
 
     // Codex r1 #6

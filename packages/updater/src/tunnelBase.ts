@@ -79,7 +79,7 @@ export interface TunnelSnapshot {
   /**
    * The steps the run completed and the points it got past, in order: step
    * ids, and 'swapping' / 'token swapped' (the token swap began / is done),
-   * 'signed in' (turn off: the sign-in at the return address was taken) and
+   * 'replacing' (cloudflared is about to be recreated), 'signed in' (turn off: the sign-in at the return address was taken) and
    * 'stopped' (turn off wrote .env without the profile).
    */
   done: string[];
@@ -163,6 +163,8 @@ export const WAY_OUT = 'To finish turning the tunnel off, in the install folder 
 
 /** Appended to the reason of a roll back that keeps the new token (R4): not everything is as it was. */
 export const KEPT_NEW_TOKEN = 'The new token is kept.';
+/** The same when the run never began to replace cloudflared: it still runs on the old token. */
+export const KEPT_NOT_USED = `${KEPT_NEW_TOKEN} To use it, run docker compose up -d --force-recreate tunnel in the install folder.`;
 
 /** `reason`, then one more sentence (`extra` ends with its own full stop). */
 export function andThen(reason: string, extra: string): string {
@@ -320,8 +322,8 @@ export abstract class TunnelRunBase {
   }
 
   /** The services whose containers run (not the profiles: a player the owner stopped stays stopped). */
-  protected async servicesUp(): Promise<string[]> {
-    const ps = await this.docker(['compose', 'ps', '--services', '--status', 'running', '--status', 'restarting'], { quiet: true, timeoutMs: 30_000 });
+  protected async servicesUp(statuses = ['running', 'restarting']): Promise<string[]> {
+    const ps = await this.docker(['compose', 'ps', '--services', ...statuses.flatMap((s) => ['--status', s])], { quiet: true, timeoutMs: 30_000 });
     if (ps.code !== 0) this.fail(`could not read what runs: ${tail(ps.stderr, 3)}`);
     return ps.stdout.split('\n').map((s) => s.trim());
   }

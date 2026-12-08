@@ -17,9 +17,12 @@
  *     it; when it did not run before, the old file is put back, or the new
  *     one removed when there was none;
  *   - .env as the snapshot holds it;
- *   - cloudflared recreated when it ran before (turn on), removed when it
- *     did not, whatever the profile says; turn off never stopped it before
- *     the sign-in;
+ *   - cloudflared (turn on): one that ran before is recreated when the run
+ *     had begun to replace it ('replacing'). Before that it still serves on
+ *     the old token, which Cloudflare may refuse for a new start: left alone
+ *     while it runs, started when it does not (the host restarted). One that
+ *     did not run before is removed, whatever the profile says. Turn off
+ *     never stopped it before the sign-in;
  *   - the app (and a player that ran before) brought up on that .env, and the app healthy.
  *   The run ends `rolled_back`, "The updater restarted during the run", with
  *   leftChanged when the check connector could not be removed.
@@ -47,7 +50,7 @@ import type { TunnelRun } from '@tagave/shared/tunnel';
 import { readText, writeFileAtomic } from './envFile.js';
 import { withTunnelUser } from './tunnelEnv.js';
 import {
-  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NEW_TOKEN, STAYS_STOPPED, WAY_OUT, checkLeft, hasProfile, projectOf, readTunnelSnapshot, tail, type TunnelBaseDeps,
+  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NOT_USED, KEPT_NEW_TOKEN, STAYS_STOPPED, WAY_OUT, checkLeft, hasProfile, projectOf, readTunnelSnapshot, tail, type TunnelBaseDeps,
   type TunnelSnapshot,
 } from './tunnelBase.js';
 
@@ -199,6 +202,8 @@ export class TunnelRecovery extends TunnelRunBase {
     const project = projectOf(this.snap.env);
     let keptNew = false;
     let left = false;
+    /** cloudflared still runs as it did before the run. */
+    let untouched = false;
     try {
       if (enable) {
         left = (await this.dropCheck(project)) !== null;
@@ -207,18 +212,21 @@ export class TunnelRecovery extends TunnelRunBase {
       const back = keptNew ? withTunnelUser(this.snap.env, this.snap.tunnelUser) : this.snap.env;
       await writeFileAtomic(this.envPath, back, false);
       this.log('info', back === this.snap.env ? 'put back .env as it was' : 'put back .env as it was, but for TAGAVE_TUNNEL_USER: it goes with the new token');
-      if (enable) {
+      const replacing = this.snap.done.includes('replacing');
+      // One that keeps restarting does not serve: it may not be able to read a new token.
+      untouched = enable && this.ran && !replacing && (await this.servicesUp(['running'])).includes('tunnel');
+      if (enable && !untouched) {
         const res = this.ran
-          ? await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel'])
+          ? await this.compose(['up', '-d', '--no-deps', ...(replacing ? ['--force-recreate'] : []), 'tunnel'])
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
-        if (res.code !== 0) throw new Error(`docker compose could not ${this.ran ? 'recreate' : 'remove'} cloudflared (${tail(res.stderr, 3)})`);
+        if (res.code !== 0) throw new Error(`docker compose could not ${!this.ran ? 'remove' : replacing ? 'recreate' : 'start'} cloudflared (${tail(res.stderr, 3)})`);
       }
       this.appRestarted = this.appServices(this.snap);
       await this.restartAppAgain();
       this.end('rollback', left ? 'failed' : 'done');
       this.run.status = 'rolled_back';
       this.run.leftChanged = keptNew || left;
-      const extra = [...(keptNew ? [KEPT_NEW_TOKEN] : []), ...(left ? [checkLeft(project)] : [])];
+      const extra = [...(keptNew ? [untouched ? KEPT_NOT_USED : KEPT_NEW_TOKEN] : []), ...(left ? [checkLeft(project)] : [])];
       this.run.reason = extra.length ? `${RESTARTED_DURING_TUNNEL}. ${extra.join(' ')}` : RESTARTED_DURING_TUNNEL;
       this.log('warn', `rolled back: the tunnel is ${this.ran ? 'on' : hasProfile(this.snap.env, 'tunnel') ? 'stopped' : 'off'} as before`);
     } catch (err) {
