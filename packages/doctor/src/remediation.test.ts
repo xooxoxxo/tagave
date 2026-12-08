@@ -26,15 +26,14 @@ describe('remediationFor', () => {
   });
 
   it('distinguishes a missing worker from a short one', () => {
-    expect(remediationFor({ id: 'workerHeartbeat', status: 'fail', detail: '' })).toMatch(/No worker/);
+    expect(remediationFor({ id: 'workerHeartbeat', status: 'fail', detail: '' })).toMatch(/docker compose up -d/);
     expect(remediationFor({ id: 'workerHeartbeat', status: 'warn', detail: '' })).toMatch(/none of them takes/);
   });
 
-  it('gives the installer command before the source-checkout one for a missing worker', () => {
+  it('a missing worker: the command, its folder and the log, in under 45 words', () => {
     const text = remediationFor({ id: 'workerHeartbeat', status: 'fail', detail: '' }) ?? '';
-    expect(text).toContain('~/tagave');
-    expect(text.indexOf('`docker compose up -d`')).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf('`docker compose up -d`')).toBeLessThan(text.indexOf('docker-compose.prod.yml'));
+    for (const part of ['~/tagave', '`docker compose up -d`', '`docker compose logs worker-files`', 'split install']) expect(text).toContain(part);
+    expect(text.split(/\s+/).length).toBeLessThan(45);
   });
 
   it('tells a full disk from one it could not read, and never suggests deleting volumes', () => {

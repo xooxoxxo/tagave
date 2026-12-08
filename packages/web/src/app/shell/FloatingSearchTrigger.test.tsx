@@ -13,10 +13,10 @@ describe('FloatingSearchTrigger', () => {
     }
   });
 
-  it('hides when showSearchBar is false or on settings / your settings routes', () => {
+  it('hides when showSearchBar is false or on settings, your settings and setup routes', () => {
     expect(shouldShowFloatingSearch('/albums', false)).toBe(false);
     expect(shouldShowFloatingSearch('/', false)).toBe(false);
-    for (const path of ['/settings', '/settings/library', '/settings/modules/player', '/you', '/you/appearance']) {
+    for (const path of ['/settings', '/settings/library', '/settings/modules/player', '/you', '/you/appearance', '/onboarding', '/onboarding/protect']) {
       expect(shouldShowFloatingSearch(path, true), path).toBe(false);
     }
   });

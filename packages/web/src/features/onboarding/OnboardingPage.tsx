@@ -58,7 +58,6 @@ export function OnboardingPage() {
     refetchInterval: (data) => (workerLive(data?.checks) === false || anyPending ? 10_000 : false),
   });
   const live = workerLive(system.data?.checks);
-  const heartbeat = system.data?.checks.find((c) => c.id === 'workerHeartbeat');
   // Which queues the live workers take: a folder only gets checked by the
   // worker that scans. Only asked while a folder is waiting.
   const updates = useUpdates(anyPending ? libraryId : undefined);
@@ -162,7 +161,7 @@ export function OnboardingPage() {
 
       {live === false && (
         <Banner tone="warning">
-          <strong>No worker is running.</strong> {heartbeat?.remediation ?? ''}{' '}
+          <strong>No worker is running.</strong> Scanning waits.{' '}
           <Link to="/settings/$section" params={{ section: 'status' }}>System checks</Link>
         </Banner>
       )}
