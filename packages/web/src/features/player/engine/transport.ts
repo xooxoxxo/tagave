@@ -105,6 +105,9 @@ export function startPlayback(a: HTMLAudioElement, onRefused?: () => void) {
   }
 }
 
+/** Ends the wait for a track's metadata (to start it at its second) once another one is loaded. */
+let startSeek: AbortController | null = null;
+
 /** Loads the queue's track `index` into the active element. */
 export function loadTrack(index: number, opts: { offset?: number; format?: StreamFormat; keepSession?: boolean; autoplay?: boolean } = {}) {
   const els = ensureElements();
@@ -130,7 +133,11 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
     completed: false,
     heardSec: keep ? rt.cur!.heardSec : 0,
     lastTime: null,
+    startAt: offset,
   };
+  const { cur } = rt;
+  startSeek?.abort();
+  const wait = startSeek = new AbortController();
   clearHandoff();
   endRamp();
   const nextIdx = nextPlayable(s.queue!.tracks, index);
@@ -153,11 +160,11 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
   djLevels();
   djGesture();
   assignSrc(a, track.localTrackId, format, offset, () => {
-    if (format === 'original' && offset > 0) {
-      const seekTo = offset;
-      a.addEventListener('loadedmetadata', () => { try { a.currentTime = seekTo; } catch { /* not seekable yet */ } }, { once: true });
+    if (format === 'original' && cur.startAt) {
+      a.addEventListener('loadedmetadata', () => { try { a.currentTime = cur.startAt ?? 0; } catch { /* not seekable yet */ } }, { once: true, signal: wait.signal });
     }
-    if (opts.autoplay === false) set({ status: 'paused' });
+    // paused while its link was fetched: it stays so
+    if (opts.autoplay === false || get().status === 'paused') set({ status: 'paused' });
     else startPlayback(a);
   });
 }

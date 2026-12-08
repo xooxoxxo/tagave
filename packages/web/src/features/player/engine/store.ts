@@ -178,6 +178,8 @@ export interface CurrentPlayback {
   completed: boolean;
   heardSec: number;
   lastTime: number | null;
+  /** the second an original file starts at once its metadata is in (a seek before that moves it) */
+  startAt?: number;
 }
 
 export interface PreloadedTrack {
@@ -247,6 +249,8 @@ export const rt = {
   generation: 0,
   /** plays started on this device (a button that played something here, or a claim sent): a handoff being read gives way to a newer one */
   plays: 0,
+  /** handoffs received: only the newest one loads its queue */
+  handoffs: 0,
   lastPositionState: 0,
   handoffTimer: null as ReturnType<typeof setTimeout> | null,
   deckOwner: null as DeckOwner | null,

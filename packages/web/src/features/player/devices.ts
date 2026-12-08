@@ -184,12 +184,34 @@ function mirror() {
 
 // ---- commands for this device ----
 
-function execute(c: PlayerCommandEvent) {
+/** the newest handoff, while its queue is read */
+let handoff: Promise<void> | null = null;
+/** the commands that came after it: for its queue, so they wait for it */
+let waiting: PlayerCommandEvent[] = [];
+
+export function execute(c: PlayerCommandEvent) {
   if (c.action === 'transfer') {
     // a page in the background starts nothing by itself: it waits for a tap
     const hidden = globalThis.document?.visibilityState === 'hidden';
-    void takeOver(c.index ?? 0, c.value ?? 0, { autoplay: !hidden, revision: c.revision }).then(() => sendState());
+    // the keys were for the queue this one replaces; the volume is the device's
+    waiting = waiting.filter((w) => w.action === 'volume');
+    const mine = takeOver(c.index ?? 0, c.value ?? 0, { autoplay: !hidden, revision: c.revision }).catch(() => undefined);
+    handoff = mine;
+    void mine.then(() => {
+      if (handoff !== mine) return;
+      const late = waiting;
+      handoff = null;
+      waiting = [];
+      // nothing was handed over after all (another device plays, or the queue could not be read): not for an old queue resting here
+      if (playsHere()) late.forEach(execute);
+      sendState();
+    });
     return;
+  }
+  if (handoff) {
+    waiting.push(c);
+    // Pause also stops what still plays here, now
+    if (c.action !== 'pause') return;
   }
   // a command for a device that does not play (it moved on meanwhile) would only bounce back
   if (isRemote()) return;

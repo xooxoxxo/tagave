@@ -129,16 +129,19 @@ export function asCommand(run: () => void): void {
  *
  * With `revision` (the server's handoff) the queue already names this device:
  * it saves on that revision and claims nothing. When another device played
- * since, or this one did, the handoff is superseded and changes nothing.
+ * since, or this one did, the handoff is superseded and changes nothing. So
+ * is any handoff once a newer one arrived, whichever queue is read first.
  */
 export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<void> {
   const { revision } = opts;
   const { plays } = rt;
+  const turn = ++rt.handoffs;
   // this device's own claim first, so its revision is known
   if (revision !== undefined && rt.claiming) await rt.claiming;
   if (revision === undefined) leaveRemote();
   let view: QueueStateView | null = null;
   try { view = await api.get<QueueStateView>('/me/player/queue'); } catch { /* the copy here, then */ }
+  if (rt.handoffs !== turn) return;
   let at = { index, positionSec };
   if (revision !== undefined) {
     // unread, the copy here is not the queue handed over

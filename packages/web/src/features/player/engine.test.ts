@@ -518,6 +518,142 @@ describe('another device plays (play in one place)', () => {
       expect(await during({}, () => { engine.enterDecks(owner(true) as never); engine.playAt(0); })).toEqual(['a', 'b']);
     });
 
+    /** Two-track queues read with the answers held back: `reads[n](view)` answers the nth read. */
+    async function heldReads() {
+      const engine = await boot();
+      const { execute } = await import('./devices');
+      const reads: Array<(body: unknown) => void> = [];
+      fetchMock.mockImplementation(async (url, init) => {
+        if ((init?.method ?? 'GET') !== 'GET' || !String(url).endsWith('/me/player/queue')) return answer({ revision: 1, updatedAt: 'now' });
+        return new Promise<Response>((r) => { reads.push((body) => r(answer(body))); });
+      });
+      const to = (action: string, opts: object = {}) => execute({ to: engine.deviceId(), from: null, action, value: null, index: null, ...opts } as never);
+      const handed = (revision: number, ids: string[], patch: object = {}) =>
+        view({ items: ids.map((id) => ({ ...track(id), origin: 'context' })), deviceId: engine.deviceId(), revision, index: 0, ...patch });
+      const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
+      const state = () => engine.usePlayerStore.getState();
+      const playing = () => state().queue?.tracks[state().index]?.localTrackId;
+      return { engine, reads, to, handed, settle, state, playing };
+    }
+    const original = fetchMock.getMockImplementation()!;
+    afterEach(() => { fetchMock.mockImplementation(original); });
+
+    it('two handoffs whose reads finish in reverse: the newer one plays on', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('transfer', { index: 0, value: 20, revision: 8 });
+      await settle();
+      reads[1]!(handed(8, ['c', 'd']));
+      await settle();
+      expect(playing()).toBe('c');
+      const { src } = (engine.mediaElements() as unknown as FakeAudio[])[0]!;
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('c');
+      expect((engine.mediaElements() as unknown as FakeAudio[])[0]!.src).toBe(src);
+      expect(engine.queueRevision()).toBe(8);
+    });
+
+    it('commands that arrive while the queue is read are applied once it is loaded, in order', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      // it shows the device that played until then
+      const sent: string[] = [];
+      engine.setRemoteControl({ send: (action) => sent.push(action) }, 'phone-tab-1');
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      to('next');
+      to('previous');
+      to('volume', { value: 0.4 });
+      to('pause');
+      await settle();
+      expect(playing()).toBeUndefined();
+      reads[0]!(handed(7, ['a', 'b', 'c']));
+      await settle();
+      expect(playing()).toBe('b');
+      expect(state()).toMatchObject({ status: 'paused', volume: 0.4 });
+      expect(sent).toEqual([]);
+      const [a] = engine.mediaElements() as unknown as [FakeAudio];
+      expect(a.paused).toBe(true);
+      // the next command is not held
+      to('next');
+      expect(playing()).toBe('c');
+    });
+
+    it('a Next or Seek applied right after the load is not undone by the place handed over', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      const started = () => {
+        const [a] = engine.mediaElements() as unknown as [FakeAudio];
+        a.dispatchEvent(new Event('loadedmetadata'));
+        return a.currentTime;
+      };
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(started()).toBe(20);
+      to('transfer', { index: 0, value: 20, revision: 8 });
+      to('seek', { value: 50 });
+      await settle();
+      reads[1]!(handed(8, ['a', 'b']));
+      await settle();
+      expect(started()).toBe(50);
+      to('transfer', { index: 0, value: 20, revision: 9 });
+      to('next');
+      await settle();
+      (engine.mediaElements() as unknown as FakeAudio[])[0]!.currentTime = 0;
+      reads[2]!(handed(9, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('b');
+      expect(started()).toBe(0);
+      // the DJ view opened before the metadata is in: the decks take the track, still from its place
+      to('transfer', { index: 0, value: 20, revision: 10 });
+      await settle();
+      reads[3]!(handed(10, ['a', 'b']));
+      await settle();
+      engine.enterDecks({ event() {}, leave() { engine.leaveDecks(this as never, { deck: 0, session: null, rampSec: 8 }); } } as never);
+      expect(started()).toBe(20);
+    });
+
+    it('a newer handoff drops the keys meant for the older one, not the volume; one that loads nothing drops them too', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      to('volume', { value: 0.4 });
+      to('transfer', { index: 0, value: 20, revision: 8 });
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBeUndefined();
+      reads[1]!(handed(8, ['c', 'd']));
+      await settle();
+      expect(playing()).toBe('c');
+      expect(state().volume).toBe(0.4);
+      // another device plays by the time it is read, and this one has only its old queue, paused
+      engine.stop();
+      engine.usePlayerStore.setState({ queue: queue(['x', 'y']), index: 0, queueId: 'q1', status: 'paused' });
+      to('transfer', { index: 0, value: 20, revision: 9 });
+      to('next');
+      await settle();
+      reads[2]!(handed(10, ['a', 'b'], { deviceId: 'mac-tab-00001' }));
+      await settle();
+      expect(playing()).toBe('x');
+      expect(engine.playsHere()).toBe(false);
+    });
+
+    it('Pause stops what still plays here at once, and the queue handed over once it is loaded', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      const { a } = await playToNearEnd(engine, ['x', 'y']);
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('pause');
+      expect(a.paused).toBe(true);
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('a');
+      expect(state().status).toBe('paused');
+      expect(a.paused).toBe(true);
+    });
+
     it('without a revision (an older tab sent it) it claims, as before', async () => {
       const engine = await boot();
       fetchMock.mockClear();

@@ -339,6 +339,7 @@ export function seek(sec: number) {
     return;
   }
   if (plan.kind === 'native') {
+    rt.cur.startAt = plan.time;
     try { a.currentTime = plan.time; } catch { /* not seekable yet */ }
     set({ position: plan.time });
   } else {
