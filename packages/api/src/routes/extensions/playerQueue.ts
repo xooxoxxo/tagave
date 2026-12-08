@@ -47,7 +47,7 @@ async function boss() {
 }
 
 /** The player's own failures, as the album queue reports them. */
-async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+export async function guarded<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {

@@ -15,6 +15,7 @@ import { createOidcSettingsRoutes } from './oidc.js';
 import { createSearchRoutes } from './search.js';
 import { createStorageRoutes } from './storage.js';
 import { createSystemRoutes } from './system.js';
+import { createTerminalRoutes } from './terminals.js';
 import { createUpdateRoutes } from './updates.js';
 import { createUpdaterInternalRoutes, createUpdaterRoutes } from './updater.js';
 import { createUserPrefsRoutes } from './userPrefs.js';
@@ -74,4 +75,6 @@ export function registerCoreRoutes(instance: FastifyInstance, deps: CoreRouteDep
   instance.register(createFacetRoutes, { prefix: '/api/v1' });
   // Each person's own preferences that follow them between devices (the colour theme)
   instance.register(createUserPrefsRoutes, { prefix: '/api/v1' });
+  // Each person's terminals (the tagave CLI): list them, sign one out
+  instance.register(createTerminalRoutes, { prefix: '/api/v1' });
 }

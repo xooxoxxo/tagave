@@ -15,6 +15,7 @@ import { AccountView } from '../features/settings/SettingsAccountPage';
 import { SecurityView } from '../features/settings/SettingsSecurityPage';
 import { OidcLinkRow } from '../features/settings/users/OidcLinkSection';
 import type { SecurityStatus } from '../features/settings/securityModel';
+import { TERMINALS_KEY } from '../features/settings/useSecurity';
 import { ListeningSettingsView } from '../features/settings/SettingsListeningPage';
 import { PlayerServerRow } from '../features/settings/SettingsPage';
 import { SettingsShell } from './SettingsShell';
@@ -90,7 +91,12 @@ const protectedAccount = security({
 
 /** Account & security: merged Profile (+ Authentik) and Sign-in protection groups. */
 function Account({ draft = 'Robin', status = protectedAccount, securityOnly = false }: { draft?: string; status?: SecurityStatus; securityOnly?: boolean }) {
-  const [client] = useState(() => new QueryClient());
+  const [client] = useState(() => {
+    // no terminals signed in: the Trusted devices group as before; nothing fetched
+    const c = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    c.setQueryData(TERMINALS_KEY, []);
+    return c;
+  });
   const [name, setName] = useState(draft);
   return <QueryClientProvider client={client}>
     {!securityOnly && (

@@ -46,3 +46,16 @@ export const sessionUserSchema = z.object({
 }).strict();
 
 export type SessionUser = z.infer<typeof sessionUserSchema>;
+
+/**
+ * A terminal signed in to the caller's account (GET /api/v1/me/terminals).
+ * lastSeenAt is when the session last moved (its sign-in, or the daily slide
+ * of its end); current marks the terminal making the request.
+ */
+export interface TerminalSessionView {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastSeenAt: string;
+  current: boolean;
+}

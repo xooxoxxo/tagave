@@ -8,10 +8,10 @@
  * Limited per client address, since the routes need no session.
  */
 import type { FastifyInstance } from 'fastify';
-import { APIError, fromNodeHeaders } from '@tagave/auth';
+import { APIError } from '@tagave/auth';
 import { acceptInviteSchema, type InviteLookup } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { forwardSetCookies, getAuthHandle, toSessionUser } from '../../middleware/auth.js';
+import { authRequestHeaders, forwardSetCookies, getAuthHandle, toSessionUser } from '../../middleware/auth.js';
 import { RateLimiter } from '../../lib/rateLimit.js';
 import { claimLink, findOpenLink, releaseLink } from '../../lib/users.js';
 
@@ -68,7 +68,7 @@ export async function createInviteRoutes(fastify: FastifyInstance) {
         if (taken) throw new ApiError(409, 'Conflict', 'An account with this email address exists already. Sign in instead.');
         const res = await auth.api.createInvitedUser({
           body: { email: link.email, password: parsed.data.password, name, role: link.role, signIn: true },
-          headers: fromNodeHeaders(request.headers),
+          headers: authRequestHeaders(request),
           returnHeaders: true,
         });
         forwardSetCookies(reply, res.headers);
@@ -77,7 +77,7 @@ export async function createInviteRoutes(fastify: FastifyInstance) {
       }
       const res = await auth.api.setPasswordAndSignIn({
         body: { userId: link.userId!, password: parsed.data.password, clearSecondFactors: link.clearSecondFactors },
-        headers: fromNodeHeaders(request.headers),
+        headers: authRequestHeaders(request),
         returnHeaders: true,
       });
       if (parsed.data.name) {

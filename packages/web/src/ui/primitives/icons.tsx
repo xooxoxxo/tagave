@@ -316,6 +316,11 @@ export function DevicesIcon() {
   return <svg {...LINE}><rect x="3.5" y="3.5" width="10" height="17" rx="2" /><circle cx="8.5" cy="14" r="2.6" /><path d="M8.5 7.5h.01" strokeWidth="2.4" /><rect x="16" y="8.5" width="4.5" height="12" rx="1.4" /><path d="M18.25 18h.01" strokeWidth="2.2" /></svg>;
 }
 
+/** A prompt (>_) in a rounded screen: a terminal (the tagave CLI). */
+export function TerminalIcon() {
+  return <svg {...LINE}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M7.5 9.5l3 2.5-3 2.5" /><path d="M12.5 15h4" /></svg>;
+}
+
 /* The DJ view (2026-11-05). */
 
 /** Two channel faders over a crossfader: the DJ view. */

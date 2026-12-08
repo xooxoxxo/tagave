@@ -16,7 +16,7 @@ class PlayerPresence extends Presence {
 }
 
 const state = (deviceId: string, patch: Partial<PlayerDeviceState> = {}): PlayerDeviceState => ({
-  deviceId, name: `Chrome on ${deviceId}`, track: null, index: -1, positionMs: 0, playing: false, blocked: false, volume: 1, hidden: false, casting: null, ...patch,
+  deviceId, name: `Chrome on ${deviceId}`, track: null, index: -1, positionMs: 0, playing: false, blocked: false, volume: 1, hidden: false, casting: null, kind: 'browser', ...patch,
 });
 
 function listen(p: PlayerPresence, userId: string) {

@@ -5,7 +5,7 @@
  */
 import type { QueueStateView } from '@tagave/shared';
 import { api } from '../../../lib/api/api';
-import { randomId } from '../deviceIdentity';
+import { deviceId, randomId } from '../deviceIdentity';
 import { setPlaybackState } from './mediaSession';
 import { adopt, persistNow, unload } from './queueSync';
 import { get, rt, set, type PlayerState, type PlayerStatus, type QueueEntry, type RemoteControl, type RemoteState } from './store';
@@ -51,6 +51,11 @@ export function isRemote(): boolean {
 /** Whether this device plays the queue, or has audio of its own loaded (it pressed play since it last followed another). */
 export function playsHere(): boolean {
   return rt.claimed || rt.cur !== null;
+}
+
+/** How many plays were started on this device (a newer one ends a handoff being read). */
+export function playsStarted(): number {
+  return rt.plays;
 }
 
 /** The queue revision this device has (0: none). */
@@ -114,30 +119,64 @@ export function restAt(m: RemoteState) {
   setPlaybackState('paused');
 }
 
+/** Runs another device's command: not a play pressed here (rt.plays), so a handoff being read stands. */
+export function asCommand(run: () => void): void {
+  const { plays } = rt;
+  run();
+  rt.plays = plays;
+}
+
 /**
  * Playback was handed here (another device chose this one): the queue as it
  * is now, from the entry and second it was at, playing. This device plays
  * from now on, even when the browser waits for a tap first ("Tap to play
  * here").
+ *
+ * With `revision` (the server's handoff) the queue already names this device:
+ * it saves on that revision and claims nothing. When another device played
+ * since, or this one did, the handoff is superseded and changes nothing. So
+ * is any handoff once a newer one arrived, whichever queue is read first.
+ *
+ * Resolves to whether this device has the queue handed over (or one handed
+ * over later), and no play pressed here came in between.
  */
-export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean } = {}): Promise<void> {
-  leaveRemote();
+export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<boolean> {
+  const { revision } = opts;
+  const { plays } = rt;
+  const turn = ++rt.handoffs;
+  // this device's own claim first, so its revision is known
+  if (revision !== undefined && rt.claiming) await rt.claiming;
+  if (revision === undefined) leaveRemote();
   let view: QueueStateView | null = null;
   try { view = await api.get<QueueStateView>('/me/player/queue'); } catch { /* the copy here, then */ }
+  if (rt.handoffs !== turn) return false;
+  let at = { index, positionSec };
+  if (revision !== undefined) {
+    // unread, the copy here is not the queue handed over
+    if (!view || view.deviceId !== deviceId()) return false;
+    if (view.revision !== revision && rt.claimed && rt.revision === view.revision) return rt.plays === plays;
+    // a play pressed here while the queue was read is the newer one
+    if (rt.plays !== plays) return false;
+    // the place as the server resolves it now: tracks may have left since the command
+    at = { index: view.index, positionSec: view.positionMs / 1000 };
+    leaveRemote();
+  }
   if (view) {
     rt.claimed = false;
     unload();
     adopt(view);
   }
   const tracks = get().queue?.tracks ?? [];
-  if (tracks.length === 0) return;
-  const i = Math.min(Math.max(index, 0), tracks.length - 1);
+  if (tracks.length === 0) return false;
+  const i = Math.min(Math.max(at.index, 0), tracks.length - 1);
   if (!get().queueId) set({ queueId: randomId() });
   const autoplay = opts.autoplay !== false;
-  loadTrack(i, { offset: positionSec, autoplay });
+  loadTrack(i, { offset: at.positionSec, autoplay });
   if (!autoplay) set({ needsTap: true });
   rt.claimed = true;
-  void persistNow({ mode: 'play' });
+  // a save is refused (409) once another device plays, and this one then goes quiet
+  void persistNow({ mode: revision === undefined ? 'play' : 'save' });
+  return true;
 }
 
 /**
