@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use crate::term::{Home, hold, sign_in, stub};
 use crate::*;
 
-const UNCONFIRMED: &str = "Server sign-out not confirmed: Settings › Security › Terminals\n";
+const UNCONFIRMED: &str =
+    "Server sign-out not confirmed: Settings › Account & security › Trusted devices\n";
 
 async fn served() -> (Fake, String, Home) {
     let fake = Fake::default();

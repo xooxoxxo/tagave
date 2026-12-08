@@ -18,7 +18,8 @@ use tokio::task::JoinSet;
 /// How long the server may take to say who this is, or to sign this terminal
 /// out.
 const ANSWER: Duration = Duration::from_secs(10);
-const UNCONFIRMED: &str = "Server sign-out not confirmed: Settings › Security › Terminals";
+const UNCONFIRMED: &str =
+    "Server sign-out not confirmed: Settings › Account & security › Trusted devices";
 /// Black on white, whatever the terminal's colours: not every camera reads a
 /// code in reverse.
 const PAPER: &str = "\x1b[38;5;16;48;5;231m";
@@ -94,6 +95,15 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     ));
     if storage == Storage::File {
         out::line("Credentials: ~/.config/tagave/credentials");
+    }
+    // nobody uses the sign-in from before now, and it would stay valid
+    let token = |creds: &Creds| creds.token.as_ref().map(|token| token.expose().to_owned());
+    if stored.token.is_some() && token(&stored) != token(&creds) {
+        let old = Creds {
+            token: stored.token,
+            access: creds.access,
+        };
+        rt.block_on(sign_out(&tagave_api::Client::new(server, old)));
     }
     Ok(())
 }

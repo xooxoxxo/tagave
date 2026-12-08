@@ -41,6 +41,27 @@ async fn a_new_terminal() {
     assert!(again.out.starts_with(CODE), "{again:?}");
 }
 
+/// The server lists each sign-in, and each one works until it is signed out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_sign_in_ends_the_old_one() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(Some(&server));
+    let ended = || {
+        let calls = &fake.world().calls;
+        let ended = |path: &str| path.ends_with("/me/terminals/current");
+        calls.iter().filter(|(path, _)| ended(path)).count()
+    };
+    let old = json!({ server.trim_end_matches('/'): { "token": "old.sig" } });
+    std::fs::write(home.paths().creds, old.to_string()).unwrap();
+    assert_eq!(home.run(&["login"]).await.code, 0);
+    assert_eq!(ended(), 1);
+    assert_eq!(fake.world().sign_outs, 0, "with the old token");
+    // the same token again is the one in use
+    assert_eq!(home.run(&["login"]).await.code, 0);
+    assert_eq!(ended(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_access_secret_is_typed() {
     const SECRET: &str = "s3cret-Value";
