@@ -1101,6 +1101,54 @@ describe('tunnel turn on', () => {
       expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
     });
 
+    // Review r4: the tunnel id says which tunnel, not whether the saved token still works.
+    it.each([
+      ['never connects', { checkReady: false }, /^the saved token did not connect to Cloudflare: a wrong token, or outbound connections blocked\. Use Replace token\. Its log: .*Invalid tunnel secret" \*\*\*/],
+      ['is refused', { checkReady: false, checkExited: true }, /^the saved token did not connect to Cloudflare: the check connector stopped\. Use Replace token\. Its log: /],
+    ])('change address, the saved token %s: failed, nothing changed, the serving connector and the token file untouched', async (_, o, why) => {
+      for (const rootless of [false, true]) {
+        const before = await stat(tokenPath());
+        chowns = [];
+        const fake = fakeDocker({ ...o, rootless, logToken: OLD_TOKEN });
+        const run = await turnOn(fake, { token: null, publicUrl: 'https://new.example.com' });
+        expect(run).toMatchObject({ status: 'failed', leftChanged: false });
+        expect(run.reason).toMatch(why);
+        expect(run.reason).toMatch(/Nothing was changed\.$/);
+        expect(fake.checkFiles).toEqual([`${OLD_TOKEN}\n`]);
+        expect(fake.named()).toBeNull();
+        expect(fake.lines().filter((l) => /^compose (--profile tunnel )?(up|rm|stop) /.test(l))).toEqual([]);
+        // a copy is proved, as the user cloudflared will run as: the saved file keeps its owner and mode throughout
+        expect(chowns).toEqual(rootless ? [] : [['secrets/.tunnel-token.new', 65532, 65532]]);
+        const after = await stat(tokenPath());
+        expect([after.ino, after.ctimeMs, after.mode]).toEqual([before.ino, before.ctimeMs, before.mode]);
+        expect(await readdir(join(dir, 'secrets'))).toEqual(['tunnel-token']);
+        expect(await env()).toBe(ENV_ON);
+        expect(JSON.stringify([run, saved, fake.calls])).not.toContain(OLD_TOKEN);
+      }
+    });
+
+    it('change address: the saved token is proved, its copy deleted, then the file handed over and cloudflared recreated; a later failure hands it back', async () => {
+      for (const [o, status] of [[{}, 'succeeded'], [{ proof: 4 }, 'rolled_back']] as const) {
+        const { uid, gid } = await stat(tokenPath());
+        chowns = [];
+        const fake = fakeDocker(o);
+        expect((await turnOn(fake, { token: null, publicUrl: 'https://new.example.com' })).status).toBe(status);
+        expect(chowns).toEqual([['secrets/.tunnel-token.new', 65532, 65532], ['secrets/tunnel-token', 65532, 65532], ...(status === 'rolled_back' ? [['secrets/tunnel-token', uid, gid]] : [])]);
+        const l = fake.lines();
+        expect(l.indexOf('rm -f t1-tunnel-check')).toBeGreaterThan(l.findIndex((x) => x.startsWith('run -d')));
+        expect(l.indexOf('compose --profile tunnel up -d --no-deps --force-recreate tunnel')).toBeGreaterThan(l.indexOf('rm -f t1-tunnel-check'));
+        expect(await readdir(join(dir, 'secrets'))).toEqual(['tunnel-token']);
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
+        await writeFile(join(dir, '.env'), ENV_ON);
+      }
+    });
+
+    it('a saved token is not proved when cloudflared does not run: nothing serves that a bad one could take down', async () => {
+      const fake = fakeDocker({ running: ['app', 'player'] });
+      expect((await turnOn(fake, { token: null })).status).toBe('succeeded');
+      expect(fake.checkFiles).toEqual([]);
+    });
+
     it('change address, no token: token file untouched, old https address kept in ALLOWED_ORIGINS', async () => {
       const fake = fakeDocker();
       const before = await stat(tokenPath());

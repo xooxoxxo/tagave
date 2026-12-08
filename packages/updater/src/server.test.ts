@@ -2195,12 +2195,15 @@ describe('updater HTTP API', () => {
         for (const runs of [true, false]) {
           if (swapped) await swappedFiles();
           else await withToken();
+          // the check connector's file: a pasted token, or a copy of the saved one (Change address)
+          if (!swapped) await writeFile(join(dir, 'secrets', '.tunnel-token.new'), `${runs ? NEW_TOKEN : TOKEN}\n`);
           tunnelCalls = [];
           checkLabel = swapped ? null : 'tagave';
           const s = await loadWith(atStep(tunnelRun(), 'connect'), onSnap({ done, lastStep: done.at(-1) }), ENV_ON, ps('app', 'player', ...(runs ? ['tunnel'] : [])));
           await s.idle();
           expect(tunnelCalls.map((c) => c.join(' '))).toEqual([...(swapped ? [] : ['rm -f tagave-tunnel-check']), ...(runs ? [] : ['compose --profile tunnel up -d --no-deps tunnel'])]);
           expect(await readFile(tokenPath(), 'utf8')).toBe(`${swapped ? NEW_TOKEN : TOKEN}\n`);
+          expect(await readdir(join(dir, 'secrets'))).toEqual(['tunnel-token']);
           expect(await readRun()).toMatchObject({ status: 'rolled_back', leftChanged: swapped, reason: runs ? reason : reason.replace(' To use it, run docker compose up -d --force-recreate tunnel in the install folder.', '') });
         }
       });
