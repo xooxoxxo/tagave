@@ -1,0 +1,55 @@
+name: CLI publish
+
+# Publishes the draft release that cli-release.yml made, without building
+# anything, and puts its formula into the Homebrew tap. Started by hand from
+# main, with the exact tag typed in.
+#
+# The release is published as a pre-release: GitHub then never shows it as the
+# repository's latest release, which install-tagave.sh reads for the server.
+#
+# If the tap step fails, run it again with the same tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to publish, for example cli-v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'xooxoxxo/tagave' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Before anything is public.
+      - name: Homebrew tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: node scripts/cli/release.mjs tap-check
+
+      - name: Check and publish the draft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/cli/release.mjs publish "$TAG" release
+
+      - name: Update the tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: node scripts/cli/release.mjs tap "$TAG" release

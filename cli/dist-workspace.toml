@@ -1,0 +1,32 @@
+[workspace]
+members = ["cargo:."]
+
+# dist makes the archives, the installer and the Homebrew formula. The
+# workflows are written by hand (.github/workflows/cli-release.yml and
+# cli-publish.yml), so there is no `ci` here and `dist generate` is not used.
+[dist]
+# Released 2026-11-02. scripts/cli/get-tool.sh has its checksums.
+cargo-dist-version = "0.34.0"
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+]
+hosting = "github"
+installers = ["shell", "homebrew"]
+tap = "xooxoxxo/homebrew-tap"
+formula = "tagave"
+install-path = "~/.local/bin"
+install-success-msg = "tagave is installed"
+install-updater = false
+unix-archive = ".tar.xz"
+checksum = "sha256"
+source-tarball = false
+auto-includes = false
+# target/licenses is made by scripts/cli/licenses.sh before the build.
+include = ["../LICENSE", "README.md", "target/licenses"]
+
+# The oldest glibc the Linux builds run on: the one of the ubuntu-22.04 runner.
+[dist.min-glibc-version]
+"*" = "2.35"

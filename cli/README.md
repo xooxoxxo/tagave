@@ -1,7 +1,5 @@
 # tagave CLI
 
-The tagave CLI ships with its first release.
-
 Play music from your tagave server in a terminal.
 
 ## Install
@@ -12,11 +10,23 @@ Homebrew (macOS, Linux):
 brew install xooxoxxo/tap/tagave
 ```
 
-Installer script (macOS 14.2+, Linux glibc):
+Installer script, to `~/.local/bin`:
 
 ```sh
-curl -fsSL https://github.com/xooxoxxo/tagave/releases/latest/download/tagave-installer.sh | sh
+curl -fsSL https://github.com/xooxoxxo/tagave/releases/download/cli-v0.1.0/tagave-installer.sh | sh
 ```
+
+macOS: 14.2 or later.
+
+Linux: glibc 2.35 or later (Debian 12, Ubuntu 22.04) and ALSA's `libasound.so.2`:
+
+| System | Package |
+|---|---|
+| Debian 13, Ubuntu 24.04 and later | `libasound2t64` |
+| Debian 12, Ubuntu 22.04, openSUSE | `libasound2` |
+| Fedora, Arch | `alsa-lib` |
+
+Homebrew installs `alsa-lib` itself.
 
 ## Sign in
 

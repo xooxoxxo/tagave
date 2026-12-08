@@ -16,6 +16,12 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/xooxoxxo/tagave"
 publish = false
 
+# What dist builds releases with. Panics must unwind, and debug assertions
+# stay off.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+
 # Every version here was at least 5 days old on crates.io when chosen
 # (scripts/cli/crate-age-check.mjs checks the whole Cargo.lock in CI).
 [workspace.dependencies]

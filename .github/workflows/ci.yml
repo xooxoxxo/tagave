@@ -846,6 +846,10 @@ jobs:
         if: steps.changes.outputs.cli != 'false'
         run: node --test 'scripts/cli/*.test.mjs'
 
+      - name: shellcheck
+        if: steps.changes.outputs.cli != 'false'
+        run: shellcheck scripts/cli/*.sh
+
       # cpal links against ALSA on Linux.
       - name: ALSA headers
         if: steps.changes.outputs.cli != 'false'
