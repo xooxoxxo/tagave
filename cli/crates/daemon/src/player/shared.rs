@@ -19,7 +19,7 @@ use tagave_api::{
 use tagave_proto::{DeviceRef, ErrorBody, PlayState, Status, TrackReason, TrackView};
 
 use super::Player;
-use super::claim::{Claim, Known, Stage, ids};
+use super::claim::{Claim, Known, ids};
 use super::decks::Voice;
 use super::edits::Change;
 use crate::queue::{Queue, view};
@@ -114,8 +114,7 @@ pub(super) struct Shared {
     pub known: Option<Known>,
     /// The revision of the last play here.
     pub played: u64,
-    /// What another device wrote while a claim was on its way. The answer to
-    /// the claim tells which came last.
+    /// Another device's play that was heard of since the claim.
     pub meanwhile: Option<u64>,
     /// The copy here is older than this revision.
     pub read: Option<u64>,
@@ -432,7 +431,7 @@ impl Player {
                         self.shared.reached(revision);
                         self.note_known(self.me());
                         if let Some(claim) = &mut self.shared.claim {
-                            claim.heard = revision;
+                            claim.saved(revision);
                         }
                     }
                     self.shared.saved = moved;
@@ -528,11 +527,7 @@ impl Player {
             s.played = 0;
             s.active = None;
             s.known = None;
-            s.meanwhile = None;
-            match &mut s.claim {
-                Some(claim) if claim.stage != Stage::Doubt => claim.cleared = true,
-                claim => *claim = None,
-            }
+            s.claim_cleared();
             s.read_after(ANY);
             return;
         };
@@ -545,17 +540,14 @@ impl Player {
             });
         }
         if let Some(claim) = &mut s.claim {
-            if event.mode != QueueChange::Play && revision == claim.heard + 1 {
-                claim.heard = revision;
+            if event.mode != QueueChange::Play {
+                claim.note(revision);
             }
             match event.mode {
                 QueueChange::Play if mine => {
                     s.meanwhile = s.meanwhile.filter(|other| *other > revision);
                 }
-                QueueChange::Play if matches!(claim.stage, Stage::Held | Stage::Doubt) => {
-                    self.taken_meanwhile(revision);
-                }
-                QueueChange::Play => s.meanwhile = Some(revision),
+                QueueChange::Play => s.claim_heard(revision),
                 // once the claim is through, unless that is the newer write
                 QueueChange::Edit if mine => s.read_after(revision),
                 _ => {}

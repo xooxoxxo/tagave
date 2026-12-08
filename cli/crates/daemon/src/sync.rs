@@ -46,6 +46,17 @@ struct Away {
     why: ErrorBody,
 }
 
+/// Whether this is a play or a handoff other than the one that failed. Reading
+/// the queue for a play and sending it belong together.
+fn is_new(failed: Wants, wants: Wants) -> bool {
+    use Wants::{Check, Claim, TakeOver};
+    match (failed, wants) {
+        (Claim(old) | Check(old), Claim(n) | Check(n)) => old != n,
+        (_, Claim(_) | Check(_) | TakeOver(_)) => failed != wants,
+        _ => false,
+    }
+}
+
 impl Devices {
     /// Ends with an error that trying again does not fix.
     pub async fn sync(
@@ -73,9 +84,7 @@ impl Devices {
                     None
                 }
                 // a new play or handoff does not wait for an old failure
-                (Some(away), Wants::Claim(_) | Wants::TakeOver(_)) if away.step != wants => {
-                    Some(now)
-                }
+                (Some(away), _) if is_new(away.step, wants) => Some(now),
                 (Some(away), _) => Some(away.at),
                 (None, Wants::Save) => Some(*save_at.get_or_insert(now + self.tuning.save)),
                 (None, _) => Some(now),
@@ -359,5 +368,31 @@ impl Devices {
         }
         let why = "The queue changed on another device";
         Ok(Err(ErrorBody::new(ErrorCode::Busy, why)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Wants, is_new};
+
+    #[test]
+    fn only_a_new_play_or_handoff_skips_a_back_off() {
+        use Wants::{Check, Claim, Read, Save, TakeOver};
+        for (failed, wants, skips) in [
+            (Save, Check(1), true),
+            (Save, Claim(1), true),
+            (Read(1), Check(1), true),
+            (Check(1), Check(1), false),
+            (Claim(1), Check(1), false),
+            (Check(1), Claim(1), false),
+            (Check(1), Check(2), true),
+            (Claim(1), Claim(2), true),
+            (Claim(1), TakeOver(1), true),
+            (TakeOver(1), TakeOver(1), false),
+            (Claim(1), Save, false),
+            (Save, Read(1), false),
+        ] {
+            assert_eq!(is_new(failed, wants), skips, "{failed:?} {wants:?}");
+        }
     }
 }

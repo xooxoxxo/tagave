@@ -1,8 +1,32 @@
 //! A play here, until the server has it.
 //!
-//! One that could not be sent is not simply sent again: meanwhile the person
-//! may have played something elsewhere. The queue is read first, and what
-//! another device wrote since the play stands.
+//! One rule: a play goes out at once, or the queue is read first and
+//! [`Claim::decide`] goes by who has it, its revision and its age. A play that
+//! goes on with the server's queue (`held`) is always read first, since another
+//! device may have edited that queue unnoticed.
+//!
+//! | event                     | `Ready`            | `Sent`             | `Check`            |
+//! |---------------------------|--------------------|--------------------|--------------------|
+//! | pause, next               | goes on            | goes on            | goes on (1)        |
+//! | play from paused, album   | a new claim        | a new claim        | a new claim        |
+//! | edit here                 | after the claim    | after the claim    | after the claim    |
+//! | another device's edit     | noted              | noted              | noted              |
+//! | its save                  | noted              | noted              | noted              |
+//! | its play, heard           | `Check` at once    | the answer tells   | read again at once |
+//! | its play, unheard         | written over       | written over       | `decide`           |
+//! | transfer, server handoff  | dropped            | goes before it (2) | dropped            |
+//! | clear                     | sent within 1 s    | a read tells       | dropped            |
+//! | sign-out                  | dropped            | dropped            | dropped            |
+//! | failed write, lost answer | -                  | `Check`            | -                  |
+//! | refused write             | -                  | dropped            | -                  |
+//! | failed read               | -                  | -                  | tried again (3)    |
+//! | old back-off              | skipped            | -                  | skipped (4)        |
+//! | over 1 s, also asleep     | `Check`            | -                  | `decide` by age    |
+//!
+//! 1. Paused, it leaves another device's queue alone.
+//! 2. If the write fails, the claim is dropped.
+//! 3. After another device's play was heard, that one has the music.
+//! 4. Not after this claim's own failure.
 
 use std::time::Duration;
 
@@ -10,7 +34,7 @@ use tagave_api::{ActiveDevice, QueueContext, QueueState, QueueWrite, WriteMode};
 use tagave_proto::{PlayState, TrackReason};
 
 use super::Player;
-use super::shared::{ANY, NotDone, Wants};
+use super::shared::{ANY, NotDone, Shared, Wants};
 
 /// A play that waited this long to be sent is as doubtful as a failed one.
 const FRESH: Duration = Duration::from_secs(1);
@@ -34,23 +58,42 @@ impl Known {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Stage {
-    New,
-    /// This device had the queue already. Another one may have edited it
-    /// unnoticed, so it is read and not written over.
-    Held,
-    /// It failed, so the queue is read before it is sent again.
-    Doubt,
-    /// Nothing newer is on the server.
-    Checked,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// To be sent. Nothing newer was on the server at this time.
+    Ready(Duration),
+    Sent,
+    /// The queue is read first.
+    Check,
+}
+
+/// What a queue that was read means for the claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// The server has it already.
+    Confirm,
+    Send,
+    /// The queue is this device's, with changes: they are kept.
+    Merge,
+    /// The server's queue stands, and the music here stops.
+    Yield,
+}
+
+/// What is here when the queue was read.
+struct Here<'a> {
+    me: &'a str,
+    ids: &'a [String],
+    playing: bool,
+    /// Another device's play was heard since the one here.
+    heard: bool,
+    now: Duration,
 }
 
 pub(super) struct Claim {
+    /// Changes when a read under way is too old.
     n: u64,
-    pub stage: Stage,
-    /// When play was pressed, also counting sleep.
-    made: Duration,
+    stage: Stage,
+    /// When play was pressed. Times here count sleep.
     pressed: Duration,
     /// It goes on with the server's queue.
     held: bool,
@@ -58,18 +101,53 @@ pub(super) struct Claim {
     revision: u64,
     /// Up to this revision every later write was heard of, and none was a
     /// play.
-    pub heard: u64,
+    heard: u64,
     known: Option<Known>,
     /// The queue was cleared since.
-    pub cleared: bool,
+    cleared: bool,
 }
 
 impl Claim {
     pub fn wants(&self) -> Wants {
         match self.stage {
-            Stage::Held | Stage::Doubt => Wants::Check(self.n),
+            Stage::Check => Wants::Check(self.n),
             _ => Wants::Claim(self.n),
         }
+    }
+
+    /// Another write that is no play.
+    pub fn note(&mut self, revision: u64) {
+        if revision == self.heard + 1 {
+            self.heard = revision;
+        }
+    }
+
+    /// This device saved its place, so nothing else came before that.
+    pub fn saved(&mut self, revision: u64) {
+        self.heard = revision;
+    }
+
+    fn decide(&self, queue: &QueueState, theirs: &[String], here: &Here) -> Verdict {
+        let newer = self.is_newer_than(queue, theirs, here);
+        let fresh = here.now.saturating_sub(self.pressed) <= FRESH;
+        let send = match queue.device_id.as_deref() {
+            Some(id) if id == here.me => {
+                if theirs.is_empty() {
+                    return Verdict::Yield;
+                }
+                if theirs == here.ids {
+                    return Verdict::Confirm;
+                }
+                if self.held || !newer {
+                    return Verdict::Merge;
+                }
+                true
+            }
+            // paused here: the other device keeps its music
+            Some(_) => here.playing && (newer || (self.held && fresh && !here.heard)),
+            None => !self.cleared && (here.playing || self.revision == 0),
+        };
+        if send { Verdict::Send } else { Verdict::Yield }
     }
 
     /// Whether nobody played since the play here, as far as can be told. A
@@ -77,13 +155,91 @@ impl Claim {
     ///
     /// A known limit: the same device playing the same tracks again looks like
     /// a saved place, unless its play was heard of.
-    fn is_newer_than(&self, queue: &QueueState, ids: &[String], now: Duration) -> bool {
-        let since = now.saturating_sub(self.pressed).as_millis() as i64;
+    fn is_newer_than(&self, queue: &QueueState, theirs: &[String], here: &Here) -> bool {
+        let since = here.now.saturating_sub(self.pressed).as_millis() as i64;
+        let known = self.known.as_ref().filter(|_| !here.heard);
         queue.revision == self.revision
             || queue.revision == self.heard
-            || self.known.as_ref().is_some_and(|known| known.is_still(queue, ids))
+            || known.is_some_and(|known| known.is_still(queue, theirs))
             // the age lacks up to a second: in doubt the other play is newer
             || queue.age_ms.is_some_and(|age| age >= since)
+    }
+}
+
+impl Shared {
+    fn new_claim(&mut self, held: bool, now: Duration) {
+        self.holds = true;
+        self.claims += 1;
+        self.claim = Some(Claim {
+            n: self.claims,
+            stage: if held {
+                Stage::Check
+            } else {
+                Stage::Ready(now)
+            },
+            pressed: now,
+            held,
+            revision: self.revision,
+            heard: self.revision,
+            known: self.known.clone(),
+            cleared: false,
+        });
+        // what was heard or is being read is from before it
+        self.meanwhile = None;
+        self.read = None;
+        self.shown = None;
+    }
+
+    /// The claim to write now, if that needs no read.
+    fn send_claim(&mut self, now: Duration) -> Option<u64> {
+        let claim = self.claim.as_mut()?;
+        match claim.stage {
+            Stage::Ready(since) if now.saturating_sub(since) <= FRESH => {
+                claim.stage = Stage::Sent;
+                Some(claim.n)
+            }
+            _ => {
+                self.check_claim();
+                None
+            }
+        }
+    }
+
+    /// It was not sent, or the answer got lost. A clear or a handoff came
+    /// later and goes first.
+    fn check_claim(&mut self) {
+        let handed = self.handoff.is_some();
+        match &mut self.claim {
+            Some(claim) if !claim.cleared && !handed => claim.stage = Stage::Check,
+            claim => *claim = None,
+        }
+    }
+
+    /// Another device played. Once the claim is sent, the answer tells which
+    /// came last. Before that a read does: this can be old news.
+    pub fn claim_heard(&mut self, revision: u64) {
+        self.meanwhile = Some(revision);
+        if let Some(claim) = self.claim.as_mut().filter(|c| c.stage != Stage::Sent) {
+            self.claims += 1;
+            claim.n = self.claims;
+            claim.stage = Stage::Check;
+        }
+    }
+
+    pub fn claim_cleared(&mut self) {
+        self.meanwhile = None;
+        self.claim.take_if(|claim| claim.stage == Stage::Check);
+        if let Some(claim) = &mut self.claim {
+            claim.cleared = true;
+            // the revisions start again
+            (claim.revision, claim.heard, claim.known) = (0, 0, None);
+        }
+    }
+
+    /// Another device sends its music here.
+    pub fn claim_handed(&mut self) {
+        self.meanwhile = None;
+        self.claim.take_if(|claim| claim.stage != Stage::Sent);
     }
 }
 
@@ -113,57 +269,21 @@ impl Player {
     }
 
     fn claim(&mut self, held: bool) {
-        let clock = &self.parts.clock;
-        let (made, pressed) = (clock.now(), clock.with_sleep());
-        let s = &mut self.shared;
-        s.holds = true;
-        s.claims += 1;
-        s.claim = Some(Claim {
-            n: s.claims,
-            stage: if held { Stage::Held } else { Stage::New },
-            made,
-            pressed,
-            held,
-            revision: s.revision,
-            heard: s.revision,
-            known: s.known.clone(),
-            cleared: false,
-        });
-        // a read under way is from before it
-        s.read = None;
-        s.shown = None;
+        let now = self.parts.clock.with_sleep();
+        self.shared.new_claim(held, now);
         self.parts.wakes.sync.notify_one();
     }
 
     pub(super) fn claim_write(&mut self) -> Option<(u64, QueueWrite)> {
-        let now = self.parts.clock.now();
-        let claim = self.shared.claim.as_ref()?;
-        if claim.stage == Stage::New && now.saturating_sub(claim.made) > FRESH {
-            self.doubt();
-            return None;
-        }
-        let write = self.write(&self.queue, self.index(), WriteMode::Play);
-        Some((claim.n, write))
+        let n = self.shared.send_claim(self.parts.clock.with_sleep())?;
+        Some((n, self.write(&self.queue, self.index(), WriteMode::Play)))
     }
 
-    /// The claim did not get through. What came after it goes first.
-    fn doubt(&mut self) {
-        let s = &mut self.shared;
-        if s.meanwhile.is_some() {
-            return self.taken_meanwhile(ANY);
-        }
-        match &mut s.claim {
-            Some(claim) if !claim.cleared && s.handoff.is_none() => claim.stage = Stage::Doubt,
-            claim => *claim = None,
-        }
-        self.parts.wakes.sync.notify_one();
-    }
-
-    /// The queue could not be read for [`Wants::Check`].
+    /// The queue could not be read for [`Wants::Check`]. Two devices must not
+    /// play on until it can.
     pub(super) fn unchecked(&mut self, n: u64) {
-        let claim = self.shared.claim.as_ref();
-        if claim.is_some_and(|claim| claim.n == n && claim.stage == Stage::Held) {
-            self.doubt();
+        if self.wants() == Wants::Check(n) && self.shared.meanwhile.is_some() {
+            self.taken_meanwhile(ANY);
         }
     }
 
@@ -179,10 +299,16 @@ impl Player {
                     self.confirmed(revision);
                 }
             }
-            Err(_) if newest && self.shared.meanwhile.is_some() => self.taken_meanwhile(ANY),
-            Err(NotDone::No) if newest => self.shared.claim = None,
-            Err(NotDone::Later) if newest => self.doubt(),
-            Err(_) => {}
+            Err(_) if !newest => {}
+            // a play elsewhere also ends a handoff
+            Err(why)
+                if self.shared.meanwhile.is_some()
+                    && (matches!(why, NotDone::No) || self.shared.is_handed()) =>
+            {
+                self.taken_meanwhile(ANY);
+            }
+            Err(NotDone::No) => self.shared.claim = None,
+            Err(NotDone::Later) => self.shared.check_claim(),
         }
     }
 
@@ -207,48 +333,66 @@ impl Player {
         if self.wants() != Wants::Check(n) {
             return;
         }
-        let (me, now) = (self.me(), self.parts.clock.with_sleep());
+        let meanwhile = self.shared.meanwhile;
+        if let Some(other) = meanwhile.filter(|other| *other > queue.revision) {
+            return self.taken_meanwhile(other);
+        }
+        let now = self.parts.clock.with_sleep();
+        let playing = self.state == PlayState::Playing;
+        let (me, ours, theirs) = (self.me(), self.queue.ids(), ids(&queue));
         let Some(claim) = &mut self.shared.claim else {
             return;
         };
-        let theirs = ids(&queue);
-        let mine = queue.device_id.as_ref() == Some(&me);
-        let playing = self.state == PlayState::Playing;
-        // only what was written after this read is still to be read
-        let read = self.shared.read.filter(|read| *read != ANY);
-        let read = read.filter(|read| *read > queue.revision);
-        if mine && !theirs.is_empty() && theirs == self.queue.ids() {
-            // nothing changed, or it did arrive and its answer got lost
-            self.shared.read = read;
-            self.shared.revision = queue.revision;
-            self.shared.played = queue.revision;
-            self.confirmed(queue.revision);
-            return self.moved();
-        }
-        let (stage, newer) = (claim.stage, claim.is_newer_than(&queue, &theirs, now));
-        let send = match &queue.device_id {
-            // edited: that is kept
-            Some(_) if mine && claim.held => false,
-            Some(_) if mine => newer,
-            // paused here: the other device keeps its music
-            Some(_) => playing && (newer || stage == Stage::Held),
-            None => !claim.cleared && (playing || claim.revision == 0),
+        let here = Here {
+            me: &me,
+            ids: &ours,
+            playing,
+            heard: meanwhile.is_some(),
+            now,
         };
-        if send {
-            claim.stage = Stage::Checked;
-            return;
-        }
-        let goes_on = claim.held && (stage == Stage::Held || newer);
-        self.shared.claim = None;
-        self.shared.read = read;
-        let cur = self.cur.as_ref().and_then(|cur| self.queue.get(cur.uid));
-        let stays = cur.is_some_and(|entry| theirs.contains(&entry.track.track.local_track_id));
-        if !(mine && (stays || goes_on)) {
-            self.lose();
-        }
-        self.adopt(queue);
-        if self.shared.holds {
-            self.moved();
+        match claim.decide(&queue, &theirs, &here) {
+            Verdict::Confirm => {
+                self.shared.reached(queue.revision);
+                self.shared.played = queue.revision;
+                self.confirmed(queue.revision);
+                self.moved();
+            }
+            Verdict::Send => {
+                claim.stage = Stage::Ready(now);
+                self.shared.meanwhile = None;
+            }
+            Verdict::Merge => {
+                self.shared.claim = None;
+                self.shared.meanwhile = None;
+                self.shared.reached(queue.revision);
+                let cur = self.cur.as_ref().and_then(|cur| self.queue.get(cur.uid));
+                let id = cur.map(|entry| &entry.track.track.local_track_id);
+                let stays = id.is_some_and(|id| theirs.contains(id));
+                if !stays {
+                    self.lose();
+                }
+                let (index, place) = (queue.index, queue.position_ms);
+                self.adopt(queue);
+                if !stays && playing {
+                    // the track was taken out: the music goes on after it
+                    let index = usize::try_from(index).unwrap_or(0);
+                    if let Some(uid) = self.queue.playable_from(index) {
+                        let place = if self.queue.position(uid) == Some(index) {
+                            place
+                        } else {
+                            0
+                        };
+                        // a failure is told by the player itself
+                        let _ = self.play_from(uid, place, TrackReason::Other);
+                    }
+                }
+                self.moved();
+            }
+            Verdict::Yield => {
+                self.shared.reached(queue.revision);
+                self.lose();
+                self.adopt(queue);
+            }
         }
     }
 
@@ -269,3 +413,6 @@ impl Player {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

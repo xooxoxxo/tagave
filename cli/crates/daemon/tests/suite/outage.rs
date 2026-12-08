@@ -317,10 +317,9 @@ async fn a_play_that_had_to_wait_gives_way_to_one_that_was_heard() {
     rig.ok("next", json!({})).await;
     until(|| modes(&rig).len() > writes).await;
     rig.play_album("b").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     kitchen_plays(&rig, &[1, 2, 3], 1);
-    long_ago(&rig);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    // longer ago than the play here, going by the clocks
     rig.clock.advance(Duration::from_secs(2));
     presence(&rig).hold_writes = false;
     shows(&rig, "Kitchen 2 playing").await;

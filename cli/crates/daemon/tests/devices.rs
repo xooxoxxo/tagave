@@ -6,6 +6,8 @@
 mod fake;
 #[path = "suite/handoff.rs"]
 mod handoff;
+#[path = "suite/held.rs"]
+mod held;
 #[path = "suite/outage.rs"]
 mod outage;
 #[allow(dead_code)]

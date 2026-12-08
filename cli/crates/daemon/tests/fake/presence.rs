@@ -240,6 +240,13 @@ impl Presence {
         self.write(&body).expect("written")
     }
 
+    /// The streams hear of the last play only now.
+    pub fn tell_late(&mut self) {
+        let queue = self.queue.as_ref().unwrap();
+        let event = json!({ "deviceId": queue.device, "revision": queue.revision, "mode": "play" });
+        self.send("queue", &event);
+    }
+
     /// Another device changes the entries; who plays stays, and where.
     pub fn edits(&mut self, tracks: &[u32]) {
         let old = self.queue.clone().unwrap();
