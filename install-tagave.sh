@@ -622,10 +622,10 @@ tunnel_lock() {
   done
   TUNNEL_LOCK="$lock"
   TUNNEL_LOCK_TOKEN="$token"
-  # Ends with this run ($$ is the installer here too), or once the lock is no longer ours.
+  # Ends with this run ($$ is the installer here too), or once the lock is no longer ours; not at a write that fails.
   (
     trap - EXIT
-    while sleep 20 && kill -0 "$$" && [ "$(lock_field "$lock" token)" = "$token" ]; do lock_body "$token" 1<>"$lock"; done
+    while sleep 20 && kill -0 "$$" && [ "$(lock_field "$lock" token)" = "$token" ]; do lock_body "$token" 1<>"$lock" || true; done
   ) </dev/null >/dev/null 2>&1 &
   TUNNEL_LOCK_BEAT=$!
 }

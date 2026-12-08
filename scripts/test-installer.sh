@@ -1247,7 +1247,8 @@ if [ "$(id -u)" != 0 ]; then
   done
   chmod 700 "$work/tun-lock/.updater"
 fi
-# The heartbeat, with a sleep that cuts its 20 s short: an old time in the lock is written anew, and nothing writes after the unlock.
+# The heartbeat, with a sleep that cuts its 20 s short: one write that fails does not end it (root writes any file),
+# an old time in the lock is written anew, and nothing writes after the unlock.
 mkdir -p "$work/beatbin"
 cat >"$work/beatbin/sleep" <<'FAKE'
 #!/bin/sh
@@ -1255,8 +1256,9 @@ cat >"$work/beatbin/sleep" <<'FAKE'
 lock="$LOCK_DIR/.updater/repair.lock"
 echo beat >>"$LOCK_DIR/beats.log"
 case "$(wc -l <"$LOCK_DIR/beats.log" | tr -d ' ')" in
-  1) body="$(sed 's/"at":"[0-9]*-/"at":"2001-/' "$lock")"; printf '%s' "$body" >"$lock" ;;
-  2) cp "$lock" "$LOCK_DIR/beaten.lock" ;;
+  1) chmod 400 "$lock" ;;
+  2) chmod 600 "$lock"; body="$(sed 's/"at":"[0-9]*-/"at":"2001-/' "$lock")"; printf '%s' "$body" >"$lock" ;;
+  3) cp "$lock" "$LOCK_DIR/beaten.lock" ;;
 esac
 exec /bin/sleep 0.1
 FAKE
@@ -1265,7 +1267,7 @@ upd_lock
 env "${lock_env[@]}" PATH="$work/beatbin:$work/lockbin:$work/bin:$PATH" LOCK_SLEEP=3 "$installer" update --dir "$work/upd-lock" --yes </dev/null >"$work/upd-lock.log" 2>&1 \
   || { cat "$work/upd-lock.log" >&2; fail "update with a quick heartbeat"; }
 beats="$(cat "$work/upd-lock/beats.log")"
-grep -q "\"holder\":\"update\",\"at\":\"$(date -u +%Y)-" "$work/upd-lock/beaten.lock" || fail "update: its heartbeat does not renew the lock"
+grep -qs "\"holder\":\"update\",\"at\":\"$(date -u +%Y)-" "$work/upd-lock/beaten.lock" || fail "update: its heartbeat does not renew the lock"
 sleep 0.5
 if [ -e "$lock" ] || [ "$beats" != "$(cat "$work/upd-lock/beats.log")" ]; then fail "update: its heartbeat goes on after the unlock"; fi
 # Released when it fails, and when it is stopped (the signal goes to the whole group, as Ctrl-C does).
