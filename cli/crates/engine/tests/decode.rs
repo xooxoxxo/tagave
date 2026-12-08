@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use tagave_engine::{
-    At, CpalOutput, DeckCmd, DeckId, DeckSource, Engine, EngineEvent, EventRx, OfflineOutput,
-    SeekControl, SourceInfo, Stretch, list_outputs, open_source, supported,
+    At, CpalOutput, DeckCmd, DeckId, DeckSource, DecodeError, Engine, EngineEvent, EventRx,
+    OfflineOutput, SeekControl, SourceInfo, Stretch, list_outputs, open_source, supported,
 };
 
 const RATE: u32 = 48_000;
@@ -206,6 +206,29 @@ fn supported_codecs() {
 fn unsupported_input_is_an_error() {
     let junk = Cursor::new(vec![0x42u8; 4096]);
     assert!(open_source(Box::new(junk), "", RATE, 1.0).is_err());
+}
+
+/// Buffers grow with the rate, and with the output's rate over it.
+#[test]
+fn a_sample_rate_that_no_music_has_is_an_error() {
+    for (rate, opens) in [
+        (1u32, false),
+        (3_999, false),
+        (4_000, true),
+        (768_000, true),
+        (768_001, false),
+        (4_000_000_000, false),
+    ] {
+        let mut wav = ramp_wav(RATE, 100);
+        wav[24..28].copy_from_slice(&rate.to_le_bytes());
+        let opened = open_source(Box::new(Cursor::new(wav)), "wav", RATE, 1.0);
+        let opened = match opened {
+            Ok((_, info)) => Ok(info.rate),
+            Err(DecodeError::Unsupported(why)) => Err(why),
+            Err(err) => panic!("{rate}: {err}"),
+        };
+        assert_eq!(opened.is_ok(), opens, "{rate}: {opened:?}");
+    }
 }
 
 /// A file that makes its decoder panic after `left` bytes.

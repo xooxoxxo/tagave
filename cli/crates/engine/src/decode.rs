@@ -42,6 +42,7 @@
 
 use std::fmt;
 use std::io::{Seek, SeekFrom};
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 use std::thread;
@@ -71,6 +72,12 @@ const PARKED: Duration = Duration::from_secs(1);
 /// Write once this many frames fit (or all that is left), not a trickle:
 /// every write costs the deck a mark.
 const MIN_WRITE: usize = 2048;
+/// The sample rates played. Speech goes down to 7350 Hz, PCM up to 768 kHz.
+const RATES: RangeInclusive<u32> = 4_000..=768_000;
+/// As many as a WAV file can name a place for.
+const MAX_CHANNELS: usize = 32;
+/// The longest packet, in frames: FLAC and ALAC have the largest.
+const MAX_PACKET: u128 = 65_536;
 
 /// What the decoder found in the input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,12 +260,13 @@ fn prepare(
         .and_then(|p| p.audio())
         .ok_or(DecodeError::NoAudioTrack)?
         .clone();
-    let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
     let rate = params
         .sample_rate
-        .filter(|&r| r > 0)
         .ok_or_else(|| DecodeError::Unsupported("no sample rate".into()))?;
-    let channels = params.channels.as_ref().map_or(2, |c| c.count()) as u16;
+    let channels = params.channels.as_ref().map_or(2, |c| c.count());
+    plausible(rate, channels)?;
+    let channels = channels as u16;
+    let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
 
     // iTunSMPB, from the metadata the probe read.
     let manual = format
@@ -678,15 +686,28 @@ fn first_kept(packet: &Packet) -> i64 {
         .saturating_add(i64::try_from(packet.trim_start.get()).unwrap_or(i64::MAX))
 }
 
-/// The frames a packet decodes to: its duration less its trims. At most a
-/// second, whatever the container says.
+/// Refuses headers that would make buffers grow without end: a decoder's with
+/// the channels, the resampler's with the output rate over `rate`.
+fn plausible(rate: u32, channels: usize) -> Result<(), DecodeError> {
+    let refused = if !RATES.contains(&rate) {
+        format!("{rate} Hz")
+    } else if channels > MAX_CHANNELS {
+        format!("{channels} channels")
+    } else {
+        return Ok(());
+    };
+    Err(DecodeError::Unsupported(refused))
+}
+
+/// The frames a packet decodes to: its duration less its trims. At most
+/// [`MAX_PACKET`], whatever the file says.
 fn packet_frames(packet: &Packet, tb: TimeBase, rate: u32) -> usize {
     let to_frames = |ts: u64| {
         u128::from(ts) * u128::from(tb.numer.get()) * u128::from(rate) / u128::from(tb.denom.get())
     };
     let trims = to_frames(packet.trim_start.get()) + to_frames(packet.trim_end.get());
     let frames = to_frames(packet.dur.get()).saturating_sub(trims);
-    frames.min(u128::from(rate)) as usize
+    frames.min(MAX_PACKET) as usize
 }
 
 /// A stereo fold-down: the (left, right) gain of each input channel, in
@@ -865,14 +886,26 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_packet_is_at_most_a_second_of_silence() {
+    fn the_silence_for_a_damaged_packet_has_a_limit() {
         use symphonia::core::units::Duration;
         let tb = TimeBase::try_from_recip(1).unwrap();
-        for (seconds, frames) in [(1, 44_100), (1 << 20, 44_100), (u64::MAX, 44_100)] {
+        for (seconds, rate, frames) in [
+            (1, 44_100, 44_100),
+            (1 << 20, 44_100, 65_536),
+            (1, u32::MAX, 65_536),
+            (u64::MAX, u32::MAX, 65_536),
+        ] {
             let dur = Duration::new(seconds);
             let packet = Packet::new(0, Timestamp::new(0), dur, Vec::new());
-            assert_eq!(packet_frames(&packet, tb, 44_100), frames, "{seconds}");
+            let got = packet_frames(&packet, tb, rate);
+            assert_eq!(got, frames, "{seconds} s at {rate}");
         }
+    }
+
+    #[test]
+    fn only_so_many_channels() {
+        assert!(plausible(44_100, 32).is_ok());
+        assert!(plausible(44_100, 33).is_err());
     }
 
     #[test]
