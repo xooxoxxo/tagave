@@ -5,6 +5,8 @@
 
 use std::fmt;
 use std::io::{self, Write};
+use std::sync::Mutex;
+use std::thread;
 
 use crossterm::cursor::MoveUp;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -12,6 +14,9 @@ use crossterm::queue;
 use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::terminal::{self, Clear, ClearType};
 use ratatui::buffer::CellWidth;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::iterator::Signals;
+use signal_hook::low_level::emulate_default_handler;
 use tagave_proto::{Choice, ErrorCode, Kind, MAX_CHOICES, exit_code};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -80,9 +85,33 @@ pub(crate) struct Raw;
 
 impl Raw {
     pub(crate) fn new() -> io::Result<Self> {
+        restore_on_signals()?;
         terminal::enable_raw_mode()?;
         Ok(Self)
     }
+}
+
+/// From now on a signal that ends the program puts the terminal back first.
+fn restore_on_signals() -> io::Result<()> {
+    static ON: Mutex<bool> = Mutex::new(false);
+    let mut on = ON.lock().unwrap_or_else(|p| p.into_inner());
+    if !*on {
+        let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT])?;
+        let wait = move || {
+            for signal in signals.forever() {
+                if terminal::is_raw_mode_enabled().unwrap_or(true) {
+                    drop(Raw);
+                }
+                // ends the program
+                let _ = emulate_default_handler(signal);
+            }
+        };
+        thread::Builder::new()
+            .name("tagave-signals".into())
+            .spawn(wait)?;
+        *on = true;
+    }
+    Ok(())
 }
 
 impl Drop for Raw {

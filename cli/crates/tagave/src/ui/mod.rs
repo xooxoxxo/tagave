@@ -34,7 +34,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tagave_proto::{ErrorBody, ErrorCode};
 
-use self::app::{App, Look};
+use self::app::{App, Look, To};
 use self::art::Protocol;
 use self::input::{In, Parser};
 use self::link::{Heard, Link};
@@ -54,6 +54,8 @@ const LAST: Duration = Duration::from_millis(500);
 const IMAGE: u32 = 0x7a67;
 
 /// What the threads tell the loop.
+// a few messages a second, each moved once
+#[allow(clippy::large_enum_variant)]
 pub enum Msg {
     Input(Vec<In>),
     /// The terminal is gone.
@@ -129,7 +131,7 @@ pub fn run() -> Result<(), Failure> {
         && let Ok(msg) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
     {
         if let Msg::Heard(Heard::Reply(to, _)) = msg {
-            acting -= usize::from(to.acts());
+            acting = acting.saturating_sub(usize::from(to.acts()));
         }
     }
     ended
@@ -240,6 +242,10 @@ impl Loop {
         }
     }
 
+    fn answered_one(&mut self, to: &To) {
+        self.acting = self.acting.saturating_sub(usize::from(to.acts()));
+    }
+
     /// `Some` when the screen closes.
     fn handle(&mut self, app: &mut App, msg: Msg) -> Option<Result<(), Failure>> {
         let now = Instant::now();
@@ -267,7 +273,7 @@ impl Loop {
             }
             Msg::Heard(heard) => {
                 if let Heard::Reply(to, _) = &heard {
-                    self.acting -= usize::from(to.acts());
+                    self.answered_one(to);
                 }
                 app.heard(heard, now);
             }
@@ -342,7 +348,7 @@ impl Loop {
         while let Ok(msg) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             match msg {
                 Msg::Input(found) if found.contains(&In::Attributes) => return,
-                Msg::Heard(Heard::Reply(to, _)) => self.acting -= usize::from(to.acts()),
+                Msg::Heard(Heard::Reply(to, _)) => self.answered_one(&to),
                 _ => {}
             }
         }

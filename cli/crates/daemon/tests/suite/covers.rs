@@ -195,7 +195,6 @@ async fn the_audio_does_not_wait_for_it() {
     assert!(cover["path"].is_string());
 }
 
-/// A cover makes room among the covers, never among the audio.
 /// Audio that fills the cache leaves covers an eighth of it: the oldest audio
 /// makes room, and the newest audio stays.
 #[tokio::test(flavor = "multi_thread")]

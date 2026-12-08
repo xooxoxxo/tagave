@@ -1,8 +1,9 @@
 //! Covers, as files in the cache folder for whoever shows them.
 //!
 //! They stay out of the audio's way: they come over the connection of the
-//! short calls, one at a time, and take none of the audio's two streams. A new
-//! cover only pushes out other covers.
+//! short calls, one at a time, and take none of the audio's two streams. They
+//! have a share of the cache folder: a new cover pushes out older covers once
+//! that is full, and before that the oldest audio.
 //!
 //! A file's name is a hash of the server and the address. Its time is when it
 //! was fetched: after a day it is fetched again, as the server's own cache

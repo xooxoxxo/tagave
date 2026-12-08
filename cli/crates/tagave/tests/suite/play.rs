@@ -89,6 +89,25 @@ async fn on_a_terminal_it_asks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_signal_while_it_asks_puts_the_terminal_back() {
+    use std::os::unix::process::ExitStatusExt;
+    let rig = desk().await;
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+        let asked = command(rig.dir.path(), &["play", "album", "blue"]);
+        let ended = tokio::task::spawn_blocking(move || {
+            let mut screen = Screen::new(asked);
+            screen.shows("pick 1-2 › ");
+            assert!(!screen.cooked());
+            // SAFETY: a process of ours that was not waited for
+            unsafe { libc::kill(screen.child.id() as i32, signal) };
+            let ended = term::ends(&mut screen.child);
+            (ended.signal(), screen.cooked())
+        });
+        assert_eq!(ended.await.unwrap(), (Some(signal), true));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn steering() {
     let rig = playing().await;
     for (args, wanted) in [

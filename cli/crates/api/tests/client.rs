@@ -651,6 +651,13 @@ async fn error_text_holds_no_secret_and_no_control_characters() {
         client(&server).me().await,
         Err(ApiError::Http(400, "a[2Jbc".into()))
     );
+    // these turn the line around
+    let turned = "a\u{61c}\u{200e}\u{200f}\u{202a}\u{202e}b\u{2066}\u{2069}c";
+    let server = answering(refusal(400, turned)).await;
+    assert_eq!(
+        client(&server).me().await,
+        Err(ApiError::Http(400, "abc".into()))
+    );
     // an answer of the wrong shape is not quoted
     let server = answering(ok(json!({ "user": "leaked-value" }))).await;
     let err = client(&server).me().await.unwrap_err();

@@ -5,7 +5,8 @@
 #
 # macOS: the architecture, macOS 14.2 as the oldest version, and system
 # libraries only. Linux: the architecture, glibc 2.35 or older, and no
-# library besides glibc's, libgcc, libstdc++ and ALSA. The binary is not run.
+# library besides glibc's, libgcc, libstdc++ and ALSA. Both: none of the
+# switches that tests use (TAGAVE_TEST). The binary is not run.
 set -euo pipefail
 
 binary="${1:?usage: check-binary.sh <binary> <target triple>}"
@@ -45,5 +46,7 @@ case "$target" in
 esac
 
 [ -z "$other" ] || fail "links $other"
+found="$(LC_ALL=C grep -ac TAGAVE_TEST "$binary" || true)"
+[ "$found" = 0 ] || fail "contains TAGAVE_TEST"
 echo "check-binary: $target needs $needs and:"
 echo "$libraries"

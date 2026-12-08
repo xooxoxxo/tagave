@@ -91,7 +91,7 @@ impl Queue {
 
     /// How many more entries fit.
     pub fn room(&self) -> usize {
-        QUEUE_MAX_ITEMS - self.entries.len()
+        QUEUE_MAX_ITEMS.saturating_sub(self.entries.len())
     }
 
     /// A new play: earlier failures are forgotten with the old entries.
@@ -295,5 +295,13 @@ mod tests {
         assert_eq!(queue.revision(), 0);
         queue.sync(tracks("a"), None, None);
         assert_eq!((uids(&queue), queue.revision()), (vec![6], 4));
+    }
+
+    /// A newer server may allow more.
+    #[test]
+    fn a_queue_longer_than_the_limit_has_no_room() {
+        let mut queue = Queue::default();
+        queue.sync(tracks(&"a".repeat(QUEUE_MAX_ITEMS + 1)), None, None);
+        assert_eq!(queue.room(), 0);
     }
 }

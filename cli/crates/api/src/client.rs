@@ -583,9 +583,12 @@ struct Problem {
     detail: Option<String>,
 }
 
-/// Text from the server, safe to print on a terminal.
+/// Text from the server that cannot steer the terminal or turn the line
+/// around.
 pub(crate) fn without_controls(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
+    let turns = |c: &char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let chars = text.chars().filter(|c| !c.is_control() && !turns(c));
+    chars.collect()
 }
 
 /// Where a redirect may go: the configured origin, when that is https.

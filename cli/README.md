@@ -46,6 +46,8 @@ tagave
 
 `tagave` with no arguments opens the now-playing screen.
 
+Known limit: when the network stays away for more than 5 seconds after the computer wakes, and another device plays, `tagave play` can go quiet again. `tagave here` moves the music to this computer.
+
 ## Build from source
 
 Needs Rust (rustup installs the release named in `rust-toolchain.toml`), CMake, and on Linux the ALSA headers (`libasound2-dev`).
