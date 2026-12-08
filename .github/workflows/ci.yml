@@ -815,7 +815,7 @@ jobs:
   # The tagave CLI (cli/, Rust): format, lint, tests, cargo deny (licenses,
   # bans, sources, advisories) and the 5-day crate age gate
   # (scripts/cli/crate-age-check.mjs). On pull requests and main it runs only
-  # when cli/ or scripts/cli/ changed; otherwise the check passes with every
+  # when cli/, scripts/cli/ or a CLI workflow changed; otherwise the check passes with every
   # step skipped. Tags and manual runs always run it.
   cli:
     runs-on: ubuntu-24.04
@@ -836,6 +836,7 @@ jobs:
             cli:
               - 'cli/**'
               - 'scripts/cli/**'
+              - '.github/workflows/cli-*.yml'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         if: steps.changes.outputs.cli != 'false'

@@ -17,7 +17,10 @@ on:
   push:
     branches: ['cli-build/**']
 
-# The sign job alone has the Apple secrets, the draft job alone may write.
+# The sign job alone has the Apple secrets. They exist only in the environment
+# cli-signing, which waits for the owner's approval and allows main and
+# cli-build/**. The attest job alone may attest, the draft job alone may write.
+# Artifacts between jobs are kept 7 days, so the approval can wait that long.
 permissions:
   contents: read
 
@@ -32,13 +35,20 @@ jobs:
     if: github.repository == 'xooxoxxo/tagave'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
+      # The summary shows it before the sign job asks for approval.
       - name: Version
-        run: node scripts/cli/release.mjs version
+        id: version
+        run: |
+          version="$(node scripts/cli/release.mjs version)"
+          echo "$version" >> "$GITHUB_OUTPUT"
+          printf '%s\ncommit=%s\nref=%s\n' "$version" "$GITHUB_SHA" "$GITHUB_REF" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rust toolchain
         working-directory: cli
@@ -54,7 +64,7 @@ jobs:
           name: cli-licenses
           path: cli/target/licenses
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # No cache: what is released is compiled from the sources in Cargo.lock.
   build:
@@ -125,13 +135,15 @@ jobs:
           name: ${{ runner.os == 'macOS' && 'cli-unsigned' || 'cli-archive' }}-${{ matrix.target }}
           path: cli/target/distrib/tagave-${{ matrix.target }}.tar.xz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The only job with the Apple secrets. It compiles nothing, runs neither the
   # binaries nor any tool from outside this repository and macOS, and restores
   # no cache.
   sign:
-    needs: build
+    name: Sign ${{ needs.prepare.outputs.tag }} from ${{ github.sha }}
+    needs: [prepare, build]
+    environment: cli-signing
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -139,7 +151,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Apple secrets
+      - name: Ref and Apple secrets
         env:
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
@@ -176,7 +188,7 @@ jobs:
           name: cli-archive-apple-darwin
           path: signed/*.tar.xz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # Installer, formula and checksums, from the archives as they are released.
   assemble:
@@ -220,8 +232,28 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  draft:
+  # One provenance attestation for every file of the release. cli-publish.yml
+  # checks it before it publishes and before it changes the tap.
+  attest:
     needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cli-release
+          path: release
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: release/*
+
+  draft:
+    needs: attest
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

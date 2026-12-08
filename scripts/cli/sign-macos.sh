@@ -23,13 +23,19 @@ keychain="$private/signing.keychain-db"
 
 fail() { echo "sign-macos: $*" >&2; exit 1; }
 
+# The environment cli-signing has the same rule; this holds without it too.
+check_ref() {
+  [[ "${GITHUB_REF:-}" =~ ^refs/heads/(main|cli-build/.+)$ ]] \
+    || fail "signs only from main and cli-build/**, not from ${GITHUB_REF:-an unknown ref}"
+}
+
 need() {
   local name missing=()
   for name in "$@"; do
     [ -n "${!name:-}" ] || missing+=("$name")
   done
   [ "${#missing[@]}" -eq 0 ] \
-    || fail "the macOS binaries cannot be signed. Missing repository secrets: ${missing[*]}"
+    || fail "the macOS binaries cannot be signed. Missing secrets in the environment cli-signing: ${missing[*]}"
 }
 
 make_keychain() {
@@ -120,6 +126,7 @@ sign() {
   done
 }
 
+[ "${1:-}" = cleanup ] || check_ref
 case "${1:-}" in
   secrets)
     need APPLE_DEVELOPER_ID_P12 APPLE_DEVELOPER_ID_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_API_KEY_P8 ;;

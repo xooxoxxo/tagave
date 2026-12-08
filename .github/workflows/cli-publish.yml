@@ -8,6 +8,9 @@ name: CLI publish
 # repository's latest release, which install-tagave.sh reads for the server.
 #
 # If the tap step fails, run it again with the same tag.
+#
+# HOMEBREW_TAP_TOKEN exists only in the environment cli-publish, which waits for
+# the owner's approval and allows main only.
 
 on:
   workflow_dispatch:
@@ -27,10 +30,13 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'xooxoxxo/tagave' && github.ref == 'refs/heads/main'
+    name: Publish ${{ inputs.tag }}
+    environment: cli-publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      attestations: read
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -51,5 +57,7 @@ jobs:
 
       - name: Update the tap
         env:
+          # To check the attestations again.
+          GITHUB_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: node scripts/cli/release.mjs tap "$TAG" release

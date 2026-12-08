@@ -10,7 +10,8 @@
 //   release.mjs tap-check                   can the tap be reached
 //   release.mjs tap <tag> <folder>          put the folder's formula into the tap
 //
-// draft and publish need GITHUB_TOKEN, the tap commands HOMEBREW_TAP_TOKEN.
+// draft, publish and tap need GITHUB_TOKEN, the tap commands HOMEBREW_TAP_TOKEN.
+// publish and tap first check every file's attestation with gh.
 // Both repositories come from GITHUB_REPOSITORY and TAP below.
 //
 // Plain Node (22+, global fetch), no npm dependencies.
@@ -52,6 +53,9 @@ export function versionOf(tag) {
   must(version, `not a CLI tag: ${JSON.stringify(tag)} (it looks like cli-v0.1.0)`);
   return version;
 }
+
+/** The branches that releases are built from. sign-macos.sh has the same rule. */
+export const isReleaseRef = (ref) => /^refs\/heads\/(main|cli-build\/.+)$/.test(ref ?? '');
 
 /** The version in cli/Cargo.toml. A stable one must be the one cli/README.md installs. */
 export function workspaceVersion(cargo, readme) {
@@ -174,6 +178,33 @@ export function check(folder, tag) {
   return release;
 }
 
+/** gh without the tap token. */
+function runGh(args) {
+  const { HOMEBREW_TAP_TOKEN, GITHUB_TOKEN, ...env } = process.env;
+  return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, GH_TOKEN: GITHUB_TOKEN } });
+}
+
+/**
+ * Throws unless cli-release.yml in this repository made every file, from
+ * `commit`, on main or cli-build/**. A changed workflow on a branch has another
+ * commit, and publish() wants the commit on main.
+ */
+export function verifyAttestations(repo, folder, commit, run = runGh) {
+  for (const name of FILES) {
+    let found;
+    try {
+      found = JSON.parse(run(['attestation', 'verify', join(folder, name),
+        '--repo', repo, '--signer-workflow', `${repo}/.github/workflows/cli-release.yml`,
+        '--source-digest', commit, '--signer-digest', commit, '--deny-self-hosted-runners', '--format', 'json']));
+    } catch (error) {
+      throw new ReleaseError(`${name} has no valid attestation from cli-release.yml at ${commit}\n${error.stderr || error.message}`);
+    }
+    // gh takes only one exact --source-ref.
+    must(found.some((a) => isReleaseRef(a.verificationResult?.signature?.certificate?.sourceRepositoryRef)),
+      `${name} was not built from main or cli-build/**`);
+  }
+}
+
 // -- GitHub ------------------------------------------------------------------
 
 /** A small GitHub client. `get` answers null for 404. */
@@ -271,8 +302,8 @@ export async function draft(gh, repo, folder, tag) {
   return made;
 }
 
-/** Publishes the draft as it is. A second run on a published release only checks it. */
-export async function publish(gh, repo, tag, folder) {
+/** Publishes the draft as it is. On a published release it makes the same checks and changes nothing. */
+export async function publish(gh, repo, tag, folder, verify = verifyAttestations) {
   versionOf(tag);
   const found = await releasesOf(gh, repo, tag);
   must(found.length > 0, `there is no draft for ${tag}: run the CLI release workflow first`);
@@ -291,11 +322,12 @@ export async function publish(gh, repo, tag, folder) {
 
   const tagged = await commitOfTag(gh, repo, tag);
   must(!tagged || tagged === commit, `the tag ${tag} is at ${tagged}, the files were built from ${commit}`);
+  const main = (await gh.get(`/repos/${repo}`)).default_branch;
+  const compared = await gh.get(`/repos/${repo}/compare/${main}...${commit}`);
+  must(['behind', 'identical'].includes(compared?.status), `${commit} is not on ${main}: merge it first, or build again from ${main}`);
+  verify(repo, folder, commit);
 
   if (release.draft) {
-    const main = (await gh.get(`/repos/${repo}`)).default_branch;
-    const compared = await gh.get(`/repos/${repo}/compare/${main}...${commit}`);
-    must(['behind', 'identical'].includes(compared?.status), `${commit} is not on ${main}: merge it first, or build again from ${main}`);
     try {
       release = await gh.patch(`/repos/${repo}/releases/${release.id}`, {
         body: { tag_name: tag, draft: false, prerelease: true, make_latest: 'false', ...(tagged ? {} : { target_commitish: commit }) },
@@ -312,6 +344,8 @@ Push the tag by hand, then run this workflow again:
   }
 
   must(release.draft === false && release.prerelease === true, `${tag} is not published as a pre-release`);
+  // Nobody swapped a file between the checks and the publishing.
+  checkAssets(release, folder);
   must(await commitOfTag(gh, repo, tag) === commit, `the tag ${tag} is not at ${commit}`);
   const latest = await gh.get(`/repos/${repo}/releases/latest`);
   must(!latest?.tag_name.startsWith('cli-'), `${latest?.tag_name} is now the latest release: set the newest server release as latest`);
@@ -319,8 +353,8 @@ Push the tag by hand, then run this workflow again:
 }
 
 /** Puts the formula into the tap. Never replaces a newer one. */
-export async function tap(gh, folder, tag) {
-  check(folder, tag);
+export async function tap(gh, repo, folder, tag, verify = verifyAttestations) {
+  verify(repo, folder, check(folder, tag).commit);
   const version = versionOf(tag);
   if (version.includes('-')) return `${version} is a pre-release: the tap stays as it is`;
   const formula = readFileSync(join(folder, 'tagave.rb'));
@@ -346,6 +380,7 @@ async function main([command, ...args]) {
   switch (command) {
     case 'version': {
       usage(0);
+      must(!env.GITHUB_REF || isReleaseRef(env.GITHUB_REF), `releases are built from main and cli-build/**, not from ${env.GITHUB_REF}`);
       const { version, tag } = workspaceVersion(readFileSync(join(CLI, 'Cargo.toml'), 'utf8'), readFileSync(join(CLI, 'README.md'), 'utf8'));
       return `version=${version}\ntag=${tag}`;
     }
@@ -368,12 +403,12 @@ async function main([command, ...args]) {
       return `published: ${(await publish(github(env.GITHUB_TOKEN), repo, args[0], args[1])).html_url}`;
     case 'tap-check':
       usage(0);
-      must(env.HOMEBREW_TAP_TOKEN, 'missing repository secret: HOMEBREW_TAP_TOKEN');
+      must(env.HOMEBREW_TAP_TOKEN, 'missing secret in the environment cli-publish: HOMEBREW_TAP_TOKEN');
       must(await github(env.HOMEBREW_TAP_TOKEN).get(`/repos/${TAP}`), `${TAP} cannot be reached with HOMEBREW_TAP_TOKEN`);
       return `${TAP} can be reached`;
     case 'tap':
       usage(2);
-      return tap(github(env.HOMEBREW_TAP_TOKEN), args[1], args[0]);
+      return tap(github(env.HOMEBREW_TAP_TOKEN), repo, args[1], args[0]);
     default:
       throw new ReleaseError('unknown command, see the top of release.mjs');
   }

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import * as script from './release.mjs';
 import {
   ARCHIVES, FILES, MARK, check, draft, finalManifest, finishFormula, finishInstaller, github, publish, releaseBody, tap, versionOf, workspaceVersion,
 } from './release.mjs';
@@ -28,8 +31,27 @@ function release(tag = TAG, salt = '') {
   return folder;
 }
 
+/** What a run of one of the scripts says, with nothing but `env` set. */
+function run(file, args, env) {
+  const command = file.endsWith('.sh') ? 'bash' : process.execPath;
+  const { status, stdout, stderr } = spawnSync(command, [fileURLToPath(new URL(file, import.meta.url)), ...args], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+  return { status, said: stdout + stderr };
+}
+
+/** Stands in for verify(): records what was asked for. */
+function verifier(error) {
+  const calls = [];
+  const verify = (repo, folder, commit) => {
+    calls.push([repo, commit]);
+    if (error) throw new Error(error);
+  };
+  return { verify, calls };
+}
+const { verify } = verifier();
+
 /** GitHub with releases, tags, one branch and the tap, as far as release.mjs uses it. */
-function fakeGithub({ onMain = true, refuseTarget = false, failUpload = null } = {}) {
+function fakeGithub(options = {}) {
+  const { refuseTarget = false, failUpload = null, onPublish } = options;
   const state = { releases: [], tags: {}, latest: 'v0.43.0', tap: null, changes: [], next: 1 };
   const json = (body, status = 200) => new Response(status === 204 ? null : JSON.stringify(body), { status });
   async function fetch(url, { method, body, headers }) {
@@ -72,11 +94,12 @@ function fakeGithub({ onMain = true, refuseTarget = false, failUpload = null } =
         if (refuseTarget && sent.target_commitish) return json({ message: 'Not Found' }, 404);
         Object.assign(byId(m[1]), sent);
         state.tags[sent.tag_name] ??= sent.target_commitish;
+        onPublish?.(byId(m[1]));
       }
       return json(byId(m[1]));
     }
     if ((m = /^\/git\/ref\/tags\/(.+)$/.exec(path))) return state.tags[m[1]] ? json({ object: { type: 'commit', sha: state.tags[m[1]] } }) : json({}, 404);
-    if (path === `/compare/main...${COMMIT}`) return json({ status: onMain ? 'behind' : 'diverged' });
+    if (path === `/compare/main...${COMMIT}`) return json({ status: options.onMain ?? true ? 'behind' : 'diverged' });
     throw new Error(`unexpected ${method} ${url}`);
   }
   return { state, gh: github('t', { fetch }) };
@@ -191,13 +214,13 @@ test('publish: the same files, tagged at the built commit; again only checks', a
   const { gh, state } = fakeGithub();
   await draft(gh, REPO, release(), TAG);
   const assets = structuredClone(state.releases[0].assets);
-  await publish(gh, REPO, TAG, temp());
+  await publish(gh, REPO, TAG, temp(), verify);
   const [done] = state.releases;
   assert.deepEqual([done.draft, done.prerelease, done.make_latest], [false, true, 'false']);
   assert.deepEqual(state.tags, { [TAG]: COMMIT });
   assert.deepEqual(done.assets.map((a) => a.digest), assets.map((a) => a.digest));
   state.changes = [];
-  await publish(gh, REPO, TAG, temp());
+  await publish(gh, REPO, TAG, temp(), verify);
   assert.deepEqual(state.changes, []);
 });
 
@@ -217,7 +240,7 @@ test('publish: refuses and changes nothing', async () => {
     await draft(gh, REPO, release(), TAG);
     change(state);
     state.changes = [];
-    await assert.rejects(publish(gh, REPO, TAG, temp()), message);
+    await assert.rejects(publish(gh, REPO, TAG, temp(), verify), message);
     assert.deepEqual(state.changes, [], String(message));
   }
 });
@@ -225,10 +248,10 @@ test('publish: refuses and changes nothing', async () => {
 test('publish: a refused tag names the command, and a pushed tag is used', async () => {
   const { gh, state } = fakeGithub({ refuseTarget: true });
   await draft(gh, REPO, release(), TAG);
-  await assert.rejects(publish(gh, REPO, TAG, temp()), new RegExp(`git push origin ${COMMIT}:refs/tags/${TAG}`));
+  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), new RegExp(`git push origin ${COMMIT}:refs/tags/${TAG}`));
   assert.equal(state.releases[0].draft, true);
   state.tags[TAG] = COMMIT;
-  await publish(gh, REPO, TAG, temp());
+  await publish(gh, REPO, TAG, temp(), verify);
   assert.equal(state.releases[0].draft, false);
 });
 
@@ -236,23 +259,130 @@ test('publish: a CLI release as latest is an error', async () => {
   const { gh, state } = fakeGithub();
   await draft(gh, REPO, release(), TAG);
   state.latest = TAG;
-  await assert.rejects(publish(gh, REPO, TAG, temp()), /now the latest release/);
+  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), /now the latest release/);
 });
 
 test('tap: new, same, newer, older and pre-release', async () => {
   const { gh, state } = fakeGithub();
-  await tap(gh, release('cli-v0.9.0'), 'cli-v0.9.0');
+  await tap(gh, REPO, release('cli-v0.9.0'), 'cli-v0.9.0', verify);
   assert.match(state.tap, /version "0\.9\.0"/);
   state.changes = [];
-  assert.match(await tap(gh, release('cli-v0.9.0'), 'cli-v0.9.0'), /already/);
-  assert.match(await tap(gh, release('cli-v0.11.0-rc.1'), 'cli-v0.11.0-rc.1'), /stays/);
+  assert.match(await tap(gh, REPO, release('cli-v0.9.0'), 'cli-v0.9.0', verify), /already/);
+  assert.match(await tap(gh, REPO, release('cli-v0.11.0-rc.1'), 'cli-v0.11.0-rc.1', verify), /stays/);
   assert.deepEqual(state.changes, []);
-  await tap(gh, release('cli-v0.10.0'), 'cli-v0.10.0');
+  await tap(gh, REPO, release('cli-v0.10.0'), 'cli-v0.10.0', verify);
   assert.match(state.tap, /version "0\.10\.0"/);
-  await assert.rejects(tap(gh, release('cli-v0.9.0'), 'cli-v0.9.0'), /newer than 0\.9\.0/);
+  await assert.rejects(tap(gh, REPO, release('cli-v0.9.0'), 'cli-v0.9.0', verify), /newer than 0\.9\.0/);
 });
 
 test('notes: Homebrew only where the tap has it', () => {
   assert.match(releaseBody({ tag: TAG, commit: COMMIT }), /brew install/);
   assert.doesNotMatch(releaseBody({ tag: 'cli-v0.1.0-rc.1', commit: COMMIT }), /brew install/);
+});
+
+test('refs: main and cli-build/** only', () => {
+  for (const ref of ['refs/heads/main', 'refs/heads/cli-build/0.1.0', 'refs/heads/cli-build/a/b']) assert.equal(script.isReleaseRef(ref), true, ref);
+  for (const ref of ['refs/heads/main2', 'refs/heads/feat/main', 'refs/heads/cli-build/', 'refs/heads/cli-builds/x', 'refs/tags/cli-build/x', 'refs/pull/1/merge', '', undefined]) {
+    assert.equal(script.isReleaseRef(ref), false, String(ref));
+  }
+});
+
+test('attestations: every file, this workflow, the commit, the ref', () => {
+  const answer = (ref) => JSON.stringify([{ verificationResult: { signature: { certificate: { sourceRepositoryRef: ref } } } }]);
+  const folder = release();
+  const calls = [];
+  script.verifyAttestations(REPO, folder, COMMIT, (args) => {
+    calls.push(args);
+    return answer('refs/heads/cli-build/x');
+  });
+  assert.deepEqual(calls.map((args) => args[2]), FILES.map((name) => join(folder, name)));
+  for (const args of calls) {
+    assert.deepEqual(args.slice(3), [
+      '--repo', REPO, '--signer-workflow', `${REPO}/.github/workflows/cli-release.yml`,
+      '--source-digest', COMMIT, '--signer-digest', COMMIT, '--deny-self-hosted-runners', '--format', 'json',
+    ]);
+  }
+  assert.throws(() => script.verifyAttestations(REPO, folder, COMMIT, () => answer('refs/heads/feat/x')), /not built from main or cli-build/);
+  assert.throws(() => script.verifyAttestations(REPO, folder, COMMIT, () => '[]'), /not built from main or cli-build/);
+  assert.throws(() => script.verifyAttestations(REPO, folder, COMMIT, () => { throw new Error('gh: no attestations'); }), /no valid attestation[^]*no attestations/);
+});
+
+test('publish: no attestation, nothing published', async () => {
+  const { gh, state } = fakeGithub();
+  await draft(gh, REPO, release(), TAG);
+  state.changes = [];
+  const bad = verifier('not attested');
+  await assert.rejects(publish(gh, REPO, TAG, temp(), bad.verify), /not attested/);
+  assert.deepEqual(bad.calls, [[REPO, COMMIT]]);
+  assert.deepEqual(state.changes, []);
+});
+
+test('publish: a published release is checked the same way', async () => {
+  const options = { onMain: true };
+  const { gh, state } = fakeGithub(options);
+  await draft(gh, REPO, release(), TAG);
+  await publish(gh, REPO, TAG, temp(), verify);
+  await assert.rejects(publish(gh, REPO, TAG, temp(), verifier('not attested').verify), /not attested/);
+  options.onMain = false;
+  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), /is not on main/);
+  assert.equal(state.releases[0].draft, false);
+});
+
+test('publish: files swapped while it publishes are an error', async () => {
+  const { gh, state } = fakeGithub({ onPublish: (r) => { r.assets[0].digest = 'sha256:0'; } });
+  await draft(gh, REPO, release(), TAG);
+  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), /GitHub has another/);
+  assert.equal(state.tap, null);
+});
+
+test('tap: no attestation, no push', async () => {
+  const { gh, state } = fakeGithub();
+  const bad = verifier('not attested');
+  await assert.rejects(tap(gh, REPO, release(), TAG, bad.verify), /not attested/);
+  assert.deepEqual(bad.calls, [[REPO, COMMIT]]);
+  assert.deepEqual(state.changes, []);
+});
+
+test('signing refuses other refs, and names the environment when secrets are missing', () => {
+  const env = { RUNNER_TEMP: temp() };
+  for (const command of [['secrets'], ['keychain'], ['sign', 'a', 'b']]) {
+    for (const GITHUB_REF of ['refs/heads/feat/x', 'refs/heads/cli-build/', 'refs/tags/cli-build/x', '']) {
+      const { status, said } = run('./sign-macos.sh', command, { ...env, GITHUB_REF });
+      assert.equal(status, 1);
+      assert.match(said, /signs only from main and cli-build/, `${command} ${GITHUB_REF}`);
+    }
+    const { status, said } = run('./sign-macos.sh', command, { ...env, GITHUB_REF: 'refs/heads/cli-build/x' });
+    assert.equal(status, 1);
+    assert.match(said, /Missing secrets in the environment cli-signing: APPLE_/);
+  }
+});
+
+test('a missing tap token stops before publishing', () => {
+  const { status, said } = run('./release.mjs', ['tap-check'], { HOMEBREW_TAP_TOKEN: '' });
+  assert.equal(status, 1);
+  assert.match(said, /missing secret in the environment cli-publish: HOMEBREW_TAP_TOKEN/);
+});
+
+test('the workflows: who has an environment, a secret and write access', () => {
+  const jobs = (name) => {
+    const text = readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8');
+    const parts = text.split(/^jobs:\n/m)[1].split(/^ {2}([a-z]+):\n/m).slice(1);
+    return Object.fromEntries(parts.flatMap((part, i) => (i % 2 ? [] : [[part, parts[i + 1]]])));
+  };
+  const having = (all, pattern) => Object.keys(all).filter((name) => pattern.test(all[name]));
+  const build = jobs('cli-release.yml');
+  assert.deepEqual(Object.keys(build), ['prepare', 'build', 'sign', 'assemble', 'attest', 'draft']);
+  assert.deepEqual(having(build, /\$\{\{[^}]*secrets/), ['sign']);
+  assert.deepEqual(having(build, /^ {4}environment: cli-signing$/m), ['sign']);
+  assert.deepEqual(having(build, /environment:/), ['sign']);
+  assert.deepEqual(having(build, /id-token: write/), ['attest']);
+  assert.deepEqual(having(build, /attestations: write/), ['attest']);
+  assert.deepEqual(having(build, /contents: write/), ['draft']);
+  const { publish: job, ...rest } = jobs('cli-publish.yml');
+  assert.deepEqual(rest, {});
+  assert.match(job, /^ {4}environment: cli-publish$/m);
+  // The check for the tap token comes before anything is public.
+  assert.deepEqual([...job.matchAll(/release\.mjs (\S+)/g)].map((m) => m[1]), ['tap-check', 'publish', 'tap']);
+  const steps = job.split(/^ {6}- /m);
+  assert.deepEqual(steps.filter((step) => /\$\{\{[^}]*secrets/.test(step)).map((step) => /release\.mjs (\S+)/.exec(step)?.[1]), ['tap-check', 'tap']);
 });
