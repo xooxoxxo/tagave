@@ -1,0 +1,196 @@
+//! Starting and stopping the daemon, as a process of its own.
+
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::process::Stdio;
+
+use crate::term::{Home, sign_in};
+use crate::*;
+
+async fn served() -> (Fake, Home) {
+    let fake = Fake::default();
+    fake.world().tracks = vec![track(1, "a", 1, 60_000), track(2, "a", 2, 60_000)];
+    fake.world().albums = vec![album_hit("a", "Blue", "Ada", 0, 0)];
+    let server = fake.serve().await;
+    (fake, Home::new(Some(&server)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_starts_the_daemon_and_leaves_it_playing() {
+    let (_fake, home) = served().await;
+    // a script's `$(tagave play …)` waits for every copy of stdout to close
+    home.run(&["play", "album", "blue"]).await.says("");
+    assert!(home.daemon_lives());
+    let now = home.run(&["now"]).await;
+    assert!(
+        now.out.starts_with("Playing  Track 1 · Ada · a  0:0"),
+        "{now:?}"
+    );
+    let running = "The player is already running\n";
+    home.run(&["daemon"]).await.fails(3, running);
+    home.run(&["daemon", "--detach"]).await.fails(3, running);
+    home.run(&["quit"]).await.says("");
+    assert!(!home.run(&["quit"]).await.err.contains("player"));
+    assert!(!home.daemon_lives());
+    home.run(&["daemon", "--detach"]).await.says("");
+    assert!(home.daemon_lives());
+}
+
+/// `(flock 9; tagave play) 9>lock` must not stay locked while music plays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_keeps_none_of_a_script_s_files() {
+    let (_fake, home) = served().await;
+    let (mut from, to) = std::io::pipe().unwrap();
+    // SAFETY: `to` is open
+    let inherited = unsafe { libc::fcntl(to.as_raw_fd(), libc::F_SETFD, 0) };
+    assert_eq!(inherited, 0);
+    home.run(&["config", "get", "name"]).await.says("Desk\n");
+    drop(to);
+    let (done, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(from.read(&mut [0]).unwrap()));
+    assert_eq!(closed.recv_timeout(Duration::from_secs(30)), Ok(0));
+    assert!(home.daemon_lives());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_at_the_same_moment_share_one_daemon() {
+    let (_fake, home) = served().await;
+    for _ in 0..3 {
+        let name = ["config", "get", "name"];
+        let all = tokio::join!(
+            home.run(&name),
+            home.run(&name),
+            home.run(&name),
+            home.run(&name)
+        );
+        for out in [all.0, all.1, all.2, all.3] {
+            out.says("Desk\n");
+        }
+        home.run(&["quit"]).await.says("");
+    }
+}
+
+/// The old daemon still has the socket, and then the lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_right_after_a_quit_gets_the_next_daemon() {
+    let (_fake, home) = served().await;
+    home.run(&["play", "album", "blue"]).await.says("");
+    for _ in 0..5 {
+        let mut client = rig::Client::connect(&home.socket()).await;
+        client.call("quit", json!({})).await.unwrap();
+        home.run(&["config", "get", "name"]).await.says("Desk\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn why_the_daemon_did_not_start() {
+    let home = Home::new(None);
+    let config = home.paths().config;
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "name = \"Desk\"\ncrossfade = 99\n").unwrap();
+    home.run(&["now"])
+        .await
+        .fails(1, "crossfade: 0 to 12 seconds\n");
+    home.run(&["daemon", "--detach"])
+        .await
+        .fails(1, "crossfade: 0 to 12 seconds\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_out() {
+    let home = Home::new(None);
+    for args in [
+        &["now"][..],
+        &["play", "blue"],
+        &["whoami"],
+        &["queue", "--json"],
+    ] {
+        home.run(args).await.fails(5, "Not signed in\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_keychain() {
+    let (_fake, home) = served().await;
+    for args in [&["now"][..], &["whoami"], &["login"]] {
+        let mut locked = command(home.path(), args);
+        locked.env("TAGAVE_TEST", "locked");
+        let locked = finish(locked, "").await;
+        locked.fails(1, "Keychain locked: unlock it, then tagave login\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logout() {
+    let (fake, home) = served().await;
+    let creds = home.paths().creds;
+    let unconfirmed = "Server sign-out not confirmed: Settings › Security › Terminals\n";
+    // 401: signed out in Settings already
+    for (status, signed_out, wanted) in [
+        (None, false, "Signed out\n"),
+        (Some(500), false, unconfirmed),
+        (None, true, "Signed out\n"),
+    ] {
+        fake.world().signed_out = false;
+        sign_in(home.path());
+        home.run(&["daemon", "--detach"]).await.says("");
+        fake.world().sign_out_status = status;
+        fake.world().signed_out = signed_out;
+        home.run(&["logout"]).await.says(wanted);
+        assert!(!creds.exists());
+        assert!(!home.daemon_lives());
+    }
+    assert_eq!(fake.world().sign_outs, 2);
+    // and without a server to ask
+    sign_in(home.path());
+    std::fs::write(home.paths().config, "server = \"http://127.0.0.1:1/\"\n").unwrap();
+    home.run(&["logout"]).await.says(unconfirmed);
+    assert!(!creds.exists());
+    home.run(&["logout"]).await.says("Signed out\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_is_only_shown() {
+    let home = Home::new(None);
+    let shown = home.run(&["service", "install", "--dry-run"]).await;
+    let label = if cfg!(target_os = "macos") {
+        "<string>dev.tagave.daemon</string>"
+    } else {
+        "ExecStart="
+    };
+    assert!(shown.code == 0 && shown.out.contains(label), "{shown:?}");
+    assert!(shown.out.contains(env!("CARGO_BIN_EXE_tagave")));
+    // nothing there, so nothing is run
+    home.run(&["service", "remove"]).await.says("");
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage() {
+    let home = Home::new(None);
+    let help = home.run(&["--help"]).await;
+    assert_eq!((help.code, &*help.err), (0, ""));
+    for name in [
+        "login", "logout", "whoami", "play", "pause", "toggle", "stop", "next", "prev", "seek",
+        "vol", "now", "queue", "search", "devices", "send", "here", "events", "config", "outputs",
+        "daemon", "quit", "service",
+    ] {
+        assert!(
+            help.out.contains(&format!("\n  {name} ")),
+            "{name}: {}",
+            help.out
+        );
+    }
+    assert_eq!(home.run(&["--version"]).await.out, "tagave 0.1.0\n");
+    // 2 is for names
+    home.run(&["nope"])
+        .await
+        .fails(1, "unrecognized subcommand 'nope'\n");
+    home.run(&["send"]).await.fails(
+        1,
+        "the following required arguments were not provided: <DEVICE>...\n",
+    );
+    let mut quiet = command(home.path(), &["nope"]);
+    quiet.stderr(Stdio::null());
+    assert_eq!(quiet.status().unwrap().code(), Some(1));
+}

@@ -174,7 +174,7 @@ impl Accounts {
         let creds = match creds {
             Some(Ok(creds)) => creds,
             Some(Err(err)) => {
-                let why = ErrorBody::new(ErrorCode::NotSignedIn, err.to_string());
+                let why = errors::creds(&err);
                 state.locked = Some((Instant::now(), why.clone()));
                 return Some(Err(why));
             }

@@ -156,6 +156,8 @@ pub enum ErrorCode {
     BadArgs,
     /// The audio output failed.
     OutputLost,
+    /// The sign-in is in a keychain that is locked or refused access.
+    KeychainLocked,
     /// A code newer than this reader. Never sent.
     #[serde(other)]
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -175,6 +177,7 @@ pub fn exit_code(code: &ErrorCode) -> i32 {
         | ErrorCode::Busy
         | ErrorCode::BadArgs
         | ErrorCode::OutputLost
+        | ErrorCode::KeychainLocked
         | ErrorCode::Unknown => 1,
     }
 }

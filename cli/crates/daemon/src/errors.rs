@@ -1,9 +1,20 @@
 //! Server errors as the socket shows them.
 
-use tagave_api::ApiError;
+use tagave_api::{ApiError, CredsError};
 use tagave_proto::{ErrorBody, ErrorCode};
 
-pub(crate) fn body(err: &ApiError) -> ErrorBody {
+/// Why there are no credentials to sign in with.
+pub fn creds(err: &CredsError) -> ErrorBody {
+    match err {
+        CredsError::Locked => ErrorBody::new(
+            ErrorCode::KeychainLocked,
+            "Keychain locked: unlock it, then tagave login",
+        ),
+        err => ErrorBody::new(ErrorCode::NotSignedIn, err.to_string()),
+    }
+}
+
+pub fn body(err: &ApiError) -> ErrorBody {
     let code = match err {
         ApiError::Unauthorized => ErrorCode::NotSignedIn,
         ApiError::NoPlayer => ErrorCode::NoPlayer,

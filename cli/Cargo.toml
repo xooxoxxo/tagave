@@ -23,6 +23,7 @@ publish = false
 tagave-engine = { path = "crates/engine" }
 tagave-api = { path = "crates/api" }
 tagave-proto = { path = "crates/proto" }
+tagave-daemon = { path = "crates/daemon" }
 
 # Audio (engine: no networking, no tokio)
 symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "flac", "mp3", "aac", "alac", "pcm", "vorbis", "isomp4", "ogg", "wav"] }
@@ -56,6 +57,7 @@ schemars = "1.2.3"
 clap = { version = "4.6.10", features = ["derive"] }
 ratatui = "0.30.2"
 crossterm = "0.29.0"
+qrcode = { version = "0.15.0", default-features = false }
 
 # Tests
 wiremock = "0.6.5"

@@ -38,7 +38,7 @@ mod sync;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use tagave_proto::DeviceRef;
@@ -47,8 +47,11 @@ use tokio::sync::Notify;
 
 pub use clock::Clock;
 pub use config::{ByteSize, Config, ConfigError, Keys, Layout, Normalize, Theme};
+pub use errors::{body as api_error, creds as creds_error};
 pub use fetch::Tuning;
 pub use fold::fold;
+#[cfg(debug_assertions)]
+pub use output::SilentAudio;
 pub use output::{Audio, OpenOutput, SystemAudio};
 pub use paths::{Paths, paths};
 pub use player::{Probe, Settled};
@@ -179,6 +182,7 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         player: player.clone(),
         devices: devices.clone(),
         quit: quit.clone(),
+        stopping: AtomicBool::new(false),
         turns: AtomicU64::new(0),
         coming: AtomicUsize::new(0),
     });

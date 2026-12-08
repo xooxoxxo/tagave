@@ -168,6 +168,7 @@ impl Audio for Sound {
 
 pub struct Rig {
     pub dir: tempfile::TempDir,
+    pub paths: Paths,
     pub fake: Fake,
     pub sound: Sound,
     pub clock: Clock,
@@ -206,13 +207,27 @@ impl Rig {
     /// One more terminal of the same person.
     pub async fn join(fake: Fake, config: &str, tuning: Tuning) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        Self::at(dir, paths, fake, config, tuning).await
+    }
+
+    /// With its files at `paths`, in `dir`.
+    pub async fn at(
+        dir: tempfile::TempDir,
+        paths: Paths,
+        fake: Fake,
+        config: &str,
+        tuning: Tuning,
+    ) -> Self {
         let server = fake.serve().await;
         let config = format!("server = \"{server}\"\n{config}\n");
-        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(&paths.config, config).unwrap();
         let sound = Sound::new();
         let (clock, probe) = (Clock::default(), Probe::default());
         let token = Arc::new(Mutex::new(Some(TOKEN.to_string())));
         let opts = DaemonOpts {
+            paths: paths.clone(),
             audio: Box::new(sound.clone()),
             clock: clock.clone(),
             probe: probe.clone(),
@@ -222,6 +237,7 @@ impl Rig {
         let daemon = tokio::spawn(run(opts));
         let rig = Self {
             dir,
+            paths,
             fake,
             sound,
             clock,
@@ -234,7 +250,7 @@ impl Rig {
     }
 
     pub fn socket(&self) -> PathBuf {
-        paths(self.dir.path()).socket
+        self.paths.socket.clone()
     }
 
     pub async fn client(&self) -> Client {

@@ -171,6 +171,7 @@ fn enums_round_trip() {
         (ErrorCode::Busy, "busy"),
         (ErrorCode::BadArgs, "bad_args"),
         (ErrorCode::OutputLost, "output_lost"),
+        (ErrorCode::KeychainLocked, "keychain_locked"),
         (ErrorCode::Unknown, "unknown"),
     ] {
         round_trip(code, json!(wire));
@@ -498,6 +499,7 @@ fn exit_codes() {
         (ErrorCode::Busy, 1),
         (ErrorCode::BadArgs, 1),
         (ErrorCode::OutputLost, 1),
+        (ErrorCode::KeychainLocked, 1),
         (ErrorCode::Unknown, 1),
     ] {
         assert_eq!(exit_code(&code), exit, "{code:?}");

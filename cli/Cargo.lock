@@ -2722,6 +2722,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3820,15 +3826,20 @@ dependencies = [
 name = "tagave"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
  "crossterm",
- "keyring",
+ "futures-util",
  "libc",
+ "qrcode",
  "ratatui",
  "serde",
  "serde_json",
  "tagave-api",
+ "tagave-daemon",
+ "tagave-engine",
  "tagave-proto",
+ "tempfile",
  "tokio",
  "unicode-width",
 ]

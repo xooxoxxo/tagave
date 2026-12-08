@@ -204,6 +204,9 @@ async fn requests(from: unix::OwnedReadHalf, id: u64, out: &Outbox, dispatcher: 
 
 /// False when the client is gone.
 async fn answer(request: &[u8], id: u64, out: &Outbox, dispatcher: &Dispatcher) -> bool {
+    if dispatcher.stopping.load(Ordering::Acquire) {
+        return false;
+    }
     let (request_id, command) = parse(request);
     let result = match command {
         Ok(Command::Subscribe(args)) => {
@@ -215,6 +218,7 @@ async fn answer(request: &[u8], id: u64, out: &Outbox, dispatcher: &Dispatcher) 
             return dispatcher.hub.subscribe(id, accepted, out.clone(), &reply);
         }
         Ok(Command::Quit(_)) => {
+            dispatcher.stopping.store(true, Ordering::Release);
             let sent = out.lines.send(line(&reply(request_id, Ok(None)))).await;
             dispatcher.quit.notify_one();
             return sent.is_ok();

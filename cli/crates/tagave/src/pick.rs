@@ -14,8 +14,10 @@ use crossterm::terminal::{self, Clear, ClearType};
 use tagave_proto::{Choice, ErrorCode, Kind, MAX_CHOICES, exit_code};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::out::clean;
+
 /// Blanks between two columns.
-const GAP: usize = 2;
+pub(crate) const GAP: usize = 2;
 /// How wide the names and the second column are, when there is room.
 const TITLE: usize = 22;
 const SUB: usize = 16;
@@ -73,10 +75,10 @@ pub fn pick_from(
 }
 
 /// Keys come one by one until this is dropped, also by an error or a panic.
-struct Raw;
+pub(crate) struct Raw;
 
 impl Raw {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         Ok(Self)
     }
@@ -223,7 +225,8 @@ pub fn list(choices: &[Choice], width: Option<u16>) -> Vec<String> {
     rows.iter().map(line).collect()
 }
 
-fn column(text: &str, width: usize) -> String {
+/// Exactly `width` columns, and the gap.
+pub(crate) fn column(text: &str, width: usize) -> String {
     let text = cut(text, width);
     let blanks = width.saturating_sub(text.width()) + GAP;
     text + &" ".repeat(blanks)
@@ -246,12 +249,4 @@ fn cut(text: &str, width: usize) -> String {
         short.push('…');
     }
     short
-}
-
-/// Names come from the files' tags: nothing in them may steer the terminal or
-/// turn the line around.
-fn clean(text: &str) -> String {
-    let turns = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let kept = text.chars().filter(|c| !c.is_control() && !turns(*c));
-    kept.collect()
 }

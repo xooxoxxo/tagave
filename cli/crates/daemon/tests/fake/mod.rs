@@ -122,6 +122,17 @@ pub struct World {
     /// The `at` of each event.
     pub event_at: Vec<Value>,
     pub signed_out: bool,
+    /// The body of each request for a sign-in code.
+    pub codes: Vec<Value>,
+    /// The errors that polls for a token get first.
+    pub polls: Vec<&'static str>,
+    /// Asking for a code gets a redirect.
+    pub redirects: bool,
+    /// The Access client id and secret of the last such request.
+    pub access: Option<(String, String)>,
+    /// Terminals that signed themselves out, and the status they get.
+    pub sign_outs: usize,
+    pub sign_out_status: Option<u16>,
     /// Every call gets a proxy's 401.
     pub proxy_401: bool,
     pub no_player: bool,
@@ -194,6 +205,8 @@ impl Fake {
     /// Aborting the handle closes the port.
     pub async fn serve_on(&self, address: &str) -> (SocketAddr, JoinHandle<()>) {
         let api = Router::new()
+            .route("/auth/me", get(me))
+            .route("/me/terminals/current", delete(sign_out))
             .route("/libraries", get(libraries))
             .route("/capabilities", get(capabilities))
             .route("/player/albums/{id}/queue", get(album))
@@ -218,7 +231,13 @@ impl Fake {
             )
             .layer(middleware::from_fn_with_state(self.clone(), gate))
             .with_state(self.clone());
-        let app = Router::new().nest("/api/v1", api);
+        let sign_in = Router::new()
+            .route("/code", post(device_code))
+            .route("/token", post(device_token))
+            .with_state(self.clone());
+        let app = Router::new()
+            .nest("/api/v1", api)
+            .nest("/api/auth/device", sign_in);
         let fake = self.clone();
         tokio::spawn(async move {
             loop {
@@ -319,6 +338,54 @@ async fn gate(
         response.headers_mut().insert("connection", close);
     }
     response
+}
+
+async fn me() -> Json<Value> {
+    Json(
+        json!({ "user": { "id": "u1", "email": "ada@example.com", "displayName": "Ada", "role": "owner" } }),
+    )
+}
+
+async fn sign_out(State(fake): State<Fake>) -> Response {
+    let mut world = fake.world();
+    world.sign_outs += 1;
+    match world.sign_out_status {
+        Some(status) => problem(status, "Error", "No sign-outs today"),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// routes/core/deviceAuth.ts.
+async fn device_code(
+    State(fake): State<Fake>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = fake.world();
+    world.codes.push(body);
+    let header = |name| headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+    world.access = header("cf-access-client-id").zip(header("cf-access-client-secret"));
+    if world.redirects {
+        let to = [("location", "https://music.example/api/auth/device/code")];
+        return (StatusCode::PERMANENT_REDIRECT, to).into_response();
+    }
+    Json(
+        json!({ "device_code": "code.sig", "user_code": "WDJBMJHT", "expires_in": 600, "interval": 1,
+        "verification_uri": "https://music.example/device",
+        "verification_uri_complete": "https://music.example/device?user_code=WDJB-MJHT" }),
+    )
+    .into_response()
+}
+
+async fn device_token(State(fake): State<Fake>, Json(body): Json<Value>) -> Response {
+    assert_eq!(body["device_code"], "code.sig");
+    let mut world = fake.world();
+    if !world.polls.is_empty() {
+        let error = json!({ "error": world.polls.remove(0) });
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    }
+    Json(json!({ "access_token": TOKEN, "token_type": "Bearer", "expires_in": 31_536_000 }))
+        .into_response()
 }
 
 async fn libraries() -> Json<Value> {

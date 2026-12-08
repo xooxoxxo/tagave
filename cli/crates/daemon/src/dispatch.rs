@@ -4,7 +4,7 @@
 //! What another device has to do with is in `remote`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use tagave_api::ApiError;
 use tagave_proto::{
@@ -29,6 +29,9 @@ pub(crate) struct Dispatcher {
     pub player: PlayerTx,
     pub devices: Arc<Devices>,
     pub quit: Arc<Notify>,
+    /// After `quit` no request is begun: its client can safely ask the next
+    /// daemon.
+    pub stopping: AtomicBool,
     /// Numbers the commands in the order they came in, so that tracks which
     /// arrive late do not undo a newer command.
     pub turns: AtomicU64,

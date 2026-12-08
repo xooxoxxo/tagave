@@ -11,16 +11,24 @@ publish.workspace = true
 [dependencies]
 tagave-api.workspace = true
 tagave-proto.workspace = true
+tagave-daemon.workspace = true
 clap.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
-tokio.workspace = true
-keyring.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 # columns in the pick list
 unicode-width.workspace = true
+# the sign-in address for a phone
+qrcode.workspace = true
+# a session of its own for the daemon; a pseudo-terminal in tests
+libc.workspace = true
 
 [dev-dependencies]
-# a pseudo-terminal
-libc.workspace = true
+# the daemon's rig and fake server
+tagave-engine.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }

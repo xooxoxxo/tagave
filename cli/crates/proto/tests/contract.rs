@@ -193,7 +193,7 @@ fn values(def: &str) -> (Vec<String>, bool) {
 fn schema_and_reader_agree_on_open_enums() {
     let (codes, open) = values("ErrorCode");
     assert!(open, "a future error code must validate");
-    assert_eq!(codes.len(), 10);
+    assert_eq!(codes.len(), 11);
     assert!(
         !codes.contains(&"unknown".into()),
         "`unknown` is never sent"

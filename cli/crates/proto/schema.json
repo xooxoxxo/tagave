@@ -238,6 +238,11 @@
           "type": "string"
         },
         {
+          "const": "keychain_locked",
+          "description": "The sign-in is in a keychain that is locked or refused access.",
+          "type": "string"
+        },
+        {
           "description": "Added later.",
           "type": "string"
         }
