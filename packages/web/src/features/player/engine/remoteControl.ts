@@ -53,6 +53,11 @@ export function playsHere(): boolean {
   return rt.claimed || rt.cur !== null;
 }
 
+/** How many plays were started on this device (a newer one ends a handoff being read). */
+export function playsStarted(): number {
+  return rt.plays;
+}
+
 /** The queue revision this device has (0: none). */
 export function queueRevision(): number {
   return rt.revision;
@@ -131,8 +136,10 @@ export function asCommand(run: () => void): void {
  * it saves on that revision and claims nothing. When another device played
  * since, or this one did, the handoff is superseded and changes nothing. So
  * is any handoff once a newer one arrived, whichever queue is read first.
+ *
+ * Resolves to whether this device has the queue handed over (or a newer one it plays).
  */
-export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<void> {
+export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<boolean> {
   const { revision } = opts;
   const { plays } = rt;
   const turn = ++rt.handoffs;
@@ -141,14 +148,14 @@ export async function takeOver(index: number, positionSec: number, opts: { autop
   if (revision === undefined) leaveRemote();
   let view: QueueStateView | null = null;
   try { view = await api.get<QueueStateView>('/me/player/queue'); } catch { /* the copy here, then */ }
-  if (rt.handoffs !== turn) return;
+  if (rt.handoffs !== turn) return false;
   let at = { index, positionSec };
   if (revision !== undefined) {
     // unread, the copy here is not the queue handed over
-    if (!view || view.deviceId !== deviceId()) return;
-    if (view.revision !== revision && rt.claimed && rt.revision === view.revision) return;
+    if (!view || view.deviceId !== deviceId()) return false;
+    if (view.revision !== revision && rt.claimed && rt.revision === view.revision) return true;
     // a play pressed here while the queue was read is the newer one
-    if (rt.plays !== plays) return;
+    if (rt.plays !== plays) return false;
     // the place as the server resolves it now: tracks may have left since the command
     at = { index: view.index, positionSec: view.positionMs / 1000 };
     leaveRemote();
@@ -159,7 +166,7 @@ export async function takeOver(index: number, positionSec: number, opts: { autop
     adopt(view);
   }
   const tracks = get().queue?.tracks ?? [];
-  if (tracks.length === 0) return;
+  if (tracks.length === 0) return false;
   const i = Math.min(Math.max(at.index, 0), tracks.length - 1);
   if (!get().queueId) set({ queueId: randomId() });
   const autoplay = opts.autoplay !== false;
@@ -168,6 +175,7 @@ export async function takeOver(index: number, positionSec: number, opts: { autop
   rt.claimed = true;
   // a save is refused (409) once another device plays, and this one then goes quiet
   void persistNow({ mode: revision === undefined ? 'play' : 'save' });
+  return true;
 }
 
 /**

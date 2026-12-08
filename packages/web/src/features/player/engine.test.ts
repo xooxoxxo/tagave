@@ -563,14 +563,13 @@ describe('another device plays (play in one place)', () => {
       to('next');
       to('next');
       to('previous');
-      to('volume', { value: 0.4 });
       to('pause');
       await settle();
       expect(playing()).toBeUndefined();
       reads[0]!(handed(7, ['a', 'b', 'c']));
       await settle();
       expect(playing()).toBe('b');
-      expect(state()).toMatchObject({ status: 'paused', volume: 0.4 });
+      expect(state().status).toBe('paused');
       expect(sent).toEqual([]);
       const [a] = engine.mediaElements() as unknown as [FakeAudio];
       expect(a.paused).toBe(true);
@@ -597,10 +596,11 @@ describe('another device plays (play in one place)', () => {
       reads[1]!(handed(8, ['a', 'b']));
       await settle();
       expect(started()).toBe(50);
+      // an element keeps a second set before its metadata for the next file
       to('transfer', { index: 0, value: 20, revision: 9 });
+      to('seek', { value: 50 });
       to('next');
       await settle();
-      (engine.mediaElements() as unknown as FakeAudio[])[0]!.currentTime = 0;
       reads[2]!(handed(9, ['a', 'b']));
       await settle();
       expect(playing()).toBe('b');
@@ -614,11 +614,10 @@ describe('another device plays (play in one place)', () => {
       expect(started()).toBe(20);
     });
 
-    it('a newer handoff drops the keys meant for the older one, not the volume; one that loads nothing drops them too', async () => {
-      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+    it('a newer handoff drops the keys meant for the older one; one that loads nothing drops them too', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
       to('transfer', { index: 0, value: 20, revision: 7 });
       to('next');
-      to('volume', { value: 0.4 });
       to('transfer', { index: 0, value: 20, revision: 8 });
       await settle();
       reads[0]!(handed(7, ['a', 'b']));
@@ -627,17 +626,47 @@ describe('another device plays (play in one place)', () => {
       reads[1]!(handed(8, ['c', 'd']));
       await settle();
       expect(playing()).toBe('c');
-      expect(state().volume).toBe(0.4);
-      // another device plays by the time it is read, and this one has only its old queue, paused
-      engine.stop();
-      engine.usePlayerStore.setState({ queue: queue(['x', 'y']), index: 0, queueId: 'q1', status: 'paused' });
-      to('transfer', { index: 0, value: 20, revision: 9 });
+      // another device plays by the time it is read: not for the old queue here, resting or playing
+      for (const [n, rests] of [[2, true], [3, false]] as const) {
+        engine.stop();
+        engine.usePlayerStore.setState({ queue: queue(['x', 'y']), index: 0, queueId: 'q1', status: 'paused' });
+        if (!rests) engine.play();
+        to('transfer', { index: 0, value: 20, revision: 9 });
+        to('next');
+        await settle();
+        reads[n]!(handed(10, ['a', 'b'], { deviceId: 'mac-tab-00001' }));
+        await settle();
+        expect(playing()).toBe('x');
+      }
+    });
+
+    it('a play pressed here while the queue is read: the keys before it are dropped, the ones after it are for it', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      const { a } = await playToNearEnd(engine, ['x', 'y', 'z']);
+      to('transfer', { index: 0, value: 20, revision: 7 });
       to('next');
-      await settle();
-      reads[2]!(handed(10, ['a', 'b'], { deviceId: 'mac-tab-00001' }));
-      await settle();
+      to('pause');
+      expect(a.paused).toBe(true);
+      engine.play();
       expect(playing()).toBe('x');
-      expect(engine.playsHere()).toBe(false);
+      to('next');
+      expect(playing()).toBe('y');
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('y');
+      expect(state().status).not.toBe('paused');
+    });
+
+    it('the volume is the device\'s: it does not wait for the queue', async () => {
+      const { reads, to, handed, settle, state } = await heldReads();
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('volume', { value: 0.4 });
+      expect(state().volume).toBe(0.4);
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(state().volume).toBe(0.4);
     });
 
     it('Pause stops what still plays here at once, and the queue handed over once it is loaded', async () => {
@@ -652,6 +681,37 @@ describe('another device plays (play in one place)', () => {
       expect(playing()).toBe('a');
       expect(state().status).toBe('paused');
       expect(a.paused).toBe(true);
+    });
+
+    it('over AirPlay links (a transcode): a Pause before the link is there keeps it quiet, a Seek does not', async () => {
+      for (const [keys, quiet] of [[['pause'], true], [['seek', 'pause'], true], [['seek'], false], [[], false]] as const) {
+        const { engine, reads, to, handed, settle, state } = await heldReads();
+        const { setPlayerQuality } = await import('./quality');
+        setPlayerQuality({ format: 'opus' });
+        const held = fetchMock.getMockImplementation()!;
+        let link = () => {};
+        fetchMock.mockImplementation((url, init) => (String(url).endsWith('/player/cast-url')
+          ? new Promise<Response>((r) => { link = () => r(answer({ url: 'https://tagave.test/cast/x', coverUrl: null, expiresAt: new Date(Date.now() + 3600_000).toISOString() })); })
+          : held(url, init)));
+        const [a] = engine.ensurePlayerElements() as unknown as [FakeAudio];
+        engine.setElementRoute(true);
+        to('transfer', { index: 0, value: 20, revision: 7 });
+        for (const key of keys) to(key, key === 'seek' ? { value: 50 } : {});
+        await settle();
+        reads[0]!(handed(7, ['a', 'b']));
+        await settle();
+        // the track that played before reports its pause late
+        a.dispatchEvent(new Event('pause'));
+        expect(a.src, keys.join()).toBe('');
+        link();
+        await settle();
+        expect(a.src, keys.join()).toContain('/cast/x');
+        expect(a.paused, keys.join()).toBe(quiet);
+        expect(state().status === 'paused', keys.join()).toBe(quiet);
+        setPlayerQuality({ format: 'auto' });
+        engine.stop();
+        await settle();
+      }
     });
 
     it('without a revision (an older tab sent it) it claims, as before', async () => {

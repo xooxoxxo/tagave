@@ -348,8 +348,9 @@ export function seek(sec: number) {
     const wasPaused = a.paused && s.status !== 'loading' && s.status !== 'buffering';
     rt.generation++;
     rt.cur.base = plan.offset;
-    set({ position: plan.offset, status: wasPaused ? 'paused' : 'buffering' });
-    assignSrc(a, track.localTrackId, rt.cur.format, plan.offset, () => { if (!wasPaused) startPlayback(a); });
+    // still loading: the old track's late `pause` event is not the listener pausing (onPause)
+    set({ position: plan.offset, status: wasPaused ? 'paused' : s.status === 'loading' ? 'loading' : 'buffering' });
+    assignSrc(a, track.localTrackId, rt.cur.format, plan.offset, () => { if (get().status !== 'paused') startPlayback(a); });
   }
   updatePositionState();
 }

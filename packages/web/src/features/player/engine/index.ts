@@ -105,6 +105,7 @@ export {
   restAt,
   asCommand,
   takeOver,
+  playsStarted,
   handOff,
   playHere,
 } from './remoteControl';

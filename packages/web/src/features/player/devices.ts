@@ -29,7 +29,7 @@ import {
 import { api } from '../../lib/api/api';
 import { SharedStream } from '../../lib/api/sharedStream';
 import {
-  asCommand, currentTrack, handOff, isRemote, mirrorRemote, next, pause, play, playAt, playHere, playsHere, previous, queueRevision, restAt, seek, setRemoteControl,
+  asCommand, currentTrack, handOff, isRemote, mirrorRemote, next, pause, play, playAt, playHere, playsHere, playsStarted, previous, queueRevision, restAt, seek, setRemoteControl,
   setVolume, syncQueue, takeOver, usePlayerStore, type PlayerState, type RemoteState,
 } from './engine';
 import { deviceId, deviceName, onDeviceIdChange, setDeviceName } from './deviceIdentity';
@@ -184,31 +184,32 @@ function mirror() {
 
 // ---- commands for this device ----
 
-/** the newest handoff, while its queue is read */
-let handoff: Promise<void> | null = null;
-/** the commands that came after it: for its queue, so they wait for it */
+/** the newest handoff while its queue is read, and the plays started here before it */
+let handoff: { revision: number | undefined; plays: number } | null = null;
+/** the keys that came after it: for its queue, so they wait for it */
 let waiting: PlayerCommandEvent[] = [];
+
+/** Whether a handoff is being read and no play pressed here ended it (one without a revision loads all the same). */
+const handoffStands = () => handoff !== null && (handoff.revision === undefined || handoff.plays === playsStarted());
 
 export function execute(c: PlayerCommandEvent) {
   if (c.action === 'transfer') {
     // a page in the background starts nothing by itself: it waits for a tap
     const hidden = globalThis.document?.visibilityState === 'hidden';
-    // the keys were for the queue this one replaces; the volume is the device's
-    waiting = waiting.filter((w) => w.action === 'volume');
-    const mine = takeOver(c.index ?? 0, c.value ?? 0, { autoplay: !hidden, revision: c.revision }).catch(() => undefined);
-    handoff = mine;
-    void mine.then(() => {
+    const mine = handoff = { revision: c.revision, plays: playsStarted() };
+    waiting = [];
+    void takeOver(c.index ?? 0, c.value ?? 0, { autoplay: !hidden, revision: c.revision }).catch(() => false).then((loaded) => {
       if (handoff !== mine) return;
       const late = waiting;
       handoff = null;
       waiting = [];
-      // nothing was handed over after all (another device plays, or the queue could not be read): not for an old queue resting here
-      if (playsHere()) late.forEach(execute);
+      if (loaded) late.forEach(execute);
       sendState();
     });
     return;
   }
-  if (handoff) {
+  // the volume is the device's, not the queue's
+  if (c.action !== 'volume' && handoffStands()) {
     waiting.push(c);
     // Pause also stops what still plays here, now
     if (c.action !== 'pause') return;

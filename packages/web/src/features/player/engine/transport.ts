@@ -143,12 +143,11 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
   const nextIdx = nextPlayable(s.queue!.tracks, index);
   if (rt.preloaded && rt.preloaded.trackId !== s.queue!.tracks[nextIdx]?.localTrackId) { release(standby()); rt.preloaded = null; }
   djPrepare(index, true);
-  set({ index, status: 'loading', message: null, retry: null, needsTap: false, position: offset, duration: shownDuration(format, track.durationMs, Number.NaN) });
+  set({ index, status: opts.autoplay === false ? 'paused' : 'loading', message: null, retry: null, needsTap: false, position: offset, duration: shownDuration(format, track.durationMs, Number.NaN) });
   updateMetadata(track);
   persistSoon();
   if (rt.sink) {
     rt.sink.load(track, { format, offset, autoplay: opts.autoplay !== false });
-    if (opts.autoplay === false) set({ status: 'paused' });
     return;
   }
   // the key armed links for the picker, and no device was chosen: the session URL again
@@ -160,12 +159,13 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
   djLevels();
   djGesture();
   assignSrc(a, track.localTrackId, format, offset, () => {
+    // an element keeps a second set before its metadata for the next file
+    try { a.currentTime = 0; } catch { /* nothing to reset */ }
     if (format === 'original' && cur.startAt) {
       a.addEventListener('loadedmetadata', () => { try { a.currentTime = cur.startAt ?? 0; } catch { /* not seekable yet */ } }, { once: true, signal: wait.signal });
     }
-    // paused while its link was fetched: it stays so
-    if (opts.autoplay === false || get().status === 'paused') set({ status: 'paused' });
-    else startPlayback(a);
+    // paused from the start, or while its link was fetched: it stays so
+    if (get().status !== 'paused') startPlayback(a);
   });
 }
 
