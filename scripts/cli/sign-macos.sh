@@ -63,7 +63,8 @@ notarize() {
   local key="$private/api-key.p8" answer id status
   printf '%s\n' "$APPLE_API_KEY_P8" >"$key"
   local login=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
-  answer="$(xcrun notarytool submit "$1" "${login[@]}" --wait --timeout 45m --output-format json)" || true
+  # A team's first submissions can take hours.
+  answer="$(xcrun notarytool submit "$1" "${login[@]}" --wait --timeout 4h --output-format json)" || true
   id="$(jq -r '.id // empty' <<<"$answer" 2>/dev/null || true)"
   status="$(jq -r '.status // empty' <<<"$answer" 2>/dev/null || true)"
   if [ "$status" != Accepted ]; then

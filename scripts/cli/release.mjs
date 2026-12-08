@@ -6,11 +6,17 @@
 //   release.mjs assemble <archives> <out>   installer, formula and checksums for the four archives
 //   release.mjs check <folder> <tag>        is the folder a complete release
 //   release.mjs draft <folder>              a draft release with the folder's files
-//   release.mjs publish <tag> <folder>      download the draft, check it, publish it
+//   release.mjs preview <tag> <sums>        what publish would publish, for the run's summary
+//   release.mjs publish <tag> <sums> <folder>
+//                                           download the draft, check it, publish it
 //   release.mjs tap-check                   can the tap be reached
 //   release.mjs tap <tag> <folder>          put the folder's formula into the tap
 //
-// draft, publish and tap need GITHUB_TOKEN, the tap commands HOMEBREW_TAP_TOKEN.
+// <sums> is the SHA-256 of the tested build's sha256.sum. That file lists every
+// other file of the release, so one value stands for all of them.
+//
+// draft, preview, publish and tap need GITHUB_TOKEN, the tap commands
+// HOMEBREW_TAP_TOKEN.
 // publish and tap first check every file's attestation with gh.
 // Both repositories come from GITHUB_REPOSITORY and TAP below.
 //
@@ -53,6 +59,9 @@ export function versionOf(tag) {
   must(version, `not a CLI tag: ${JSON.stringify(tag)} (it looks like cli-v0.1.0)`);
   return version;
 }
+
+const mustBeSums = (sums) => must(/^[0-9a-f]{64}$/.test(sums ?? ''),
+  `not a checksum: ${JSON.stringify(sums)} (64 lowercase hex characters, from the summary of the CLI release run)`);
 
 /** The branches that releases are built from. sign-macos.sh has the same rule. */
 export const isReleaseRef = (ref) => /^refs\/heads\/(main|cli-build\/.+)$/.test(ref ?? '');
@@ -186,8 +195,11 @@ function runGh(args) {
 
 /**
  * Throws unless cli-release.yml in this repository made every file, from
- * `commit`, on main or cli-build/**. A changed workflow on a branch has another
- * commit, and publish() wants the commit on main.
+ * `commit`, on main or cli-build/**. It is the workflow as it was at `commit`.
+ * publish() wants that commit on main, but a merge commit brings every commit
+ * of its branch to main. So this does not show that the last state of the
+ * branch was built, or which of two builds was tested. The checksum typed in
+ * to publish does that.
  */
 export function verifyAttestations(repo, folder, commit, run = runGh) {
   for (const name of FILES) {
@@ -295,16 +307,40 @@ export async function draft(gh, repo, folder, tag) {
     }
     checkAssets(await gh.get(`/repos/${repo}/releases/${made.id}`), folder);
   } catch (error) {
-    await gh.delete(`/repos/${repo}/releases/${made.id}`);
+    await gh.delete(`/repos/${repo}/releases/${made.id}`).catch((also) => {
+      console.error(`release: the incomplete draft ${made.id} is still there: ${also.message}`);
+    });
     throw error;
   }
   for (const old of existing) await gh.delete(`/repos/${repo}/releases/${old.id}`);
   return made;
 }
 
-/** Publishes the draft as it is. On a published release it makes the same checks and changes nothing. */
-export async function publish(gh, repo, tag, folder, verify = verifyAttestations) {
+/**
+ * Tag, commit and checksum as Markdown, for the owner to read before approving.
+ * The commit is looked up by the checksum in GitHub's attestations, which needs
+ * no write access (reading a draft does). Only for reading: publish() verifies.
+ */
+export async function preview(gh, repo, tag, sums) {
   versionOf(tag);
+  mustBeSums(sums);
+  const found = (await gh.get(`/repos/${repo}/attestations/sha256:${sums}`))?.attestations ?? [];
+  const commits = new Set(found
+    .map((a) => JSON.parse(Buffer.from(a.bundle?.dsseEnvelope?.payload ?? 'e30=', 'base64').toString('utf8')))
+    .filter((s) => s.predicate?.buildDefinition?.externalParameters?.workflow?.path === '.github/workflows/cli-release.yml'
+      && s.subject.some((file) => file.name === 'sha256.sum' && file.digest.sha256 === sums))
+    .map((s) => s.predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit));
+  must(commits.size > 0, `no build has the checksum ${sums}`);
+  return [`tag=${tag}`, ...[...commits].map((commit) => `commit=${commit}`), `sha256.sum=${sums}`].map((line) => `    ${line}`).join('\n');
+}
+
+/**
+ * Publishes the draft as it is, if it is the build that `sums` stands for. On a
+ * published release it makes the same checks and changes nothing.
+ */
+export async function publish(gh, repo, tag, sums, folder, verify = verifyAttestations) {
+  versionOf(tag);
+  mustBeSums(sums);
   const found = await releasesOf(gh, repo, tag);
   must(found.length > 0, `there is no draft for ${tag}: run the CLI release workflow first`);
   must(found.length === 1, `there are ${found.length} releases for ${tag}: delete the wrong ones`);
@@ -317,7 +353,11 @@ export async function publish(gh, repo, tag, folder, verify = verifyAttestations
     must(FILES.includes(asset.name), `does not belong in the release: ${asset.name}`);
     writeFileSync(join(folder, asset.name), await gh.get(`/repos/${repo}/releases/assets/${asset.id}`, { accept: 'application/octet-stream' }) ?? '');
   }
+  // check() compares every other file with sha256.sum.
   const { commit } = check(folder, tag);
+  must(sumOf(folder, 'sha256.sum') === sums, `the release for ${tag} is not the build that was tested:
+  its sha256.sum: ${sumOf(folder, 'sha256.sum')}
+  typed in:       ${sums}`);
   checkAssets(release, folder);
 
   const tagged = await commitOfTag(gh, repo, tag);
@@ -352,7 +392,7 @@ Push the tag by hand, then run this workflow again:
   return release;
 }
 
-/** Puts the formula into the tap. Never replaces a newer one. */
+/** Puts the formula into the tap. Never replaces a newer one, or another one for the same version. */
 export async function tap(gh, repo, folder, tag, verify = verifyAttestations) {
   verify(repo, folder, check(folder, tag).commit);
   const version = versionOf(tag);
@@ -365,9 +405,16 @@ export async function tap(gh, repo, folder, tag, verify = verifyAttestations) {
     if (text === formula.toString('utf8')) return `the tap already has ${version}`;
     const there = /^ {2}version "(\d+\.\d+\.\d+)"$/m.exec(text)?.[1];
     must(there, `${FORMULA} in the tap has no version`);
-    must(version.localeCompare(there, 'en', { numeric: true }) >= 0, `the tap has ${there}, newer than ${version}`);
+    must(there !== version, `the tap has another formula for ${version}, perhaps changed by hand: it stays as it is`);
+    must(version.localeCompare(there, 'en', { numeric: true }) > 0, `the tap has ${there}, newer than ${version}`);
   }
-  await gh.put(path, { body: { message: `tagave ${version}`, content: formula.toString('base64'), ...(current ? { sha: current.sha } : {}) } });
+  try {
+    await gh.put(path, { body: { message: `tagave ${version}`, content: formula.toString('base64'), ...(current ? { sha: current.sha } : {}) } });
+  } catch (error) {
+    throw new ReleaseError(`${error.message}
+${tag} is published, but the tap does not have it yet. HOMEBREW_TAP_TOKEN needs "Contents: write" on ${TAP}.
+Then run CLI publish again with the same tag and checksum.`);
+  }
   return `the tap has ${version}`;
 }
 
@@ -398,9 +445,14 @@ async function main([command, ...args]) {
       const { tag } = JSON.parse(readFileSync(join(args[0], 'release.json'), 'utf8'));
       return `draft: ${(await draft(github(env.GITHUB_TOKEN), repo, args[0], tag)).html_url}`;
     }
-    case 'publish':
+    case 'preview':
       usage(2);
-      return `published: ${(await publish(github(env.GITHUB_TOKEN), repo, args[0], args[1])).html_url}`;
+      return preview(github(env.GITHUB_TOKEN), repo, args[0], args[1]);
+    case 'publish':
+      usage(3);
+      return `published: ${(await publish(github(env.GITHUB_TOKEN), repo, args[0], args[1], args[2])).html_url}`;
+    // Shows that there is a valid token, no more: the tap is public, and the
+    // API does not say reliably whether a fine-grained token may write.
     case 'tap-check':
       usage(0);
       must(env.HOMEBREW_TAP_TOKEN, 'missing secret in the environment cli-publish: HOMEBREW_TAP_TOKEN');

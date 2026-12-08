@@ -31,6 +31,10 @@ function release(tag = TAG, salt = '') {
   return folder;
 }
 
+/** The checksum that is typed in to publish a folder. */
+const sumsOf = (folder) => sha256(readFileSync(join(folder, 'sha256.sum')));
+const SUMS = sumsOf(release());
+
 /** What a run of one of the scripts says, with nothing but `env` set. */
 function run(file, args, env) {
   const command = file.endsWith('.sh') ? 'bash' : process.execPath;
@@ -51,7 +55,7 @@ const { verify } = verifier();
 
 /** GitHub with releases, tags, one branch and the tap, as far as release.mjs uses it. */
 function fakeGithub(options = {}) {
-  const { refuseTarget = false, failUpload = null, onPublish } = options;
+  const { refuseTarget = false, failUpload = null, failDelete = false, failTap = false, onPublish, attestations = {} } = options;
   const state = { releases: [], tags: {}, latest: 'v0.43.0', tap: null, changes: [], next: 1 };
   const json = (body, status = 200) => new Response(status === 204 ? null : JSON.stringify(body), { status });
   async function fetch(url, { method, body, headers }) {
@@ -63,6 +67,7 @@ function fakeGithub(options = {}) {
     let m;
     if (pathname === '/repos/xooxoxxo/homebrew-tap/contents/Formula/tagave.rb') {
       if (method === 'GET') return state.tap === null ? json({}, 404) : json({ sha: 'old', content: Buffer.from(state.tap).toString('base64') });
+      if (failTap) return json({ message: 'Resource not accessible' }, 403);
       const sent = JSON.parse(body);
       assert.equal(sent.sha, state.tap === null ? undefined : 'old');
       state.tap = Buffer.from(sent.content, 'base64').toString();
@@ -85,6 +90,7 @@ function fakeGithub(options = {}) {
       return json({}, 201);
     }
     if ((m = /^\/releases\/(\d+)$/.exec(path))) {
+      if (method === 'DELETE' && failDelete) return json({}, 503);
       if (method === 'DELETE') {
         state.releases = state.releases.filter((r) => r.id !== Number(m[1]));
         return json(null, 204);
@@ -99,6 +105,10 @@ function fakeGithub(options = {}) {
       return json(byId(m[1]));
     }
     if ((m = /^\/git\/ref\/tags\/(.+)$/.exec(path))) return state.tags[m[1]] ? json({ object: { type: 'commit', sha: state.tags[m[1]] } }) : json({}, 404);
+    if ((m = /^\/attestations\/sha256:(.+)$/.exec(path))) {
+      if (!attestations[m[1]]) return json({}, 404);
+      return json({ attestations: attestations[m[1]].map((s) => ({ bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(s)).toString('base64') } } })) });
+    }
     if (path === `/compare/main...${COMMIT}`) return json({ status: options.onMain ?? true ? 'behind' : 'diverged' });
     throw new Error(`unexpected ${method} ${url}`);
   }
@@ -210,17 +220,64 @@ test('draft: a failed upload keeps the old draft', async () => {
   assert.deepEqual(state.releases.map((r) => r.id), [900]);
 });
 
+test('draft: a failed clean-up does not hide the first error', async () => {
+  const { gh } = fakeGithub({ failUpload: 'tagave.rb', failDelete: true });
+  await assert.rejects(draft(gh, REPO, release(), TAG), /502/);
+});
+
+test('publish: a draft built again after the test is refused', async () => {
+  const { gh, state } = fakeGithub();
+  const tested = release();
+  await draft(gh, REPO, tested, TAG);
+  // Same commit, so it passes every other check.
+  const rebuilt = release(TAG, '2');
+  await draft(gh, REPO, rebuilt, TAG);
+  state.changes = [];
+  await assert.rejects(publish(gh, REPO, TAG, sumsOf(tested), temp(), verify), /not the build that was tested/);
+  assert.deepEqual(state.changes, []);
+  // A published release is compared too.
+  await publish(gh, REPO, TAG, sumsOf(rebuilt), temp(), verify);
+  await assert.rejects(publish(gh, REPO, TAG, sumsOf(tested), temp(), verify), /not the build that was tested/);
+});
+
+test('publish: the checksum is 64 lowercase hex characters', async () => {
+  const { gh, state } = fakeGithub();
+  await draft(gh, REPO, release(), TAG);
+  state.changes = [];
+  for (const bad of [SUMS.toUpperCase(), SUMS.slice(1), `${SUMS}0`, `${SUMS}\n`, ` ${SUMS}`, `sha256:${SUMS}`, 'g'.repeat(64), '', undefined]) {
+    await assert.rejects(publish(gh, REPO, TAG, bad, temp(), verify), /64 lowercase hex/, JSON.stringify(bad));
+    await assert.rejects(script.preview(gh, REPO, TAG, bad), /64 lowercase hex/, JSON.stringify(bad));
+  }
+  assert.deepEqual(state.changes, []);
+});
+
+test('preview: tag, commit and checksum before the approval', async () => {
+  const statement = (workflow, commit, name = 'sha256.sum') => ({
+    predicateType: 'https://slsa.dev/provenance/v1',
+    subject: [{ name, digest: { sha256: SUMS } }],
+    predicate: { buildDefinition: { externalParameters: { workflow: { path: `.github/workflows/${workflow}` } }, resolvedDependencies: [{ digest: { gitCommit: commit } }] } },
+  });
+  const other = { predicateType: 'https://in-toto.io/attestation/release/v0.2', subject: [{ digest: { sha1: OTHER } }] };
+  const { gh, state } = fakeGithub({ attestations: { [SUMS]: [other, statement('ci.yml', OTHER), statement('cli-release.yml', OTHER, 'tagave.rb'), statement('cli-release.yml', COMMIT)] } });
+  const said = await script.preview(gh, REPO, TAG, SUMS);
+  for (const part of [TAG, COMMIT, SUMS]) assert.ok(said.includes(part), part);
+  assert.ok(!said.includes(OTHER));
+  await assert.rejects(script.preview(gh, REPO, TAG, sha256('typo')), /no build has the checksum/);
+  await assert.rejects(script.preview(gh, REPO, 'v0.1.0', SUMS), /not a CLI tag/);
+  assert.deepEqual(state.changes, []);
+});
+
 test('publish: the same files, tagged at the built commit; again only checks', async () => {
   const { gh, state } = fakeGithub();
   await draft(gh, REPO, release(), TAG);
   const assets = structuredClone(state.releases[0].assets);
-  await publish(gh, REPO, TAG, temp(), verify);
+  await publish(gh, REPO, TAG, SUMS, temp(), verify);
   const [done] = state.releases;
   assert.deepEqual([done.draft, done.prerelease, done.make_latest], [false, true, 'false']);
   assert.deepEqual(state.tags, { [TAG]: COMMIT });
   assert.deepEqual(done.assets.map((a) => a.digest), assets.map((a) => a.digest));
   state.changes = [];
-  await publish(gh, REPO, TAG, temp(), verify);
+  await publish(gh, REPO, TAG, SUMS, temp(), verify);
   assert.deepEqual(state.changes, []);
 });
 
@@ -240,7 +297,7 @@ test('publish: refuses and changes nothing', async () => {
     await draft(gh, REPO, release(), TAG);
     change(state);
     state.changes = [];
-    await assert.rejects(publish(gh, REPO, TAG, temp(), verify), message);
+    await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), verify), message);
     assert.deepEqual(state.changes, [], String(message));
   }
 });
@@ -248,10 +305,10 @@ test('publish: refuses and changes nothing', async () => {
 test('publish: a refused tag names the command, and a pushed tag is used', async () => {
   const { gh, state } = fakeGithub({ refuseTarget: true });
   await draft(gh, REPO, release(), TAG);
-  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), new RegExp(`git push origin ${COMMIT}:refs/tags/${TAG}`));
+  await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), verify), new RegExp(`git push origin ${COMMIT}:refs/tags/${TAG}`));
   assert.equal(state.releases[0].draft, true);
   state.tags[TAG] = COMMIT;
-  await publish(gh, REPO, TAG, temp(), verify);
+  await publish(gh, REPO, TAG, SUMS, temp(), verify);
   assert.equal(state.releases[0].draft, false);
 });
 
@@ -259,7 +316,7 @@ test('publish: a CLI release as latest is an error', async () => {
   const { gh, state } = fakeGithub();
   await draft(gh, REPO, release(), TAG);
   state.latest = TAG;
-  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), /now the latest release/);
+  await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), verify), /now the latest release/);
 });
 
 test('tap: new, same, newer, older and pre-release', async () => {
@@ -273,6 +330,20 @@ test('tap: new, same, newer, older and pre-release', async () => {
   await tap(gh, REPO, release('cli-v0.10.0'), 'cli-v0.10.0', verify);
   assert.match(state.tap, /version "0\.10\.0"/);
   await assert.rejects(tap(gh, REPO, release('cli-v0.9.0'), 'cli-v0.9.0', verify), /newer than 0\.9\.0/);
+});
+
+test('tap: a formula changed by hand stays', async () => {
+  const { gh, state } = fakeGithub();
+  await tap(gh, REPO, release(), TAG, verify);
+  state.tap += '# fixed by hand\n';
+  state.changes = [];
+  await assert.rejects(tap(gh, REPO, release(), TAG, verify), /has another formula for 0\.1\.0/);
+  assert.deepEqual(state.changes, []);
+});
+
+test('tap: a refused push says how to finish', async () => {
+  const { gh } = fakeGithub({ failTap: true });
+  await assert.rejects(tap(gh, REPO, release(), TAG, verify), /403[^]*run CLI publish again with the same tag and checksum/);
 });
 
 test('notes: Homebrew only where the tap has it', () => {
@@ -312,7 +383,7 @@ test('publish: no attestation, nothing published', async () => {
   await draft(gh, REPO, release(), TAG);
   state.changes = [];
   const bad = verifier('not attested');
-  await assert.rejects(publish(gh, REPO, TAG, temp(), bad.verify), /not attested/);
+  await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), bad.verify), /not attested/);
   assert.deepEqual(bad.calls, [[REPO, COMMIT]]);
   assert.deepEqual(state.changes, []);
 });
@@ -321,17 +392,17 @@ test('publish: a published release is checked the same way', async () => {
   const options = { onMain: true };
   const { gh, state } = fakeGithub(options);
   await draft(gh, REPO, release(), TAG);
-  await publish(gh, REPO, TAG, temp(), verify);
-  await assert.rejects(publish(gh, REPO, TAG, temp(), verifier('not attested').verify), /not attested/);
+  await publish(gh, REPO, TAG, SUMS, temp(), verify);
+  await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), verifier('not attested').verify), /not attested/);
   options.onMain = false;
-  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), /is not on main/);
+  await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), verify), /is not on main/);
   assert.equal(state.releases[0].draft, false);
 });
 
 test('publish: files swapped while it publishes are an error', async () => {
   const { gh, state } = fakeGithub({ onPublish: (r) => { r.assets[0].digest = 'sha256:0'; } });
   await draft(gh, REPO, release(), TAG);
-  await assert.rejects(publish(gh, REPO, TAG, temp(), verify), /GitHub has another/);
+  await assert.rejects(publish(gh, REPO, TAG, SUMS, temp(), verify), /GitHub has another/);
   assert.equal(state.tap, null);
 });
 
@@ -378,8 +449,17 @@ test('the workflows: who has an environment, a secret and write access', () => {
   assert.deepEqual(having(build, /id-token: write/), ['attest']);
   assert.deepEqual(having(build, /attestations: write/), ['attest']);
   assert.deepEqual(having(build, /contents: write/), ['draft']);
-  const { publish: job, ...rest } = jobs('cli-publish.yml');
-  assert.deepEqual(rest, {});
+  // Only the jobs that write a release share the group, and none is cancelled.
+  const group = /^ {4}concurrency:\n {6}group: cli-release\n {6}queue: max$/m;
+  assert.deepEqual(having(build, group), ['draft']);
+  const all = jobs('cli-publish.yml');
+  assert.deepEqual(Object.keys(all), ['preview', 'publish']);
+  assert.deepEqual(having(all, group), ['publish']);
+  for (const name of ['cli-release.yml', 'cli-publish.yml']) {
+    assert.doesNotMatch(readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'), /^concurrency:/m);
+  }
+  assert.doesNotMatch(all.preview, /write|\$\{\{[^}]*secrets|environment:/);
+  const { publish: job } = all;
   assert.match(job, /^ {4}environment: cli-publish$/m);
   // The check for the tap token comes before anything is public.
   assert.deepEqual([...job.matchAll(/release\.mjs (\S+)/g)].map((m) => m[1]), ['tap-check', 'publish', 'tap']);

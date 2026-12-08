@@ -24,11 +24,6 @@ on:
 permissions:
   contents: read
 
-# Shared with cli-publish.yml: a draft is never replaced while it is published.
-concurrency:
-  group: cli-release
-  cancel-in-progress: false
-
 jobs:
   # The version, and the licences that go into every archive.
   prepare:
@@ -145,7 +140,8 @@ jobs:
     needs: [prepare, build]
     environment: cli-signing
     runs-on: macos-15
-    timeout-minutes: 75
+    # Notarization alone may take 4 hours (sign-macos.sh).
+    timeout-minutes: 280
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -254,6 +250,11 @@ jobs:
 
   draft:
     needs: attest
+    # Shared with the publish job of cli-publish.yml: one job at a time writes a
+    # release. `queue: max` lets the others wait instead of cancelling them.
+    concurrency:
+      group: cli-release
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -274,3 +275,6 @@ jobs:
         run: |
           node scripts/cli/release.mjs draft release
           { echo '```'; cat release/release.json release/sha256.sum; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # What CLI publish asks for.
+          sums="$(sha256sum release/sha256.sum | cut -d ' ' -f 1)"
+          printf '\nChecksum for CLI publish, once this build is tested:\n\n    %s\n' "$sums" >> "$GITHUB_STEP_SUMMARY"
