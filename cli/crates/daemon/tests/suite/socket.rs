@@ -324,3 +324,66 @@ async fn setting_the_same_server_reads_the_credentials_again() {
     let code = play.map_err(|(code, _)| code);
     assert_eq!(code, Err("not_signed_in".into()), "the old token was used");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_the_same_server_with_the_same_credentials_changes_nothing() {
+    let rig = Rig::new(vec![track(1, "a", 1, 60_000)]).await;
+    rig.play_album("a").await;
+    rig.hear(500).await;
+    let queue = rig.ok("queue.list", json!({})).await;
+    let server = rig.ok("config.get", json!({ "key": "server" })).await["value"].clone();
+    let again = json!({ "key": "server", "value": server });
+    rig.ok("config.set", again.clone()).await;
+    let heard = rig.hear(500).await;
+    let at = crate::count(heard[heard.len() - 1]);
+    assert!((7500..=8000).contains(&at), "it plays on: {at}");
+    assert_eq!(rig.ok("queue.list", json!({})).await, queue);
+
+    // another account's
+    *rig.token.lock().unwrap() = Some("other.sig".into());
+    rig.ok("config.set", again).await;
+    let silent = rig.hear(300).await;
+    assert_eq!(silent[silent.len() - 1], (0.0, 0.0));
+}
+
+/// `tagave login` saves a new token while the daemon still reads the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_at_the_old_credentials_does_not_outlive_a_new_sign_in() {
+    let fake = Fake::default();
+    fake.world().tracks = vec![track(1, "a", 1, 5000)];
+    let server = fake.serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!("server = \"{server}\"\n");
+    fs::write(dir.path().join("config.toml"), config).unwrap();
+    let token = Arc::new(Mutex::new(Some("old.sig".to_string())));
+    let mut opts = opts(dir.path(), &token);
+    // the first look has read the old token and is slow to come back
+    let (reading, held) = (Arc::new(Mutex::new(false)), Arc::new(Mutex::new(true)));
+    let (read, started, hold) = (opts.creds.clone(), reading.clone(), held.clone());
+    opts.creds = Arc::new(move |server| {
+        let creds = read(server);
+        *started.lock().unwrap() = true;
+        while *hold.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        creds
+    });
+    let socket = opts.paths.socket.clone();
+    let daemon = tokio::spawn(run(opts));
+    until(|| socket.exists()).await;
+    let mut a = Client::connect(&socket).await;
+    let mut b = Client::connect(&socket).await;
+    let status = a.call("status", json!({}));
+    let login = async {
+        until(|| *reading.lock().unwrap()).await;
+        *token.lock().unwrap() = Some(crate::fake::TOKEN.into());
+        let same = json!({ "key": "server", "value": server });
+        b.call("config.set", same).await.unwrap();
+        *held.lock().unwrap() = false;
+    };
+    let _ = tokio::join!(status, login);
+    let play = json!({ "item": item("album", "a") });
+    b.call("play", play).await.expect("the new token is used");
+    b.call("quit", json!({})).await.unwrap();
+    assert_eq!(daemon.await.unwrap(), Ok(()));
+}

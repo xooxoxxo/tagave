@@ -30,7 +30,7 @@ pub(crate) struct Session {
     pub streams: Streams,
     pub cache: Cache,
     pub levels: Levels,
-    token: Secret,
+    creds: Creds,
     /// The library setting, and the library it led to.
     library: Mutex<Option<(Option<String>, String)>>,
 }
@@ -68,6 +68,9 @@ struct State {
     /// The token the server refused: reading it again changes nothing.
     rejected: Option<Secret>,
     locked: Option<(Instant, ErrorBody)>,
+    /// Raised when the stored credentials may have changed: a look at them
+    /// that began before is worth nothing.
+    changes: u64,
 }
 
 pub(crate) struct Accounts {
@@ -138,7 +141,7 @@ impl Accounts {
         found
     }
 
-    /// `None` when the server was changed meanwhile.
+    /// `None` when the server or its credentials were changed meanwhile.
     async fn look(&self, urgent: bool) -> Option<Result<Arc<Session>, ErrorBody>> {
         let signed_out = || ErrorBody::new(ErrorCode::NotSignedIn, "Not signed in");
         if let Some((since, why)) = &self.state().locked
@@ -147,37 +150,36 @@ impl Accounts {
         {
             return Some(Err(why.clone()));
         }
+        let changes = self.state().changes;
         let Some(server) = self.config.read().server.clone() else {
             return Some(Err(signed_out()));
         };
-        let (load, from) = (self.load.clone(), server.clone());
-        let creds = tokio::task::spawn_blocking(move || load(&from)).await;
+        let creds = self.read(&server).await;
         // `forget` follows a change and waits for this lock
         let mut state = self.state();
-        if self.config.read().server.as_ref() != Some(&server) {
+        if state.changes != changes || self.config.read().server.as_ref() != Some(&server) {
             return None;
         }
         let creds = match creds {
-            Ok(Ok(creds)) => creds,
-            Ok(Err(err)) => {
+            Some(Ok(creds)) => creds,
+            Some(Err(err)) => {
                 let why = ErrorBody::new(ErrorCode::NotSignedIn, err.to_string());
                 state.locked = Some((Instant::now(), why.clone()));
                 return Some(Err(why));
             }
-            Err(_) => return Some(Err(signed_out())),
+            None => return Some(Err(signed_out())),
         };
         state.locked = None;
-        let token = creds.token.clone();
-        let Some(token) = token.filter(|token| state.rejected.as_ref() != Some(token)) else {
+        if creds.token.is_none() || creds.token == state.rejected {
             return Some(Err(signed_out()));
-        };
+        }
         let session = Arc::new(Session {
             api: Client::new(server.clone(), creds.clone()),
-            audio: Client::new(server, creds),
+            audio: Client::new(server, creds.clone()),
             streams: self.streams.clone(),
             cache: self.cache.clone(),
             levels: Levels::default(),
-            token,
+            creds,
             library: Mutex::default(),
         });
         state.session = Some(session.clone());
@@ -185,22 +187,50 @@ impl Accounts {
         Some(Ok(session))
     }
 
+    /// `None` when reading them panicked.
+    async fn read(&self, server: &Url) -> Option<Result<Creds, CredsError>> {
+        let (load, from) = (self.load.clone(), server.clone());
+        tokio::task::spawn_blocking(move || load(&from)).await.ok()
+    }
+
     /// tagave answered that this sign-in is over.
     pub fn reject(&self, session: &Arc<Session>) {
         if self.is_current(session) {
-            self.state().rejected = Some(session.token.clone());
+            self.state().rejected = session.creds.token.clone();
             self.end();
         }
     }
 
     /// Another server: its credentials are read at the next command.
     pub fn forget(&self) {
-        {
-            let mut state = self.state();
-            state.rejected = None;
-            state.locked = None;
-        }
+        self.credentials_changed();
         self.end();
+    }
+
+    /// The same server was set again, perhaps after a new sign-in. The session
+    /// stays when the stored credentials are still its own.
+    pub async fn check_again(&self) {
+        let Some(session) = self.credentials_changed() else {
+            return;
+        };
+        let server = self.config.read().server.clone();
+        let stored = match &server {
+            Some(server) => self.read(server).await,
+            None => None,
+        };
+        if !matches!(stored, Some(Ok(creds)) if creds == session.creds) && self.is_current(&session)
+        {
+            self.end();
+        }
+    }
+
+    /// Returns the session there is.
+    fn credentials_changed(&self) -> Option<Arc<Session>> {
+        let mut state = self.state();
+        state.changes += 1;
+        state.rejected = None;
+        state.locked = None;
+        state.session.clone()
     }
 
     fn end(&self) {

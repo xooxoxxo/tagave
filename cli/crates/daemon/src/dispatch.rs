@@ -62,10 +62,11 @@ impl Dispatcher {
             Command::ConfigSet(args) => {
                 let before = self.config.set(&args.key, &args.value);
                 let before = before.map_err(|err| bad(err.to_string()))?;
-                // set again to the same value: a new sign-in, or an output that
-                // came back
-                if args.key == "server" || before.server != self.config.read().server {
+                let same_server = before.server == self.config.read().server;
+                if !same_server {
                     self.accounts.forget();
+                } else if args.key == "server" {
+                    self.accounts.check_again().await;
                 }
                 self.ask(Ask::ConfigChanged(args.key, Box::new(before)))
                     .await
