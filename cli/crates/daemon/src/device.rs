@@ -252,13 +252,17 @@ impl Devices {
                     }
                 }
                 PlayerEvent::Devices(event) => {
-                    let before = self.world.borrow().rows(&self.config);
+                    let before = {
+                        let world = self.world.borrow();
+                        world.heard.map(|_| world.rows(&self.config))
+                    };
                     self.world.send_modify(|world| {
                         world.devices = event.devices.clone();
                         world.heard = Some(Instant::now());
                     });
                     let devices = self.world.borrow().rows(&self.config);
-                    if devices != before {
+                    // the first ones also say that the server is there
+                    if before.as_ref() != Some(&devices) {
                         let data = DevicesData { devices };
                         self.hub.emit(&EventBody::Devices(data));
                     }

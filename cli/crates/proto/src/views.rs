@@ -165,6 +165,15 @@ pub struct ConfigData {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CoverData {
+    /// A JPEG file on this machine, as the server sent it: decode it with
+    /// limits. It is in the daemon's cache and may go at any time. `None` when
+    /// there is no cover.
+    pub path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct OutputsData {
     pub outputs: Vec<OutputView>,
     /// The output that is open now. `None` while nothing plays.

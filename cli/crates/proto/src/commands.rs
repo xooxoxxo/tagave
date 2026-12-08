@@ -35,6 +35,7 @@ messages! {
     "config.get" => ConfigGet(ConfigGetArgs) -> ConfigData,
     "config.set" => ConfigSet(ConfigSetArgs),
     "outputs.list" => OutputsList(Empty) -> OutputsData,
+    "cover" => Cover(CoverArgs) -> CoverData,
     "quit" => Quit(Empty),
     "subscribe" => Subscribe(SubscribeArgs) -> SubscribeData,
 }
@@ -245,6 +246,14 @@ pub struct ConfigSetArgs {
     pub key: String,
     /// As typed on the command line.
     pub value: String,
+}
+
+/// The cover of a track in the queue, or of the one that plays.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CoverArgs {
+    /// A [`TrackView::id`](crate::TrackView::id).
+    pub track: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

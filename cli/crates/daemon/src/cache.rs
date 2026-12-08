@@ -1,5 +1,5 @@
-//! Transcoded tracks, downloaded whole: a transcode takes no ranges, so it
-//! plays from a file.
+//! The cache folder. Transcoded tracks, downloaded whole: a transcode takes no
+//! ranges, so it plays from a file. Covers are there too (`covers`).
 //!
 //! A file's name is built from the track's id, which must be a UUID, and a
 //! hash of the original's length, ETag and time, so a replaced file is
@@ -37,9 +37,33 @@ impl Cache {
         for (path, _, _) in files(folder, "part") {
             let _ = fs::remove_file(path);
         }
+        Self::at(folder)
+    }
+
+    pub fn at(folder: &Path) -> Self {
         Self {
             folder: folder.into(),
         }
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    /// How long ago a file was written; `None` when it is not there.
+    pub fn age(path: &Path) -> Option<Duration> {
+        let modified = fs::symlink_metadata(path).ok()?.modified().ok()?;
+        // a time in the future is no reason to keep it
+        Some(modified.elapsed().unwrap_or(Duration::MAX))
+    }
+
+    fn part(&self) -> Result<Part, ApiError> {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.folder)
+            .map_err(disk)?;
+        Ok(Part(self.file(&format!("{}.part", random::uuid()))))
     }
 
     /// Where the transcode of this track belongs. Asks the server for one
@@ -111,12 +135,7 @@ impl Cache {
         track_id: &str,
         tuning: Tuning,
     ) -> Result<Option<Part>, ApiError> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.folder)
-            .map_err(disk)?;
-        let part = Part(self.folder.join(format!("{}.part", random::uuid())));
+        let part = self.part()?;
         let start = Instant::now();
         let mut tries = 0;
         loop {
@@ -136,13 +155,25 @@ impl Cache {
     /// stays even when it is larger.
     pub fn keep(&self, part: &Part, path: &Path, max: u64) -> Result<(), ApiError> {
         fs::rename(&part.0, path).map_err(disk)?;
-        self.trim(max, path);
+        self.trim(max, path, |_| true);
         Ok(())
     }
 
-    /// Removes the oldest files until the rest fit in `max`.
-    fn trim(&self, max: u64, keep: &Path) {
+    /// The same for a cover. Only other covers make room for it.
+    pub fn keep_cover(&self, image: &[u8], path: &Path, max: u64) -> Result<(), ApiError> {
+        let part = self.part()?;
+        let written = create(&part.0).and_then(|mut file| file.write_all(image));
+        written
+            .and_then(|()| fs::rename(&part.0, path))
+            .map_err(disk)?;
+        self.trim(max, path, is_cover);
+        Ok(())
+    }
+
+    /// Removes the oldest files that `may` go until the rest fit in `max`.
+    fn trim(&self, max: u64, keep: &Path, may: fn(&Path) -> bool) {
         let mut files = files(&self.folder, "opus");
+        files.extend(self::files(&self.folder, "jpg"));
         files.sort_by_key(|(_, modified, _)| *modified);
         let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
         for (path, _, size) in files {
@@ -150,7 +181,7 @@ impl Cache {
                 return;
             }
             // one that plays stays readable: its file is open
-            if path != keep && fs::remove_file(&path).is_ok() {
+            if path != keep && may(&path) && fs::remove_file(&path).is_ok() {
                 total -= size;
             }
         }
@@ -203,14 +234,7 @@ async fn fetch(
 ) -> (u64, Result<(), ApiError>) {
     let mut size = 0;
     let result = async {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(part)
-            .map_err(disk)?;
+        let mut file = create(part).map_err(disk)?;
         let format = StreamFormat::Opus { max_kbps: KBPS };
         // a transcode may need a while to start
         let request = client.stream(track_id, format, None);
@@ -238,6 +262,16 @@ fn disk(err: io::Error) -> ApiError {
     ApiError::Http(0, format!("The cache folder failed: {err}"))
 }
 
+fn create(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
 fn open(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -255,6 +289,10 @@ fn files(folder: &Path, extension: &str) -> Vec<(PathBuf, SystemTime, u64)> {
         ours.then_some((path, meta.modified().ok()?, meta.len()))
     });
     files.collect()
+}
+
+fn is_cover(path: &Path) -> bool {
+    path.extension().is_some_and(|found| found == "jpg")
 }
 
 fn is_uuid(id: &str) -> bool {

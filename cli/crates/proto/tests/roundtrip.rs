@@ -402,6 +402,11 @@ fn every_command_round_trips() {
             json!({"key": "name", "value": "Desk"}),
         ),
         ("outputs.list", Command::OutputsList(Empty {}), json!({})),
+        (
+            "cover",
+            Command::Cover(CoverArgs { track: "t2".into() }),
+            json!({"track": "t2"}),
+        ),
         ("quit", Command::Quit(Empty {}), json!({})),
         (
             "subscribe",

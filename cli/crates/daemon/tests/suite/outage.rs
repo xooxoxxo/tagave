@@ -285,6 +285,20 @@ async fn queue_calls_and_heartbeats_back_off_while_the_server_is_away() {
     assert!(modes(&rig).len() > writes && presence(&rig).beats.len() > beats);
 }
 
+/// So a screen that showed the outage knows that it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_contact_is_told() {
+    let fake = fake::Fake::default();
+    fake.world().presence.away = true;
+    let rig = Rig::join(fake, "", TUNING).await;
+    let mut events = rig.client().await;
+    events.subscribe(&["devices"]).await;
+    assert_eq!(rig.code("devices.list", json!({})).await, "server");
+    rig.fake.world().presence.away = false;
+    let devices = events.next("devices").await;
+    assert_eq!(devices["devices"][0]["here"], true);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_that_is_given_up_is_told_once() {
     let fake = fake::Fake::default();

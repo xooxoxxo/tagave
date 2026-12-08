@@ -102,6 +102,8 @@ pub(crate) enum Msg {
     Place(oneshot::Sender<Place>),
     Loaded(u64, Result<Box<Loaded>, LoadError>),
     SignedOut,
+    /// Where on the server a track's cover is, if it has one.
+    CoverUrl(String, oneshot::Sender<Result<Option<String>, ErrorBody>>),
     Probe(oneshot::Sender<Settled>),
     /// Answers with the place to save.
     Quit(oneshot::Sender<Option<QueueWrite>>),
@@ -332,6 +334,9 @@ impl Player {
                 }
                 Ok(Msg::Loaded(id, result)) => self.loaded(id, result),
                 Ok(Msg::SignedOut) => self.signed_out(),
+                Ok(Msg::CoverUrl(track, reply)) => {
+                    let _ = reply.send(self.cover_url(&track));
+                }
                 Ok(Msg::Probe(reply)) => {
                     let _ = reply.send(self.settled());
                 }

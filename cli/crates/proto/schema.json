@@ -88,6 +88,31 @@
       ],
       "type": "object"
     },
+    "CoverArgs": {
+      "description": "The cover of a track in the queue, or of the one that plays.",
+      "properties": {
+        "track": {
+          "description": "A [`TrackView::id`](crate::TrackView::id).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "track"
+      ],
+      "type": "object"
+    },
+    "CoverData": {
+      "properties": {
+        "path": {
+          "description": "A JPEG file on this machine, as the server sent it: decode it with\nlimits. It is in the daemon's cache and may go at any time. `None` when\nthere is no cover.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "DeviceRef": {
       "properties": {
         "id": {
@@ -1153,6 +1178,14 @@
     "config.set": {
       "args": {
         "$ref": "#/$defs/ConfigSetArgs"
+      }
+    },
+    "cover": {
+      "args": {
+        "$ref": "#/$defs/CoverArgs"
+      },
+      "reply": {
+        "$ref": "#/$defs/CoverData"
       }
     },
     "devices.here": {

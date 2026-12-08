@@ -353,7 +353,7 @@ fn view(world: &World) -> Value {
         let item = &queue.items[*at];
         let mut tracks = world.tracks.iter();
         let track = tracks.find(|track| json!(track_id(track.n)) == item["id"]);
-        let mut entry = track.unwrap().json();
+        let mut entry = track.unwrap().json(world);
         entry["origin"] = item["origin"].clone();
         entry
     });

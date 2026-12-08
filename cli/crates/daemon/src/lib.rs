@@ -13,6 +13,7 @@ mod cache;
 mod cancel;
 mod clock;
 mod config;
+mod covers;
 mod device;
 mod dispatch;
 mod errors;
@@ -60,6 +61,7 @@ pub use session::LoadCreds;
 pub use socket::MAX_LINE;
 
 use cache::Cache;
+use covers::Covers;
 use device::Devices;
 use dispatch::Dispatcher;
 use hub::Hub;
@@ -182,6 +184,7 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         hub,
         player: player.clone(),
         devices: devices.clone(),
+        covers: Covers::new(&opts.paths.cache),
         quit: quit.clone(),
         stopping: AtomicBool::new(false),
         turns: AtomicU64::new(0),

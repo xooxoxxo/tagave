@@ -2,6 +2,8 @@
 //! server and an offline output. Audio time passes only when a test renders,
 //! and only once the player is ready for it, so a slow machine changes nothing.
 
+#[path = "suite/covers.rs"]
+mod covers;
 // tests/devices.rs uses the rest of it
 #[allow(dead_code)]
 mod fake;

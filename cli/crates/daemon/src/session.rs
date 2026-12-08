@@ -24,6 +24,7 @@ const LOCKED_PAUSE: Duration = Duration::from_secs(30);
 
 /// One sign-in.
 pub(crate) struct Session {
+    pub server: Url,
     pub api: Client,
     /// Connections of its own: audio that waits for a deck would otherwise
     /// use up the HTTP/2 window it shares with the other calls.
@@ -186,7 +187,8 @@ impl Accounts {
         }
         let session = Arc::new(Session {
             api: Client::new(server.clone(), creds.clone()),
-            audio: Client::new(server, creds.clone()),
+            audio: Client::new(server.clone(), creds.clone()),
+            server,
             streams: self.streams.clone(),
             cache: self.cache.clone(),
             levels: Levels::default(),

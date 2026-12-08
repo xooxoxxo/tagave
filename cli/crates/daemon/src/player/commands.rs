@@ -16,6 +16,17 @@ use crate::queue::view;
 const RESTART_MS: u64 = 3000;
 
 impl Player {
+    /// Of a track in the queue, or of the one that another device plays.
+    pub(super) fn cover_url(&self, track: &str) -> Result<Option<String>, ErrorBody> {
+        let mut entries = self.queue.entries().iter();
+        if let Some(entry) = entries.find(|entry| entry.track.track.local_track_id == track) {
+            return Ok(entry.track.cover_url.clone());
+        }
+        let playing = self.status().track.filter(|playing| playing.id == track);
+        let playing = playing.ok_or_else(|| not_found("Not in the queue"))?;
+        Ok(playing.cover_url)
+    }
+
     /// A command given on this machine.
     pub(super) fn ask_here(&mut self, ask: Ask) -> Answer {
         let playing = |player: &Self| {

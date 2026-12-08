@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use tagave_api::ApiError;
 use tagave_proto::{
-    Command, ConfigData, ErrorBody, ErrorCode, ItemRef, PlayArgs, PlayData, QueueAddArgs, Queued,
-    SearchData,
+    Command, ConfigData, CoverData, ErrorBody, ErrorCode, ItemRef, PlayArgs, PlayData,
+    QueueAddArgs, Queued, SearchData,
 };
 use tokio::sync::{Notify, oneshot};
 
 use crate::SharedConfig;
+use crate::covers::Covers;
 use crate::device::Devices;
 use crate::hub::Hub;
 use crate::items::{self, Found};
@@ -28,6 +29,7 @@ pub(crate) struct Dispatcher {
     pub hub: Arc<Hub>,
     pub player: PlayerTx,
     pub devices: Arc<Devices>,
+    pub covers: Covers,
     pub quit: Arc<Notify>,
     /// After `quit` no request is begun: its client can safely ask the next
     /// daemon.
@@ -115,6 +117,19 @@ impl Dispatcher {
             Command::QueueRemove(args) => self.edit(Edit::Remove(args)).await,
             Command::QueueMove(args) => self.edit(Edit::Move(args)).await,
             Command::QueueClear(_) => self.edit(Edit::Clear(turn)).await,
+            Command::Cover(args) => {
+                let session = self.accounts.session(false).await?;
+                let url = self.player.get(|reply| Msg::CoverUrl(args.track, reply));
+                let Some(url) = url.await.ok_or_else(gone)?? else {
+                    return data(&CoverData { path: None });
+                };
+                let (limit, max) = (self.devices.tuning.call, self.config.read().cache_max.0);
+                let path = self.covers.get(&session, &url, limit, max).await;
+                let path = self.done(&session, path)?;
+                data(&CoverData {
+                    path: path.map(|path| path.to_string_lossy().into_owned()),
+                })
+            }
             Command::DevicesList(_) => self.devices_list().await,
             Command::DevicesSend(args) => self.send(&args.to).await,
             Command::DevicesHere(_) => self.here().await,

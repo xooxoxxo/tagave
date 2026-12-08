@@ -65,14 +65,23 @@ pub struct Track {
 }
 
 impl Track {
-    fn json(&self) -> Value {
+    fn json(&self, world: &World) -> Value {
         json!({ "localTrackId": track_id(self.n), "discNo": 1, "trackNo": self.track_no,
             "title": format!("Track {}", self.n), "artist": "Ada", "album": self.album, "albumArtist": "Ada",
             "durationMs": self.duration_ms, "container": "wav", "codec": self.codec, "lossless": true,
             "mime": "audio/wav", "available": self.available,
             "reason": if self.available { Value::Null } else { json!("offline") },
-            "albumId": self.album, "coverUrl": null, "artists": [], "year": 1959 })
+            "albumId": self.album, "coverUrl": world.cover_of(&self.album), "artists": [], "year": 1959 })
     }
+}
+
+/// What an album's cover is answered with.
+#[derive(Clone)]
+pub struct Cover {
+    /// 0 is no answer at all.
+    pub status: u16,
+    pub mime: &'static str,
+    pub body: Vec<u8>,
 }
 
 /// How the next audio answers behave.
@@ -90,6 +99,10 @@ pub struct Trouble {
 pub struct World {
     pub presence: presence::Presence,
     pub tracks: Vec<Track>,
+    /// By album.
+    pub covers: HashMap<String, Cover>,
+    /// In place of every album's own.
+    pub cover_url: Option<String>,
     /// What every search finds, as the server sends it, best first.
     pub albums: Vec<Value>,
     pub artists: Vec<Value>,
@@ -104,7 +117,7 @@ pub struct World {
     /// Every transcode breaks off after this many bytes.
     pub opus_cut: Option<usize>,
     /// Audio answers open now.
-    streaming: usize,
+    pub streaming: usize,
     /// Since when a third one waits.
     crowded: Option<Instant>,
     /// One was asked for while two were open, and neither closed.
@@ -155,6 +168,14 @@ pub struct World {
     /// `query|range` of each audio request, and its client port.
     pub audio: Vec<(String, u16)>,
     pub calls: Vec<(String, u16)>,
+}
+
+impl World {
+    fn cover_of(&self, album: &str) -> Option<String> {
+        let url = || format!("/api/v1/images/album/{album}");
+        let own = self.covers.contains_key(album).then(url);
+        self.cover_url.clone().or(own)
+    }
 }
 
 /// An open audio answer.
@@ -218,6 +239,7 @@ impl Fake {
             .route("/me/playlists", get(playlists))
             .route("/me/playlists/{id}", get(playlist))
             .route("/player/stream/{id}", get(stream))
+            .route("/images/album/{id}", get(cover))
             .route("/player/events", post(events))
             .route("/me/dj/tracks", get(dj))
             .route("/me/player/device", put(presence::heartbeat))
@@ -411,7 +433,7 @@ async fn capabilities(State(fake): State<Fake>) -> Json<Value> {
 
 fn pick(world: &World, wanted: impl Fn(&Track) -> bool) -> Vec<Value> {
     let found = world.tracks.iter().filter(|track| wanted(track));
-    found.map(Track::json).collect()
+    found.map(|track| track.json(world)).collect()
 }
 
 async fn album(State(fake): State<Fake>, Path(id): Path<String>) -> Response {
@@ -419,10 +441,11 @@ async fn album(State(fake): State<Fake>, Path(id): Path<String>) -> Response {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let tracks = pick(&fake.world(), |track| track.album == id);
+    let cover = fake.world().cover_of(&id);
     if tracks.is_empty() {
         return problem(404, "Not Found", "Album not found");
     }
-    Json(json!({ "albumId": id, "album": id, "albumArtist": "Ada", "artists": [], "coverUrl": null,
+    Json(json!({ "albumId": id, "album": id, "albumArtist": "Ada", "artists": [], "coverUrl": cover,
         "year": 1959, "tracks": tracks, "scanRequested": false, "scan": null, "skippedOffline": 0 }))
     .into_response()
 }
@@ -541,6 +564,18 @@ async fn dj(State(fake): State<Fake>, Query(query): Query<HashMap<String, String
             "truePeakDbtp": track.measured.and_then(|m| m.1), "analysisPending": track.measured.is_none() }))
     });
     Json(found.collect::<Vec<_>>()).into_response()
+}
+
+/// routes/core/images.ts.
+async fn cover(State(fake): State<Fake>, Path(id): Path<String>) -> Response {
+    let Some(cover) = fake.world().covers.get(&id).cloned() else {
+        return problem(404, "Not Found", "No cover for this album");
+    };
+    if cover.status == 0 {
+        return std::future::pending().await;
+    }
+    let status = StatusCode::from_u16(cover.status).unwrap();
+    (status, [("content-type", cover.mime)], cover.body).into_response()
 }
 
 async fn stream(
