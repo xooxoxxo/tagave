@@ -442,3 +442,19 @@ fn edits_and_saves_that_were_heard_are_no_play() {
         assert_eq!(claim.decide(&queue, &list("z"), &here), wanted);
     }
 }
+
+#[test]
+fn an_older_play_that_got_through_takes_nothing_back() {
+    let mut shared = pressed(false, OTHER);
+    let claim = shared.claim.as_mut().unwrap();
+    claim.older_done(6);
+    assert_eq!(claim.heard, 6);
+    claim.note(7);
+    claim.older_done(6);
+    assert_eq!(claim.heard, 7);
+    // the revisions started again
+    shared.claim_cleared();
+    let claim = shared.claim.as_mut().unwrap();
+    claim.older_done(8);
+    assert_eq!(claim.heard, 0);
+}

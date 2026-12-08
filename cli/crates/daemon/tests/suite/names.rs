@@ -229,3 +229,54 @@ async fn tracks_that_look_the_same_name_their_album() {
     rig.ok("play", first).await;
     assert_eq!(queue(&rig).await, "1 2");
 }
+
+/// The server ranks each track of an exact artist 1.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_artist_s_name_plays_no_track() {
+    let rig = library().await;
+    let args = json!({ "kind": "track", "query": ["ada"] });
+    rig.fake.world().songs = vec![track_hit(2, "Teardrop", "a", 1)];
+    let found = rig.ok("resolve", args.clone()).await;
+    assert_eq!(found["play"], Value::Null);
+    assert_eq!(titles(&found["choices"]), ["Teardrop"]);
+    // a full page, as for albums
+    let mut songs = vec![track_hit(1, "Ada's Song", "a", 1)];
+    songs.extend((0..22).map(|n| track_hit(2, &format!("T{n}"), "a", 1)));
+    rig.fake.world().songs = songs.clone();
+    let found = rig.ok("resolve", args.clone()).await;
+    assert_eq!(found["play"]["title"], "Ada's Song");
+    songs.push(track_hit(2, "Z", "a", 1));
+    rig.fake.world().songs = songs;
+    let found = rig.ok("resolve", args).await;
+    assert_eq!(found["choices"][0]["title"], "Ada's Song");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_of_an_album_show_their_tracks() {
+    let rig = library().await;
+    let mut copy = album_hit("a", "Blue", "Ada", 0, 0);
+    copy["trackCount"] = json!(12);
+    let mut other_year = album_hit("c", "Blue", "Ada", 0, 0);
+    other_year["year"] = json!(2001);
+    rig.fake.world().albums = vec![copy, album_hit("b", "Blue", "Ada", 0, 0), other_year];
+    let args = json!({ "kind": "album", "query": ["blue"] });
+    let found = rig.ok("resolve", args).await;
+    let choices = found["choices"].as_array().unwrap().iter();
+    let mut subs: Vec<_> = choices.map(|row| row["sub"].as_str().unwrap()).collect();
+    subs.sort();
+    assert_eq!(subs, ["Ada", "Ada · 12 tracks", "Ada · 5 tracks"]);
+}
+
+/// The server does not search for those, so only playlists are left.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_character_plays_only_a_playlist_of_that_name() {
+    let rig = library().await;
+    rig.fake.world().playlists = Some(vec![("2".into(), "4 am".into())]);
+    let four = json!({ "query": ["4"] });
+    assert_eq!(rig.code("play", four.clone()).await, "not_found");
+    rig.ok("play", json!({ "kind": "playlist", "query": ["4"] }))
+        .await;
+    rig.fake.world().playlists = Some(vec![("3".into(), "4".into()), ("2".into(), "4 am".into())]);
+    rig.ok("play", four).await;
+    assert_eq!(queue(&rig).await, "3");
+}

@@ -36,11 +36,11 @@ fn ctrl(c: char) -> Event {
 }
 
 /// What these keys pick, how many are left over, and what was written.
-fn press(choices: &[Choice], width: u16, keys: Vec<Event>) -> (Option<u32>, usize, String) {
+fn press(choices: &[Choice], size: (u16, u16), keys: Vec<Event>) -> (Option<u32>, usize, String) {
     let mut keys = keys.into_iter();
     let mut out = Vec::new();
     let next = || keys.next().ok_or(io::ErrorKind::UnexpectedEof.into());
-    let picked = run(choices, width, next, &mut out).unwrap();
+    let picked = run(choices, size, next, &mut out).unwrap();
     (picked, keys.len(), String::from_utf8(out).unwrap())
 }
 
@@ -63,7 +63,7 @@ fn keys_pick() {
         // not on the list, or no digit
         ([others, vec![key(Char('4'))]].concat(), (Some(4), 0)),
     ] {
-        let (picked, left, _) = press(&blue(), 80, keys.clone());
+        let (picked, left, _) = press(&blue(), (80, 24), keys.clone());
         assert_eq!((picked, left), wanted, "{keys:?}");
     }
 }
@@ -76,12 +76,12 @@ fn the_list_is_as_designed() {
   3  Kind of Blue            Miles Davis       1959
   4  Blue Lines              Massive Attack    1991";
     assert_eq!(list(&blue(), Some(80)).join("\n"), wanted);
-    let (_, _, out) = press(&blue(), 80, vec![key(KeyCode::Char('3'))]);
+    let (_, _, out) = press(&blue(), (80, 24), vec![key(KeyCode::Char('3'))]);
     assert!(out.starts_with("\x1b[7m  1  Blue"), "{out:?}");
     let plain = out.replace("\x1b[7m", "").replace("\x1b[0m", "");
     let wanted = wanted.replace('\n', "\r\n");
     assert_eq!(plain, format!("{wanted}\r\npick 1-4 › 3"));
-    let (_, _, out) = press(&blue()[..1], 80, vec![key(KeyCode::Esc)]);
+    let (_, _, out) = press(&blue()[..1], (80, 24), vec![key(KeyCode::Esc)]);
     assert!(out.ends_with("\r\npick 1 › "), "{out:?}");
 }
 
@@ -90,15 +90,37 @@ fn the_list_is_as_designed() {
 fn arrows_move_the_marked_row() {
     let down = key(KeyCode::Down);
     let esc = key(KeyCode::Esc);
-    let (_, _, out) = press(&blue(), 80, vec![down.clone(), esc.clone()]);
+    let (_, _, out) = press(&blue(), (80, 24), vec![down.clone(), esc.clone()]);
     let (_, again) = out.split_once("\x1b[4A\r\x1b[J").expect("4 lines up");
     assert!(again.contains("\x1b[7m  2  Blue Train"), "{again:?}");
-    let (_, _, out) = press(&blue(), 80, vec![Event::Resize(40, 20), down, esc]);
+    let (_, _, out) = press(&blue(), (80, 24), vec![Event::Resize(40, 20), down, esc]);
     let (_, again) = out.split_once("\x1b[8A\r\x1b[J").expect("8 lines up");
     let lines = again.lines().map(|line| line.replace("\x1b[7m", ""));
     for line in lines.map(|line| line.replace("\x1b[0m", "")) {
         assert!(line.width() < 40, "{line:?}");
     }
+}
+
+#[test]
+fn a_low_window_shows_the_rows_around_the_marked_one() {
+    let down = key(KeyCode::Down);
+    let keys = vec![down.clone(), down.clone(), key(KeyCode::Char('1'))];
+    let (picked, _, out) = press(&blue(), (80, 3), keys);
+    // also a row that is not shown
+    assert_eq!(picked, Some(1));
+    let screens: Vec<_> = out.split("\x1b[2A\r\x1b[J").collect();
+    let shown = |screen: &str| {
+        let rows = blue().into_iter().map(|choice| choice.n);
+        rows.filter(|n| screen.contains(&format!("  {n}  ")))
+            .collect::<Vec<_>>()
+    };
+    let shown: Vec<_> = screens.into_iter().map(shown).collect();
+    assert_eq!(shown, [[1, 2], [1, 2], [2, 3]]);
+    // made lower while it is open
+    let keys = vec![Event::Resize(80, 2), down, key(KeyCode::Esc)];
+    let (_, _, out) = press(&blue(), (80, 24), keys);
+    let last = out.rsplit("\x1b[J").next().unwrap();
+    assert_eq!(last.lines().count(), 2, "{last:?}");
 }
 
 #[test]
@@ -135,7 +157,12 @@ fn narrow_terminals_cut_the_names() {
 /// Tags can hold anything.
 #[test]
 fn names_cannot_steer_the_terminal() {
-    let rows = [choice(1, "Bl\x1b[2Jue\r\n\u{202e}", "A\u{9b}1mda", None)];
+    let rows = [choice(
+        1,
+        "Bl\x1b[2Jue\r\n\u{202e}\u{61c}",
+        "A\u{9b}1mda",
+        None,
+    )];
     let wanted = ["  1  Bl[2Jue                 A1mda"];
     assert_eq!(list(&rows, Some(80)), wanted);
 }

@@ -64,9 +64,12 @@ pub fn pick_from(
     choices: &[Choice],
     next: impl FnMut() -> io::Result<Event>,
 ) -> Result<Option<u32>, PickError> {
-    let width = terminal::size().map_or(80, |(width, _)| width);
+    let size = terminal::size()
+        .ok()
+        .filter(|size| size.0 > 0 && size.1 > 0);
+    let size = size.unwrap_or((80, 24));
     let _raw = Raw::new().map_err(PickError::Io)?;
-    run(choices, width, next, &mut io::stderr()).map_err(PickError::Io)
+    run(choices, size, next, &mut io::stderr()).map_err(PickError::Io)
 }
 
 /// Keys come one by one until this is dropped, also by an error or a panic.
@@ -86,10 +89,10 @@ impl Drop for Raw {
     }
 }
 
-/// The list and its keys, on a terminal in raw mode that is `width` wide.
+/// The list and its keys, on a terminal of this size in raw mode.
 pub fn run(
     choices: &[Choice],
-    mut width: u16,
+    (mut width, mut height): (u16, u16),
     mut next: impl FnMut() -> io::Result<Event>,
     out: &mut impl Write,
 ) -> io::Result<Option<u32>> {
@@ -100,13 +103,13 @@ pub fn run(
         last => format!("pick 1-{last} › "),
     };
     let mut at = 0;
-    let mut lines = list(choices, Some(width));
-    draw(out, &lines, at, &prompt)?;
+    let mut lines = around(at, list(choices, Some(width)), height);
+    draw(out, &lines, &prompt)?;
     let picked = loop {
         let key = match next()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => key,
-            Event::Resize(now, _) => {
-                width = now;
+            Event::Resize(columns, rows) => {
+                (width, height) = (columns, rows);
                 continue;
             }
             _ => continue,
@@ -129,16 +132,17 @@ pub fn run(
         }
         if at != before {
             // a window made smaller has wrapped the lines
-            let wrapped = |line: &String| line.width().div_ceil(width.max(1).into()).max(1);
-            let up = lines.iter().map(wrapped).sum::<usize>() + wrapped(&prompt) - 1;
+            let wrapped = |line: &str| line.width().div_ceil(width.max(1).into()).max(1);
+            let up =
+                lines.iter().map(|(_, line)| wrapped(line)).sum::<usize>() + wrapped(&prompt) - 1;
             queue!(
                 out,
                 MoveUp(up as u16),
                 Print('\r'),
                 Clear(ClearType::FromCursorDown)
             )?;
-            lines = list(choices, Some(width));
-            draw(out, &lines, at, &prompt)?;
+            lines = around(at, list(choices, Some(width)), height);
+            draw(out, &lines, &prompt)?;
         }
     };
     let picked = picked.map(|row| choices[row].n);
@@ -149,9 +153,17 @@ pub fn run(
     Ok(picked)
 }
 
-fn draw(out: &mut impl Write, lines: &[String], at: usize, prompt: &str) -> io::Result<()> {
-    for (row, line) in lines.iter().enumerate() {
-        if row == at {
+/// As many lines as fit above the prompt, with the one at `at`, marked.
+fn around(at: usize, lines: Vec<String>, height: u16) -> Vec<(bool, String)> {
+    let fit = usize::from(height).saturating_sub(1).max(1);
+    let from = (at + 1).saturating_sub(fit);
+    let lines = lines.into_iter().enumerate().skip(from).take(fit);
+    lines.map(|(row, line)| (row == at, line)).collect()
+}
+
+fn draw(out: &mut impl Write, lines: &[(bool, String)], prompt: &str) -> io::Result<()> {
+    for (marked, line) in lines {
+        if *marked {
             let (on, off) = (Attribute::Reverse, Attribute::Reset);
             queue!(out, SetAttribute(on), Print(line), SetAttribute(off))?;
         } else {
@@ -239,7 +251,7 @@ fn cut(text: &str, width: usize) -> String {
 /// Names come from the files' tags: nothing in them may steer the terminal or
 /// turn the line around.
 fn clean(text: &str) -> String {
-    let turns = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let turns = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let kept = text.chars().filter(|c| !c.is_control() && !turns(*c));
     kept.collect()
 }

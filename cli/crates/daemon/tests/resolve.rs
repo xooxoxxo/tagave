@@ -102,8 +102,43 @@ fn other_names_ask_best_first_then_by_title() {
 #[test]
 fn an_artist_s_name_plays_no_album() {
     assert_eq!(decided(&[album("Teardrop", 1, 6)]), "ask Teardrop");
-    let rows = [album("Mezzanine", 1, 6), album("Massive", 2, 2)];
-    assert_eq!(decided(&rows), "ask Massive, Mezzanine");
+    // nine titles with the letters somewhere do not push the artist's off
+    let mut rows: Vec<_> = (1..10)
+        .map(|n| album(&format!("Hair {n}"), 2 + n % 4, 2 + n % 4))
+        .collect();
+    rows.push(album("Moon Safari", 1, 6));
+    rows.push(album("Talkie Walkie", 1, 6));
+    let wanted = "ask Moon Safari, Talkie Walkie, Hair 4, Hair 8, Hair 1";
+    assert!(decided(&rows).starts_with(wanted), "{}", decided(&rows));
+    // a title that starts with the name still comes first
+    rows.push(album("Air Conditioning", 1, 1));
+    assert_eq!(decided(&rows), "play Air Conditioning");
+}
+
+/// Without a kind, a name that is also in an artist's is asked about.
+#[test]
+fn an_album_does_not_beat_the_artist_who_was_named() {
+    let artist = |name, rank| row(Kind::Artist, name, rank);
+    let sale = album("Beatles for Sale", 1, 1);
+    let rows = [sale.clone(), artist("The Beatles", 2)];
+    assert_eq!(decided(&rows), "ask The Beatles, Beatles for Sale");
+    let playlist = row(Kind::Playlist, "Beatles mix", 1);
+    let rows = [playlist, artist("The Beatles", 2)];
+    assert_eq!(decided(&rows), "ask The Beatles, Beatles mix");
+    // an exact name stays first
+    let rows = [album("Dylan", 0, 0), artist("Bob Dylan", 1)];
+    assert_eq!(decided(&rows), "ask Dylan, Bob Dylan");
+    // the artist is on the list however many albums there are
+    let mut rows: Vec<_> = (10..30)
+        .map(|n| album(&format!("Beatles {n}"), 1, 1))
+        .collect();
+    rows.push(artist("The Beatles", 2));
+    assert!(decided(&rows).starts_with("ask The Beatles, Beatles 10, Beatles 11"));
+    // letters only
+    assert_eq!(
+        decided(&[sale, artist("Beatlesque", 3)]),
+        "play Beatles for Sale"
+    );
 }
 
 #[test]
@@ -127,7 +162,7 @@ fn an_exact_artist_wins_outright() {
         Decision::Ask(choices) if choices.len() == 2
     ));
     let rows = [album("Blue", 1, 1), row(Kind::Artist, "Blue Man", 1)];
-    assert_eq!(decided(&rows), "ask Blue, Blue Man");
+    assert_eq!(decided(&rows), "ask Blue Man, Blue");
 }
 
 /// The closest of many loose matches must not fall off the list.

@@ -40,7 +40,7 @@ impl From<FindArgs> for Name {
 pub(crate) struct Matches {
     words: String,
     rows: Vec<Candidate>,
-    /// More albums of this rank may have been left out.
+    /// More albums or tracks of this rank may have been left out.
     cut: Option<u8>,
 }
 
@@ -105,8 +105,10 @@ pub(crate) async fn matches(
         playlists(session, name),
     )?;
     let (albums, artists, tracks) = (albums.albums, artists.artists, tracks.tracks);
-    let cut = albums.last().filter(|_| albums.len() >= PAGE);
-    let cut = cut.map(|album| album.rank);
+    let cut_albums = albums.get(PAGE - 1..).and_then(<[_]>::last);
+    let cut_tracks = tracks.get(PAGE - 1..).and_then(<[_]>::last);
+    let cut = cut_albums.map(|album| album.rank);
+    let cut = cut.or(cut_tracks.map(|track| track.rank));
     let rows = candidates(words, albums, artists, tracks, playlists);
     if rows.is_empty() {
         let message = format!("No match: {words}");
@@ -120,7 +122,7 @@ pub(crate) async fn matches(
 }
 
 /// Everything found, in the order `play` would list it. Without a kind that is
-/// every kind, and an album counts as much by its artist as a track does.
+/// every kind, and albums and tracks count as much by their artist.
 pub(crate) async fn search(
     session: &Session,
     library: &str,
@@ -158,11 +160,16 @@ async fn playlists(session: &Session, name: &Name) -> Result<Vec<PlaylistSummary
     if !matches!(name.kind, None | Some(Kind::Playlist)) {
         return Ok(Vec::new());
     }
-    match session.api.playlists().await {
+    let mut found = match session.api.playlists().await {
         // turned off on the server
-        Err(ApiError::Http(409, _)) if name.kind.is_none() => Ok(Vec::new()),
-        found => found,
+        Err(ApiError::Http(409, _)) if name.kind.is_none() => Vec::new(),
+        found => found?,
+    };
+    if name.kind.is_none() && name.words.encode_utf16().count() < 2 {
+        // too short for the server's search: there is nothing to compare with
+        found.retain(|list| rank(&list.name, &name.words) == Some(0));
     }
+    Ok(found)
 }
 
 fn candidates(
@@ -172,33 +179,45 @@ fn candidates(
     tracks: Vec<TrackHit>,
     playlists: Vec<PlaylistSummary>,
 ) -> Vec<Candidate> {
-    let looks = |track: &TrackHit| {
-        let text = |text: &Option<String>| fold(text.as_deref().unwrap_or_default());
-        (text(&track.title), text(&track.artist))
-    };
-    let looks: Vec<_> = tracks.iter().map(looks).collect();
-    let albums = albums.into_iter().map(|album| {
+    let text = |text: &Option<String>| fold(text.as_deref().unwrap_or_default());
+    let looks = albums
+        .iter()
+        .map(|a| (text(&a.title), text(&a.artist), a.year));
+    let album_looks: Vec<_> = looks.collect();
+    let looks = tracks.iter().map(|t| (text(&t.title), text(&t.artist)));
+    let track_looks: Vec<_> = looks.collect();
+    let albums = albums.into_iter().zip(&album_looks).map(|(album, look)| {
         let artist = album.artist.unwrap_or_default();
+        let tracks = album.track_count.map(|n| count(n, "track"));
         Candidate {
             likeness: likeness(&artist, words),
             title_rank: Some(album.title_rank),
             year: album.year,
-            ..row(Kind::Album, Some(album.id), album.title, artist, album.rank)
+            ..row(
+                Kind::Album,
+                Some(album.id),
+                album.title,
+                told_apart(artist, tracks, look, &album_looks),
+                album.rank,
+            )
         }
     });
     let artists = artists.into_iter().map(|artist| {
         let sub = count(artist.album_count, "album");
         row(Kind::Artist, artist.id, Some(artist.name), sub, artist.rank)
     });
-    let tracks = tracks.into_iter().zip(&looks).map(|(track, look)| {
-        let mut sub = track.artist.unwrap_or_default();
-        // the same song on several albums
-        if let Some(album) = &track.album_title
-            && looks.iter().filter(|other| *other == look).count() > 1
-        {
-            sub = format!("{sub} · {album}");
+    let tracks = tracks.into_iter().zip(&track_looks).map(|(track, look)| {
+        let title_rank = match (track.rank, &track.title) {
+            (0, _) => 0,
+            (_, Some(title)) => rank(title, words).unwrap_or(6),
+            (_, None) => 6,
+        };
+        let artist = track.artist.unwrap_or_default();
+        let sub = told_apart(artist, track.album_title, look, &track_looks);
+        Candidate {
+            title_rank: Some(title_rank),
+            ..row(Kind::Track, Some(track.id), track.title, sub, track.rank)
         }
-        row(Kind::Track, Some(track.id), track.title, sub, track.rank)
     });
     let playlists = playlists.into_iter().filter_map(|list| {
         let rank = rank(&list.name, words)?;
@@ -217,6 +236,16 @@ fn candidates(
         ..row
     })
     .collect()
+}
+
+/// The second column: the artist, and `more` when another row looks the same.
+fn told_apart<T: PartialEq>(artist: String, more: Option<String>, look: &T, all: &[T]) -> String {
+    match more {
+        Some(more) if all.iter().filter(|other| *other == look).count() > 1 => {
+            format!("{artist} · {more}")
+        }
+        _ => artist,
+    }
 }
 
 fn row(kind: Kind, id: Option<String>, title: Option<String>, sub: String, rank: u8) -> Candidate {

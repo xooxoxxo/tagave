@@ -131,6 +131,14 @@ impl Claim {
         self.heard = revision;
     }
 
+    /// The play before this one got through, as `revision`.
+    fn older_done(&mut self, revision: u64) {
+        // after a clear the revisions start again
+        if !self.cleared {
+            self.heard = self.heard.max(revision);
+        }
+    }
+
     fn decide(&self, queue: &QueueState, theirs: &[String], here: &Here) -> Verdict {
         let newer = self.is_newer_than(queue, theirs, here);
         let fresh = here.now.saturating_sub(self.pressed) <= FRESH;
@@ -303,7 +311,7 @@ impl Player {
                 if newest {
                     self.confirmed(revision);
                 } else if let Some(claim) = &mut self.shared.claim {
-                    claim.saved(revision);
+                    claim.older_done(revision);
                 }
             }
             Err(_) if !newest => {}
