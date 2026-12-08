@@ -137,7 +137,8 @@ export function asCommand(run: () => void): void {
  * since, or this one did, the handoff is superseded and changes nothing. So
  * is any handoff once a newer one arrived, whichever queue is read first.
  *
- * Resolves to whether this device has the queue handed over (or a newer one it plays).
+ * Resolves to whether this device has the queue handed over (or one handed
+ * over later), and no play pressed here came in between.
  */
 export async function takeOver(index: number, positionSec: number, opts: { autoplay?: boolean; revision?: number | undefined } = {}): Promise<boolean> {
   const { revision } = opts;
@@ -153,7 +154,7 @@ export async function takeOver(index: number, positionSec: number, opts: { autop
   if (revision !== undefined) {
     // unread, the copy here is not the queue handed over
     if (!view || view.deviceId !== deviceId()) return false;
-    if (view.revision !== revision && rt.claimed && rt.revision === view.revision) return true;
+    if (view.revision !== revision && rt.claimed && rt.revision === view.revision) return rt.plays === plays;
     // a play pressed here while the queue was read is the newer one
     if (rt.plays !== plays) return false;
     // the place as the server resolves it now: tracks may have left since the command

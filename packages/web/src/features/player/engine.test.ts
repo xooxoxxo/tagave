@@ -658,6 +658,21 @@ describe('another device plays (play in one place)', () => {
       expect(state().status).not.toBe('paused');
     });
 
+    it('a play pressed here that the queue read already shows: the keys before it are dropped too', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      engine.usePlayerStore.setState({ queue: queue(['x', 'y']), index: 0, queueId: 'q1', status: 'paused' });
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      await settle();
+      fetchMock.mockImplementationOnce(async () => answer({ revision: 8, updatedAt: 'now' }));
+      engine.playHere();
+      await settle();
+      expect(engine.queueRevision()).toBe(8);
+      reads[0]!(handed(8, ['x', 'y']));
+      await settle();
+      expect(playing()).toBe('x');
+    });
+
     it('the volume is the device\'s: it does not wait for the queue', async () => {
       const { reads, to, handed, settle, state } = await heldReads();
       to('transfer', { index: 0, value: 20, revision: 7 });
