@@ -1208,14 +1208,44 @@ mv "$work/upd/.updater/repair.lock" "$work/lock-plant"
 if LOCK_PLANT="$work/lock-plant" updlock; then fail "update: went on under a lock taken while it asked"; fi
 grep -q 'The tunnel is being changed.*Nothing changed' "$work/upd-lock.log" || { cat "$work/upd-lock.log" >&2; fail "update: a lock taken while it asked is not named"; }
 if [ -d "$work/upd-lock/backups" ] || ! cmp -s "$work/upd-lock/.env" "$work/upd-lock-env" || ! cmp -s "$lock" "$work/lock-plant"; then fail "update: changed something under a lock taken while it asked"; fi
-# A folder it cannot write (root writes any).
+# An .updater this user cannot write, as updaters 0.7.1 to 0.8.0 left it (root writes any): stopped before anything is
+# asked, with the command that mends it. Never "with sudo": that takes .env from the owner.
 if [ "$(id -u)" != 0 ]; then
   upd_lock
-  chmod 500 "$work/upd-lock/.updater"
-  if updlock; then fail "update: went on without a lock"; fi
+  sed 's/^TAGAVE_VERSION=.*/TAGAVE_VERSION=latest/' "$work/upd-lock/.env" >"$work/upd-pin.env"
+  chmod 000 "$work/upd-lock/.updater"
+  for target in 0.5.0 0.4.1; do
+    [ "$target" = 0.5.0 ] || cp "$work/upd-pin.env" "$work/upd-lock/.env"
+    cp "$work/upd-lock/.env" "$work/upd-denied.env"
+    if updlock --version "$target"; then fail "update to $target: went on without a lock"; fi
+    tr '\n' ' ' <"$work/upd-lock.log" | grep -q "Nothing changed.*  sudo chown -R $(id -u):.*/upd-lock/.updater" || { cat "$work/upd-lock.log" >&2; fail "update to $target: an unwritable .updater does not print what mends it"; }
+    grep -q 'with sudo' "$work/upd-lock.log" && fail "update to $target: says to run it with sudo"
+    if [ -e "$work/upd-lock/calls.log" ] || [ -d "$work/upd-lock/backups" ] || ! cmp -s "$work/upd-lock/.env" "$work/upd-denied.env"; then fail "update to $target: did not stop at once over an unwritable .updater"; fi
+    updlock --version "$target" --dry-run || { cat "$work/upd-lock.log" >&2; fail "update --dry-run to $target: refused over an unwritable .updater"; }
+    rm -f "$work/upd-lock/calls.log"
+  done
   chmod 700 "$work/upd-lock/.updater"
-  grep -q 'Nothing changed.*sudo' "$work/upd-lock.log" || { cat "$work/upd-lock.log" >&2; fail "update: an unwritable .updater does not name sudo"; }
-  if [ -d "$work/upd-lock/backups" ] || ! cmp -s "$work/upd-lock/.env" "$work/upd-lock-env"; then fail "update: changed something without a lock"; fi
+  # The printed command names one folder, a space in it or not.
+  mkdir -p "$work/spacebin" && cp -R "$work/upd-lock" "$work/upd lock"
+  # shellcheck disable=SC2016 # the stand-in script must keep its variables literal
+  printf '#!/bin/sh\nfor a in "$@"; do printf "%%s\\n" "$a"; done\n' >"$work/spacebin/sudo"
+  chmod +x "$work/spacebin/sudo"
+  chmod 500 "$work/upd lock/.updater"
+  if fake update --dir "$work/upd lock" --yes >"$work/upd-lock.log" 2>&1; then fail "update: went on without a lock (a space in the folder)"; fi
+  [ "$(grep '^  sudo chown' "$work/upd-lock.log" | PATH="$work/spacebin:$PATH" bash | tail -n 1)" = "$work/upd lock/.updater" ] || { cat "$work/upd-lock.log" >&2; fail "update: the chown command does not take a folder with a space"; }
+  chmod 700 "$work/upd lock/.updater" && rm -rf "$work/upd lock"
+  # The tunnel commands write .env too. The stand-in user there (4321) does not own the folder: a chown to its owner mends nothing.
+  mkdir -p "$work/tun-lock/.updater"
+  cp "$work/tun-lock/.env" "$work/tun-lock-env"
+  chmod 500 "$work/tun-lock/.updater"
+  for cmd in enable-tunnel disable-tunnel; do
+    args=(); [ "$cmd" = disable-tunnel ] || args=("${tunnel_args[@]}")
+    if tunlock "$cmd" ${args[@]+"${args[@]}"} >"$work/tun-lock.log" 2>&1; then fail "$cmd: went on without a lock"; fi
+    grep -q "Nothing changed.*as the owner of $work/tun-lock" "$work/tun-lock.log" || { cat "$work/tun-lock.log" >&2; fail "$cmd: an unwritable .updater does not say who can run it"; }
+    grep -q 'sudo' "$work/tun-lock.log" && fail "$cmd: says to run it with sudo"
+    cmp -s "$work/tun-lock/.env" "$work/tun-lock-env" || fail "$cmd: changed .env without a lock"
+  done
+  chmod 700 "$work/tun-lock/.updater"
 fi
 # Released when it fails, and when it is stopped (the signal goes to the whole group, as Ctrl-C does).
 upd_lock
@@ -1525,6 +1555,9 @@ case "$(lay_line)" in
   *) cat "$work/docker.log" >&2; fail "layout move: the files computer's update did not run music-layout --apply" ;;
 esac
 [ ! -e "$work/mv-files/.updater" ] || fail "update: took the updater's lock on the music computer"
+mkdir -m 500 "$work/mv-files/.updater"
+fake update --dir "$work/mv-files" --app-url "file://$work/appsrv39" --yes >"$work/mv-files.log" 2>&1 \
+  || { cat "$work/mv-files.log" >&2; fail "update: refused on the music computer over an .updater it does not need"; }
 printf '0.4.1' >"$work/state/version"
 : >"$work/docker.log"
 FAKE_FILE_WORKERS=0 TAGAVE_RELEASE_ASSETS_URL="$lay_assets" fake update --dir "$work/split-app" --version 0.39.0 --yes >"$work/mv-app.log" 2>&1 \

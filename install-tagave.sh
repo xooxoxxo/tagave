@@ -589,19 +589,32 @@ refuse_held_lock() {
   die "$holder on this install. Nothing changed. Wait until it is done, then run this again (Settings > Remote access shows a tunnel run; a turn-off waits up to 10 minutes for a sign-in). One that was cut off lets go after 90 seconds."
 }
 
+# refuse_closed_updater: stops when this user cannot write in .updater (the
+# updaters 0.7.1 to 0.8.0 made it as root). Not "with sudo": .env would become
+# root's, and the owner could no longer read it.
+refuse_closed_updater() {
+  local dir="$INSTALL_DIR/.updater" owner
+  if [ ! -d "$dir" ] || { [ -w "$dir" ] && [ -x "$dir" ]; }; then return 0; fi
+  owner="$(file_owner "$INSTALL_DIR")"
+  [ "${owner%%:*}" = "$(id -u)" ] || die "you cannot write in $dir. Nothing changed; run this again as the owner of $INSTALL_DIR."
+  die "you cannot write in $dir. Nothing changed. Run the command below, then run this again:
+  sudo chown -R $owner $(printf '%q' "$dir")"
+}
+
 # tunnel_lock: takes the lock until tunnel_unlock, or stops before any change.
 tunnel_lock() {
   local dir="$INSTALL_DIR/.updater" lock token seen tries=0
   lock="$dir/repair.lock"
   token="install-$$-$RANDOM$RANDOM"
+  refuse_closed_updater
   if [ ! -d "$dir" ]; then
-    (umask 077; mkdir "$dir") || die "could not make $dir. Nothing changed; run this again with sudo."
+    (umask 077; mkdir "$dir") || die "could not make $dir. Nothing changed; check the disk space, or run this again as the owner of $INSTALL_DIR."
     [ "$(id -u)" != 0 ] || chown "$(file_owner "$INSTALL_DIR")" "$dir" || true
   fi
   # noclobber: the file is created only when there is none.
   until (umask 077; set -C; lock_body "$token" >"$lock") 2>/dev/null; do
     tries=$((tries + 1))
-    [ "$tries" -lt 4 ] || die "could not write $lock. Nothing changed; check the disk space, or run this again with sudo."
+    [ "$tries" -lt 4 ] || die "could not write $lock. Nothing changed; check the disk space, then run this again."
     seen="$(lock_id "$lock")"
     refuse_held_lock
     # Left behind: removed only while it is still the file that looked stale.
@@ -2857,7 +2870,11 @@ run_update() {
   case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
   load_install
   # Now, not only once the question is answered (lock_update).
-  if [ "$DRY_RUN" != "1" ]; then refuse_held_lock; refuse_cut_off_tunnel; fi
+  if [ "$DRY_RUN" != "1" ]; then
+    [ "$ROLE" = "files" ] || refuse_closed_updater
+    refuse_held_lock
+    refuse_cut_off_tunnel
+  fi
   check_docker
   MANIFEST_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/tagave-manifest.XXXXXX")"
   trap cleanup_temps EXIT
@@ -3591,7 +3608,7 @@ run_enable_tunnel() {
     tunnel_user="$(id -u):$(id -g)"
   else
     tunnel_user="$(file_owner "$token_file")" \
-      || die "cannot tell who owns $token_file. Run this again with sudo, or as the user who first ran enable-tunnel."
+      || die "cannot tell who owns $token_file. Run this again as the user who first ran enable-tunnel."
   fi
 
   if [ -n "$old_url" ] && [ "$old_url" != "$PUBLIC_URL" ]; then
