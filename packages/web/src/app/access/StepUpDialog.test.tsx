@@ -10,7 +10,7 @@ const html = (methods: StepUpMethod[], reprove?: boolean) => renderToStaticMarku
 describe('why the dialog asks', () => {
   it('names the old sign-in when a recent one would have been enough', () => {
     expect(html(['password'])).toContain('Turn on the tunnel needs a fresh confirmation: your last sign-in was more than five minutes ago.');
-    expect(html([])).toContain('Sign out and sign in again');
+    expect(html([])).toContain('Sign out and sign in again, then retry within five minutes.');
   });
 
   it('says nothing about the last sign-in when no sign-in counts', () => {

@@ -128,7 +128,7 @@ export function StepUpDialog({ action, methods, oidcName, reprove = false, onDon
         </p>
         {!method && (
           <p className={styles.error} role="alert">
-            This account has no way to confirm here.{!reprove && ' Sign out and sign in again, then start the update within five minutes.'}
+            This account has no way to confirm here.{!reprove && ' Sign out and sign in again, then retry within five minutes.'}
           </p>
         )}
         {method === 'passkey' && (
