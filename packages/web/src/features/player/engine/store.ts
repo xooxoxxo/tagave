@@ -124,12 +124,13 @@ export interface DeckSession {
 
 export interface DeckOwner {
   event(a: HTMLAudioElement, type: DeckEventType): void;
-  play(): void;
+  /** play, next and previous: whether something plays here for it */
+  play(): boolean;
   pause(): void;
-  next(): void;
-  previous(): void;
+  next(): boolean;
+  previous(): boolean;
   seek(sec: number): void;
-  /** a queue row: that track onto the free deck */
+  /** a queue row: that track onto the free deck, where it waits */
   playAt(index: number): void;
   /** a play action elsewhere (an album, ⌘K, a hand-over): onto the heard deck */
   load(index: number, opts: { offset?: number; autoplay?: boolean }): void;
@@ -177,6 +178,8 @@ export interface CurrentPlayback {
   completed: boolean;
   heardSec: number;
   lastTime: number | null;
+  /** the second an original file starts at once its metadata is in (a seek before that moves it) */
+  startAt?: number;
 }
 
 export interface PreloadedTrack {
@@ -244,6 +247,10 @@ export const rt = {
   preloaded: null as PreloadedTrack | null,
   lastRequest: null as LastPlayRequest | null,
   generation: 0,
+  /** plays started on this device (a button that played something here, or a claim sent): a handoff being read gives way to a newer one */
+  plays: 0,
+  /** handoffs received: only the newest one loads its queue */
+  handoffs: 0,
   lastPositionState: 0,
   handoffTimer: null as ReturnType<typeof setTimeout> | null,
   deckOwner: null as DeckOwner | null,

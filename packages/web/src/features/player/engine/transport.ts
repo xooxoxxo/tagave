@@ -105,6 +105,9 @@ export function startPlayback(a: HTMLAudioElement, onRefused?: () => void) {
   }
 }
 
+/** Ends the wait for a track's metadata (to start it at its second) once another one is loaded. */
+let startSeek: AbortController | null = null;
+
 /** Loads the queue's track `index` into the active element. */
 export function loadTrack(index: number, opts: { offset?: number; format?: StreamFormat; keepSession?: boolean; autoplay?: boolean } = {}) {
   const els = ensureElements();
@@ -130,18 +133,21 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
     completed: false,
     heardSec: keep ? rt.cur!.heardSec : 0,
     lastTime: null,
+    startAt: offset,
   };
+  const { cur } = rt;
+  startSeek?.abort();
+  const wait = startSeek = new AbortController();
   clearHandoff();
   endRamp();
   const nextIdx = nextPlayable(s.queue!.tracks, index);
   if (rt.preloaded && rt.preloaded.trackId !== s.queue!.tracks[nextIdx]?.localTrackId) { release(standby()); rt.preloaded = null; }
   djPrepare(index, true);
-  set({ index, status: 'loading', message: null, retry: null, needsTap: false, position: offset, duration: shownDuration(format, track.durationMs, Number.NaN) });
+  set({ index, status: opts.autoplay === false ? 'paused' : 'loading', message: null, retry: null, needsTap: false, position: offset, duration: shownDuration(format, track.durationMs, Number.NaN) });
   updateMetadata(track);
   persistSoon();
   if (rt.sink) {
     rt.sink.load(track, { format, offset, autoplay: opts.autoplay !== false });
-    if (opts.autoplay === false) set({ status: 'paused' });
     return;
   }
   // the key armed links for the picker, and no device was chosen: the session URL again
@@ -153,12 +159,13 @@ export function loadTrack(index: number, opts: { offset?: number; format?: Strea
   djLevels();
   djGesture();
   assignSrc(a, track.localTrackId, format, offset, () => {
-    if (format === 'original' && offset > 0) {
-      const seekTo = offset;
-      a.addEventListener('loadedmetadata', () => { try { a.currentTime = seekTo; } catch { /* not seekable yet */ } }, { once: true });
+    // an element keeps a second set before its metadata for the next file
+    try { a.currentTime = 0; } catch { /* nothing to reset */ }
+    if (format === 'original' && cur.startAt) {
+      a.addEventListener('loadedmetadata', () => { try { a.currentTime = cur.startAt ?? 0; } catch { /* not seekable yet */ } }, { once: true, signal: wait.signal });
     }
-    if (opts.autoplay === false) set({ status: 'paused' });
-    else startPlayback(a);
+    // paused from the start, or while its link was fetched: it stays so
+    if (get().status !== 'paused') startPlayback(a);
   });
 }
 

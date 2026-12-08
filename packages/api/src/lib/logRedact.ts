@@ -5,11 +5,12 @@
  * Connections approval with its one-time code, and a cast device's link
  * its signed token (lib/castTokens.ts), and a phone app on the Subsonic
  * gateway (/rest/*) its password or token and salt, and Subsonic's
- * changePassword, createUser and updateUser the new password; whoever reads
+ * changePassword, createUser and updateUser the new password, and a
+ * terminal sign-in its user code (/api/auth/device?user_code=); whoever reads
  * the logs must not be able to use them.
  */
 const TOKEN_PATH = /(\/(?:invites?|player\/cast|player\/cast-cover)\/)[^/?#]+/;
-const SECRET_QUERY = new Set(['token', 'state', 'code', 'code_verifier', 'refresh_token', 'access_token', 'client_secret', 'apikey', 'api_key', 'password']);
+const SECRET_QUERY = new Set(['user_code', 'device_code', 'token', 'state', 'code', 'code_verifier', 'refresh_token', 'access_token', 'client_secret', 'apikey', 'api_key', 'password']);
 /** Subsonic's credential parameters (routes/extensions/subsonicGateway.ts): secret on any rest path, or beside a `u`. */
 const SUBSONIC_SECRET_QUERY = new Set(['p', 't', 's']);
 

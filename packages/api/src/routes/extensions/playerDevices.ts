@@ -6,22 +6,32 @@
  *   GET    /api/v1/me/player/events             server-sent events for the signed-in person (the session cookie):
  *                                               hello, then devices (now and on every change), queue (the queue was
  *                                               written), command (for one of their devices). A comment every 15 s
- *                                               keeps proxies open; the browser reconnects by itself.
+ *                                               keeps proxies open; the browser reconnects by itself. At each
+ *                                               comment the session is checked: signed out, expired, or its
+ *                                               person turned off or removed, and the stream ends.
  *   PUT    /api/v1/me/player/device             this device's state (its heartbeat)
  *   DELETE /api/v1/me/player/device/:deviceId   this device closed
  *   POST   /api/v1/me/player/command            to another device of the person's (404 when it is not online)
+ *   POST   /api/v1/me/player/handoff            play a queue on another device of the person's: the queue is written
+ *                                               (mode play, that device) and a transfer command sent; 404 and no
+ *                                               change when it is offline, or leaves before the write is committed.
+ *                                               The command names the revision written, so a target that gets it
+ *                                               late leaves a device that played since alone
  *
  * Everything is per person: a stream hears only its person's devices, and a
  * command reaches only their own.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { playerCommandSchema, playerDeviceIdSchema, playerDeviceStateSchema } from '@tagave/shared';
+import { playerCommandSchema, playerDeviceIdSchema, playerDeviceStateSchema, playerHandoffSchema } from '@tagave/shared';
 import { ApiError } from '../../middleware/errorHandler.js';
 import { getSql } from '../../db.js';
+import { getBoss } from '../../boss.js';
 import { permission, requirePlayer } from '../../lib/playerAccess.js';
 import { connectPresenceBus, playerPresence } from '../../lib/playerPresence.js';
+import { resolveItems, writeQueue } from '../../lib/playQueue.js';
+import { EVENTS_PING_MS, sessionWatch } from '../../lib/streamSession.js';
+import { guarded } from './playerQueue.js';
 
-export const EVENTS_PING_MS = 15_000;
 /** PUT /me/player/device per person: about 4 a second, with a burst of 8 (the heartbeats of a few tabs plus their changes). */
 export const DEVICE_RATE_PER_SEC = 4;
 export const DEVICE_BURST = 8;
@@ -54,12 +64,15 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
     // the stream may close while the bus and the queue's row are read: nothing is left behind then
     let closed = false;
     let cleanup = () => {};
+    let finish = () => {};
     const ended = new Promise<void>((resolve) => {
-      request.raw.on('close', () => {
+      finish = () => {
+        if (closed) return;
         closed = true;
         cleanup();
         resolve();
-      });
+      };
+      request.raw.on('close', finish);
     });
     await ready();
     const presence = playerPresence();
@@ -87,7 +100,16 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
       // one stream too many for this person: the oldest ends
       close: () => { try { reply.raw.end(); } catch { /* gone */ } },
     });
-    const ping = setInterval(() => write(': ping\n\n'), EVENTS_PING_MS);
+    // signed out (Settings, `tagave logout`), expired, the person turned off, or no answer: the stream ends
+    const checkSession = sessionWatch(request, () => {
+      if (closed) return;
+      finish();
+      try { reply.raw.end(); } catch { /* gone */ }
+    });
+    const ping = setInterval(() => {
+      write(': ping\n\n');
+      checkSession();
+    }, EVENTS_PING_MS);
     cleanup = () => {
       clearInterval(ping);
       unsubscribe();
@@ -133,5 +155,41 @@ export async function createPlayerDeviceRoutes(fastify: FastifyInstance, opts: {
       command: { to: c.deviceId, from: c.from ?? null, action: c.action, value: c.value ?? null, index: c.index ?? null },
     });
     return { ok: true };
+  });
+
+  fastify.post('/me/player/handoff', permission('player.use'), async (request: FastifyRequest): Promise<{ revision: number }> => {
+    const user = requirePlayer(request);
+    const parsed = playerHandoffSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new ApiError(400, 'Bad Request', issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'Not a handoff');
+    }
+    const h = parsed.data;
+    await ready();
+    const presence = playerPresence();
+    const requireOnline = () => {
+      if (!presence.hasDevice(user.id, h.deviceId)) throw new ApiError(404, 'Not Found', 'That device is not online');
+    };
+    requireOnline();
+    const index = Math.min(h.index, h.items.length - 1);
+    // where the target will find itself once tracks gone from the library drop out (readQueue does the same)
+    const sql = getSql();
+    const cursor = await guarded(async () => resolveItems({ sql, boss: await getBoss().catch(() => null) }, h.items, index, h.positionMs));
+    if (cursor.index < 0) throw new ApiError(400, 'Bad Request', 'items: none of these tracks is in the library');
+    const saved = await sql.begin(async (tx) => {
+      const out = await writeQueue(tx as unknown as typeof sql, user.id, { items: h.items, context: h.context, index, positionMs: h.positionMs, deviceId: h.deviceId, mode: 'play' });
+      // mode play always writes (its upsert has no condition), so out.ok is always true here
+      if (!out.ok) throw new Error('writeQueue refused a play');
+      // it left meanwhile: rolled back, and the device that plays keeps its queue
+      requireOnline();
+      return out;
+    });
+    await presence.publish({ t: 'queue', userId: user.id, queue: { deviceId: saved.deviceId, revision: saved.revision, mode: 'play' } });
+    await presence.publish({
+      t: 'command',
+      userId: user.id,
+      command: { to: h.deviceId, from: null, action: 'transfer', value: cursor.positionMs / 1000, index: cursor.index, revision: saved.revision },
+    });
+    return { revision: saved.revision };
   });
 }

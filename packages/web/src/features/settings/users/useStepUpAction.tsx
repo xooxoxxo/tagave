@@ -5,6 +5,8 @@
  *   const { run, dialog } = useStepUpAction();
  *   await run('Invite deniz@example.com', () => invite.mutateAsync(body));
  *   return <>{…}{dialog}</>;
+ *
+ * An optional AbortSignal closes the dialog, as Cancel does.
  */
 import { useCallback, useState, type ReactNode } from 'react';
 import type { StepUpMethod } from '@tagave/shared';
@@ -24,16 +26,18 @@ export function isStepUpRequired(err: unknown): boolean {
   return e?.status === 403 && e.title === 'Step-up required';
 }
 
-export function useStepUpAction(): { run: <T>(action: string, fn: () => Promise<T>) => Promise<T | undefined>; dialog: ReactNode } {
+export function useStepUpAction(): { run: <T>(action: string, fn: () => Promise<T>, signal?: AbortSignal) => Promise<T | undefined>; dialog: ReactNode } {
   const [pending, setPending] = useState<Pending | null>(null);
 
-  const run = useCallback(async <T,>(action: string, fn: () => Promise<T>): Promise<T | undefined> => {
+  const run = useCallback(async <T,>(action: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> => {
     try {
       return await fn();
     } catch (err) {
       if (!isStepUpRequired(err)) throw err;
       const status = await getStepUp();
+      if (signal?.aborted) return undefined;
       const confirmed = await new Promise<boolean>((resolve) => {
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
         setPending({ action, methods: status.methods, oidcName: status.oidcName ?? null, done: () => resolve(true), cancel: () => resolve(false) });
       });
       setPending(null);

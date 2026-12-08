@@ -48,6 +48,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /api/v1/auth/oidc/link': 'self',
   'DELETE /api/v1/auth/oidc/link': 'self',
   'DELETE /api/v1/auth/trusted-devices/:id': 'self',
+  'GET /api/v1/me/terminals': 'self',
+  'DELETE /api/v1/me/terminals/:id': 'self',
   'GET /api/v1/version': 'self',
   // The consent page: any signed-in person approves or denies a link to their own account.
   'GET /api/v1/connect/requests/:id': 'self',
@@ -174,6 +176,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'PUT /api/v1/me/player/device': 'player.use',
   'DELETE /api/v1/me/player/device/:deviceId': 'player.use',
   'POST /api/v1/me/player/command': 'player.use',
+  'POST /api/v1/me/player/handoff': 'player.use',
   // DJ (routes/dj.ts): what the player's DJ engine reads, and its asks for the next tracks' analysis
   'GET /api/v1/me/dj/tracks': 'player.use',
   'GET /api/v1/me/dj/peaks/:localTrackId': 'player.use',

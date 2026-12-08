@@ -14,6 +14,7 @@ import { useMe } from '../../lib/auth/useAuth';
 import { useModuleOn } from '../../lib/hooks/useFacets';
 import { Button } from '../../ui/primitives';
 import { forgetConsentRequest, isConsentRequestId } from './connectReturn';
+import { isFramed } from '../../lib/framed';
 import styles from './ConnectConsentPage.module.css';
 
 export interface ConsentRequestView {
@@ -21,14 +22,8 @@ export interface ConsentRequestView {
   scopes: Array<{ scope: string; label: string }>;
 }
 
-/** True inside a frame (or when the browser will not say): then nothing can be approved. */
-export function isFramed(win: { top: unknown; self: unknown } = window): boolean {
-  try {
-    return win.top !== win.self;
-  } catch {
-    return true;
-  }
-}
+// lib/framed.ts, so App can ask it without loading this page
+export { isFramed };
 
 export function ConnectConsentPage() {
   const { request } = useSearch({ from: '/connect/consent' });

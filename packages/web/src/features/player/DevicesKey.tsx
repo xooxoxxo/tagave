@@ -21,7 +21,7 @@
  */
 import { lazy, Suspense, useRef, useState, type FormEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Button, DevicesIcon, Menu, TextField, embossClassName, type EmbossPlace, type MenuItem } from '../../ui/primitives';
+import { Button, DevicesIcon, Menu, TerminalIcon, TextField, embossClassName, type EmbossPlace, type MenuItem } from '../../ui/primitives';
 import { castLine, castProblem, chooseCastDevice, useCastStore, type CastState } from './cast';
 import { choosableDevices, remoteDevice, renameDevice, transferTo, useDevicesStore } from './devices';
 import { defaultDeviceName } from './deviceIdentity';
@@ -40,6 +40,8 @@ export interface DeviceChoice {
   here: boolean;
   /** it plays the queue */
   playing: boolean;
+  /** a terminal (the tagave CLI) is marked with the prompt glyph */
+  kind?: 'browser' | 'terminal';
 }
 
 export interface DevicesKeyViewProps {
@@ -69,15 +71,27 @@ function castItems(cast: DevicesKeyViewProps['cast'], onCast: (() => void) | und
   return [{ key: 'cast', label: line ?? name, ...(problem === 'needs-https' ? { hint: 'Needs https' } : {}), ...(cast.state !== 'off' ? { checked: true } : {}), ...select, separated: true }];
 }
 
+/**
+ * One menu row per device: its name, a tick on the one that plays, and a hint
+ * under it: "This device" for this one, "Terminal" for the tagave CLI (whose
+ * name also carries the terminal glyph; the glyph is hidden from screen
+ * readers, the hint is read).
+ */
+export function deviceMenuItems(devices: readonly DeviceChoice[], onChoose: (id: string) => void): MenuItem[] {
+  return devices.map((d): MenuItem => ({
+    key: d.id,
+    label: d.kind === 'terminal'
+      ? <span className={styles.terminal}><TerminalIcon />{d.name}</span>
+      : d.name,
+    ...(d.here ? { hint: 'This device' } : d.kind === 'terminal' ? { hint: 'Terminal' } : {}),
+    checked: d.playing,
+    onSelect: () => onChoose(d.id),
+  }));
+}
+
 export function DevicesKeyView({ devices, cast, onChoose, onCast, onRename, lit = false, place = 'page', className, strip }: DevicesKeyViewProps) {
   const items: MenuItem[] = [
-    ...devices.map((d): MenuItem => ({
-      key: d.id,
-      label: d.name,
-      ...(d.here ? { hint: 'This device' } : {}),
-      checked: d.playing,
-      onSelect: () => onChoose(d.id),
-    })),
+    ...deviceMenuItems(devices, onChoose),
     ...castItems(cast, onCast),
     ...(onRename ? [{ key: 'rename', label: 'Rename', onSelect: onRename, separated: true }] : []),
   ];
@@ -147,6 +161,7 @@ export function DevicesKey({ place, className, strip }: { place?: EmbossPlace; c
     name: d.deviceId === s.me ? s.name || d.name : d.name,
     here: d.deviceId === s.me,
     playing: d.deviceId === active && (d.online || d.deviceId === s.me),
+    kind: d.kind,
   }));
   if (!devices.some((d) => d.here)) devices.unshift({ id: s.me, name: s.name, here: true, playing: active === s.me });
   const casting = castState.state !== 'off';

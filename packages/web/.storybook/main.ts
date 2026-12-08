@@ -8,7 +8,7 @@ import type { StorybookConfig } from '@storybook/react-vite';
  */
 const config: StorybookConfig = {
   framework: '@storybook/react-vite',
-  stories: ['../src/stories/**/*.mdx', '../src/stories/**/*.stories.tsx', '../src/ui/primitives/**/*.stories.tsx'],
+  stories: ['../src/stories/**/*.mdx', '../src/stories/**/*.stories.tsx', '../src/ui/primitives/**/*.stories.tsx', '../src/features/**/*.stories.tsx'],
   addons: ['@storybook/addon-docs', '@storybook/addon-a11y', '@storybook/addon-themes', 'storybook-addon-pseudo-states'],
   core: { disableTelemetry: true },
   // react-docgen parses the source with Babel: TypeScript 7 has no JS

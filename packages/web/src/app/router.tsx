@@ -32,6 +32,7 @@ const PlaylistPage = lazyRouteComponent(() => import('../features/playlists/Play
 const LikedSongsPage = lazyRouteComponent(() => import('../features/playlists/LikedSongsPage'), 'LikedSongsPage');
 const DjPage = lazyRouteComponent(() => import('../features/player/DjPage'), 'DjPage');
 const ListeningLedgerPage = lazyRouteComponent(() => import('../features/listening/ListeningLedgerPage'), 'ListeningLedgerPage');
+const DeviceApprovePage = lazyRouteComponent(() => import('../features/device/DeviceApprovePage'), 'DeviceApprovePage');
 import { signOut } from '../lib/auth/useAuth';
 import { guarded } from './access/RequirePermission';
 import { parseAlbumsSearch } from '../features/albums/albumsSearch';
@@ -103,6 +104,21 @@ const connectConsentRoute = new Route({
   component: ConnectConsentPage,
   validateSearch: (search: Record<string, unknown>): { request?: string } =>
     typeof search['request'] === 'string' && search['request'] ? { request: search['request'] } : {},
+});
+
+// A terminal (the tagave CLI) asks to sign in: approve or deny its code.
+// Outside the app frame, like the consent page; needs a session (App sends
+// to /login and back with the code).
+const deviceRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/device',
+  caseSensitive: true,
+  component: DeviceApprovePage,
+  // an all-digit code reaches here parsed as a number
+  validateSearch: (search: Record<string, unknown>): { user_code?: string } => {
+    const code = search['user_code'];
+    return (typeof code === 'string' && code) || typeof code === 'number' ? { user_code: String(code) } : {};
+  },
 });
 
 // Protected routes (require auth)
@@ -363,6 +379,7 @@ const routeTree = rootRoute.addChildren([
   inviteRoute,
   oidcDoneRoute,
   connectConsentRoute,
+  deviceRoute,
   layoutRoute.addChildren([
     dashboardRoute,
     onboardingRoute,

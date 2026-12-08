@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useMe } from '../../lib/auth/useAuth';
-import { rememberConsentRequest, signInTarget } from '../../features/onboarding/connectReturn';
+import { isFramed } from '../../lib/framed';
+import { authRedirect } from './authRedirect';
 import styles from './App.module.css';
 
 export function App() {
@@ -9,25 +10,15 @@ export function App() {
   const location = useLocation();
   const { data: user, isLoading, isError } = useMe();
 
+  // the first answer about the session in this page load (an OIDC sign-in comes back as a new load)
+  const firstLoad = useRef(true);
+
   useEffect(() => {
     // Handle authentication routing
-    if (!isLoading) {
-      const isAuthPage = location.pathname === '/login' || location.pathname === '/login/2fa' || location.pathname === '/setup';
-      // An invite link works signed out, and tells a signed-in person what to do.
-      const isInvitePage = location.pathname.startsWith('/invite/');
-
-      if (isError && !isAuthPage && !isInvitePage) {
-        // Not authenticated and not on auth page - redirect to login. A
-        // Music Connections consent page comes back after signing in.
-        if (location.pathname === '/connect/consent') rememberConsentRequest((location.search as { request?: unknown }).request);
-        navigate({ to: '/login' });
-      } else if (user && isAuthPage) {
-        // Authenticated and on an auth page. The account was just created on
-        // /setup: first-run setup continues on /onboarding (music folder,
-        // first scan). From /login, the consent page that sent them there, or the dashboard.
-        navigate(location.pathname === '/setup' ? { to: '/onboarding' } : signInTarget());
-      }
-    }
+    if (isLoading) return;
+    const target = authRedirect({ pathname: location.pathname, search: location.search }, { signedIn: Boolean(user), signedOut: isError, firstLoad: firstLoad.current, framed: isFramed() });
+    firstLoad.current = false;
+    if (target) navigate(target);
   }, [user, isLoading, isError, location.pathname, location.search, navigate]);
 
   // Show loading state while checking authentication

@@ -60,6 +60,8 @@ let session: ReturnType<typeof fakeSession>;
 const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ revision: 1, updatedAt: 'now' }), { status: 200, headers: { 'content-type': 'application/json' } }));
 let visibility: DocumentVisibilityState = 'visible';
 
+let booted: typeof import('./engine') | null = null;
+
 async function boot(userAgent = ANDROID) {
   vi.resetModules();
   session = fakeSession();
@@ -70,6 +72,7 @@ async function boot(userAgent = ANDROID) {
   vi.stubGlobal('document', { get visibilityState() { return visibility; } });
   vi.stubGlobal('fetch', fetchMock);
   const engine = await import('./engine');
+  booted = engine;
   return engine;
 }
 
@@ -88,7 +91,13 @@ async function playToNearEnd(engine: Awaited<ReturnType<typeof boot>>, ids: stri
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => { visibility = 'visible'; fetchMock.mockClear(); });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(async () => {
+  // a save it still waits to send would be counted in a later test
+  booted?.stop();
+  booted = null;
+  await flush();
+  vi.unstubAllGlobals();
+});
 
 describe('Media Session', () => {
   it('handles play, pause, previous, next, stop and seeks on Android and desktops', async () => {
@@ -378,6 +387,356 @@ describe('another device plays (play in one place)', () => {
     expect(a.paused).toBe(true);
     engine.play();
     expect(a.paused).toBe(false);
+  });
+
+  describe('a handoff with its revision', () => {
+    const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const view = (patch: Record<string, unknown>) => ({
+      items: [{ ...track('a'), origin: 'context' }, { ...track('b'), origin: 'context' }], context: null, index: 1, positionMs: 20_000, updatedAt: 'now', ...patch,
+    });
+    const writes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([, init]) => JSON.parse(String(init!.body)) as Record<string, unknown>);
+
+    it('plays where it says, and saves on that revision instead of claiming', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      await flush();
+      expect(engine.usePlayerStore.getState().index).toBe(1);
+      expect(engine.playsHere()).toBe(true);
+      expect(writes()).toEqual([expect.objectContaining({ mode: 'save', revision: 7, index: 1 })]);
+    });
+
+    it('another device played since: nothing loads, nothing is written', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: 'mac-tab-00001', revision: 8 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      await flush();
+      expect(engine.playsHere()).toBe(false);
+      expect(writes()).toEqual([]);
+    });
+
+    it('another device plays between the read and the save: refused, this one goes quiet', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+      fetchMock.mockImplementationOnce(async () => answer({ status: 409, title: 'Conflict' }, 409));
+      fetchMock.mockImplementationOnce(async () => answer({ deviceId: 'mac-tab-00001', revision: 8, updatedAt: 'now' }));
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: 'mac-tab-00001', revision: 8 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      for (let i = 0; i < 10; i++) await flush();
+      expect(engine.playsHere()).toBe(false);
+      expect(writes().map((w) => w['mode'])).toEqual(['save']);
+    });
+
+    it('the queue was edited since, still on this device: the place as it is now', async () => {
+      const engine = await boot();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 8, index: 0, positionMs: 5000 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      expect(engine.usePlayerStore.getState().index).toBe(0);
+    });
+
+    it('this device pressed play since: it plays on', async () => {
+      const engine = await boot();
+      engine.usePlayerStore.setState({ queue: queue(['c', 'd']), index: 0, queueId: 'q1', status: 'paused' });
+      fetchMock.mockImplementationOnce(async () => answer({ revision: 8, updatedAt: 'now' }));
+      engine.playHere();
+      const src = (engine.mediaElements() as unknown as FakeAudio[])[0]!.src;
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 8 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      expect(engine.usePlayerStore.getState().queue?.tracks.map((t) => t.localTrackId)).toEqual(['c', 'd']);
+      expect((engine.mediaElements() as unknown as FakeAudio[])[0]!.src).toBe(src);
+    });
+
+    it('a track left the library since: the place the server resolves now, not the command\'s', async () => {
+      const engine = await boot();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: engine.deviceId(), revision: 7, index: 0, positionMs: 20_000 })));
+      await engine.takeOver(1, 20, { revision: 7 });
+      expect(engine.usePlayerStore.getState()).toMatchObject({ index: 0, position: 20 });
+    });
+
+    it('a play pressed here while the queue is read wins; a command from another device does not', async () => {
+      const engine = await boot();
+      const ids = () => engine.usePlayerStore.getState().queue?.tracks.map((t) => t.localTrackId);
+      const during = async (act: () => void) => {
+        engine.usePlayerStore.setState({ queue: queue(['c', 'd', 'e']), index: 0, queueId: 'q1', status: 'paused' });
+        let reply = (_: Response) => {};
+        fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => { reply = r; }));
+        const over = engine.takeOver(1, 20, { revision: 7 });
+        act();
+        reply(answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+        await over;
+      };
+      for (const act of [() => engine.playAt(2), () => engine.play(), () => engine.next(), () => engine.playHere()]) {
+        await during(act);
+        expect(ids()).toEqual(['c', 'd', 'e']);
+      }
+      await flush();
+      await during(() => {
+        fetchMock.mockImplementationOnce(async () => answer({ status: 500 }, 500));
+        void engine.playAlbum({ albumId: 'al', title: 'Al', coverUrl: null } as never);
+      });
+      expect(ids()).toEqual(['c', 'd', 'e']);
+      await flush();
+      await during(() => engine.asCommand(() => engine.next()));
+      expect(ids()).toEqual(['a', 'b']);
+    });
+
+    it('a key that plays nothing here leaves the handoff standing', async () => {
+      const engine = await boot();
+      const ids = () => engine.usePlayerStore.getState().queue?.tracks.map((t) => t.localTrackId);
+      const during = async (state: object, act: () => void) => {
+        engine.usePlayerStore.setState({ queue: queue(['c', 'd', 'e']), index: 2, queueId: 'q1', status: 'paused', position: 0, retry: null, ...state });
+        let reply = (_: Response) => {};
+        fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => { reply = r; }));
+        const over = engine.takeOver(1, 20, { revision: 7 });
+        act();
+        reply(answer(view({ deviceId: engine.deviceId(), revision: 7 })));
+        await over;
+        const got = ids();
+        await flush();
+        engine.stop();
+        return got;
+      };
+      // Next on the last track
+      expect(await during({}, () => engine.next())).toEqual(['a', 'b']);
+      // nothing to play, to go back to or to try again
+      for (const act of [() => engine.play(), () => engine.next(), () => engine.previous(), () => engine.retry()]) {
+        expect(await during({ queue: null, index: -1 }, act)).toEqual(['a', 'b']);
+      }
+      expect(await during({ index: -1 }, () => engine.play())).toEqual(['a', 'b']);
+      // the DJ decks: a key they have nothing for, and a queue row (it only waits on the free deck)
+      const owner = (plays: boolean) => ({
+        event() {}, play: () => plays, pause() {}, next: () => plays, previous: () => plays, seek() {}, playAt() {},
+        load() {}, queueChanged() {}, trouble() {}, leave() { engine.leaveDecks(this as never, { deck: 0, session: null, rampSec: 8 }); },
+      });
+      for (const key of ['play', 'next', 'previous'] as const) {
+        expect(await during({}, () => { engine.enterDecks(owner(false) as never); engine[key](); })).toEqual(['a', 'b']);
+        expect(await during({}, () => { engine.enterDecks(owner(true) as never); engine[key](); })).toEqual(['c', 'd', 'e']);
+      }
+      expect(await during({}, () => { engine.enterDecks(owner(true) as never); engine.playAt(0); })).toEqual(['a', 'b']);
+    });
+
+    /** Two-track queues read with the answers held back: `reads[n](view)` answers the nth read. */
+    async function heldReads() {
+      const engine = await boot();
+      const { execute } = await import('./devices');
+      const reads: Array<(body: unknown) => void> = [];
+      fetchMock.mockImplementation(async (url, init) => {
+        if ((init?.method ?? 'GET') !== 'GET' || !String(url).endsWith('/me/player/queue')) return answer({ revision: 1, updatedAt: 'now' });
+        return new Promise<Response>((r) => { reads.push((body) => r(answer(body))); });
+      });
+      const to = (action: string, opts: object = {}) => execute({ to: engine.deviceId(), from: null, action, value: null, index: null, ...opts } as never);
+      const handed = (revision: number, ids: string[], patch: object = {}) =>
+        view({ items: ids.map((id) => ({ ...track(id), origin: 'context' })), deviceId: engine.deviceId(), revision, index: 0, ...patch });
+      const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
+      const state = () => engine.usePlayerStore.getState();
+      const playing = () => state().queue?.tracks[state().index]?.localTrackId;
+      return { engine, reads, to, handed, settle, state, playing };
+    }
+    const original = fetchMock.getMockImplementation()!;
+    afterEach(() => { fetchMock.mockImplementation(original); });
+
+    it('two handoffs whose reads finish in reverse: the newer one plays on', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('transfer', { index: 0, value: 20, revision: 8 });
+      await settle();
+      reads[1]!(handed(8, ['c', 'd']));
+      await settle();
+      expect(playing()).toBe('c');
+      const { src } = (engine.mediaElements() as unknown as FakeAudio[])[0]!;
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('c');
+      expect((engine.mediaElements() as unknown as FakeAudio[])[0]!.src).toBe(src);
+      expect(engine.queueRevision()).toBe(8);
+    });
+
+    it('commands that arrive while the queue is read are applied once it is loaded, in order', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      // it shows the device that played until then
+      const sent: string[] = [];
+      engine.setRemoteControl({ send: (action) => sent.push(action) }, 'phone-tab-1');
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      to('next');
+      to('previous');
+      to('pause');
+      await settle();
+      expect(playing()).toBeUndefined();
+      reads[0]!(handed(7, ['a', 'b', 'c']));
+      await settle();
+      expect(playing()).toBe('b');
+      expect(state().status).toBe('paused');
+      expect(sent).toEqual([]);
+      const [a] = engine.mediaElements() as unknown as [FakeAudio];
+      expect(a.paused).toBe(true);
+      // the next command is not held
+      to('next');
+      expect(playing()).toBe('c');
+    });
+
+    it('a Next or Seek applied right after the load is not undone by the place handed over', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      const started = () => {
+        const [a] = engine.mediaElements() as unknown as [FakeAudio];
+        a.dispatchEvent(new Event('loadedmetadata'));
+        return a.currentTime;
+      };
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(started()).toBe(20);
+      to('transfer', { index: 0, value: 20, revision: 8 });
+      to('seek', { value: 50 });
+      await settle();
+      reads[1]!(handed(8, ['a', 'b']));
+      await settle();
+      expect(started()).toBe(50);
+      // an element keeps a second set before its metadata for the next file
+      to('transfer', { index: 0, value: 20, revision: 9 });
+      to('seek', { value: 50 });
+      to('next');
+      await settle();
+      reads[2]!(handed(9, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('b');
+      expect(started()).toBe(0);
+      // the DJ view opened before the metadata is in: the decks take the track, still from its place
+      to('transfer', { index: 0, value: 20, revision: 10 });
+      await settle();
+      reads[3]!(handed(10, ['a', 'b']));
+      await settle();
+      engine.enterDecks({ event() {}, leave() { engine.leaveDecks(this as never, { deck: 0, session: null, rampSec: 8 }); } } as never);
+      expect(started()).toBe(20);
+    });
+
+    it('a newer handoff drops the keys meant for the older one; one that loads nothing drops them too', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      to('transfer', { index: 0, value: 20, revision: 8 });
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBeUndefined();
+      reads[1]!(handed(8, ['c', 'd']));
+      await settle();
+      expect(playing()).toBe('c');
+      // another device plays by the time it is read: not for the old queue here, resting or playing
+      for (const [n, rests] of [[2, true], [3, false]] as const) {
+        engine.stop();
+        engine.usePlayerStore.setState({ queue: queue(['x', 'y']), index: 0, queueId: 'q1', status: 'paused' });
+        if (!rests) engine.play();
+        to('transfer', { index: 0, value: 20, revision: 9 });
+        to('next');
+        await settle();
+        reads[n]!(handed(10, ['a', 'b'], { deviceId: 'mac-tab-00001' }));
+        await settle();
+        expect(playing()).toBe('x');
+      }
+    });
+
+    it('a play pressed here while the queue is read: the keys before it are dropped, the ones after it are for it', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      const { a } = await playToNearEnd(engine, ['x', 'y', 'z']);
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      to('pause');
+      expect(a.paused).toBe(true);
+      engine.play();
+      expect(playing()).toBe('x');
+      to('next');
+      expect(playing()).toBe('y');
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('y');
+      expect(state().status).not.toBe('paused');
+    });
+
+    it('a play pressed here that the queue read already shows: the keys before it are dropped too', async () => {
+      const { engine, reads, to, handed, settle, playing } = await heldReads();
+      engine.usePlayerStore.setState({ queue: queue(['x', 'y']), index: 0, queueId: 'q1', status: 'paused' });
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('next');
+      await settle();
+      fetchMock.mockImplementationOnce(async () => answer({ revision: 8, updatedAt: 'now' }));
+      engine.playHere();
+      await settle();
+      expect(engine.queueRevision()).toBe(8);
+      reads[0]!(handed(8, ['x', 'y']));
+      await settle();
+      expect(playing()).toBe('x');
+    });
+
+    it('the volume is the device\'s: it does not wait for the queue', async () => {
+      const { reads, to, handed, settle, state } = await heldReads();
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('volume', { value: 0.4 });
+      expect(state().volume).toBe(0.4);
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(state().volume).toBe(0.4);
+    });
+
+    it('Pause stops what still plays here at once, and the queue handed over once it is loaded', async () => {
+      const { engine, reads, to, handed, settle, state, playing } = await heldReads();
+      const { a } = await playToNearEnd(engine, ['x', 'y']);
+      to('transfer', { index: 0, value: 20, revision: 7 });
+      to('pause');
+      expect(a.paused).toBe(true);
+      await settle();
+      reads[0]!(handed(7, ['a', 'b']));
+      await settle();
+      expect(playing()).toBe('a');
+      expect(state().status).toBe('paused');
+      expect(a.paused).toBe(true);
+    });
+
+    it('over AirPlay links (a transcode): a Pause before the link is there keeps it quiet, a Seek does not', async () => {
+      for (const [keys, quiet] of [[['pause'], true], [['seek', 'pause'], true], [['seek'], false], [[], false]] as const) {
+        const { engine, reads, to, handed, settle, state } = await heldReads();
+        const { setPlayerQuality } = await import('./quality');
+        setPlayerQuality({ format: 'opus' });
+        const held = fetchMock.getMockImplementation()!;
+        let link = () => {};
+        fetchMock.mockImplementation((url, init) => (String(url).endsWith('/player/cast-url')
+          ? new Promise<Response>((r) => { link = () => r(answer({ url: 'https://tagave.test/cast/x', coverUrl: null, expiresAt: new Date(Date.now() + 3600_000).toISOString() })); })
+          : held(url, init)));
+        const [a] = engine.ensurePlayerElements() as unknown as [FakeAudio];
+        engine.setElementRoute(true);
+        to('transfer', { index: 0, value: 20, revision: 7 });
+        for (const key of keys) to(key, key === 'seek' ? { value: 50 } : {});
+        await settle();
+        reads[0]!(handed(7, ['a', 'b']));
+        await settle();
+        // the track that played before reports its pause late
+        a.dispatchEvent(new Event('pause'));
+        expect(a.src, keys.join()).toBe('');
+        link();
+        await settle();
+        expect(a.src, keys.join()).toContain('/cast/x');
+        expect(a.paused, keys.join()).toBe(quiet);
+        expect(state().status === 'paused', keys.join()).toBe(quiet);
+        setPlayerQuality({ format: 'auto' });
+        engine.stop();
+        await settle();
+      }
+    });
+
+    it('without a revision (an older tab sent it) it claims, as before', async () => {
+      const engine = await boot();
+      fetchMock.mockClear();
+      fetchMock.mockImplementationOnce(async () => answer(view({ deviceId: 'mac-tab-00001', revision: 7 })));
+      await engine.takeOver(1, 20);
+      await flush();
+      expect(writes().map((w) => w['mode'])).toEqual(['play']);
+    });
   });
 
   it('a refused autoplay shows "Tap to play here"', async () => {

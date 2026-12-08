@@ -118,6 +118,7 @@ export function persistNow(opts: { keepalive?: boolean; mode?: 'play' | 'save' }
     (err: ApiError) => { if (err?.status === 409) void syncQueue(); },
   );
   if (body.mode === 'play') {
+    rt.plays++;
     // a claim on its way: what the other devices did meanwhile is read once it is in (syncQueue)
     const mine = sent.finally(() => { if (rt.claiming === mine) rt.claiming = null; });
     rt.claiming = mine;

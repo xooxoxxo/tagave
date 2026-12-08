@@ -8,8 +8,10 @@
  *   DELETE /api/v1/me/player/device/:deviceId   this device closed (pagehide)
  *   POST   /api/v1/me/player/command            play, pause, next, ... on another device of the person's
  *   GET    /api/v1/me/player/events             server-sent events: devices, queue, command
+ *   POST   /api/v1/me/player/handoff            play this queue on another device of the person's, at an entry and a place
  */
 import { z } from 'zod';
+import { queueStateSchema } from './playQueue.js';
 
 export const PLAYER_DEVICE_NAME_MAX = 60;
 
@@ -46,6 +48,8 @@ export const playerDeviceStateSchema = z.object({
   hidden: z.boolean().default(false),
   /** "Casting to …" while this device casts */
   casting: z.string().max(120).nullable().default(null),
+  /** a browser tab, or the tagave CLI on a computer */
+  kind: z.enum(['browser', 'terminal']).default('browser'),
 }).strict();
 export type PlayerDeviceState = z.infer<typeof playerDeviceStateSchema>;
 
@@ -104,6 +108,12 @@ export interface PlayerCommandEvent {
   action: PlayerCommandAction;
   value: number | null;
   index: number | null;
+  /**
+   * A transfer from POST /me/player/handoff: the queue revision it wrote, with
+   * this device as the one that plays. Superseded once another device plays.
+   * Absent on a command another device sent.
+   */
+  revision?: number;
 }
 
 export const PLAYER_EVENT_TYPES = ['hello', 'devices', 'queue', 'command'] as const;
@@ -111,3 +121,19 @@ export type PlayerEventType = (typeof PLAYER_EVENT_TYPES)[number];
 
 /** Postgres NOTIFY channel the api processes share presence on. */
 export const PLAYER_EVENTS_CHANNEL = 'tagave_player';
+
+/**
+ * POST /api/v1/me/player/handoff: `deviceId` (online) plays these items from
+ * `index` at `positionMs`. The queue is written in mode play with that device,
+ * then a transfer command reaches it; nothing changes when it is already
+ * offline when the server checks.
+ */
+export const playerHandoffSchema = queueStateSchema
+  .pick({ context: true, positionMs: true })
+  .extend({
+    deviceId: playerDeviceIdSchema,
+    items: queueStateSchema.shape.items.min(1),
+    index: z.number().int().min(0),
+  })
+  .strict();
+export type PlayerHandoff = z.infer<typeof playerHandoffSchema>;

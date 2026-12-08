@@ -50,6 +50,7 @@ export type AlbumVersionsFilter = z.infer<typeof albumVersionsFilterSchema>;
 export const albumsQuerySchema = z.object({
   q: z.string().max(200).optional().describe('Title/artist substring'),
   artist: z.string().max(255).optional(),
+  artistId: z.string().uuid().optional().describe('Artist id: albums whose release group credits that artist, in any position'),
   folder: z.string().max(2048).optional().describe('Folder relative to its scan root: albums in it or below it'),
   root: z.string().uuid().optional().describe('Scan root id: only albums with files under that root (pairs with folder)'),
   sort: z.enum(['artist', 'title', 'year', 'added_date', 'rating', 'listened']).optional(),

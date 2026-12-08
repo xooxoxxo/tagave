@@ -69,6 +69,9 @@ export const KIND_LIMIT = 24;
  *
  * Rows are ordered by match tier first (rankSql) and similarity second: a
  * trigram score alone let fuzzy "Salva" push "Road Salt One" down for "salt".
+ * Each album, artist and track carries its tier as `rank` (an album or track
+ * found by its artist: that tier plus one); albums also `titleRank`, the
+ * title's own tier, so a client can tell "the album called that" apart.
  */
 export async function createSearchRoutes(fastify: FastifyInstance) {
   fastify.get('/libraries/:libraryId/search', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -108,6 +111,7 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
       select la.id, la.title_guess as title, la.artist_guess as artist,
              la.year_guess as year, la.state, la.track_count,
              least(${rank(sql`la.title_guess`)}, ${rank(sql`la.artist_guess`)} + 1) as rank,
+             ${rank(sql`la.title_guess`)} as title_rank,
              greatest(similarity(immutable_unaccent(lower(coalesce(la.title_guess, ''))), immutable_unaccent(lower(${query}::text))),
                       similarity(immutable_unaccent(lower(coalesce(la.artist_guess, ''))), immutable_unaccent(lower(${query}::text)))) as score
       from local_albums la
@@ -251,14 +255,15 @@ export async function createSearchRoutes(fastify: FastifyInstance) {
       albums: albums.map((a) => ({
         id: a['id'], title: a['title'], artist: a['artist'],
         year: a['year'], state: a['state'], trackCount: a['track_count'],
+        rank: Number(a['rank']), titleRank: Number(a['title_rank']),
         ...offlineOf(String(a['id'])),
       })),
       // id is null for a tag-only artist: the client opens the albums
       // filtered by that name instead of an artist page.
-      artists: artists.map((a) => ({ id: a['id'], name: a['name'], albumCount: a['album_count'] })),
+      artists: artists.map((a) => ({ id: a['id'], name: a['name'], albumCount: a['album_count'], rank: Number(a['rank']) })),
       tracks: tracks.map((t) => ({
         id: t['id'], title: t['title'], albumId: t['local_album_id'],
-        albumTitle: t['album_title'], artist: t['artist'],
+        albumTitle: t['album_title'], artist: t['artist'], rank: Number(t['rank']),
       })),
       ...(wants('labels') ? { labels: labels.map((l) => ({ name: l['name'], albumCount: l['album_count'] })) } : {}),
       ...(wants('credits') ? {
