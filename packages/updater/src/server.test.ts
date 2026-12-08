@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile, mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -416,7 +416,9 @@ describe('updater HTTP API', () => {
   describe('repair', () => {
     const writeRun = async (file: string, value: unknown) => {
       await mkdir(join(dir, STATE_DIR), { recursive: true });
-      await writeFile(join(dir, file), JSON.stringify(value));
+      // a rename, as the updater writes it: a watcher never reads half of it
+      await writeFile(join(dir, `${file}.tmp`), JSON.stringify(value));
+      await rename(join(dir, `${file}.tmp`), join(dir, file));
     };
     const statusOf = async () => (await (await call('GET', '/v1/status')).json()) as { repair: RepairRun | null; parts: PartState[] };
     /** The file worker stuck on a silent share: the repair ends waiting. */
@@ -976,6 +978,8 @@ describe('updater HTTP API', () => {
 
     describe("another process's repair (the installer's one-off)", () => {
       const quick = { healthTimeoutMs: 2000, pollMs: 5, waitFirstMs: 5, waitMaxMs: 5 };
+      /** The watcher's first save comes after the test's own write, also on a busy computer. */
+      const late = { ...quick, waitFirstMs: 300 };
       const until = async (done: () => boolean | Promise<boolean>) => {
         for (let i = 0; i < 400 && !(await done()); i++) await new Promise((r) => setTimeout(r, 5));
         expect(await done()).toBe(true);
@@ -1010,7 +1014,7 @@ describe('updater HTTP API', () => {
       });
 
       it('a waiting watcher here yields when repair.json names another run', async () => {
-        const s = make({ repairConfig: quick });
+        const s = make({ repairConfig: late });
         fake.status.set('worker-files', 'removing');
         fake.share = 'silent';
         const own = await s.startRepair('owner');
@@ -1022,8 +1026,8 @@ describe('updater HTTP API', () => {
         await writeRun(REPAIR_STATE_FILE, newRepairRun('installer-1', 'installer', new Date()));
         expect((await s.status()).repair).toMatchObject({ id: 'installer-1', status: 'running' });
         expect(watcher['cancelled']).toBe(true);
-        // the old watcher writes nothing more, and the one-off's run counts as running elsewhere
-        await new Promise((r) => setTimeout(r, 50));
+        // the old watcher writes nothing more (its first save was due by now), and the one-off's run counts as running elsewhere
+        await new Promise((r) => setTimeout(r, 350));
         expect((await onDisk()).id).toBe('installer-1');
         expect(await s.startRepair('owner')).toMatchObject({ ok: false, error: 'a repair is running' });
       });
@@ -1036,7 +1040,7 @@ describe('updater HTTP API', () => {
       });
 
       it('a waiting watcher whose file another process replaced writes nothing more and stops, with no status call', async () => {
-        const s = make({ repairConfig: quick });
+        const s = make({ repairConfig: late });
         fake.status.set('worker-files', 'removing');
         fake.share = 'silent';
         const own = await s.startRepair('installer');
