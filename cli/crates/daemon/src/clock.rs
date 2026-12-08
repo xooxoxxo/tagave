@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub struct Clock {
     start: Instant,
     skipped_ms: Arc<AtomicU64>,
+    slept_ms: Arc<AtomicU64>,
 }
 
 impl Default for Clock {
@@ -15,6 +16,7 @@ impl Default for Clock {
         Self {
             start: Instant::now(),
             skipped_ms: Arc::default(),
+            slept_ms: Arc::default(),
         }
     }
 }
@@ -27,6 +29,12 @@ impl Clock {
 
     /// The same, for lengths of time: it also counts while the machine sleeps.
     pub(crate) fn with_sleep(&self) -> Duration {
+        self.asleep() + self.now()
+    }
+
+    /// How long the machine has slept, counted from an arbitrary point. Only
+    /// a jump between two looks means something.
+    pub(crate) fn asleep(&self) -> Duration {
         #[cfg(target_os = "macos")]
         let clock = libc::CLOCK_MONOTONIC;
         #[cfg(not(target_os = "macos"))]
@@ -37,10 +45,17 @@ impl Clock {
         };
         // SAFETY: `now` is a timespec to write to
         if unsafe { libc::clock_gettime(clock, &mut now) } != 0 {
-            return self.now();
+            return Duration::ZERO;
         }
-        let skipped = Duration::from_millis(self.skipped_ms.load(Ordering::Acquire));
-        Duration::new(now.tv_sec as u64, now.tv_nsec as u32) + skipped
+        let now = Duration::new(now.tv_sec as u64, now.tv_nsec as u32);
+        let slept = Duration::from_millis(self.slept_ms.load(Ordering::Acquire));
+        now.saturating_sub(self.start.elapsed()) + slept
+    }
+
+    /// As if the machine had slept.
+    pub fn sleep(&self, time: Duration) {
+        self.slept_ms
+            .fetch_add(time.as_millis() as u64, Ordering::AcqRel);
     }
 
     /// Moves the clock and its clones forward.

@@ -15,6 +15,7 @@ use tagave_proto::{
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout};
 
+use crate::device::Try;
 use crate::dispatch::{Dispatcher, bad, data, gone, no_answer};
 use crate::items::Found;
 use crate::names::find;
@@ -27,11 +28,8 @@ const READY: Duration = Duration::from_secs(3);
 
 impl Dispatcher {
     /// Waits until the devices and the queue are known, once per sign-in.
-    /// `urgent`: try again when the connection was given up.
-    pub async fn ready(&self, urgent: bool) -> Result<(), ErrorBody> {
-        if urgent {
-            self.devices.nudge();
-        }
+    pub async fn ready(&self, how: Try) -> Result<(), ErrorBody> {
+        self.devices.nudge(how);
         let mut world = self.devices.world.subscribe();
         let ready = async {
             loop {
@@ -56,12 +54,12 @@ impl Dispatcher {
 
     /// Waits until the queue here is the server's; `save`: and the server has
     /// this device's place.
-    pub async fn settle(&self, save: bool) -> Result<(), ErrorBody> {
-        self.settle_within(READY, save).await
+    pub async fn settle(&self, how: Try, save: bool) -> Result<(), ErrorBody> {
+        self.settle_within(READY, how, save).await
     }
 
-    async fn settle_within(&self, limit: Duration, save: bool) -> Result<(), ErrorBody> {
-        self.ready(true).await?;
+    async fn settle_within(&self, limit: Duration, how: Try, save: bool) -> Result<(), ErrorBody> {
+        self.ready(how).await?;
         let (tx, rx) = oneshot::channel();
         self.devices.send_job(Job::Settle(save, tx));
         match timeout(limit, rx).await {
@@ -78,12 +76,12 @@ impl Dispatcher {
         if place.holds {
             return Ok((place, Ok(())));
         }
-        let known = self.settle(false).await;
+        let known = self.settle(Try::Act, false).await;
         let place = self.place().await?;
         if known.is_ok() || place.holds || place.remote.is_some() || !place.unread {
             return Ok((place, known));
         }
-        self.settle_within(self.devices.tuning.lookup, false)
+        self.settle_within(self.devices.tuning.lookup, Try::Act, false)
             .await?;
         Ok((self.place().await?, Ok(())))
     }
@@ -94,7 +92,7 @@ impl Dispatcher {
 
     pub async fn devices_list(&self) -> Answer {
         self.accounts.session(false).await?;
-        self.ready(true).await?;
+        self.ready(Try::Look).await?;
         let playing = self.place().await?.playing;
         let mut list = self.devices.world.borrow().data(&self.config);
         for row in list.devices.iter_mut().filter(|row| row.here) {
@@ -106,7 +104,7 @@ impl Dispatcher {
     /// The device that `on` or `to` names; `None` is this one.
     pub async fn target(&self, name: &str) -> Result<Option<DeviceRef>, ErrorBody> {
         let here = |row: &DeviceRow| row.here;
-        let found = match self.ready(true).await {
+        let found = match self.ready(Try::Act).await {
             Ok(()) => find(&self.devices.world.borrow().rows(&self.config), name)?.clone(),
             // this machine needs no list
             Err(why) => {
@@ -148,14 +146,14 @@ impl Dispatcher {
             Some(on) => Some(self.target(on).await?),
             None => None,
         };
-        self.devices.nudge();
+        self.devices.nudge(Try::Act);
         // what this device has needs nobody else
         if !self.place().await?.holds {
             let (place, known) = match key {
                 // these can start the queue that rests here
                 Key::Toggle | Key::Next | Key::Previous | Key::Jump(_) => self.rested().await?,
                 _ => {
-                    let known = self.ready(true).await;
+                    let known = self.ready(Try::Act).await;
                     (self.place().await?, known)
                 }
             };
@@ -252,7 +250,7 @@ impl Dispatcher {
             Some(on) => Some(self.target(on).await?),
             None => None,
         };
-        self.devices.nudge();
+        self.devices.nudge(Try::Act);
         let (place, known) = self.rested().await?;
         match (target, place.remote) {
             (Some(None), Some(_)) => return self.here().await,
@@ -299,7 +297,7 @@ impl Dispatcher {
     /// Moves what plays to another device. The music here stops once that one
     /// has it.
     async fn move_to(&self, session: &Arc<Session>, target: DeviceRef) -> Answer {
-        self.settle(true).await?;
+        self.settle(Try::Act, true).await?;
         let place = self.place().await?;
         let at = match &place.remote {
             Some(remote) if remote.state.device_id == target.id => {

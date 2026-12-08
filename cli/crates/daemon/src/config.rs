@@ -259,7 +259,8 @@ impl Config {
     }
 
     fn assign(&mut self, key: &str, value: &str) -> Result<(), ConfigError> {
-        let value = value.trim();
+        // the server trims U+FEFF too
+        let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         let bad = |takes| ConfigError::Value(key.into(), takes);
         let some = || Some(value.to_owned()).filter(|value| !value.is_empty());
         if value.is_empty() {

@@ -41,6 +41,20 @@ pub(crate) struct World {
     pub down: Option<ErrorBody>,
     /// It is not tried again by itself.
     pub stopped: bool,
+    /// The server, or a proxy before it, refused: only [`Try::Act`] helps.
+    pub refused: bool,
+}
+
+/// What a command does about a connection that was given up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Try {
+    /// Leaves it.
+    No,
+    /// A list, which an open screen asks for again and again. Tries once
+    /// more, unless the server refused: that can get an address banned.
+    Look,
+    /// A person plays or steers: tries once more.
+    Act,
 }
 
 impl World {
@@ -129,13 +143,18 @@ impl Devices {
 
     /// A command needs the server: a connection that was given up is tried
     /// once more.
-    pub fn nudge(&self) {
+    pub fn nudge(&self, how: Try) {
         let stopped = self.world.send_if_modified(|world| {
-            let stopped = std::mem::take(&mut world.stopped);
-            if stopped {
+            let again = match how {
+                Try::No => false,
+                Try::Look => world.stopped && !world.refused,
+                Try::Act => world.stopped,
+            };
+            if again {
+                (world.stopped, world.refused) = (false, false);
                 world.down = None;
             }
-            stopped
+            again
         });
         if stopped {
             self.again.notify_one();
@@ -173,8 +192,8 @@ impl Devices {
         let mut changes = self.accounts.changes();
         loop {
             changes.mark_unchanged();
-            let why = match self.accounts.session(false).await {
-                Err(why) => why,
+            let (why, refused) = match self.accounts.session(false).await {
+                Err(why) => (why, false),
                 Ok(session) => {
                     // this sign-in is no change; one that ended is noticed below
                     changes.mark_unchanged();
@@ -197,12 +216,13 @@ impl Devices {
                         // everybody was told about that one
                         self.hub.error(why.clone());
                     }
-                    why
+                    (why, true)
                 }
             };
             self.world.send_replace(World {
                 down: Some(why.clone()),
                 stopped: true,
+                refused,
                 ..World::default()
             });
             loop {
@@ -219,6 +239,7 @@ impl Devices {
     async fn beats(&self, session: &Session) -> Result<Infallible, ApiError> {
         let mut ups = self.ups.subscribe();
         let mut tries = 0;
+        let mut refused = false;
         loop {
             let Some(state) = self.player.get(Msg::Device).await else {
                 return std::future::pending().await;
@@ -236,13 +257,20 @@ impl Devices {
                     }
                     continue;
                 }
-                Ok(()) if tries > 0 => {
-                    tries = 0;
-                    self.set_away(None);
-                    self.back();
+                Ok(()) => {
+                    refused = false;
+                    if tries > 0 {
+                        tries = 0;
+                        self.set_away(None);
+                        self.back();
+                    }
                 }
-                // the next one tells it
-                _ => {}
+                // the server does not take this state: the next one may do
+                Err(err) => {
+                    if !std::mem::replace(&mut refused, true) {
+                        self.hub.error(errors::body(&err));
+                    }
+                }
             }
             tokio::select! {
                 () = sleep_until(sent + self.tuning.heartbeat) => {}
@@ -260,6 +288,13 @@ impl Devices {
                 event = events.next() => event,
                 _ = ups.changed() => {
                     events.hurry();
+                    continue;
+                }
+                () = self.wakes.slept.notified() => {
+                    events.restart();
+                    // the others wait since before the sleep
+                    self.back();
+                    ups.mark_unchanged();
                     continue;
                 }
             };

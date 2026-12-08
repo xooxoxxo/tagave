@@ -69,6 +69,8 @@ pub(crate) use shared::{News, NotDone, Place, Wants};
 const TICK: Duration = Duration::from_millis(20);
 /// The same while paused with the output still open.
 const PAUSED_TICK: Duration = Duration::from_millis(250);
+/// A sleep that is noticed.
+const SLEPT: Duration = Duration::from_secs(3);
 /// Tracks in a row that may fail before playback stops.
 const MAX_FAILURES: u32 = 5;
 
@@ -200,6 +202,8 @@ pub(crate) struct Wakes {
     pub beat: Notify,
     /// [`Wants`] may have changed.
     pub sync: Notify,
+    /// The machine slept.
+    pub slept: Notify,
 }
 
 /// What the player works with.
@@ -248,11 +252,14 @@ pub(crate) struct Player {
     emptied: u64,
     /// Tracks with an older turn do not start: someone paused or stopped.
     quiet: u64,
+    /// [`Clock::asleep`] at the last look.
+    asleep: Duration,
 }
 
 impl Player {
     pub fn new(parts: Parts) -> Self {
         Self {
+            asleep: parts.clock.asleep(),
             parts,
             shared: Shared::default(),
             session: None,
@@ -359,7 +366,21 @@ impl Player {
         self.close_output();
     }
 
+    /// After a sleep another device may have the queue, and the event stream
+    /// can look open when it is dead. Heartbeats bring this here too, so it
+    /// is noticed soon whatever this device does.
+    fn notice_sleep(&mut self) {
+        let asleep = self.parts.clock.asleep();
+        let before = std::mem::replace(&mut self.asleep, asleep);
+        if asleep.saturating_sub(before) > SLEPT && self.session.is_some() {
+            self.shared.read_after(shared::ANY);
+            self.parts.wakes.sync.notify_one();
+            self.parts.wakes.slept.notify_one();
+        }
+    }
+
     fn tick(&mut self) {
+        self.notice_sleep();
         self.follow_engine();
         self.place_loaded();
         self.start_when_ready();

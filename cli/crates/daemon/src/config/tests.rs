@@ -28,6 +28,21 @@ fn keys_read_as_they_are_set() {
     assert_eq!((config.output, config.crossfade_s), (None, 0));
 }
 
+/// The server refuses a blank name. It also trims U+FEFF, which is not white
+/// space to Rust.
+#[test]
+fn a_blank_name_is_the_default_one() {
+    for blank in ["", "  \t", "\u{a0}\u{3000}", "\u{feff}", " \u{feff} "] {
+        let mut config = Config::default();
+        config.set("name", "Desk").unwrap();
+        config.set("name", blank).unwrap();
+        assert_eq!(config, Config::default(), "{blank:?}");
+        // the same in the file
+        let doc = format!("name = \"{blank}\"").parse().unwrap();
+        assert_eq!(Config::parse(&doc).unwrap(), config, "{blank:?}");
+    }
+}
+
 #[test]
 fn wrong_keys_and_values_are_refused() {
     let mut config = Config::default();

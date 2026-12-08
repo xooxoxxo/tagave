@@ -62,6 +62,12 @@ impl SseStream {
     pub fn hurry(&mut self) {
         self.0.hurry();
     }
+
+    /// The machine slept: the connection is no good, however it looks. A new
+    /// one is made now.
+    pub fn restart(&mut self) {
+        self.0.restart();
+    }
 }
 
 trait Chunks {
@@ -186,6 +192,12 @@ impl<S: Chunks> Reader<S> {
             State::Connecting(_) => self.hurried = true,
             State::Open { .. } => {}
         }
+    }
+
+    fn restart(&mut self) {
+        self.tries = 0;
+        self.hurried = false;
+        self.state = State::Waiting(Instant::now());
     }
 
     fn wait(&mut self) {

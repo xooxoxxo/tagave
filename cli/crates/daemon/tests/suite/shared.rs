@@ -286,7 +286,7 @@ async fn a_play_while_an_edit_is_written_keeps_the_edit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_brings_back_a_connection_that_was_given_up() {
-    for cmd in ["devices.here", "play", "toggle", "queue.list"] {
+    for cmd in ["devices.here", "play", "toggle"] {
         let rig = desk().await;
         kitchen_plays(&rig, &[1, 2], 1);
         presence(&rig).browser(KITCHEN, Some((2, 1)), false, 0);

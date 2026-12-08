@@ -285,6 +285,31 @@ async fn queue_calls_and_heartbeats_back_off_while_the_server_is_away() {
     assert!(modes(&rig).len() > writes && presence(&rig).beats.len() > beats);
 }
 
+/// The lid closes while this terminal plays, and the kitchen takes the queue.
+/// The stream still looks open after the wake, and tells nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_sleep_the_queue_is_read_and_the_stream_made_again() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    until(|| modes(&rig).contains(&"save".to_string())).await;
+    let opened = presence(&rig).opened.len();
+    presence(&rig).quietly = true;
+    presence(&rig).writes_as(KITCHEN, "play", &[4, 5], 0);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(status(&rig).await, "Desk 1 playing");
+    assert_eq!(presence(&rig).opened.len(), opened);
+    rig.clock.sleep(Duration::from_secs(60));
+    // a save would find out after 10 s
+    let quiet = async {
+        while status(&rig).await != "Desk 4 paused" || presence(&rig).opened.len() == opened {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let quiet = tokio::time::timeout(Duration::from_secs(5), quiet).await;
+    quiet.expect("it goes quiet");
+    assert!(silent(&rig).await);
+}
+
 /// So a screen that showed the outage knows that it is over.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_contact_is_told() {
@@ -312,6 +337,47 @@ async fn a_connection_that_is_given_up_is_told_once() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     let tried = presence(&rig).tried[before..].to_vec();
     assert_eq!(tried.len(), 1, "{tried:?}");
+}
+
+/// The server does not take this device's state, such as its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_heartbeat_is_told_once() {
+    let rig = desk().await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
+    for _ in 0..2 {
+        presence(&rig).proxy = Some(400);
+        assert_eq!(events.next("error").await["code"], "server");
+        let more = tokio::time::timeout(Duration::from_millis(700), events.next("error"));
+        assert!(more.await.is_err());
+        // it is told again once one got through
+        let beats = presence(&rig).beats.len();
+        presence(&rig).proxy = None;
+        until(|| presence(&rig).beats.len() > beats + 1).await;
+    }
+}
+
+/// A screen asks for the lists again and again. Only a person's command tries
+/// a connection that was refused once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_does_not_try_a_refused_connection_again() {
+    let rig = desk().await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
+    rig.fake.world().proxy_401 = true;
+    events.next("error").await;
+    let before = presence(&rig).tried.len();
+    for _ in 0..3 {
+        assert_eq!(rig.code("devices.list", json!({})).await, "server");
+        rig.ok("queue.list", json!({})).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tried = presence(&rig).tried[before..].to_vec();
+    assert!(tried.is_empty(), "{tried:?}");
+    rig.fake.world().proxy_401 = false;
+    assert_eq!(rig.code("devices.list", json!({})).await, "server");
+    rig.play_album("a").await;
+    rig.ok("devices.list", json!({})).await;
 }
 
 /// Another call hangs, so the play here waits to be sent for over 5 s.

@@ -27,6 +27,8 @@ use crate::out;
 const FLASH: Duration = Duration::from_secs(5);
 /// How often the position is read again while music plays.
 const SYNC: Duration = Duration::from_secs(5);
+/// The longest wait before a server that is away is looked at again.
+const RECHECK_MAX: Duration = Duration::from_secs(300);
 /// An edit of the queue that the next read does not show is given up then.
 const EDIT: Duration = Duration::from_secs(2);
 /// A play that takes longer shows `waiting…`.
@@ -159,6 +161,8 @@ pub struct App {
     pub trouble: Option<String>,
     /// When to ask for the devices again, to see if the server is back.
     recheck: Option<Instant>,
+    /// Rechecks in a row that found it away.
+    rechecks: u32,
     /// The first line shown of the key list; drawing keeps it in range.
     pub help_at: Cell<usize>,
     flash: Option<(String, Instant)>,
@@ -207,6 +211,7 @@ impl App {
             down: None,
             trouble: None,
             recheck: None,
+            rechecks: 0,
             help_at: Cell::new(0),
             flash: None,
             going: Vec::new(),
@@ -345,6 +350,21 @@ impl App {
             To::Devices(self.device_reads),
             Command::DevicesList(Empty {}),
         );
+    }
+
+    /// After 5 s, then 10, 20 and so on, up to 5 minutes.
+    fn recheck_later(&mut self, now: Instant) {
+        if self.recheck.is_none() {
+            let wait = SYNC * 2u32.pow(self.rechecks.min(6));
+            self.recheck = Some(now + wait.min(RECHECK_MAX));
+            self.rechecks += 1;
+        }
+    }
+
+    /// There are devices again, or a new daemon.
+    fn found(&mut self) {
+        self.recheck = None;
+        self.rechecks = 0;
     }
 
     /// Pasted text: words for the search field, and nothing anywhere else.
@@ -692,7 +712,7 @@ impl App {
             Heard::Up => {
                 self.down = None;
                 self.trouble = None;
-                self.recheck = None;
+                self.found();
                 self.flash = None;
                 self.cover_asked = None;
                 // first, so the layout is right from the first frame
@@ -739,7 +759,7 @@ impl App {
                 self.failed(&err, now);
                 if err.code == ErrorCode::Server {
                     // it may have given the connection up
-                    self.recheck = Some(now + SYNC);
+                    self.recheck_later(now);
                 }
             }
             Heard::Event(_) => {}
@@ -785,7 +805,7 @@ impl App {
         self.device_at = found.unwrap_or(self.device_at.min(last));
         // the server answers again, or went away later
         self.trouble = data.away.map(|why| out::clean(&why));
-        self.recheck = None;
+        self.found();
         if self.cover.is_none() && self.trouble.is_none() {
             self.cover_asked = None;
         }
@@ -832,7 +852,8 @@ impl App {
             (To::Devices(seen), Err(_)) if seen != self.device_reads => {}
             (To::Devices(_), Err(err)) => match err.code {
                 // it was not asked
-                ErrorCode::Unknown => self.recheck = self.trouble.as_ref().map(|_| now + SYNC),
+                ErrorCode::Unknown if self.trouble.is_none() => self.recheck = None,
+                ErrorCode::Unknown => self.recheck_later(now),
                 // asking again could open the keychain's prompt each time; a
                 // sign-in is told
                 ErrorCode::NotSignedIn | ErrorCode::KeychainLocked => {
@@ -840,7 +861,7 @@ impl App {
                 }
                 _ => {
                     self.trouble = Some(out::clean(&err.message));
-                    self.recheck = Some(now + SYNC);
+                    self.recheck_later(now);
                 }
             },
             (To::Edit, Err(err)) => {

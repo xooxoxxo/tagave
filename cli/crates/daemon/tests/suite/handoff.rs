@@ -251,6 +251,7 @@ async fn a_handoff_is_forgotten_when_the_connection_is_given_up() {
     rig.fake.world().proxy_401 = false;
     presence(&rig).hold_reads = 0;
     // long afterwards
+    rig.ok("volume", json!({ "to": { "abs": 40 } })).await;
     assert_eq!(queue(&rig).await.0, "[1] 2");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(status(&rig).await, "Desk 1 paused");

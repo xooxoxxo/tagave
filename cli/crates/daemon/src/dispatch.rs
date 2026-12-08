@@ -15,7 +15,7 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::SharedConfig;
 use crate::covers::Covers;
-use crate::device::Devices;
+use crate::device::{Devices, Try};
 use crate::hub::Hub;
 use crate::items::{self, Found};
 use crate::lookup::{self, Name};
@@ -97,12 +97,12 @@ impl Dispatcher {
             }
             Command::Status(_) => {
                 self.accounts.session(false).await?;
-                let _ = self.ready(false).await;
+                let _ = self.ready(Try::No).await;
                 self.ask(Ask::Status).await
             }
             Command::QueueList(_) => {
                 self.accounts.session(false).await?;
-                let _ = self.settle(false).await;
+                let _ = self.settle(Try::Look, false).await;
                 self.ask(Ask::Queue).await
             }
             Command::Play(args) => {
@@ -144,7 +144,7 @@ impl Dispatcher {
         let target = match &args.on {
             Some(on) => self.target(on).await?,
             None => {
-                self.devices.nudge();
+                self.devices.nudge(Try::Act);
                 None
             }
         };
@@ -198,7 +198,7 @@ impl Dispatcher {
 
     /// Changes the person's queue, on the server and then here.
     async fn change(&self, edit: Edit) -> Result<Option<Added>, ErrorBody> {
-        self.ready(true).await?;
+        self.ready(Try::Act).await?;
         let (tx, rx) = oneshot::channel();
         self.devices.send_job(Job::Edit(edit, tx));
         rx.await.map_err(|_| no_answer())?

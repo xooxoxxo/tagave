@@ -165,6 +165,32 @@ async fn a_reconnect_can_be_hurried() {
     assert_eq!(*seen.lock().unwrap(), [1, 3, 7, 8]);
 }
 
+/// The machine slept: what looks open is dead, and so is what was tried.
+#[tokio::test(start_paused = true)]
+async fn a_restart_connects_at_once_from_any_state() {
+    let away = || Err(ApiError::Net("refused".into()));
+    let cut = connection(&[HELLO, "event: queue\ndata: {\"dev"], true);
+    let then = vec![
+        connection(&[HELLO], false),
+        away(),
+        away(),
+        away(),
+        connection(&[HELLO], true),
+    ];
+    let (mut events, seen) = reader(cut, then);
+    assert_eq!(events.next().await, Ok(PlayerEvent::Hello));
+    let quiet = tokio::time::timeout(Duration::from_secs(5), events.next()).await;
+    assert!(quiet.is_err());
+    events.restart();
+    assert_eq!(events.next().await, Ok(PlayerEvent::Hello));
+    // tries at 6, 8 and 12 s, and one that would come at 20 s
+    let early = tokio::time::timeout(Duration::from_secs(10), events.next()).await;
+    assert!(early.is_err());
+    events.restart();
+    assert_eq!(events.next().await, Ok(PlayerEvent::Hello));
+    assert_eq!(*seen.lock().unwrap(), [5, 6, 8, 12, 15]);
+}
+
 /// The network changed while a reconnect hung.
 #[tokio::test(start_paused = true)]
 async fn a_hurry_during_a_reconnect_counts_once_it_fails() {

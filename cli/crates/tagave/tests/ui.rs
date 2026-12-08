@@ -1078,6 +1078,46 @@ fn a_startup_label_does_not_stick() {
     }
 }
 
+#[test]
+fn a_server_that_stays_away_is_asked_less_and_less() {
+    /// `events`: how many devices events came before.
+    fn fails(ui: &mut Ui, events: u64) {
+        let away = ErrorBody::new(ErrorCode::Server, "No answer");
+        ui.reply(To::Devices(events), Err(away));
+    }
+    /// Seconds until the devices are asked for again.
+    fn waits(ui: &mut Ui) -> u64 {
+        let list = json!(["devices.list", {}]);
+        for seconds in 1..1000 {
+            ui.now += Duration::from_secs(1);
+            ui.app.tick(ui.now);
+            if ui.sent().contains(&list) {
+                return seconds;
+            }
+        }
+        panic!("not asked again");
+    }
+    let mut ui = Ui::new(100, 24);
+    let error = ErrorBody::new(ErrorCode::Server, "No answer");
+    ui.heard(Heard::Event(EventBody::Error(error)));
+    let mut seen = vec![waits(&mut ui)];
+    for _ in 0..8 {
+        fails(&mut ui, 0);
+        seen.push(waits(&mut ui));
+    }
+    assert_eq!(seen, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    // the devices came, or a new daemon
+    ui.heard(Heard::Event(EventBody::Devices(
+        serde_json::from_value(devices()).unwrap(),
+    )));
+    fails(&mut ui, 1);
+    assert_eq!(waits(&mut ui), 5);
+    ui.heard(Heard::Up);
+    ui.sent();
+    fails(&mut ui, 1);
+    assert_eq!(waits(&mut ui), 5);
+}
+
 /// Nothing comes for `ms`.
 fn stall(parser: &mut Parser, ms: u64) -> Vec<In> {
     match parser.wait() {
