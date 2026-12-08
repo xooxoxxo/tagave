@@ -13,7 +13,7 @@ import { verifyRelease, type VerifiedRelease } from './release.js';
 import { digest, signed, testKey, testManifest } from './release.testkit.js';
 import { assertAllowed } from './argv-guard.testkit.js';
 import type { CommandResult, RunOptions } from './runner.js';
-import { TunnelOperation, proofProbeScript, type TunnelDeps } from './tunnel.js';
+import { TUNNEL_ID_SCRIPT, TunnelOperation, proofProbeScript, type TunnelDeps } from './tunnel.js';
 import { newTunnelRun } from './tunnelBase.js';
 import { TUNNEL_KEYS } from './tunnelEnv.js';
 
@@ -21,8 +21,11 @@ const KEY = testKey();
 const PLATFORM = 'linux/arm64';
 // No upper case and a slash: redact()'s general rules miss it, only the run's own mask catches it.
 const TOKEN = 'abcd1234efgh5678ijkl9012mnop3456/qrst+uvwx=';
-// The token of the tunnel that runs: it must decode, or it is not replaced while cloudflared runs.
-const OLD_TOKEN = Buffer.from(JSON.stringify({ a: 'acc0009', t: '99999999-cccc', s: 'c2F2ZWQtc2VjcmV0' })).toString('base64');
+/** The tunnel the running cloudflared serves, as its /diag/tunnel says. */
+const RUNNING_ID = '99999999-cccc-4ccc-8ccc-999999999999';
+const cfToken = (a: string, t: string, s: string) => Buffer.from(JSON.stringify({ a, t, s })).toString('base64');
+// The token of the tunnel that runs: it must decode, or it is not used while cloudflared runs.
+const OLD_TOKEN = cfToken('acc0009', RUNNING_ID, 'c2F2ZWQtc2VjcmV0');
 const ADDRESS = 'https://music.example.com';
 const ENV_OFF = [
   'COMPOSE_PROJECT_NAME=t1',
@@ -94,6 +97,8 @@ interface FakeOptions {
   inspectFails?: boolean;
   /** What `compose ps` says runs (default app and player, and the tunnel in 'with the tunnel on'); null: it fails. */
   running?: string[] | null;
+  /** What the /diag/tunnel probe prints at its nth ask (default RUNNING_ID); null: no answer. */
+  tunnelId?: (ask: number) => string | null;
   /** The check connector survives `docker rm -f`. */
   checkStuck?: boolean;
   /** The networks of `compose config` (default: the compose file's). */
@@ -113,6 +118,7 @@ function fakeDocker(o: FakeOptions = {}) {
   const calls: Call[] = [];
   /** What the check connector's mounted token file held when it started. */
   const checkFiles: string[] = [];
+  let asked = 0;
   /** The container with the check connector's name, and the label value it carries. */
   let named: string | null = o.nameTaken === 'ours' ? 't1' : o.nameTaken === 'other' ? '' : null;
   const docker = async (args: string[], opts?: RunOptions): Promise<CommandResult> => {
@@ -162,6 +168,10 @@ function fakeDocker(o: FakeOptions = {}) {
     if (a[0] === 'logs') return ok(`ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\nINF retrying\n`);
     if (a[0] === 'exec') {
       const url = a.find((x) => x.startsWith('TAGAVE_PROBE_URL='))?.slice('TAGAVE_PROBE_URL='.length) ?? '';
+      if (url === 'http://tunnel:2000/diag/tunnel') {
+        const id = o.tunnelId ? o.tunnelId(++asked) : RUNNING_ID;
+        return id === null ? no('') : ok(id);
+      }
       if (url === 'http://tunnel:2000/ready') return o.ready === false ? no('') : ok();
       if (/^http:\/\/[a-z0-9]+-tunnel-check:2000\/ready$/.test(url)) return o.checkReady === false ? no('') : ok();
       if (url.startsWith('https://') && a.some((x) => /^TAGAVE_PROBE_NONCE=[0-9a-f]{32}$/.test(x))) {
@@ -599,6 +609,8 @@ describe('tunnel turn on', () => {
   });
 
   describe('with the tunnel on', () => {
+    // A new token of the tunnel that runs: no other is taken.
+    const TOKEN = cfToken('acc0009', RUNNING_ID, 'cm90YXRlZC1zZWNyZXQ=');
     beforeEach(async () => {
       tunnelRuns = true;
       await writeFile(join(dir, '.env'), ENV_ON);
@@ -619,7 +631,7 @@ describe('tunnel turn on', () => {
     });
 
     it('replace token, the new token never connects: failed, nothing changed, the old connector untouched', async () => {
-      const fake = fakeDocker({ checkReady: false });
+      const fake = fakeDocker({ checkReady: false, logToken: TOKEN });
       const before = await stat(tokenPath());
       const run = await turnOn(fake, { token: TOKEN });
       expect(run.status).toBe('failed');
@@ -760,19 +772,31 @@ describe('tunnel turn on', () => {
     });
 
     describe('a token of another tunnel', () => {
-      const cf = (a: string, t: string, s: string) => Buffer.from(JSON.stringify({ a, t, s })).toString('base64');
-      const NOW_ON = cf('acc0001', '11111111-aaaa', 'b2xkLXNlY3JldA==');
-      const ROTATED = cf('acc0001', '11111111-aaaa', 'bmV3LXNlY3JldA==');
-      const OTHER = cf('acc0001', '22222222-bbbb', 'b3RoZXItc2VjcmV0');
-      const OTHER_ACCOUNT = cf('acc0002', '11111111-aaaa', 'b3RoZXItc2VjcmV0');
+      const OTHER_ID = '22222222-bbbb-4bbb-8bbb-222222222222';
+      const NOW_ON = cfToken('acc0001', RUNNING_ID, 'b2xkLXNlY3JldA==');
+      const ROTATED = cfToken('acc0001', RUNNING_ID, 'bmV3LXNlY3JldA==');
+      const OTHER = cfToken('acc0001', OTHER_ID, 'b3RoZXItc2VjcmV0');
+      const OTHER_ROTATED = cfToken('acc0001', OTHER_ID, 'b3RoZXItcm90YXRlZA==');
+      const OTHER_ACCOUNT = cfToken('acc0002', RUNNING_ID, 'b3RoZXItc2VjcmV0');
+      const ANOTHER = 'This token is for another tunnel. Turn the tunnel off first, then turn it on with this token. Nothing was changed.';
+      const SAVED_ANOTHER = 'The saved token is for another tunnel than the one running. Replace it with a token of the running tunnel, or turn the tunnel off first, then turn it on again. Nothing was changed.';
+      const CANT_TELL = "tagave can't tell which tunnel is running. Turn the tunnel off first, then turn it on with this token. Nothing was changed.";
+      const CANT_TELL_SAVED = "tagave can't tell which tunnel is running. Turn the tunnel off first, then turn it on again. Nothing was changed.";
+      const moved = (fake: ReturnType<typeof fakeDocker>) => fake.lines().filter((l) => /^(run|rm|compose (--profile tunnel )?(up|rm|stop)) /.test(l));
       beforeEach(() => writeFile(tokenPath(), `${NOW_ON}\n`, { mode: 0o600 }));
 
-      it.each([['another tunnel', OTHER], ['another account', OTHER_ACCOUNT]])('%s: refused in preflight; cloudflared, .env and the token file untouched', async (_, token) => {
+      // Final review: install-tagave.sh enable-tunnel --no-start saves another tunnel's token while the old connector serves.
+      it.each([
+        ['another tunnel', NOW_ON, OTHER, ANOTHER],
+        ["the saved token's tunnel, not the running one", OTHER, OTHER_ROTATED, ANOTHER],
+        ['the address changes with a saved token of another tunnel', OTHER, null, SAVED_ANOTHER],
+      ])('%s: refused in preflight; cloudflared, .env and the token file untouched', async (_, savedToken, token, why) => {
+        await writeFile(tokenPath(), `${savedToken}\n`);
         const before = await stat(tokenPath());
         const fake = fakeDocker();
-        const run = await turnOn(fake, { token });
+        const run = await turnOn(fake, { token, publicUrl: token === null ? 'https://new.example.com' : ADDRESS });
         expect(run).toMatchObject({ status: 'failed', leftChanged: false });
-        expect(run.reason).toBe('This token is for another tunnel. Turn the tunnel off first, then turn it on with this token. Nothing was changed.');
+        expect(run.reason).toBe(why);
         expect(run.steps.find((x) => x.id === 'preflight')!.status).toBe('failed');
         // no check connector, nothing started, stopped or removed
         expect(fake.checkFiles).toEqual([]);
@@ -783,8 +807,53 @@ describe('tunnel turn on', () => {
         expect(await readdir(join(dir, 'secrets'))).toEqual(['tunnel-token']);
         expect(chowns).toEqual([]);
         for (const text of [JSON.stringify(run), JSON.stringify(saved), JSON.stringify(fake.calls)]) {
-          for (const secret of [NOW_ON, token, 'acc000', '11111111-aaaa', '22222222-bbbb', 'b2xkLXNlY3JldA', 'b3RoZXItc2VjcmV0']) expect(text).not.toContain(secret);
+          for (const secret of [NOW_ON, OTHER, OTHER_ROTATED, 'acc000', RUNNING_ID, OTHER_ID, 'b2xkLXNlY3JldA', 'b3RoZXItc2VjcmV0']) expect(text).not.toContain(secret);
         }
+      });
+
+      it('a token of the running tunnel is taken though the saved one is of another', async () => {
+        await writeFile(tokenPath(), `${OTHER}\n`);
+        expect((await turnOn(fakeDocker(), { token: ROTATED })).status).toBe('succeeded');
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${ROTATED}\n`);
+      });
+
+      it.each([
+        ['no answer, or not JSON', null],
+        ['no uuid', '99999999-cccc'],
+        ['the zero uuid', '00000000-0000-0000-0000-000000000000'],
+      ])('the running connector does not say its tunnel (%s): refused with a new token and with the saved one', async (_, id) => {
+        for (const [token, why] of [[ROTATED, CANT_TELL], [null, CANT_TELL_SAVED]] as const) {
+          const fake = fakeDocker({ tunnelId: () => id });
+          const run = await turnOn(fake, { token });
+          expect(run).toMatchObject({ status: 'failed', leftChanged: false, reason: why });
+          expect(moved(fake)).toEqual([]);
+          expect(await env()).toBe(ENV_ON);
+          expect(await readFile(tokenPath(), 'utf8')).toBe(`${NOW_ON}\n`);
+        }
+      });
+
+      it('a connector that answers a moment later is waited for', async () => {
+        expect((await turnOn(fakeDocker({ tunnelId: (n) => (n < 3 ? null : RUNNING_ID) }), { token: ROTATED })).status).toBe('succeeded');
+      });
+
+      it('asked again after the pull: another tunnel running by then is refused, nothing changed', async () => {
+        for (const [token, why] of [[ROTATED, ANOTHER], [null, SAVED_ANOTHER]] as const) {
+          const fake = fakeDocker({ tunnelId: (n) => (n === 1 ? RUNNING_ID : OTHER_ID) });
+          const run = await turnOn(fake, { token });
+          expect(run).toMatchObject({ status: 'failed', leftChanged: false, reason: why });
+          expect(fake.lines().some((l) => l.startsWith('pull '))).toBe(true);
+          expect(moved(fake)).toEqual([]);
+          expect(await readFile(tokenPath(), 'utf8')).toBe(`${NOW_ON}\n`);
+        }
+      });
+
+      it('the profile on but cloudflared stopped: compared with the saved token (its tunnel and account), the connector is not asked', async () => {
+        for (const token of [OTHER, OTHER_ACCOUNT]) {
+          const fake = fakeDocker({ running: ['app', 'player'], tunnelId: () => null });
+          expect((await turnOn(fake, { token })).reason).toBe(ANOTHER);
+          expect(fake.lines().some((l) => l.includes('/diag/tunnel'))).toBe(false);
+        }
+        expect((await turnOn(fakeDocker({ running: ['app', 'player'], tunnelId: () => null }), { token: ROTATED })).status).toBe('succeeded');
       });
 
       it('a rotated token of the same tunnel is taken, and kept after a roll back', async () => {
@@ -803,18 +872,27 @@ describe('tunnel turn on', () => {
       });
 
       // Codex r2: a running cloudflared outlives its token file
-      it.each([['garbled', 'garbled\n'], ['missing', null]])('the saved token is %s: refused while cloudflared runs, nothing changed; taken when it does not', async (_, text) => {
-        if (text === null) await rm(tokenPath());
-        else await writeFile(tokenPath(), text);
+      it.each([['garbled', 'garbled\n'], ['missing', null]])('the saved token is %s: while cloudflared runs only a token of its tunnel is taken; any when it does not', async (_, text) => {
+        const put = () => (text === null ? rm(tokenPath(), { force: true }) : writeFile(tokenPath(), text));
+        await put();
         const fake = fakeDocker();
-        const run = await turnOn(fake, { token: OTHER });
-        expect(run).toMatchObject({ status: 'failed', leftChanged: false });
-        expect(run.reason).toBe("tagave can't tell which tunnel is running. Turn the tunnel off first, then turn it on with this token. Nothing was changed.");
-        expect(fake.lines().filter((l) => /^(run|rm|pull|compose (--profile tunnel )?(up|rm|stop)) /.test(l))).toEqual([]);
+        expect(await turnOn(fake, { token: OTHER })).toMatchObject({ status: 'failed', leftChanged: false, reason: ANOTHER });
+        expect(moved(fake)).toEqual([]);
         expect(await env()).toBe(ENV_ON);
         expect(await readFile(tokenPath(), 'utf8').catch(() => null)).toBe(text);
+        expect((await turnOn(fakeDocker(), { token: ROTATED })).status).toBe('succeeded');
+        await put();
         tunnelRuns = false;
         expect((await turnOn(fakeDocker(), { token: OTHER })).status).toBe('succeeded');
+      });
+
+      it('a token that does not say its tunnel, pasted or saved, is refused while cloudflared runs', async () => {
+        const GARBLED = 'abcd1234efgh5678ijkl9012mnop3456/qrst+uvwx=';
+        expect((await turnOn(fakeDocker(), { token: GARBLED })).reason).toBe(CANT_TELL);
+        await writeFile(tokenPath(), `${GARBLED}\n`);
+        const fake = fakeDocker();
+        expect((await turnOn(fake, { token: null })).reason).toBe(CANT_TELL_SAVED);
+        expect(moved(fake)).toEqual([]);
       });
 
       it('cloudflared runs though the profile is off in .env: another tunnel is refused too', async () => {
@@ -967,7 +1045,7 @@ describe('tunnel turn on', () => {
     });
 
     it('both tokens stay out of argv, the saved run, logs and every file but the token file', async () => {
-      const bad = fakeDocker({ checkReady: false });
+      const bad = fakeDocker({ checkReady: false, logToken: TOKEN });
       const r1 = await turnOn(bad, { token: `sudo cloudflared service install ${TOKEN}\r\n` });
       expect(r1.status).toBe('failed');
       const late = fakeDocker({ ready: false, logToken: OLD_TOKEN });
@@ -985,7 +1063,8 @@ describe('tunnel turn on', () => {
       // one only the run's own mask catches
       const OLD_TOKEN = 'zyxw9876vuts5432rqpo1098nmlk7654/jihg+fedc=';
       await writeFile(tokenPath(), `${OLD_TOKEN}\n`, { mode: 0o600 });
-      const fake = fakeDocker({ ready: false, logToken: OLD_TOKEN });
+      // not running: one that does not decode is not used while cloudflared runs
+      const fake = fakeDocker({ ready: false, logToken: OLD_TOKEN, running: ['app', 'player'] });
       const run = await turnOn(fake, { token: null });
       expect(run.status).toBe('rolled_back');
       expect(run.reason).toContain('Invalid tunnel secret" ***');
@@ -1082,6 +1161,30 @@ describe('tunnel turn on', () => {
     expect(envGet(e, 'TAGAVE_TUNNEL_USER')).toBe(kept.input.tunnelUser);
     for (const k of TUNNEL_KEYS) expect([k, envGet(e, k)]).toEqual([k, kept.after[k] ?? null]);
     for (const [k, v] of Object.entries(kept.updaterOnly)) expect([k, envGet(e, k)]).toEqual([k, v]);
+  });
+});
+
+describe('TUNNEL_ID_SCRIPT (run with node against a local server)', () => {
+  it('prints the tunnel id of the answer and nothing else; nothing at all without one', async () => {
+    let body = '';
+    let status = 200;
+    const server = createServer((_, res) => { res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' }); res.end(body); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/diag/tunnel`;
+    const probe = () => new Promise<[boolean, string]>((resolve) => {
+      execFile(process.execPath, ['-e', TUNNEL_ID_SCRIPT], { env: { PATH: process.env['PATH'] ?? '', TAGAVE_PROBE_URL: url }, timeout: 15_000 }, (err, out, stderr) => resolve([err === null, `${out}${stderr}`]));
+    });
+    try {
+      // as cloudflared 2026.10.7 answers
+      body = `{"tunnelID":"${RUNNING_ID}","connectorID":"5641bca7-a776-4029-9c8b-6036b25f6f02","icmp_sources":["172.21.0.2","::1"]}\n`;
+      expect(await probe()).toEqual([true, RUNNING_ID]);
+      status = 500;
+      expect(await probe()).toEqual([false, '']);
+      status = 200;
+      for (body of ['404 page not found', 'null', '{}', '{"tunnelID":7}', `{"tunnelID":"${RUNNING_ID} x"}`]) expect(await probe()).toEqual([false, '']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

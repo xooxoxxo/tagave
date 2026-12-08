@@ -72,8 +72,14 @@ export function isOtherTunnel(oldToken: string, newToken: string): boolean {
   return a !== null && b !== null && (a.account !== b.account || a.tunnel !== b.tunnel);
 }
 
-/** The token can be read and names its tunnel. */
-export const namesTunnel = (token: string): boolean => tunnelOfToken(token) !== null;
+/** A tunnel's id: a lower-case uuid, not the all-zero one. */
+export const TUNNEL_ID_RE = /^(?![0-]+$)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The id of the tunnel a token is for, or null when it does not say. */
+export function tunnelIdOf(token: string): string | null {
+  const id = tunnelOfToken(token)?.tunnel ?? '';
+  return TUNNEL_ID_RE.test(id) ? id : null;
+}
 
 /** Same rule as @tagave/shared LOOPBACK_BIND_RE and isLoopbackBind. */
 export const LOOPBACK_BIND_RE = /^(127(\.[0-9]{1,3}){3}|localhost|::1|\[::1\])$/;

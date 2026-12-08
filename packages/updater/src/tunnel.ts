@@ -37,11 +37,11 @@
  * when the switch did. A replaced token is not put back when cloudflared ran
  * before: Cloudflare may already refuse the old one, so the new token and the
  * cloudflared running on it stay, with the TAGAVE_TUNNEL_USER that can read
- * it. So a token of another tunnel (the account or tunnel in the two tokens
- * differ) is refused in preflight, and while cloudflared runs so is any token
- * when the saved one does not say which tunnel that is. When cloudflared did
- * not run before (off, or stopped by the owner), it is removed and the token
- * file is as it was (none, or the saved one).
+ * it. So while cloudflared runs, preflight asks it which tunnel it serves and
+ * refuses a token, pasted or saved, of another one, or any token when it does
+ * not say (refuseOtherTunnel). When cloudflared did not run before (off, or
+ * stopped by the owner), it is removed and the token file is as it was (none,
+ * or the saved one).
  *
  * The check connector carries CHECK_LABEL with the compose project. Only a
  * container with that label is ever removed by its name; another one there
@@ -70,7 +70,7 @@ import { digestFor, pinnedRef, type VerifiedRelease } from './release.js';
 import { pullVerified } from './modules.js';
 import { mkdirKeepingOwner } from './safe-write.js';
 import { CHECK_LABEL, CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NEW_TOKEN, andThen, checkLeft, checkName, hasProfile, projectOf, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
-import { TUNNEL_ADDRESS_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, isOtherTunnel, namesTunnel, tunnelConnectEnv, tunnelOnEnv, tunnelTokenFrom, withTunnelUser } from './tunnelEnv.js';
+import { TUNNEL_ADDRESS_RE, TUNNEL_ID_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, isOtherTunnel, tunnelConnectEnv, tunnelIdOf, tunnelOnEnv, tunnelTokenFrom, withTunnelUser } from './tunnelEnv.js';
 
 export interface TunnelDeps extends TunnelBaseDeps {
   /** The signed manifest of the release this install runs, verified: it pins cloudflared. */
@@ -113,6 +113,17 @@ export function proofProbeScript(): string {
     '},()=>process.exit(1))',
   ].join('');
 }
+
+/**
+ * The script the app container runs to ask the running cloudflared which
+ * tunnel it serves (/diag/tunnel on its metrics server). It prints the tunnel
+ * id, not a secret, and nothing else of the answer.
+ */
+export const TUNNEL_ID_SCRIPT =
+  "fetch(process.env.TAGAVE_PROBE_URL,{signal:AbortSignal.timeout(5000)}).then(async(r)=>{const t=(await r.json()).tunnelID;if(!r.ok||!/^[0-9a-f-]{36}$/i.test(t))process.exit(1);process.stdout.write(t)}).catch(()=>process.exit(1))";
+
+/** How long a running cloudflared may take to say its tunnel: one that restarts answers a moment later. */
+const TUNNEL_ID_WAIT_MS = 10_000;
 
 /** The reason for a proof probe's exit code; `otherwise` when the address did not answer at all. */
 export function proofFailure(url: string, code: number, otherwise: string): string {
@@ -209,15 +220,6 @@ export class TunnelOperation extends TunnelRunBase {
     this.oldToken = saved ? { uid: saved.uid, gid: saved.gid, mode: saved.mode & 0o7777 } : null;
     const savedToken = saved ? (await nodeFs.readFile(this.tokenPath, 'utf8').catch(() => '')).trim() : '';
     this.mask(savedToken);
-    const token = this.token;
-    // Swapped in, another tunnel's would take the connector that serves now off its tunnel.
-    const sameTunnel = (ran: boolean): void => {
-      if (token === null) return;
-      if ((this.wasOn || ran) && isOtherTunnel(savedToken, token)) this.fail('This token is for another tunnel. Turn the tunnel off first, then turn it on with this token');
-      // A running cloudflared outlives its token file: without one nothing says which tunnel it serves.
-      if (ran && !namesTunnel(savedToken)) this.fail("tagave can't tell which tunnel is running. Turn the tunnel off first, then turn it on with this token");
-    };
-    if (token !== null && TUNNEL_TOKEN_RE.test(token)) sameTunnel((await this.servicesUp()).includes('tunnel'));
     if (this.token === null) {
       if (!saved || saved.size === 0) this.fail('No token saved: paste the token');
       const me = typeof process.getuid === 'function' ? process.getuid() : 0;
@@ -225,12 +227,42 @@ export class TunnelOperation extends TunnelRunBase {
     } else if (!TUNNEL_TOKEN_RE.test(this.token)) {
       this.fail('that does not look like a tunnel token. Copy it again from the Cloudflare dashboard');
     }
+    await this.refuseOtherTunnel(savedToken, (await this.servicesUp()).includes('tunnel'));
 
     await pullVerified(this.deps.docker, this.deps.release.manifest, 'tunnel', this.deps.platform, (l, m) => this.log(l, m), this.deps.config.commandTimeoutMs);
     // Last, right before the first change: what a restart in the middle puts back.
     await this.takeSnapshot(env, { tunnelUser: this.tunnelUser() });
     // The pull can take minutes: what runs now counts.
-    sameTunnel(this.ran);
+    await this.refuseOtherTunnel(savedToken, this.ran);
+  }
+
+  /**
+   * cloudflared is recreated on this run's token, the saved one too: another
+   * tunnel's would take the connector that serves now off its tunnel. While
+   * it runs, only it can say which tunnel that is: the saved file may have
+   * changed since it started (enable-tunnel --no-start).
+   */
+  private async refuseOtherTunnel(savedToken: string, running: boolean): Promise<void> {
+    const other = 'This token is for another tunnel. Turn the tunnel off first, then turn it on with this token';
+    if (!running) {
+      if (this.token !== null && this.wasOn && isOtherTunnel(savedToken, this.token)) this.fail(other);
+      return;
+    }
+    const wanted = tunnelIdOf(this.token ?? savedToken);
+    const serves = wanted && (await this.runningTunnel());
+    if (!serves) this.fail(`tagave can't tell which tunnel is running. Turn the tunnel off first, then turn it on ${this.token === null ? 'again' : 'with this token'}`);
+    if (serves !== wanted) this.fail(this.token === null ? 'The saved token is for another tunnel than the one running. Replace it with a token of the running tunnel, or turn the tunnel off first, then turn it on again' : other);
+  }
+
+  /** The id of the tunnel the running cloudflared serves, asked from the app container; null when it does not say. */
+  private async runningTunnel(): Promise<string | null> {
+    let id = '';
+    const issue = await this.waitFor(async () => {
+      const res = await this.docker(['compose', 'exec', '-T', '-e', `TAGAVE_PROBE_URL=${TUNNEL_URL}/diag/tunnel`, 'app', 'node', '-e', TUNNEL_ID_SCRIPT], { quiet: true, timeoutMs: 30_000 });
+      id = res.stdout.trim().toLowerCase();
+      return res.code === 0 && TUNNEL_ID_RE.test(id) ? null : 'cloudflared does not say which tunnel it serves yet';
+    }, TUNNEL_ID_WAIT_MS);
+    return issue ? null : id;
   }
 
   /**
