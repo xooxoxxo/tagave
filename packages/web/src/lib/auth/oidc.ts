@@ -57,11 +57,15 @@ const POLL_MS = 1500;
  * then wait until this session's step-up is fresh. Closing the popup, the
  * service refusing, or `signal` ends the wait. A browser that blocks popups
  * gets the same tab: the action is then asked for again on return.
+ * `reprove`: a step-up fresh from the sign-in does not count; the wait ends
+ * once the server's verifiedAt moved.
  */
-export async function stepUpWithOidc(signal?: AbortSignal): Promise<StepUpStatus> {
+export async function stepUpWithOidc(signal?: AbortSignal, reprove = false): Promise<StepUpStatus> {
   const popup = window.open('', 'tagave-oidc', 'popup,width=520,height=700');
   let url: string;
+  let before: string | null = null;
   try {
+    if (reprove) before = (await getStepUp()).verifiedAt;
     url = (await api.post<OidcStartResponse>('/auth/step-up/oidc', {}, signal ? { signal } : undefined)).url;
   } catch (err) {
     popup?.close();
@@ -87,7 +91,7 @@ export async function stepUpWithOidc(signal?: AbortSignal): Promise<StepUpStatus
     const check = async (final = false) => {
       try {
         const status = await getStepUp();
-        if (status.fresh && status.methods.includes('oidc')) end(() => resolve(status));
+        if (status.fresh && status.methods.includes('oidc') && status.verifiedAt !== before) end(() => resolve(status));
         else if (final) end(() => reject(new Error('The login service did not confirm it is you.')));
       } catch (err) {
         if (final) end(() => reject(err));

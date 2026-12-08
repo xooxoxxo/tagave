@@ -20,11 +20,13 @@ export function envGet(text: string, key: string): string | null {
 /**
  * Replaces the last KEY= line (or appends one). Values are written bare, so
  * only characters that need no quoting are taken: a version, a digest
- * (sha256:…), a URL, a profile list; empty clears the setting.
+ * (sha256:…), a URL (with a bracketed IPv6 host too), a profile list; empty
+ * clears the setting.
  */
 export function envSet(text: string, key: string, value: string): string {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`refusing to write the setting ${key}: not a name`);
-  if (!/^[A-Za-z0-9._:/@,-]*$/.test(value)) throw new Error(`refusing to write ${key}: unexpected characters in its value`);
+  // Brackets only around an IPv6 host, as in http://[fd00::10]:3100.
+  if (!/^[A-Za-z0-9._:/@,-]*$/.test(value.replace(/:\/\/\[[0-9A-Fa-f:.]+\]/g, '://'))) throw new Error(`refusing to write ${key}: unexpected characters in its value`);
   const lines = text.split('\n');
   let idx = -1;
   lines.forEach((line, i) => { if (line.startsWith(`${key}=`)) idx = i; });

@@ -57,6 +57,7 @@ jobs:
       - run: pnpm --filter @tagave/worker test:unit
       - run: pnpm --filter @tagave/api test:unit
       - run: pnpm --filter @tagave/updater test
+      - run: pnpm --filter @tagave/shared test
       # Unit tests only (vitest). The Storybook story tests run in the
       # storybook jobs below.
       - run: pnpm --filter @tagave/web test

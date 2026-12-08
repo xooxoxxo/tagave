@@ -10,7 +10,7 @@ import { conditionalUiAvailable, endPasskeyRequest, signInWithPasskey } from '..
 import type { AuthClientError } from '../../lib/auth/authClient';
 import { useSetupRequired } from './useSystem';
 import { signInErrorMessage } from './loginErrors';
-import { afterSignIn } from './connectReturn';
+import { afterSignIn, expectOidcReturn, takeOidcReturn } from './connectReturn';
 import { Button } from '../../ui/primitives';
 import { startOidcSignIn, useOidcButton } from '../../lib/auth/oidc';
 import styles from './LoginPage.module.css';
@@ -30,8 +30,10 @@ export function LoginPage() {
     setOidcPending(true);
     setOidcFailed(false);
     try {
+      expectOidcReturn();
       await startOidcSignIn();
     } catch {
+      takeOidcReturn();
       setOidcPending(false);
       setOidcFailed(true);
     }

@@ -38,6 +38,9 @@ describe('envSet, envUnset', () => {
     expect(envGet(t, 'TAGAVE_PLAYER_URL')).toBe('');
     expect(envKeys(t, /^TAGAVE_DIGEST_/)).toEqual(['TAGAVE_DIGEST_APP']);
     expect(envUnset(t, 'TAGAVE_DIGEST_APP')).toBe('A=1\nTAGAVE_PLAYER_URL=\nCOMPOSE_PROFILES=app,files,player\n');
+    // an IPv6 host keeps its brackets; brackets anywhere else are refused
+    expect(envGet(envSet(t, 'X', 'http://[fd00::10]:3100,https://[::1]'), 'X')).toBe('http://[fd00::10]:3100,https://[::1]');
+    for (const bad of ['[x]', 'http://[fd00::10', 'http://[$(id)]', 'http://h/[::1]']) expect(() => envSet(t, 'X', bad), bad).toThrow(/unexpected characters/);
     expect(() => envSet(t, 'X', "it's")).toThrow(/unexpected characters/);
     expect(() => envSet(t, 'X', 'a b')).toThrow(/unexpected characters/);
     expect(() => envSet(t, 'X=Y', 'a')).toThrow(/not a name/);

@@ -43,8 +43,8 @@ function appSecret(): string {
   return s;
 }
 
-/** `restarting`: the updater refused because it is replacing itself on a new version (409). */
-export type CallResult<T> = { ok: true; status: number; body: T } | { ok: false; status: number; error: string; restarting?: boolean; check?: string };
+/** `restarting`: the updater refused because it is replacing itself on a new version (409). `field`: the body field its 400 names (the tunnel routes). */
+export type CallResult<T> = { ok: true; status: number; body: T } | { ok: false; status: number; error: string; restarting?: boolean; check?: string; field?: string };
 
 /** The title of the 409 the page shows as "restarting the updater". */
 export const UPDATER_RESTARTING_TITLE = 'Updater restarting';
@@ -60,11 +60,11 @@ export async function callUpdater<T>(base: string, method: 'GET' | 'POST', path:
       ...(text ? { body: text } : {}),
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     });
-    const json = (await res.json().catch(() => ({}))) as T & { error?: string; selfReplace?: unknown; check?: string };
+    const json = (await res.json().catch(() => ({}))) as T & { error?: string; selfReplace?: unknown; check?: string; field?: unknown };
     if (!res.ok) {
       const error = json.error ?? `the updater answered ${res.status}`;
       if (res.status === 409 && json.selfReplace) return { ok: false, status: 409, error, restarting: true };
-      return { ok: false, status: res.status, error, ...(json.check ? { check: json.check } : {}) };
+      return { ok: false, status: res.status, error, ...(json.check ? { check: json.check } : {}), ...(typeof json.field === 'string' ? { field: json.field } : {}) };
     }
     return { ok: true, status: res.status, body: json };
   } catch (err) {

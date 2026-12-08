@@ -58,6 +58,7 @@ const SettingsProvidersPage = lazy(() => import('./SettingsProvidersPage').then(
 const SettingsUpdatesPage = lazy(() => import('./SettingsUpdatesPage').then((m) => ({ default: m.SettingsUpdatesPage })));
 const SettingsModulesContent = lazy(() => import('./SettingsModulesPage').then((m) => ({ default: m.SettingsModulesContent })));
 const SettingsModuleContent = lazy(() => import('./SettingsModulesPage').then((m) => ({ default: m.SettingsModuleContent })));
+const SettingsRemoteAccessPage = lazy(() => import('./SettingsRemoteAccessPage').then((m) => ({ default: m.SettingsRemoteAccessPage })));
 const SettingsBackupsPage = lazy(() => import('./SettingsBackupsPage').then((m) => ({ default: m.SettingsBackupsPage })));
 const SettingsStorageContent = lazy(() => import('./SettingsStoragePage').then((m) => ({ default: m.SettingsStorageContent })));
 const SetupChecklistContent = lazy(() => import('../onboarding/SetupChecklistContent').then((m) => ({ default: m.SetupChecklistContent })));
@@ -262,6 +263,7 @@ export function SettingsPage() {
                 {section === 'follow-rules' && <SettingsFollowRulesContent />}
                 {section === 'people' && <><SettingsUsersPage /><SignInService /></>}
                 {section === 'modules' && (moduleSlug ? <SettingsModuleContent slug={moduleSlug} /> : <><SettingsModulesContent /><SettingsProvidersPage /></>)}
+                {section === 'remote-access' && <SettingsRemoteAccessPage />}
                 {section === 'backups' && <SettingsBackupsPage />}
                 {section === 'updates' && <SettingsUpdatesPage />}
                 {section === 'status' && <><SystemStatus /><SettingsStorageContent /></>}
