@@ -24,6 +24,8 @@ const KBPS: u16 = 320;
 const AWAY: Duration = Duration::from_secs(3);
 /// More than 12 hours at 320 kbps. A longer answer is not a track.
 const MAX_FILE: u64 = 2_000_000_000;
+/// The most that covers take, in a large cache.
+const COVERS: u64 = 32 << 20;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Cache {
@@ -155,37 +157,59 @@ impl Cache {
     /// stays even when it is larger.
     pub fn keep(&self, part: &Part, path: &Path, max: u64) -> Result<(), ApiError> {
         fs::rename(&part.0, path).map_err(disk)?;
-        self.trim(max, path, |_| true);
+        self.trim(max, path);
         Ok(())
     }
 
-    /// The same for a cover. Only other covers make room for it.
-    pub fn keep_cover(&self, image: &[u8], path: &Path, max: u64) -> Result<(), ApiError> {
+    /// The same for a cover. False when it is larger than the covers' share.
+    pub fn keep_cover(&self, image: &[u8], path: &Path, max: u64) -> Result<bool, ApiError> {
+        if image.len() as u64 > share(max) {
+            return Ok(false);
+        }
         let part = self.part()?;
         let written = create(&part.0).and_then(|mut file| file.write_all(image));
         written
             .and_then(|()| fs::rename(&part.0, path))
             .map_err(disk)?;
-        self.trim(max, path, is_cover);
-        Ok(())
+        self.trim(max, path);
+        Ok(true)
     }
 
-    /// Removes the oldest files that `may` go until the rest fit in `max`.
-    fn trim(&self, max: u64, keep: &Path, may: fn(&Path) -> bool) {
-        let mut files = files(&self.folder, "opus");
-        files.extend(self::files(&self.folder, "jpg"));
-        files.sort_by_key(|(_, modified, _)| *modified);
-        let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
-        for (path, _, size) in files {
-            if total <= max {
-                return;
-            }
-            // one that plays stays readable: its file is open
-            if path != keep && may(&path) && fs::remove_file(&path).is_ok() {
-                total -= size;
-            }
+    /// Removes the oldest covers until the rest fit in their share, then the
+    /// oldest audio until the folder fits in `max`. `keep` and the newest
+    /// audio stay.
+    fn trim(&self, max: u64, keep: &Path) {
+        let mut covers = files(&self.folder, "jpg");
+        let covers = remove_oldest(&mut covers, share(max), |path| path != keep);
+        let mut audio = files(&self.folder, "opus");
+        let newest = audio.iter().max_by_key(|(_, modified, _)| *modified);
+        let newest = newest.map(|(path, _, _)| path.clone());
+        // one that plays stays readable: its file is open
+        remove_oldest(&mut audio, max.saturating_sub(covers), |path| {
+            path != keep && Some(path) != newest.as_deref()
+        });
+    }
+}
+
+/// What covers may take of `max`, whatever the audio needs.
+fn share(max: u64) -> u64 {
+    (max / 8).min(COVERS)
+}
+
+/// Returns the size of the files that are left.
+fn remove_oldest(
+    files: &mut [(PathBuf, SystemTime, u64)],
+    max: u64,
+    may: impl Fn(&Path) -> bool,
+) -> u64 {
+    files.sort_by_key(|(_, modified, _)| *modified);
+    let mut total = files.iter().map(|(_, _, size)| size).sum();
+    for (path, _, size) in files {
+        if total > max && may(path) && fs::remove_file(path).is_ok() {
+            total -= *size;
         }
     }
+    total
 }
 
 /// A download, removed unless it is kept.
@@ -289,10 +313,6 @@ fn files(folder: &Path, extension: &str) -> Vec<(PathBuf, SystemTime, u64)> {
         ours.then_some((path, meta.modified().ok()?, meta.len()))
     });
     files.collect()
-}
-
-fn is_cover(path: &Path) -> bool {
-    path.extension().is_some_and(|found| found == "jpg")
 }
 
 fn is_uuid(id: &str) -> bool {

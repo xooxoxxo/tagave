@@ -173,6 +173,13 @@
     "DevicesData": {
       "description": "The answer to `devices.list` and the data of `devices`.",
       "properties": {
+        "away": {
+          "description": "Why the server cannot be reached now: the devices are from before.\nLeft out while it answers. An event tells when it changes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "devices": {
           "items": {
             "$ref": "#/$defs/DeviceView"

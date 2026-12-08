@@ -41,6 +41,16 @@ pub enum Scope {
     Help,
 }
 
+impl Scope {
+    const ALL: [Self; 5] = [
+        Self::Main,
+        Self::Queue,
+        Self::Devices,
+        Self::Results,
+        Self::Help,
+    ];
+}
+
 /// Action, its name in `[keys]`, its keys, and its line in the key list.
 const ACTIONS: [(Action, &str, &str, &str); 20] = [
     (Action::Toggle, "toggle", "space", "play or pause"),
@@ -76,11 +86,12 @@ impl Action {
         all
     };
 
-    /// Only in a list.
+    /// Some only in a list; the key list scrolls.
     fn applies(self, scope: Scope) -> bool {
         let list = matches!(scope, Scope::Queue | Scope::Devices | Scope::Results);
         match self {
-            Self::Up | Self::Down | Self::Select => list,
+            Self::Up | Self::Down => list || scope == Scope::Help,
+            Self::Select => list,
             Self::Remove | Self::MoveDown | Self::MoveUp => scope == Scope::Queue,
             Self::Here => scope == Scope::Devices,
             _ => true,
@@ -145,23 +156,30 @@ impl Keys {
         found.map(|(_, action, _)| *action)
     }
 
-    /// The first key of `action`, as the screen shows it.
+    /// The keys that do `action` somewhere: another binding may have taken one.
+    fn working(&self, action: Action) -> Vec<String> {
+        let works = |key: KeyEvent| {
+            let mut scopes = Scope::ALL.into_iter();
+            scopes.any(|scope| self.action(key, scope) == Some(action))
+        };
+        let keys = self.bound.iter();
+        keys.filter(|(key, bound, _)| *bound == action && works(*key))
+            .map(|(key, _, _)| show(*key))
+            .collect()
+    }
+
+    /// The first key of `action`, as the screen shows it; empty for none.
     pub fn label(&self, action: Action) -> String {
-        let key = self.bound.iter().find(|(_, bound, _)| *bound == action);
-        key.map(|(key, _, _)| show(*key)).unwrap_or_default()
+        self.working(action).into_iter().next().unwrap_or_default()
     }
 
     /// The key list: keys and what they do.
     pub fn help(&self) -> Vec<(String, &'static str)> {
-        ACTIONS
+        let rows = ACTIONS
             .iter()
             .filter(|entry| entry.0 != Action::Up && entry.0 != Action::Down)
-            .map(|(action, _, _, what)| {
-                let keys = self.bound.iter().filter(|(_, bound, _)| bound == action);
-                let keys: Vec<_> = keys.map(|(key, _, _)| show(*key)).collect();
-                (keys.join(" "), *what)
-            })
-            .collect()
+            .map(|(action, _, _, what)| (self.working(*action).join(" "), *what));
+        rows.filter(|(keys, _)| !keys.is_empty()).collect()
     }
 }
 
@@ -191,6 +209,8 @@ fn parse(name: &str) -> Option<KeyEvent> {
     if let Some(letter) = name.to_ascii_lowercase().strip_prefix("ctrl-") {
         let mut chars = letter.chars();
         return match (chars.next(), chars.next()) {
+            // Backspace, Tab, Enter, and the key that always leaves
+            (Some('h' | 'i' | 'j' | 'm' | 'c'), None) => None,
             (Some(c @ 'a'..='z'), None) => {
                 Some(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
             }

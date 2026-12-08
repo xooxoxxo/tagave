@@ -9,9 +9,8 @@ use serde_json::Value;
 use tagave_proto::{
     DeviceView, ErrorBody, PlayData, PlayState, Queued, Status, TrackView, exit_code,
 };
-use unicode_width::UnicodeWidthStr;
 
-use crate::pick::{GAP, column};
+use crate::pick::{GAP, column, columns};
 
 /// What a command that failed leaves on stderr, and its exit code.
 #[derive(Debug)]
@@ -134,7 +133,7 @@ pub fn table(rows: &[Row], width: Option<u16>) -> Vec<String> {
     for row in &cells {
         widths.resize(widths.len().max(row.len()), 0);
         for (width, cell) in widths.iter_mut().zip(row) {
-            *width = cell.width().max(*width);
+            *width = columns(cell).max(*width);
         }
     }
     if let Some(width) = width {

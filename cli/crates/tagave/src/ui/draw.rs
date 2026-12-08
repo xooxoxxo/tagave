@@ -7,13 +7,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use tagave_proto::PlayState;
-use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, View};
 use super::keys::Action;
 use super::{column, panes};
 use crate::out::{clean, clock};
-use crate::pick::cut;
+use crate::pick::{columns, cut};
 
 /// What the screen needs after the cells are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,7 +40,7 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer, now: Instant) -> Drawn {
 }
 
 pub fn width(parts: &Parts) -> usize {
-    parts.iter().map(|(text, _)| text.width()).sum()
+    parts.iter().map(|(text, _)| columns(text)).sum()
 }
 
 /// Writes `parts` from `x`, cut at `max` columns.
@@ -156,7 +155,7 @@ fn hints(app: &App) -> Vec<(String, &'static str)> {
         }
         View::Search => vec![
             ("1-9".into(), "play"),
-            ("/".into(), "edit"),
+            (key(Action::Search), "edit"),
             ("esc".into(), "back"),
         ],
         View::Help => vec![("esc".into(), "back")],
@@ -166,6 +165,8 @@ fn hints(app: &App) -> Vec<(String, &'static str)> {
 /// The keys that fit in `cells`; the last one always stays.
 pub fn hint_line(app: &App, cells: u16) -> Parts {
     let mut hints = hints(app);
+    // an action whose keys were all given to others
+    hints.retain(|(key, _)| !key.is_empty());
     let line = |hints: &[(String, &'static str)]| {
         let mut parts = Parts::new();
         for (n, (key, what)) in hints.iter().enumerate() {
@@ -183,24 +184,26 @@ pub fn hint_line(app: &App, cells: u16) -> Parts {
     line(&hints)
 }
 
-/// The key list.
+/// The key list, in two columns when one is too low. `↑` and `↓` at the right
+/// say that there is more.
 pub fn help(app: &App, area: Rect, buf: &mut Buffer) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let rows = app.keys.help();
-    let keys = rows
-        .iter()
-        .map(|(keys, _)| keys.width())
-        .max()
-        .unwrap_or(0)
-        .min(12);
-    let per = usize::from(area.height).max(1);
+    let keys = rows.iter().map(|(keys, _)| columns(keys)).max();
+    let keys = keys.unwrap_or(0).min(12);
+    let per = usize::from(area.height);
     let column = keys + 2 + 14;
-    for (n, (key, what)) in rows.iter().enumerate() {
+    let two = rows.len() > per && usize::from(area.width) >= column * 2 + 3;
+    let fit = if two { per * 2 } else { per };
+    let last = rows.len().saturating_sub(fit);
+    let top = app.help_at.get().min(last);
+    app.help_at.set(top);
+    for (n, (key, what)) in rows.iter().skip(top).take(fit).enumerate() {
         let (col, row) = (n / per, n % per);
         let x = area.x + (col * (column + 3)) as u16;
-        if usize::from(x) + column > usize::from(area.x + area.width) && col > 0 {
-            break;
-        }
-        let pad = keys.saturating_sub(key.width());
+        let pad = keys.saturating_sub(columns(key));
         let parts = vec![
             (" ".repeat(pad), app.theme.text()),
             (key.clone(), app.theme.accent()),
@@ -208,5 +211,16 @@ pub fn help(app: &App, area: Rect, buf: &mut Buffer) {
         ];
         let room = (area.x + area.width).saturating_sub(x);
         put(buf, x, area.y + row as u16, room, &parts);
+    }
+    let mut more = |row: u16, sign: &str| {
+        let right = area.x + area.width - 1;
+        let sign = vec![(sign.into(), app.theme.accent())];
+        put(buf, right, area.y + row, 1, &sign);
+    };
+    if top > 0 {
+        more(0, "↑");
+    }
+    if top < last {
+        more(area.height - 1, "↓");
     }
 }

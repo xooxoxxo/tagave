@@ -568,3 +568,23 @@ async fn kitchen_moved_on(rig: &Rig) {
     presence(rig).offline(KITCHEN);
     shows(rig, "Desk 1 paused").await;
 }
+
+/// The devices are known, so `devices.list` answers: it says that they are
+/// from before, and so does an event, until the server is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_outage_is_told() {
+    let rig = Rig::join(fake::Fake::default(), "", TUNING).await;
+    let list = rig.ok("devices.list", json!({})).await;
+    assert_eq!(list.get("away"), None);
+    let mut events = rig.client().await;
+    events.subscribe(&["devices"]).await;
+    rig.fake.world().presence.away = true;
+    while events.next("devices").await["away"].is_null() {}
+    let list = rig.ok("devices.list", json!({})).await;
+    assert!(list["away"].is_string(), "{list}");
+    assert_eq!(list["devices"][0]["here"], true);
+    rig.fake.world().presence.away = false;
+    while !events.next("devices").await["away"].is_null() {}
+    let list = rig.ok("devices.list", json!({})).await;
+    assert_eq!(list.get("away"), None);
+}

@@ -2,6 +2,7 @@
 //! No threads and no terminal here: the loop in `mod.rs` feeds it keys and
 //! what the daemon said, and sends the requests it makes.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -115,6 +116,16 @@ pub struct Search {
     pub waiting: bool,
 }
 
+impl Search {
+    /// No results, and none of an older search either.
+    fn clear(&mut self) {
+        self.seq += 1;
+        self.results = None;
+        self.at = 0;
+        self.waiting = false;
+    }
+}
+
 pub struct App {
     pub look: Look,
     pub theme: Theme,
@@ -146,6 +157,10 @@ pub struct App {
     pub down: Option<String>,
     /// Not signed in, or no server.
     pub trouble: Option<String>,
+    /// When to ask for the devices again, to see if the server is back.
+    recheck: Option<Instant>,
+    /// The first line shown of the key list; drawing keeps it in range.
+    pub help_at: Cell<usize>,
     flash: Option<(String, Instant)>,
     /// Music on its way somewhere, since then.
     going: Vec<Instant>,
@@ -191,6 +206,8 @@ impl App {
             search: Search::default(),
             down: None,
             trouble: None,
+            recheck: None,
+            help_at: Cell::new(0),
             flash: None,
             going: Vec::new(),
             cover: None,
@@ -234,7 +251,8 @@ impl App {
             .iter()
             .any(|since| now.duration_since(*since) >= SLOW);
         let flash = self.flash.as_ref().map(|(text, _)| text.clone());
-        let note = self.down.clone().or(self.trouble.clone()).or(flash);
+        // a message goes by itself; what is wrong shows again after it
+        let note = self.down.clone().or(flash).or(self.trouble.clone());
         note.or(slow.then(|| "waiting…".into()))
             .map(|note| out::clean(&note))
     }
@@ -256,6 +274,7 @@ impl App {
         if let Some((_, until)) = &self.flash {
             times.push(*until);
         }
+        times.extend(self.recheck);
         times.extend(self.going.iter().map(|since| *since + SLOW));
         if let Some((_, since)) = &self.editing {
             times.push(*since + EDIT);
@@ -280,6 +299,10 @@ impl App {
         }
         if self.editing.is_some_and(|(_, since)| now >= since + EDIT) {
             self.edit_done();
+        }
+        if self.recheck.is_some_and(|at| at <= now) {
+            self.recheck = None;
+            self.read_devices();
         }
         let playing = self
             .status
@@ -324,8 +347,28 @@ impl App {
         );
     }
 
+    /// Pasted text: words for the search field, and nothing anywhere else.
+    pub fn paste(&mut self, text: &str) {
+        if self.view == View::Search && self.search.typing {
+            let blank = |c: char| if c.is_whitespace() { ' ' } else { c };
+            let text: String = text.replace("\r\n", "\n").chars().map(blank).collect();
+            let room = QUERY.saturating_sub(self.search.text.chars().count());
+            let text = out::clean(&text);
+            self.search.text.extend(text.chars().take(room));
+        }
+    }
+
     /// A key; true when the screen is to close.
     pub fn key(&mut self, key: KeyEvent, now: Instant) -> bool {
+        let leave = self.press(key, now);
+        if self.view != View::Queue {
+            // they were meant for the queue as it was shown
+            self.backlog.clear();
+        }
+        leave
+    }
+
+    fn press(&mut self, key: KeyEvent, now: Instant) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
             return true;
@@ -348,7 +391,7 @@ impl App {
                     self.play_result(row, now);
                     return false;
                 }
-                KeyCode::Char('/') | KeyCode::Backspace => {
+                KeyCode::Backspace => {
                     self.search.typing = true;
                     return false;
                 }
@@ -407,7 +450,12 @@ impl App {
             Action::Louder => self.steer(vol(VOLUME)),
             Action::Quieter => self.steer(vol(-VOLUME)),
             Action::Search => {
-                self.view = View::Search;
+                // from the results the query is edited
+                if self.view != View::Search {
+                    self.view = View::Search;
+                    self.search.clear();
+                    self.search.text.clear();
+                }
                 self.search.typing = true;
             }
             Action::Queue => {
@@ -437,6 +485,7 @@ impl App {
                 } else {
                     View::Help
                 };
+                self.help_at.set(0);
             }
             Action::Layout => {
                 self.panes = !self.panes;
@@ -472,7 +521,7 @@ impl App {
                 if words.is_empty() {
                     return;
                 }
-                search.seq += 1;
+                search.clear();
                 search.waiting = true;
                 search.typing = false;
                 let find = FindArgs {
@@ -503,7 +552,12 @@ impl App {
                 self.search.at,
                 self.search.results.as_ref().map_or(0, Vec::len),
             ),
-            _ => return,
+            View::Help => {
+                let at = self.help_at.get().saturating_add_signed(by);
+                self.help_at.set(at);
+                return;
+            }
+            View::Main => return,
         };
         let at = at.saturating_add_signed(by).min(len.saturating_sub(1));
         match self.view {
@@ -577,15 +631,23 @@ impl App {
     }
 
     /// The queue the edit led to is here, or the edit failed: the keys that
-    /// waited go on.
+    /// waited go on, in the queue and nowhere else.
     fn edit_done(&mut self) {
         self.editing = None;
-        let now = Instant::now();
         while self.editing.is_none() {
-            let Some(action) = self.backlog.pop_front() else {
-                break;
-            };
-            self.act(action, now);
+            match self.backlog.pop_front() {
+                Some(Action::Up) => self.mark(self.queue_cursor().saturating_sub(1)),
+                Some(Action::Down) => {
+                    let last = self.queue.items.len().saturating_sub(1);
+                    self.mark((self.queue_cursor() + 1).min(last));
+                }
+                Some(Action::Select) => self.jump(),
+                Some(Action::Remove) => self.remove(),
+                Some(Action::MoveDown) => self.shift(1),
+                Some(Action::MoveUp) => self.shift(-1),
+                Some(_) => {}
+                None => break,
+            }
         }
     }
 
@@ -630,6 +692,7 @@ impl App {
             Heard::Up => {
                 self.down = None;
                 self.trouble = None;
+                self.recheck = None;
                 self.flash = None;
                 self.cover_asked = None;
                 // first, so the layout is right from the first frame
@@ -643,6 +706,7 @@ impl App {
             }
             Heard::Down(why) => {
                 self.settled = true;
+                self.recheck = None;
                 self.down = Some(why);
                 self.status = None;
                 self.queue.items.clear();
@@ -671,7 +735,13 @@ impl App {
                     self.read_status(now);
                 }
             }
-            Heard::Event(EventBody::Error(err)) => self.failed(&err, now),
+            Heard::Event(EventBody::Error(err)) => {
+                self.failed(&err, now);
+                if err.code == ErrorCode::Server {
+                    // it may have given the connection up
+                    self.recheck = Some(now + SYNC);
+                }
+            }
             Heard::Event(_) => {}
             Heard::Reply(to, answer) => self.reply(to, answer, now),
             Heard::Settings(settings) => self.settings(&settings, now),
@@ -713,9 +783,10 @@ impl App {
             .position(|d| Some(&d.id) == marked.as_ref());
         let last = self.devices.len().saturating_sub(1);
         self.device_at = found.unwrap_or(self.device_at.min(last));
-        // the server answers again
-        self.trouble = None;
-        if self.cover.is_none() {
+        // the server answers again, or went away later
+        self.trouble = data.away.map(|why| out::clean(&why));
+        self.recheck = None;
+        if self.cover.is_none() && self.trouble.is_none() {
             self.cover_asked = None;
         }
     }
@@ -757,11 +828,21 @@ impl App {
                     self.set_devices(data);
                 }
             }
-            (To::Devices(_), Err(err)) => {
-                if err.code != ErrorCode::Unknown {
+            // the devices that came meanwhile say more
+            (To::Devices(seen), Err(_)) if seen != self.device_reads => {}
+            (To::Devices(_), Err(err)) => match err.code {
+                // it was not asked
+                ErrorCode::Unknown => self.recheck = self.trouble.as_ref().map(|_| now + SYNC),
+                // asking again could open the keychain's prompt each time; a
+                // sign-in is told
+                ErrorCode::NotSignedIn | ErrorCode::KeychainLocked => {
                     self.trouble = Some(out::clean(&err.message));
                 }
-            }
+                _ => {
+                    self.trouble = Some(out::clean(&err.message));
+                    self.recheck = Some(now + SYNC);
+                }
+            },
             (To::Edit, Err(err)) => {
                 let text = if err.code == ErrorCode::Busy {
                     "The queue changed".into()

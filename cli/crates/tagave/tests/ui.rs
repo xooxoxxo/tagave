@@ -500,7 +500,7 @@ fn search() {
     assert_eq!(ui.sent(), [json!(null); 0]);
     ui.code(KeyCode::Enter);
     let request = ui.app.take().remove(0);
-    assert_eq!(request.to, To::Find(1));
+    assert!(matches!(request.to, To::Find(_)));
     assert!(ui.text().contains("waiting…"));
     let choice = |n: u32, id: &str, title: &str| json!({ "n": n, "kind": "album", "id": id, "title": title, "sub": "Miles Davis", "year": 1959 });
     let results = [
@@ -841,7 +841,7 @@ fn image_protocols() {
     let area = Rect::new(3, 1, 34, 17);
     let kitty = String::from_utf8(art::kitty(&cover, 7, area, (10, 20))).unwrap();
     assert!(
-        kitty.starts_with("\x1b7\x1b[2;4H\x1b_Ga=T,f=24,s=300,v=300,i=7,q=2,C=1,c=34,r=17,m=1;")
+        kitty.starts_with("\x1b7\x1b[2;4H\x1b_Ga=T,f=24,s=160,v=160,i=7,q=2,C=1,c=34,r=17,m=1;")
     );
     assert!(kitty.ends_with("\x1b\\\x1b8"));
     let parts: Vec<_> = kitty.split("\x1b_G").skip(1).collect();
@@ -860,4 +860,324 @@ fn image_protocols() {
     // "BM" in base64: pixels of our own, not the server's file
     assert!(iterm.contains(";width=34;height=17;preserveAspectRatio=0:Qk"));
     assert!(iterm.ends_with("\x07\x1b8"));
+}
+
+/// A heart with VS16, a keycap, a family joined with ZWJ, a flag, combining
+/// marks, and half-width marks: their width is not their characters'.
+const ODD: [&str; 6] = [
+    "I ❤️ you more than words can say ❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️",
+    "1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣0️⃣ a 1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣0️⃣",
+    "👩‍👩‍👧‍👦👩‍👩‍👧‍👦 b 👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦",
+    "🇳🇱🇹🇷🇩🇪🇫🇷🇳🇱🇹🇷 c 🇩🇪🇫🇷🇳🇱🇹🇷🇩🇪🇫🇷🇳🇱🇹🇷🇩🇪🇫🇷",
+    "e\u{301}e\u{301}e\u{301}a\u{308}\u{323} d o\u{302}o\u{302}o\u{302}o\u{302}o\u{302}o\u{302} long enough to be cut somewhere",
+    "ﾊﾞｯﾊﾟｰﾊﾞｯﾊﾟｰﾊﾞｯﾊﾟｰ e ﾊﾞｯﾊﾟｰﾊﾞｯﾊﾟｰﾊﾞｯﾊﾟｰ",
+];
+
+#[test]
+fn odd_widths_fit_everywhere() {
+    for (odd, width) in ODD.iter().flat_map(|odd| (1..=100).map(move |w| (odd, w))) {
+        let mut ui = Ui::new(width, 12);
+        let odd_track = |n| {
+            let mut track = track(n, odd);
+            track["artist"] = json!(odd);
+            track["album"] = json!(odd);
+            track
+        };
+        let mut now = status(odd);
+        now["track"] = odd_track(2);
+        now["here"] = json!(false);
+        now["device"]["name"] = json!(odd);
+        ui.state(now);
+        let items: Vec<_> = (1..=4).map(odd_track).collect();
+        ui.reply(
+            To::Queue,
+            Ok(json!({ "revision": 4, "index": 1, "items": items })),
+        );
+        let mut list = devices();
+        list["devices"][1]["name"] = json!(odd);
+        ui.heard(Heard::Event(EventBody::Devices(
+            serde_json::from_value(list).unwrap(),
+        )));
+        for panes in [false, true] {
+            if panes {
+                ui.panes();
+            }
+            for view in ["", "\t", "v", "/"] {
+                match view {
+                    "\t" => drop(ui.code(KeyCode::Tab)),
+                    "/" => {
+                        ui.press("/x");
+                        ui.code(KeyCode::Enter);
+                        let find = ui.app.take().pop().unwrap().to;
+                        let hit = json!({ "n": 1, "kind": "album", "id": "a", "title": odd, "sub": odd, "year": 1959 });
+                        ui.reply(find, Ok(json!({ "results": [hit] })));
+                    }
+                    view => drop(ui.press(view)),
+                }
+                let buffer = ui.buffer();
+                if ui.app.shows_panes() {
+                    // nothing pushed the frames around
+                    for y in 1..10 {
+                        assert_eq!(buffer[(width - 1, y)].symbol(), "│", "{odd} {width} {view}");
+                    }
+                } else if view == "\t" && width >= 24 {
+                    // the lengths stay in their column
+                    let end = width - width.saturating_sub(80) / 2 - width.saturating_sub(80) % 2;
+                    for y in 1..5 {
+                        assert_eq!(
+                            buffer[(end - 1, y)].symbol(),
+                            "2",
+                            "{odd} {width}\n{}",
+                            ui.text()
+                        );
+                    }
+                }
+                ui.code(KeyCode::Esc);
+                ui.app.view = View::Main;
+            }
+        }
+    }
+}
+
+fn hit(n: u32, id: &str) -> Value {
+    json!({ "n": n, "kind": "album", "id": id, "title": format!("Album {id}"), "sub": "Ada", "year": 1959 })
+}
+
+/// `words` searched, and album `id` found.
+fn found(ui: &mut Ui, words: &str, id: &str) {
+    ui.press(words);
+    ui.code(KeyCode::Enter);
+    let find = ui.app.take().pop().unwrap().to;
+    ui.reply(find, Ok(json!({ "results": [hit(1, id)] })));
+}
+
+#[test]
+fn a_new_search_forgets_the_old_results() {
+    let mut ui = Ui::new(100, 24);
+    found(&mut ui, "/old", "old");
+    assert!(ui.text().contains("Album old"));
+    ui.press("/er");
+    ui.code(KeyCode::Enter);
+    let find = ui.app.take().pop().unwrap().to;
+    assert!(!ui.text().contains("Album old"));
+    ui.code(KeyCode::Enter);
+    ui.press("1");
+    assert_eq!(ui.sent(), [json!(null); 0], "nothing to play yet");
+    // a third one is on its way: the second one's answer is not for it
+    ui.press("/x");
+    ui.code(KeyCode::Enter);
+    ui.app.take();
+    ui.reply(find, Ok(json!({ "results": [hit(1, "late")] })));
+    ui.code(KeyCode::Enter);
+    assert!(!ui.text().contains("Album late"));
+    assert_eq!(ui.sent(), [json!(null); 0]);
+}
+
+#[test]
+fn search_starts_empty() {
+    let mut ui = Ui::new(100, 24);
+    found(&mut ui, "/old", "old");
+    // from the results the query is edited
+    ui.press("/er");
+    assert!(ui.text().contains("/ older"));
+    ui.code(KeyCode::Esc);
+    ui.press("/new");
+    let text = ui.text();
+    assert!(
+        text.contains("/ new") && !text.contains("Album old"),
+        "{text}"
+    );
+    // the answer to a search that was left does not come back with it
+    ui.code(KeyCode::Enter);
+    let find = ui.app.take().pop().unwrap().to;
+    ui.code(KeyCode::Esc);
+    ui.press("/");
+    ui.reply(find, Ok(json!({ "results": [hit(1, "late")] })));
+    assert!(!ui.text().contains("Album late"));
+}
+
+#[test]
+fn held_back_keys_stay_in_the_queue() {
+    for view in ["/", "v"] {
+        let mut ui = Ui::new(100, 24);
+        found(&mut ui, "/old", "old");
+        ui.code(KeyCode::Esc);
+        ui.code(KeyCode::Tab);
+        ui.press("d");
+        ui.code(KeyCode::Enter);
+        ui.press(view);
+        ui.app.take();
+        let mut after = queue();
+        after["revision"] = json!(4);
+        ui.reply(To::Queue, Ok(after));
+        assert_eq!(ui.sent(), [json!(null); 0], "{view}");
+    }
+}
+
+#[test]
+fn an_outage_shows_and_ends() {
+    let mut ui = Ui::new(100, 24);
+    let mut away = devices();
+    away["away"] = json!("No answer from music.example");
+    let event =
+        |data: Value| Heard::Event(EventBody::Devices(serde_json::from_value(data).unwrap()));
+    ui.heard(event(away.clone()));
+    let text = ui.text();
+    assert!(
+        text.contains("No answer from music.example") && text.contains("Freddie"),
+        "{text}"
+    );
+    // a message is seen all the same, for its time
+    ui.heard(Heard::Event(EventBody::Error(ErrorBody::new(
+        ErrorCode::OutputLost,
+        "No sound",
+    ))));
+    assert!(ui.text().contains("No sound"));
+    ui.now += Duration::from_secs(6);
+    ui.app.tick(ui.now);
+    assert!(ui.text().contains("No answer from music.example"));
+    ui.heard(event(devices()));
+    assert!(!ui.text().contains("No answer"));
+}
+
+#[test]
+fn a_startup_label_does_not_stick() {
+    let slow = || {
+        Err(ErrorBody::new(
+            ErrorCode::Server,
+            "No answer from music.example",
+        ))
+    };
+    let list = json!(["devices.list", {}]);
+    // the devices came before the answer that says there are none
+    let mut ui = Ui::new(100, 24);
+    ui.heard(Heard::Event(EventBody::Devices(
+        serde_json::from_value(devices()).unwrap(),
+    )));
+    ui.reply(To::Devices(0), slow());
+    assert!(!ui.text().contains("No answer"));
+
+    let mut ui = Ui::new(100, 24);
+    ui.reply(To::Devices(0), slow());
+    assert!(ui.text().contains("No answer"));
+    ui.now += Duration::from_secs(6);
+    ui.app.tick(ui.now);
+    assert!(ui.sent().contains(&list), "asked again");
+    ui.app.tick(ui.now);
+    assert!(!ui.sent().contains(&list), "once");
+    ui.reply(To::Devices(0), Ok(devices()));
+    assert!(!ui.text().contains("No answer"));
+
+    // a keychain may ask the person each time
+    for code in [ErrorCode::KeychainLocked, ErrorCode::NotSignedIn] {
+        let mut ui = Ui::new(100, 24);
+        ui.reply(To::Devices(0), Err(ErrorBody::new(code, "No sign-in")));
+        ui.now += Duration::from_secs(60);
+        ui.app.tick(ui.now);
+        assert!(!ui.sent().contains(&list));
+    }
+}
+
+/// Nothing comes for `ms`.
+fn stall(parser: &mut Parser, ms: u64) -> Vec<In> {
+    match parser.wait() {
+        Some(wait) if wait <= Duration::from_millis(ms) => parser.idle(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn answers_that_stall_are_never_keys() {
+    let answers = b"\x1b_Gi=31;OK\x1b\\\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;22c";
+    for at in 1..answers.len() {
+        let mut parser = Parser::default();
+        let mut found = parser.feed(&answers[..at]);
+        // a lone ESC is the Esc key one day
+        let esc = answers[at - 1] == 0x1b;
+        found.extend(stall(&mut parser, if esc { 300 } else { 3000 }));
+        found.extend(parser.feed(&answers[at..]));
+        assert!(
+            !found.iter().any(|item| matches!(item, In::Key(_))),
+            "cut at {at}: {found:?}"
+        );
+        assert!(found.contains(&In::Attributes));
+        // and keys work afterwards, Esc at once
+        assert_eq!(parser.feed(b"q").len(), 1);
+        parser.feed(b"\x1b");
+        assert_eq!(stall(&mut parser, 60).len(), 1);
+    }
+    // an answer without an end: Ctrl-C still leaves
+    let mut parser = Parser::default();
+    parser.feed(b"\x1b]11;rgb:");
+    stall(&mut parser, 3000);
+    parser.feed(&[b'x'; 10_000]);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(parser.feed(b"\x03"), [In::Key(ctrl_c)]);
+}
+
+#[test]
+fn the_key_list_is_whole() {
+    let last = "h  play here";
+    for panes in [false, true] {
+        let mut ui = Ui::new(100, 14);
+        if panes {
+            ui.panes();
+        }
+        ui.press("?");
+        assert!(ui.text().contains(last), "two columns\n{}", ui.text());
+    }
+    for (width, height) in [(30, 10), (60, 8)] {
+        let mut ui = Ui::new(width, height);
+        if width == 60 {
+            ui.panes();
+        }
+        ui.press("?");
+        let text = ui.text();
+        assert!(!text.contains(last) && text.contains('↓'), "{text}");
+        for _ in 0..40 {
+            ui.code(KeyCode::Down);
+            ui.buffer();
+        }
+        let text = ui.text();
+        assert!(text.contains(last) && text.contains('↑'), "{text}");
+        ui.code(KeyCode::Up);
+        assert!(!ui.text().contains(last), "it did not go past the end");
+    }
+}
+
+#[test]
+fn keys_that_cannot_work() {
+    let set = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+    for value in ["ctrl-h", "ctrl-i", "ctrl-j", "ctrl-m", "ctrl-c"] {
+        let (keys, wrong) = Keys::new(&[set("next", value)]);
+        assert_eq!(wrong, ["keys.next: unknown key"], "{value}");
+        assert_eq!(keys.label(Action::Next), "n");
+    }
+    // `x` searches, also from the results, and `n` is no longer "next"
+    let mut ui = Ui::new(100, 24);
+    ui.heard(Heard::Settings(Settings {
+        keys: vec![set("search", "x"), set("toggle", "n")],
+        ..Settings::default()
+    }));
+    let text = ui.text();
+    assert!(
+        text.contains("n play") && text.contains("x search") && !text.contains("next"),
+        "{text}"
+    );
+    ui.press("?");
+    let text = ui.text();
+    assert!(
+        text.contains("n  play or pause") && !text.contains("  next"),
+        "{text}"
+    );
+    ui.code(KeyCode::Esc);
+    found(&mut ui, "xold", "old");
+    assert!(ui.text().contains("x edit"));
+    ui.press("xer");
+    assert!(ui.text().contains("/ older"), "{}", ui.text());
+}
+
+#[test]
+fn no_cmyk_covers() {
+    assert_eq!(art::decode(include_bytes!("fixtures/cmyk.jpg")), None);
 }

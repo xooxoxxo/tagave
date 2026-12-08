@@ -21,6 +21,13 @@ pub fn on() -> bool {
     env::var_os("TAGAVE_TEST").is_some()
 }
 
+/// With `TAGAVE_TEST_PANIC` the screen panics in the middle of its first frame.
+pub fn breaks() {
+    if on() && env::var_os("TAGAVE_TEST_PANIC").is_some() {
+        panic!("the test asked for it");
+    }
+}
+
 fn is(how: &str) -> bool {
     env::var_os("TAGAVE_TEST").is_some_and(|set| set == how)
 }

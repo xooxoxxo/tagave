@@ -453,6 +453,7 @@ fn every_event_round_trips() {
             "devices",
             EventBody::Devices(DevicesData {
                 devices: vec![device()],
+                away: None,
             }),
             json!({"devices": [device_json()]}),
         ),

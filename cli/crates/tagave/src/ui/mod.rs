@@ -4,7 +4,8 @@
 //! keys (`input`), the signals (`term`) and the daemon (`link`), and send
 //! messages here; this loop keeps the state (`app`) and draws it (`draw`,
 //! `column`, `panes`) when something changed, and once a second while music
-//! plays. Leaving it never stops the music.
+//! plays. Another thread writes to the terminal (`writer`). Leaving the screen
+//! never stops the music.
 
 pub mod app;
 pub mod art;
@@ -19,8 +20,11 @@ mod queue_view;
 mod search_view;
 pub mod term;
 pub mod theme;
+mod writer;
 
 use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::panic::{self, AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
@@ -35,10 +39,13 @@ use self::art::Protocol;
 use self::input::{In, Parser};
 use self::link::{Heard, Link};
 use self::term::{Env, Screen};
+use self::writer::Busy;
 use crate::out::Failure;
 
 /// How long the terminal may take to answer its questions.
 const ANSWERS: Duration = Duration::from_millis(100);
+/// How long a lone ESC may still be the start of one.
+const PATIENT: Duration = Duration::from_secs(5);
 /// How long the first frame waits for the config, which has the layout.
 const FIRST: Duration = Duration::from_millis(200);
 /// After leaving, how long commands that are on their way may take.
@@ -51,6 +58,8 @@ pub enum Msg {
     Input(Vec<In>),
     /// The terminal is gone.
     Closed,
+    /// The terminal has everything it was sent.
+    Written,
     Resize,
     /// Going on after a stop.
     Resume,
@@ -86,13 +95,14 @@ pub fn run() -> Result<(), Failure> {
     hook_panics();
     let failed = |err: io::Error| Failure::new(err.to_string());
     term::signals(tx.clone()).map_err(failed)?;
-    let mut screen = Screen::enter().map_err(|err| {
-        term::restore();
-        failed(err)
-    })?;
-    screen.write(&env.questions()).map_err(failed)?;
+    let (stop, stopped) = UnixStream::pair().map_err(failed)?;
+    let screen = Screen::enter(&env.questions(), &tx).map_err(failed)?;
     let input_tx = tx.clone();
-    spawn("tagave-keys", &tx, move || input(&input_tx));
+    let (reading, read) = channel::<()>();
+    spawn("tagave-keys", &tx, move || {
+        let _reading = reading;
+        input(&input_tx, &stopped);
+    });
     let link = Link::start(tx.clone());
     let (look, mut early, answered) = answers(&env, &rx);
     let mut app = App::new(look, Instant::now());
@@ -110,6 +120,9 @@ pub fn run() -> Result<(), Failure> {
     let Loop {
         screen, mut acting, ..
     } = lp;
+    // what is typed from now on is the shell's: the thread ends first
+    drop(stop);
+    let _ = read.recv_timeout(ANSWERS);
     drop(screen);
     let until = Instant::now() + LAST;
     while acting > 0
@@ -138,7 +151,7 @@ fn answers(env: &Env, rx: &Receiver<Msg>) -> (Look, Vec<Msg>, bool) {
                         In::Background(r, g, b) => light = theme::luma(r, g, b) > 0.5,
                         In::Kitty(ok) => kitty = ok,
                         In::Attributes => done = true,
-                        key @ In::Key(_) => keys.push(key),
+                        typed @ (In::Key(_) | In::Paste(_)) => keys.push(typed),
                     }
                 }
                 early.push(Msg::Input(keys));
@@ -235,11 +248,14 @@ impl Loop {
                 for item in found {
                     match item {
                         In::Key(key) if app.key(key, now) => return Some(Ok(())),
+                        In::Paste(text) => app.paste(&text),
                         In::Attributes => self.answered = true,
                         _ => {}
                     }
                 }
             }
+            // the next frame can go
+            Msg::Written => {}
             Msg::Closed => return Some(Ok(())),
             Msg::Resize => self.screen.redraw(),
             Msg::Resume => self.screen.resume(),
@@ -272,46 +288,45 @@ impl Loop {
         let area = Rect::new(0, 0, width, height);
         let mut frame = Buffer::empty(area);
         let drawn = draw::draw(app, area, &mut frame, now);
-        if self.screen.show(&frame, drawn.cursor)? {
-            // the cells were cleared; not every terminal clears a kitty image
-            // with them
-            if self.placed.take().is_some() && app.look.art == Protocol::Kitty {
-                self.screen.write(&art::kitty_delete(IMAGE))?;
-                Screen::kitty_image(0);
-            }
-        }
         let wanted = match (&app.cover, drawn.art) {
             (Some((url, cover)), Some(spot)) => Some((url.clone(), spot, cover.clone())),
             _ => None,
         };
         let now_placed = wanted.as_ref().map(|(url, spot, _)| (url.clone(), *spot));
+        let kitty = app.look.art == Protocol::Kitty;
+        if writer::busy() == Busy::Art {
+            if now_placed == self.placed && !self.screen.is_dirty(&frame) {
+                return Ok(());
+            }
+            writer::cancel_art();
+            self.placed = None;
+            self.screen.redraw();
+        }
+        // the terminal is still reading: `Msg::Written` comes
+        if writer::busy() != Busy::No {
+            return Ok(());
+        }
+        let moved = now_placed != self.placed && self.placed.is_some();
+        if moved && !kitty {
+            // the image is part of the cells: draw them all again
+            self.screen.redraw();
+        }
+        // not every terminal clears a kitty image with the cells
+        let cleared = self.screen.show(&frame, drawn.cursor)?;
+        if cleared || moved {
+            writer::delete_art();
+            self.placed = None;
+        }
         if now_placed == self.placed {
             return Ok(());
         }
-        if self.placed.is_some() {
-            match app.look.art {
-                Protocol::Kitty => {
-                    self.screen.write(&art::kitty_delete(IMAGE))?;
-                    Screen::kitty_image(0);
-                }
-                // the image is part of the cells: draw them all again
-                _ => {
-                    self.screen.redraw();
-                    self.placed = None;
-                    return self.draw(app, now);
-                }
-            }
-        }
         if let Some((_, spot, cover)) = &wanted {
-            let cell = app.cell;
-            let bytes = match app.look.art {
-                Protocol::Kitty => {
-                    Screen::kitty_image(IMAGE);
-                    art::kitty(cover, IMAGE, *spot, cell)
-                }
-                _ => art::iterm(cover, *spot, cell),
-            };
-            self.screen.write(&bytes)?;
+            if kitty {
+                let bytes = art::kitty(cover, IMAGE, *spot, app.cell);
+                writer::push_art(&bytes, Some(IMAGE));
+            } else {
+                writer::push_art(&art::iterm(cover, *spot, app.cell), None);
+            }
         }
         self.placed = now_placed;
         Ok(())
@@ -342,7 +357,7 @@ fn hook_panics() {
     let screen = thread::current().id();
     let before = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
-        if thread::current().id() == screen || !term::is_up() {
+        if thread::current().id() == screen || !writer::is_up() {
             term::restore();
             before(info);
         } else {
@@ -356,19 +371,27 @@ fn hook_panics() {
     }));
 }
 
-/// Reads the keys, and the answers, from stdin.
-fn input(tx: &Sender<Msg>) {
+/// Reads the keys, and the answers, from stdin, until the other end of
+/// `stopped` closes.
+fn input(tx: &Sender<Msg>, stopped: &UnixStream) {
     let mut parser = Parser::default();
     let mut buf = [0u8; 4096];
+    let patient = Instant::now() + PATIENT;
     loop {
+        if Instant::now() > patient {
+            parser.hurry();
+        }
         let wait = parser.wait().map_or(-1, |wait| wait.as_millis() as i32);
-        let mut poll = libc::pollfd {
-            fd: 0,
+        let mut polls = [0, stopped.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
-        };
-        // SAFETY: one pollfd of ours
-        let ready = unsafe { libc::poll(&mut poll, 1, wait) };
+        });
+        // SAFETY: two pollfds of ours
+        let ready = unsafe { libc::poll(polls.as_mut_ptr(), 2, wait) };
+        if ready > 0 && polls[1].revents != 0 {
+            return;
+        }
         let found = match ready {
             0 => parser.idle(),
             1.. => {

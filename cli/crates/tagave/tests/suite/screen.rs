@@ -1,7 +1,10 @@
 //! The now-playing screen on a pseudo-terminal: how it opens, and that every
 //! way out leaves the terminal as it was.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::process::Stdio;
+use std::time::Instant;
 
 use crate::term::{Home, Screen, ends};
 use crate::*;
@@ -180,4 +183,256 @@ async fn without_a_terminal_it_prints_the_help() {
     };
     tokio::task::spawn_blocking(run).await.unwrap();
     assert!(!home.daemon_lives());
+}
+
+/// Panes, with a cover for what plays.
+async fn with_cover() -> Rig {
+    let rig = desk().await;
+    let cover = fake::Cover {
+        status: 200,
+        mime: "image/jpeg",
+        body: include_bytes!("../fixtures/cover.jpg").to_vec(),
+    };
+    rig.fake.world().covers.insert("a".into(), cover);
+    tagave(&rig, "play album a almost --first").await.says("");
+    let panes = json!({ "key": "layout", "value": "panes" });
+    rig.ok("config.set", panes).await;
+    rig
+}
+
+/// Ends in no control string, on the normal screen, with the cursor, and
+/// without bracketed paste.
+#[track_caller]
+fn restored(bytes: &str) {
+    let mut string = false;
+    let mut modes = std::collections::HashMap::new();
+    let mut chars = bytes.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x18' | '\x07' => string = false,
+            '\x1b' => match chars.next() {
+                Some(']' | '_') => string = true,
+                Some('[') => {
+                    let mut mode = String::new();
+                    let last = chars.by_ref().find(|c| {
+                        mode.push(*c);
+                        ('@'..='~').contains(c)
+                    });
+                    mode.pop();
+                    modes.insert(mode, last);
+                    string = false;
+                }
+                _ => string = false,
+            },
+            _ => {}
+        }
+    }
+    assert!(!string, "an unfinished string");
+    for (mode, wanted) in [("?1049", 'l'), ("?25", 'h'), ("?2004", 'l')] {
+        assert_eq!(modes.get(mode), Some(&Some(wanted)), "{mode}");
+    }
+}
+
+/// A terminal that stops reading: at the start, or in the middle of the cover.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_that_does_not_read() {
+    let rig = with_cover().await;
+    for (program, mark) in [
+        ("", "\x1b[?1049h"),
+        ("iTerm.app", "1337;File"),
+        ("kitty", "\x1b_Ga=T"),
+    ] {
+        for signal in [0, libc::SIGTERM] {
+            let mut command = command(rig.dir.path(), &[]);
+            command.env("TERM_PROGRAM", program);
+            let run = move || {
+                let mut screen = Screen::until(command, Some(mark));
+                if program == "kitty" {
+                    screen.press("\x1b_Gi=31;OK\x1b\\\x1b[?62c");
+                }
+                screen.shows(mark);
+                // the terminal fills up
+                std::thread::sleep(Duration::from_millis(600));
+                let start = Instant::now();
+                if signal == 0 {
+                    screen.press("q");
+                } else {
+                    // SAFETY: a process of ours that was not waited for
+                    unsafe { libc::kill(screen.child.id() as i32, signal) };
+                }
+                while screen.child.try_wait().unwrap().is_none() {
+                    if start.elapsed() > Duration::from_millis(1500) {
+                        let _ = screen.child.kill();
+                        panic!("{program:?} {signal}: still there");
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(screen.cooked());
+                let shown = screen.rest(LEAVE);
+                restored(&shown);
+                if program == "kitty" {
+                    let end = shown.rsplit("\x1b_Ga=T").next().unwrap();
+                    assert!(end.contains("m=0;\x1b\\\x1b_Ga=d,"), "the transfer ends");
+                }
+            };
+            tokio::task::spawn_blocking(run).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_ssh_the_cover_is_half_blocks() {
+    let rig = with_cover().await;
+    for name in ["SSH_TTY", "SSH_CONNECTION"] {
+        let mut command = command(rig.dir.path(), &[]);
+        command.env("TERM_PROGRAM", "iTerm.app").env(name, "x");
+        let run = move || {
+            let mut screen = Screen::new(command);
+            screen.displays("▀▀▀");
+            screen.press("q");
+            left(&mut screen, 0);
+            assert!(!screen.shows(LEAVE).contains("1337;"));
+        };
+        tokio::task::spawn_blocking(run).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_restores_the_terminal() {
+    let rig = playing().await;
+    let mut command = command(rig.dir.path(), &[]);
+    command.env("TAGAVE_TEST_PANIC", "1");
+    let run = move || {
+        let mut screen = Screen::new(command);
+        assert_eq!(ends(&mut screen.child).code(), Some(101));
+        screen.shows("the test asked for it");
+        // and what a buffer still held
+        std::thread::sleep(Duration::from_millis(50));
+        let shown = screen.shows("\n");
+        let after = shown.rsplit(LEAVE).next().unwrap();
+        assert!(!after.contains('\x1b'), "{after:?}");
+        restored(&shown);
+        assert!(screen.cooked());
+    };
+    tokio::task::spawn_blocking(run).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pasted_text_is_no_keys() {
+    let rig = playing().await;
+    open(rig.dir.path(), |mut screen| {
+        screen.displays("Track 1");
+        screen.press("\x1b[200~nq\r\x1b[201~");
+        screen.press("/");
+        screen.press("\x1b[200~kind of\r\nblue q\x1b[201~");
+        screen.displays("/ kind of blue q");
+        screen.press("\x1b");
+        screen.displays("Track 1");
+        screen.press("q");
+        left(&mut screen, 0);
+        restored(&screen.shows(LEAVE));
+    })
+    .await;
+}
+
+/// Something at the daemon's socket that takes every request, and answers
+/// after `wait` gives a time; never when it gives none.
+fn answering(home: &Home, wait: fn(&str) -> Option<u64>) {
+    let socket = home.socket();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut to = stream.try_clone().unwrap();
+                for line in BufReader::new(stream).lines() {
+                    let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    if let Some(ms) = wait(request["cmd"].as_str().unwrap()) {
+                        std::thread::sleep(Duration::from_millis(ms));
+                        let _ = writeln!(to, "{}", json!({ "id": request["id"], "ok": true }));
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// While the last command is waited for, the shell has the keys again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_after_leaving_is_the_shell_s() {
+    let home = Home(term::home());
+    answering(&home, |cmd| (cmd != "toggle").then_some(0));
+    open(home.path(), |mut screen| {
+        screen.press("\x1b[?62c");
+        screen.displays("waiting…");
+        screen.press(" q");
+        screen.shows(LEAVE);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(screen.child.try_wait().unwrap().is_none(), "it still waits");
+        screen.press("ls\n");
+        left(&mut screen, 0);
+        assert_eq!(screen.typed(), "ls\n");
+    })
+    .await;
+    std::fs::remove_file(home.socket()).unwrap();
+}
+
+/// A daemon that another command started, and that is slow to say hello.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_start_writes_no_label() {
+    let home = Home(term::home());
+    let lock = home.socket().with_extension("lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(lock).unwrap();
+    lock.lock().unwrap();
+    let mut screen = Screen::new(command(home.path(), &[]));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    answering(&home, |cmd| {
+        Some(if cmd == "config.get" { 1300 } else { 0 })
+    });
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    screen.press("q");
+    let shown = tokio::task::spawn_blocking(move || {
+        left(&mut screen, 0);
+        screen.shows(LEAVE)
+    });
+    assert!(!shown.await.unwrap().contains("\r\x1b[K"));
+    std::fs::remove_file(home.socket()).unwrap();
+}
+
+/// The cover goes from the view while the terminal is still taking it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cover_that_is_not_wanted_any_more_is_broken_off() {
+    let rig = with_cover().await;
+    for (program, mark, end) in [
+        ("iTerm.app", "1337;File", "\x18\x1b\\\x1b8"),
+        (
+            "kitty",
+            "\x1b_Ga=T",
+            "\x18\x1b\\\x1b_Gq=2,m=0;\x1b\\\x1b_Ga=d,",
+        ),
+    ] {
+        let mut command = command(rig.dir.path(), &[]);
+        command.env("TERM_PROGRAM", program);
+        let run = move || {
+            let mut screen = Screen::until(command, Some(mark));
+            if program == "kitty" {
+                screen.press("\x1b_Gi=31;OK\x1b\\\x1b[?62c");
+            }
+            screen.shows(mark);
+            std::thread::sleep(Duration::from_millis(300));
+            // no art in the column
+            screen.press("L");
+            std::thread::sleep(Duration::from_millis(300));
+            screen.rest("space");
+            assert!(screen.shows("space").contains(end), "{program}");
+            screen.press("Lq");
+            left(&mut screen, 0);
+            restored(&screen.shows(LEAVE));
+        };
+        tokio::task::spawn_blocking(run).await.unwrap();
+        let panes = json!({ "key": "layout", "value": "panes" });
+        rig.ok("config.set", panes).await;
+    }
 }

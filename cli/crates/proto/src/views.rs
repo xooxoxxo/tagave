@@ -153,6 +153,10 @@ pub struct SearchData {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DevicesData {
     pub devices: Vec<DeviceView>,
+    /// Why the server cannot be reached now: the devices are from before.
+    /// Left out while it answers. An event tells when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

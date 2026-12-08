@@ -3,12 +3,12 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use unicode_width::UnicodeWidthStr;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::app::App;
 use super::draw::{Drawn, put};
 use crate::out::clean;
-use crate::pick;
+use crate::pick::{self, columns};
 
 pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Drawn {
     let theme = &app.theme;
@@ -19,12 +19,11 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Drawn {
     // the end of a long query, where the typing is
     let room = usize::from(area.width) - 3;
     let text = clean(&search.text);
-    let mut shown = text.as_str();
-    while shown.width() > room {
-        let mut chars = shown.chars();
-        chars.next();
-        shown = chars.as_str();
+    let mut rest = text.graphemes(true);
+    while columns(rest.as_str()) > room {
+        rest.next();
     }
+    let shown = rest.as_str();
     put(
         buf,
         area.x,
@@ -34,7 +33,7 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Drawn {
     );
     let cursor = search
         .typing
-        .then(|| (area.x + 2 + shown.width() as u16, area.y));
+        .then(|| (area.x + 2 + columns(shown) as u16, area.y));
     let below = |row: u16| area.y + row < area.y + area.height;
     if search.waiting && below(2) {
         put(

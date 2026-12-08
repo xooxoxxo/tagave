@@ -35,6 +35,8 @@ pub(crate) struct World {
     pub heard: Option<Instant>,
     /// The queue was read since the sign-in.
     pub synced: bool,
+    /// Why the last heartbeat did not get through.
+    pub away: Option<String>,
     /// Why there is no connection, once one was tried.
     pub down: Option<ErrorBody>,
     /// It is not tried again by itself.
@@ -42,6 +44,13 @@ pub(crate) struct World {
 }
 
 impl World {
+    pub fn data(&self, config: &SharedConfig) -> DevicesData {
+        DevicesData {
+            devices: self.rows(config),
+            away: self.away.clone(),
+        }
+    }
+
     /// As `devices.list` numbers them, this one included.
     pub fn rows(&self, config: &SharedConfig) -> Vec<DeviceRow> {
         let me = config.device();
@@ -138,6 +147,23 @@ impl Devices {
         self.ups.send_replace(());
     }
 
+    /// Subscribers are told about it once there are devices.
+    fn set_away(&self, away: Option<&ApiError>) {
+        let away = away.map(|err| errors::body(err).message);
+        let changed = self.world.send_if_modified(|world| {
+            let changed = world.away.is_some() != away.is_some();
+            world.away = away;
+            changed
+        });
+        let told = {
+            let world = self.world.borrow();
+            world.heard.map(|_| world.data(&self.config))
+        };
+        if let Some(data) = told.filter(|_| changed) {
+            self.hub.emit(&EventBody::Devices(data));
+        }
+    }
+
     pub fn send_job(&self, job: Job) {
         let _ = self.jobs.send(job);
     }
@@ -203,6 +229,7 @@ impl Devices {
             match told.unwrap_or_else(|_| Err(ApiError::Net("timed out".into()))) {
                 Err(err) if is_final(&err) => return Err(err),
                 Err(err) if is_away(&err) => {
+                    self.set_away(Some(&err));
                     tokio::select! {
                         () = sleep(self.tuning.away(&mut tries)) => {}
                         _ = ups.changed() => {}
@@ -211,6 +238,7 @@ impl Devices {
                 }
                 Ok(()) if tries > 0 => {
                     tries = 0;
+                    self.set_away(None);
                     self.back();
                 }
                 // the next one tells it
@@ -238,8 +266,11 @@ impl Devices {
             let event = match event {
                 Ok(event) => event,
                 Err(err) if is_final(&err) => return Err(err),
-                // the stream tries again
-                Err(_) => continue,
+                // the stream tries again; a heartbeat sees if the server is away
+                Err(_) => {
+                    self.wakes.beat.notify_one();
+                    continue;
+                }
             };
             match &event {
                 PlayerEvent::Hello => {
@@ -254,16 +285,15 @@ impl Devices {
                 PlayerEvent::Devices(event) => {
                     let before = {
                         let world = self.world.borrow();
-                        world.heard.map(|_| world.rows(&self.config))
+                        world.heard.map(|_| world.data(&self.config))
                     };
                     self.world.send_modify(|world| {
                         world.devices = event.devices.clone();
                         world.heard = Some(Instant::now());
                     });
-                    let devices = self.world.borrow().rows(&self.config);
+                    let data = self.world.borrow().data(&self.config);
                     // the first ones also say that the server is there
-                    if before.as_ref() != Some(&devices) {
-                        let data = DevicesData { devices };
+                    if before.as_ref() != Some(&data) {
                         self.hub.emit(&EventBody::Devices(data));
                     }
                 }

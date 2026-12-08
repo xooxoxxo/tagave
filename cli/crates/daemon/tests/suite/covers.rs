@@ -196,28 +196,45 @@ async fn the_audio_does_not_wait_for_it() {
 }
 
 /// A cover makes room among the covers, never among the audio.
+/// Audio that fills the cache leaves covers an eighth of it: the oldest audio
+/// makes room, and the newest audio stays.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_cache_stays_under_its_cap() {
-    let cache = |rig: &Rig, name: &str, age: u64| {
+async fn covers_have_a_share_of_the_cache() {
+    let cache = |rig: &Rig, name: &str, size: usize, age: u64| {
         let path = rig.dir.path().join("cache").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, [0; 600]).unwrap();
+        fs::write(&path, vec![0; size]).unwrap();
         let then = SystemTime::now() - Duration::from_secs(age);
         let file = fs::File::options().write(true).open(path).unwrap();
         file.set_modified(then).unwrap();
     };
-    let rig = playing(Some(image(JPEG)), "cache_max = \"1300B\"", TUNING.call).await;
-    cache(&rig, "audio.opus", 300);
-    cache(&rig, "older.jpg", 200);
-    cache(&rig, "newer.jpg", 100);
+    let size = |rig: &Rig| -> u64 {
+        let folder = fs::read_dir(rig.dir.path().join("cache")).unwrap();
+        folder
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .sum()
+    };
+    let rig = playing(Some(image(JPEG)), "cache_max = \"8000B\"", TUNING.call).await;
+    cache(&rig, "old.opus", 3900, 400);
+    cache(&rig, "new.opus", 3900, 300);
+    cache(&rig, "1.jpg", 600, 500);
+    cache(&rig, "2.jpg", 400, 100);
+    cache(&rig, "3.jpg", 500, 90);
     let kept = file(&rig).await;
     let mut left = in_cache(&rig);
     left.sort();
     let mut wanted = [
         kept.file_name().unwrap().to_str().unwrap(),
-        "audio.opus",
-        "newer.jpg",
+        "2.jpg",
+        "3.jpg",
+        "new.opus",
     ];
     wanted.sort();
     assert_eq!(left, wanted);
+    assert!(size(&rig) <= 8000);
+
+    // one that is larger than the share is not kept
+    let rig = playing(Some(image(JPEG)), "cache_max = \"80B\"", TUNING.call).await;
+    assert_eq!(path(&rig, 1).await, Value::Null);
+    assert!(!in_cache(&rig).iter().any(|name| name.ends_with(".jpg")));
 }

@@ -63,8 +63,7 @@ impl Covers {
             Err(err) if age.is_some() && err != ApiError::Unauthorized => return Ok(Some(path)),
             Err(err) => return Err(err),
         };
-        self.cache.keep_cover(&image, &path, max)?;
-        Ok(Some(path))
+        Ok(self.cache.keep_cover(&image, &path, max)?.then_some(path))
     }
 }
 

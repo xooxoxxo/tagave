@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use tagave_daemon::Paths;
@@ -226,19 +226,34 @@ pub struct Screen {
     keys: File,
     /// Kept open, so the settings the program left can be read.
     line: OwnedFd,
+    go: Sender<()>,
     shown: Receiver<Vec<u8>>,
     bytes: Vec<u8>,
 }
 
+/// A test that failed leaves no program behind.
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Screen {
-    pub fn new(mut command: Command) -> Self {
+    pub fn new(command: Command) -> Self {
+        Self::until(command, None)
+    }
+
+    /// Nothing more is read once `mark` was: what the program writes then
+    /// stays in the terminal. [`Screen::rest`] reads on.
+    pub fn until(mut command: Command, mark: Option<&'static str>) -> Self {
         let (mut master, mut slave) = (0, 0);
         let none = std::ptr::null_mut::<libc::c_void>();
         let mut size = libc::winsize {
             ws_row: 40,
             ws_col: 80,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+            ws_xpixel: 800,
+            ws_ypixel: 800,
         };
         // SAFETY: two ints to write to and a size; no name or settings
         let opened =
@@ -255,9 +270,24 @@ impl Screen {
             .unwrap();
         let (to, shown) = channel();
         let mut screen = keys.try_clone().unwrap();
+        let (go, gate) = channel();
         std::thread::spawn(move || {
             let mut buf = [0; 1024];
-            while let Ok(n @ 1..) = screen.read(&mut buf) {
+            let mut mark = mark;
+            let mut seen = Vec::new();
+            loop {
+                if let Some(text) = mark
+                    && String::from_utf8_lossy(&seen).contains(text)
+                {
+                    mark = None;
+                    let _ = gate.recv();
+                }
+                let Ok(n @ 1..) = screen.read(&mut buf) else {
+                    return;
+                };
+                if mark.is_some() {
+                    seen.extend_from_slice(&buf[..n]);
+                }
                 let _ = to.send(buf[..n].to_vec());
             }
         });
@@ -265,6 +295,7 @@ impl Screen {
             child,
             keys,
             line,
+            go,
             shown,
             bytes: Vec::new(),
         }
@@ -274,6 +305,7 @@ impl Screen {
     pub fn shows(&mut self, wanted: &str) -> String {
         // a screen that plays shows something every second
         let until = Instant::now() + PATIENCE;
+        self.bytes.extend(self.shown.try_iter().flatten());
         loop {
             let text = String::from_utf8_lossy(&self.bytes).into_owned();
             if text.contains(wanted) {
@@ -298,6 +330,24 @@ impl Screen {
         assert_eq!(read, 0);
         let both = libc::ICANON | libc::ECHO;
         mode.c_lflag & both == both
+    }
+
+    /// Reads on after the mark, until it shows `end`.
+    pub fn rest(&mut self, end: &str) -> String {
+        let _ = self.go.send(());
+        self.shows(end)
+    }
+
+    /// What was typed and not read by the program: a line of it.
+    pub fn typed(&self) -> String {
+        let mut line = [0; 64];
+        // SAFETY: the buffer is ours, with its length
+        let read = unsafe {
+            let fd = self.line.as_raw_fd();
+            libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+            libc::read(fd, line.as_mut_ptr().cast(), line.len())
+        };
+        String::from_utf8_lossy(&line[..read.max(0) as usize]).into_owned()
     }
 
     /// Waits until `wanted` is on the screen now; returns the screen.

@@ -44,6 +44,8 @@ getrandom = "0.4.3"
 # Names: accents and columns. Both were in the tree already.
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 unicode-width = "0.2.3"
+# Already in the tree through ratatui: a cut never splits an emoji.
+unicode-segmentation = "1.13.3"
 
 # Data
 toml = "1.2.3"

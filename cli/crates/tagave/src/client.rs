@@ -44,7 +44,7 @@ impl Client {
     pub fn connect_quietly() -> Result<Self, Failure> {
         match Self::find(true)? {
             Some(client) => Ok(client),
-            None => Self::start().map(Self::hushed),
+            None => Self::start(true),
         }
     }
 
@@ -53,27 +53,22 @@ impl Client {
         Self::find(true)
     }
 
-    fn hushed(mut self) -> Self {
-        self.quiet = true;
-        self
-    }
-
     /// Starts the daemon when it is not running. Commands at the same moment
     /// may both start one: the second gives up, and its client finds the
     /// first. A daemon that is stopping is waited for, and then replaced.
     pub fn connect() -> Result<Self, Failure> {
         match Self::running()? {
             Some(client) => Ok(client),
-            None => Self::start(),
+            None => Self::start(false),
         }
     }
 
-    fn start() -> Result<Self, Failure> {
+    fn start(quiet: bool) -> Result<Self, Failure> {
         let deadline = Instant::now() + START;
         let mut starting: Option<Starting> = None;
         loop {
             if starting.is_some()
-                && let Some(client) = Self::running()?
+                && let Some(client) = Self::find(quiet)?
             {
                 return Ok(client);
             }
@@ -203,7 +198,7 @@ pub fn detach() -> Result<(), Failure> {
     if Client::running()?.is_some() {
         return Err(DaemonError::AlreadyRunning.into());
     }
-    Client::start().map(drop)
+    Client::start(false).map(drop)
 }
 
 /// Waits until the daemon that was told to quit has sent its last requests.

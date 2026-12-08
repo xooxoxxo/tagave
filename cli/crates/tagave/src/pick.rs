@@ -11,8 +11,9 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::terminal::{self, Clear, ClearType};
+use ratatui::buffer::CellWidth;
 use tagave_proto::{Choice, ErrorCode, Kind, MAX_CHOICES, exit_code};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::out::clean;
 
@@ -134,7 +135,7 @@ pub fn run(
         }
         if at != before {
             // a window made smaller has wrapped the lines
-            let wrapped = |line: &str| line.width().div_ceil(width.max(1).into()).max(1);
+            let wrapped = |line: &str| columns(line).div_ceil(width.max(1).into()).max(1);
             let up =
                 lines.iter().map(|(_, line)| wrapped(line)).sum::<usize>() + wrapped(&prompt) - 1;
             queue!(
@@ -187,8 +188,8 @@ pub fn list(choices: &[Choice], width: Option<u16>) -> Vec<String> {
     let mixed = choices.iter().any(|choice| choice.kind != choices[0].kind);
     let dated = choices.iter().any(|choice| choice.year.is_some());
     let widest = |of: &dyn Fn(&(&Choice, String, String)) -> usize| rows.iter().map(of).max();
-    let longest = widest(&|row| row.1.width()).unwrap_or(0);
-    let longest_sub = widest(&|row| row.2.width()).unwrap_or(0);
+    let longest = widest(&|row| columns(&row.1)).unwrap_or(0);
+    let longest_sub = widest(&|row| columns(&row.2)).unwrap_or(0);
 
     let (mut title, mut sub) = (longest.max(TITLE), longest_sub.max(SUB));
     // the last column can be cut too
@@ -228,23 +229,37 @@ pub fn list(choices: &[Choice], width: Option<u16>) -> Vec<String> {
 /// Exactly `width` columns, and the gap.
 pub(crate) fn column(text: &str, width: usize) -> String {
     let text = cut(text, width);
-    let blanks = width.saturating_sub(text.width()) + GAP;
+    let blanks = width.saturating_sub(columns(&text)) + GAP;
     text + &" ".repeat(blanks)
+}
+
+/// The columns that `text` takes, counted as the screen draws it: by what
+/// shows as one character, such as a letter with its accents or an emoji made
+/// of several.
+pub(crate) fn columns(text: &str) -> usize {
+    text.graphemes(true).map(wide).sum()
+}
+
+fn wide(shown: &str) -> usize {
+    // nothing is drawn for one
+    if shown.contains(char::is_control) {
+        return 0;
+    }
+    shown.cell_width().into()
 }
 
 /// At most `width` columns, with `…` for what is missing.
 pub(crate) fn cut(text: &str, width: usize) -> String {
-    if text.width() <= width {
+    if columns(text) <= width {
         return text.to_owned();
     }
     let mut left = width.saturating_sub(1);
-    let fits = |c: &char| {
-        let wide = c.width().unwrap_or(0);
-        let fits = wide <= left;
-        left = left.saturating_sub(wide);
+    let fits = |shown: &&str| {
+        let fits = wide(shown) <= left;
+        left = left.saturating_sub(wide(shown));
         fits
     };
-    let mut short: String = text.chars().take_while(fits).collect();
+    let mut short: String = text.graphemes(true).take_while(fits).collect();
     if width > 0 {
         short.push('…');
     }

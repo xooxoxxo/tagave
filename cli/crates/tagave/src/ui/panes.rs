@@ -7,7 +7,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Widget};
-use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, View};
 use super::art::{self, Protocol};
@@ -139,7 +138,7 @@ fn playing(app: &App, area: Rect, buf: &mut Buffer, now: Instant) -> Option<Rect
     let bar_row = top + 2;
     if bar_row < area.y + area.height {
         let (at, _) = draw::times(app, now);
-        let cells = area.width.saturating_sub(at.width() as u16 + 1);
+        let cells = area.width.saturating_sub(at.len() as u16 + 1);
         let mut parts = draw::bar(app, cells, now);
         parts.push((format!(" {at}"), theme.text()));
         put(buf, area.x, bar_row, area.width, &parts);

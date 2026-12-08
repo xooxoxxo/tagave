@@ -26,6 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 # columns in the pick list
 unicode-width.workspace = true
+unicode-segmentation.workspace = true
 # the sign-in address for a phone
 qrcode.workspace = true
 # a session of its own for the daemon; a pseudo-terminal in tests

@@ -23,9 +23,8 @@ pub const MAX_FILE: u64 = 2 << 20;
 pub const MAX_SIDE: u16 = 2048;
 /// A file with more scans than this takes too long to decode.
 const MAX_SCANS: usize = 64;
-/// The most pixels sent to the terminal on a side: what the server's covers
-/// have. More would hold up the keys over a slow ssh connection.
-const MAX_SENT: u32 = 300;
+/// The most pixels sent to the terminal on a side: about 100 kB.
+const MAX_SENT: u32 = 160;
 /// Bytes of base64 in one kitty message.
 const CHUNK: usize = 4096;
 
@@ -97,14 +96,8 @@ fn decode_jpeg(bytes: &[u8]) -> Option<Cover> {
         PixelFormat::RGB24 => pixels,
         PixelFormat::L8 => pixels.iter().flat_map(|&v| [v, v, v]).collect(),
         PixelFormat::L16 => pixels.chunks(2).flat_map(|v| [v[0], v[0], v[0]]).collect(),
-        // as Adobe writes it, inverted
-        PixelFormat::CMYK32 => pixels
-            .chunks(4)
-            .flat_map(|p| {
-                let k = u16::from(p[3]);
-                [0, 1, 2].map(|i| (u16::from(p[i]) * k / 255) as u8)
-            })
-            .collect(),
+        // its colours need a profile
+        PixelFormat::CMYK32 => return None,
     };
     (rgb.len() == count * 3).then_some(Cover {
         width: u32::from(w),
@@ -214,6 +207,9 @@ pub fn kitty(cover: &Cover, id: u32, area: Rect, cell: (u16, u16)) -> Vec<u8> {
     out.extend_from_slice(b"\x1b8");
     out
 }
+
+/// The last piece of a transfer that was broken off.
+pub const KITTY_END: &[u8] = b"\x1b_Gq=2,m=0;\x1b\\";
 
 /// Takes image `id` off the screen.
 pub fn kitty_delete(id: u32) -> Vec<u8> {

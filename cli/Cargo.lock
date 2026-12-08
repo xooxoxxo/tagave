@@ -3414,6 +3414,7 @@ dependencies = [
  "tagave-proto",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

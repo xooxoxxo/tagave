@@ -9,8 +9,8 @@ use tagave_api::{
     QueueEvent, QueueItem,
 };
 use tagave_proto::{
-    Command, DeviceRef, DeviceView as DeviceRow, DevicesData, ErrorBody, ErrorCode, MAX_SEEK_MS,
-    PlayData, Queued, SeekTo, VolTo,
+    Command, DeviceRef, DeviceView as DeviceRow, ErrorBody, ErrorCode, MAX_SEEK_MS, PlayData,
+    Queued, SeekTo, VolTo,
 };
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout};
@@ -96,11 +96,11 @@ impl Dispatcher {
         self.accounts.session(false).await?;
         self.ready(true).await?;
         let playing = self.place().await?.playing;
-        let mut devices = self.devices.world.borrow().rows(&self.config);
-        for row in devices.iter_mut().filter(|row| row.here) {
+        let mut list = self.devices.world.borrow().data(&self.config);
+        for row in list.devices.iter_mut().filter(|row| row.here) {
             row.playing = playing;
         }
-        data(&DevicesData { devices })
+        data(&list)
     }
 
     /// The device that `on` or `to` names; `None` is this one.

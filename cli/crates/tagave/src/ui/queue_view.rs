@@ -2,12 +2,11 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use unicode_width::UnicodeWidthStr;
 
 use super::app::App;
 use super::draw::{Parts, centred, put};
 use crate::out::{clean, clock};
-use crate::pick::cut;
+use crate::pick::{columns, cut};
 
 /// `focused`: the keys go to the queue, so its mark shows.
 pub fn draw(app: &App, area: Rect, buf: &mut Buffer, focused: bool) {
@@ -42,17 +41,19 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer, focused: bool) {
     for (row, (n, track)) in items.iter().enumerate().skip(top).take(rows).enumerate() {
         let length = track.duration_ms.map(clock).unwrap_or_default();
         let front = 3 + digits + 2;
-        let room = width.saturating_sub(front + length.width() + 2);
+        let room = width.saturating_sub(front + length.len() + 2);
         let (title, artist) = (clean(&track.title), clean(&track.artist));
         // the artist when there is room for both
         let (title_room, artist_room) = if room >= 40 && !artist.is_empty() {
-            let artist_room = (room / 3).min(artist.width());
+            let artist_room = (room / 3).min(columns(&artist));
             (room - artist_room - 2, artist_room)
         } else {
             (room, 0)
         };
         let title = cut(&title, title_room);
-        let gap = title_room - title.width() + 2;
+        let artist = cut(&artist, artist_room);
+        let blanks = |room: usize, text: &str| " ".repeat(room.saturating_sub(columns(text)));
+        let after = blanks(title_room, &title);
         let mut parts: Parts = vec![
             (
                 if Some(n) == playing { "▶  " } else { "   " }.into(),
@@ -68,15 +69,12 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer, focused: bool) {
                 },
             ),
         ];
+        parts.push((after, theme.text()));
         if artist_room > 0 {
-            parts.push((" ".repeat(gap), theme.text()));
-            parts.push((cut(&artist, artist_room), theme.dim()));
-            parts.push((
-                " ".repeat(artist_room - cut(&artist, artist_room).width()),
-                theme.text(),
-            ));
-        } else {
-            parts.push((" ".repeat(gap - 2), theme.text()));
+            let after = blanks(artist_room, &artist);
+            parts.push(("  ".into(), theme.text()));
+            parts.push((artist, theme.dim()));
+            parts.push((after, theme.text()));
         }
         parts.push((format!("  {length}"), theme.dim()));
         let y = area.y + row as u16;

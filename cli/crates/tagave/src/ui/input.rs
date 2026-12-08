@@ -2,20 +2,26 @@
 //! questions.
 //!
 //! An answer is a control string (OSC, APC, DCS…) or a CSI sequence that no
-//! key sends. Both are taken whole whenever they come, also late, so an answer
-//! never reads as keys. A string that does not end is dropped after
-//! [`STRING_WAIT`], and Ctrl-C ends it at once.
+//! key sends. Both are taken whole whenever they come, also late or with a
+//! pause in the middle, so an answer never reads as keys. One that has begun
+//! is waited for as long as the last answer is not here; Ctrl-C and Esc end it.
 
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// After a lone Esc this long, it is the Esc key.
-pub const ESC_WAIT: Duration = Duration::from_millis(50);
-/// A sequence or string that stops coming for this long is dropped.
-pub const STRING_WAIT: Duration = Duration::from_millis(500);
-/// The longest answer kept; a longer one is dropped.
+const ESC_WAIT: Duration = Duration::from_millis(50);
+/// The same while an answer may begin with it.
+const ANSWER_WAIT: Duration = Duration::from_secs(1);
+/// A sequence that stops coming for this long is dropped.
+const STRING_WAIT: Duration = Duration::from_millis(500);
+/// Pasted text that stops coming for this long is whole.
+const PASTE_WAIT: Duration = Duration::from_secs(2);
+/// The longest answer or paste kept; the rest is dropped.
 const MOST: usize = 4096;
+const PASTE: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum In {
@@ -26,11 +32,29 @@ pub enum In {
     Kitty(bool),
     /// The answer to Device Attributes, which every terminal sends last.
     Attributes,
+    /// Text that was pasted, as it came.
+    Paste(String),
 }
 
-#[derive(Default)]
 pub struct Parser {
     buf: Vec<u8>,
+    /// The pasted text so far.
+    paste: Option<Vec<u8>>,
+    /// The last answer is not here yet.
+    asked: bool,
+    /// A lone ESC may be the start of an answer.
+    patient: bool,
+}
+
+impl Default for Parser {
+    fn default() -> Self {
+        Self {
+            buf: Vec::new(),
+            paste: None,
+            asked: true,
+            patient: true,
+        }
+    }
 }
 
 enum Step {
@@ -44,37 +68,89 @@ impl Parser {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<In> {
         self.buf.extend_from_slice(bytes);
         let mut found = Vec::new();
-        loop {
+        while !self.buf.is_empty() {
+            if self.paste.is_some() {
+                match self.pasted() {
+                    Some(text) => found.push(text),
+                    None => break,
+                }
+                continue;
+            }
+            if self.buf.starts_with(PASTE) {
+                self.buf.drain(..PASTE.len());
+                self.paste = Some(Vec::new());
+                continue;
+            }
             match step(&self.buf) {
-                Step::More if self.buf.len() > MOST => self.buf.clear(),
-                Step::More => break,
+                Step::More => {
+                    if self.buf.len() > MOST {
+                        // it goes on to its end, and so may half of that be here
+                        let esc = self.buf.ends_with(b"\x1b");
+                        self.buf.truncate(2);
+                        self.buf.extend(esc.then_some(0x1b));
+                    }
+                    break;
+                }
                 Step::Take(n, what) => {
                     self.buf.drain(..n.max(1).min(self.buf.len()));
+                    self.asked &= what != Some(In::Attributes);
                     found.extend(what);
                 }
-            }
-            if self.buf.is_empty() {
-                break;
             }
         }
         found
     }
 
+    /// The pasted text, once its end is here.
+    fn pasted(&mut self) -> Option<In> {
+        let text = self.paste.as_mut()?;
+        let mut ends = self.buf.windows(PASTE_END.len());
+        let end = ends.position(|at| at == PASTE_END);
+        // the start of the end mark may be at the end
+        let upto = end.unwrap_or(self.buf.len().saturating_sub(PASTE_END.len() - 1));
+        text.extend(self.buf.drain(..upto));
+        text.truncate(MOST);
+        end?;
+        self.buf.drain(..PASTE_END.len());
+        let text = self.paste.take()?;
+        Some(In::Paste(String::from_utf8_lossy(&text).into_owned()))
+    }
+
+    /// The terminal had long enough to begin its answers.
+    pub fn hurry(&mut self) {
+        self.patient = false;
+    }
+
+    /// An answer has begun, and goes on whenever it does.
+    fn answering(&self) -> bool {
+        let begun = matches!(self.buf[..], [0x1b, second, ..] if b"]_P^X[".contains(&second));
+        self.asked && begun
+    }
+
     /// How long to wait for more before [`Parser::idle`]; `None` when nothing
     /// waits.
     pub fn wait(&self) -> Option<Duration> {
-        match self.buf.len() {
-            0 => None,
-            1 => Some(ESC_WAIT),
+        if self.paste.is_some() {
+            return Some(PASTE_WAIT);
+        }
+        match self.buf.last()? {
+            0x1b if self.buf.len() == 1 || self.answering() => {
+                let patient = self.asked && self.patient;
+                Some(if patient { ANSWER_WAIT } else { ESC_WAIT })
+            }
+            _ if self.answering() => None,
             _ => Some(STRING_WAIT),
         }
     }
 
     /// Nothing more came: a lone Esc is the key, anything else is dropped.
     pub fn idle(&mut self) -> Vec<In> {
-        let esc = self.buf == [0x1b];
-        self.buf.clear();
-        if esc {
+        let buf = std::mem::take(&mut self.buf);
+        if let Some(mut text) = self.paste.take() {
+            text.extend(buf);
+            return vec![In::Paste(String::from_utf8_lossy(&text).into_owned())];
+        }
+        if buf == [0x1b] {
             vec![In::Key(key(KeyCode::Esc))]
         } else {
             Vec::new()
