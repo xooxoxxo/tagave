@@ -56,6 +56,7 @@ describe('route permissions', () => {
       'GET /api/v1/openapi.json',
       'GET /api/v1/player/cast-cover/:token',
       'GET /api/v1/player/cast/:token',
+      'GET /api/v1/tunnel/proof',
       'POST /api/auth/*',
       'POST /api/v1/auth/login',
       'POST /api/v1/auth/logout',

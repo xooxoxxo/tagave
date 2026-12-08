@@ -22,25 +22,45 @@
  *                     run, a repair or a self-replace runs. A repair that
  *                     waits for the music share is restarted at check.
  *
+ *   GET  /v1/tunnel   the tunnel as .env and the token file show it (never
+ *                     the token) and the current or last tunnel run
+ *   POST /v1/tunnel/enable   {"publicUrl", "token"?, "playerLocalOnly"?}: turn
+ *                     the tunnel on, replace its token or change its address
+ *                     (202, tunnel.ts); 400 {error, field} for an address or
+ *                     token that does not check out (the token never echoed),
+ *                     422 without the signed release that pins cloudflared
+ *   POST /v1/tunnel/disable  {"publicUrl", "deleteToken"}: turn it off,
+ *                     going back to publicUrl (202, tunnelOff.ts); 400 {error, field}
+ *   POST /v1/tunnel/confirm  {"runId"}: the owner signed in at the return
+ *                     address; 200 {run} while that run waits at confirm, else 409
+ *
  * GET /v1/status also says what each part is doing (`parts`, read with short
  * limits and kept 10 s), the last repair (`repair`) and what the music
  * share's fstab line means at boot (`musicBoot`, kept 10 minutes).
  *
- * One run at a time: an update, a module run and a running repair refuse
- * each other (409), and all wait while the updater replaces itself or the
+ * One run at a time: an update, a module run, a tunnel run and a running
+ * repair refuse each other (409), and all wait while the updater replaces itself or the
  * music self-heal runs an attempt (music-heal.ts; an update's own repair
  * waits for that attempt to settle, then starts). A
  * repair that waits for the music share blocks nothing; its watcher pauses
  * while anything else moves containers. Across processes (this service and
- * the installer's one-off cli.js repair) a repair, each resume of a waiting
- * one and each self-heal attempt hold .updater/repair.lock (repair-lock.ts):
- * a second start is refused as running, never failed.
+ * the installer's one-off cli.js repair and cli.js module) a repair, each
+ * resume of a waiting one, each self-heal attempt, each module run and each
+ * tunnel run hold .updater/repair.lock
+ * (repair-lock.ts): a second start is refused as running, never failed.
+ *
+ * A tunnel run is saved in .updater/tunnel.json. One found running when the
+ * updater starts was cut off: with its snapshot it is put back
+ * (tunnelRecover.ts), or, waiting at confirm with time left, waits again
+ * (TunnelOffOperation.resume); without one it ends failed. Either holds the
+ * run slot and the lock from load(), before any other run is accepted.
  */
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { MusicBoot, PartState, RepairRun, UpdateRun, UpdaterStatus } from '@tagave/shared/updater';
 import type { ModuleRun, UpdaterModules } from '@tagave/shared/modules';
+import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { ModuleOperation, moduleStatuses, newModuleRun, type ModuleConfig } from './modules.js';
 import { dockerArch } from './preflight-space.js';
 import { MANIFEST_FILE, ReleaseRefused, SIGNATURE_FILE, platformOf, verifyRelease, type TrustedKey, type VerifiedRelease } from './release.js';
@@ -58,6 +78,11 @@ import { hasParentLayout, moveLayout, musicBootOf, musicBootWanted, readFstab } 
 import { partName } from './progress.js';
 import { DEFAULT_REPAIR_CONFIG, REPAIR_STATE_FILE, Repair, newRepairRun, type RepairConfig, type RepairDeps } from './repair.js';
 import { RepairLock, type LockHolder, type Release } from './repair-lock.js';
+import { TunnelOperation } from './tunnel.js';
+import { newTunnelRun, readTunnelSnapshot, type TunnelBaseDeps, type TunnelConfig, type TunnelSnapshot } from './tunnelBase.js';
+import { TUNNEL_ADDRESS_RE, TUNNEL_BACK_ADDRESS_RE, TUNNEL_TOKEN_RE, normalizeTunnelAddress, originOf, tunnelTokenFrom } from './tunnelEnv.js';
+import { TunnelOffOperation, tunnelState } from './tunnelOff.js';
+import { RESTARTED_DURING_TUNNEL, TunnelRecovery, tidyEndedRun } from './tunnelRecover.js';
 
 /** Same rule as @tagave/shared UPDATE_TARGET_RE (kept here so the image needs no runtime packages). */
 const TARGET_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,40})?$/;
@@ -89,6 +114,12 @@ const ELSEWHERE_MS = 60 * 60_000;
 /** How often the service reads repair.json for a waiting repair another process left (followRepairFile). */
 const REPAIR_FILE_POLL_MS = 60_000;
 const RESTARTED_DURING_REPAIR = 'The updater restarted during the repair. Press Repair again.';
+export const TUNNEL_RUN_FILE = `${STATE_DIR}/tunnel.json`;
+/** cloudflared's /ready and the public address: 60 s each (install-tagave.sh's waits). */
+const TUNNEL_WAIT_MS = 60_000;
+/** How long the recovery of a cut-off tunnel run waits for .updater/repair.lock (a dead process's goes stale in 90 s). */
+const TUNNEL_LOCK_WAIT_MS = 120_000;
+const TUNNEL_LOCK_RETRY_MS = 2_000;
 /** A repair that ended without an end: stale (R29), or stopped by SIGINT or SIGTERM in cli.js. */
 export const STOPPED_REPAIR = 'The repair stopped. Press Repair again.';
 /**
@@ -135,8 +166,41 @@ async function beforeEnd<T>(end: number, p: Promise<T>, late: () => T): Promise<
   }
 }
 
+const TUNNEL_PENDING = 'a tunnel change was cut off and is not put back yet. Start the updater in the install folder (docker compose up -d updater), or run ./install-tagave.sh disable-tunnel there';
+const TUNNEL_UNSAVED = 'could not write .updater/tunnel.json, so nothing was started: check the disk space and the rights of the .updater folder, then try again';
+const LOCK_UNWRITABLE = 'could not write .updater/repair.lock, so nothing was started: check the disk space and the rights of the .updater folder, then try again';
+
 /** Which run holds the one run slot while it starts. */
-type Claim = 'update' | 'module' | 'repair';
+type Claim = 'update' | 'module' | 'repair' | 'tunnel';
+
+/** A tunnel route's body, checked as @tagave/shared/tunnel's schemas do (the image has no runtime packages). */
+type TunnelBody<T> = { ok: true; value: T } | { ok: false; error: string; field?: 'publicUrl' | 'token' };
+
+export function tunnelEnableBody(json: Record<string, unknown>): TunnelBody<{ publicUrl: string; token: string | null; playerLocalOnly: boolean | null }> {
+  const raw = json['publicUrl'];
+  const publicUrl = typeof raw === 'string' ? normalizeTunnelAddress(raw) : '';
+  if (!TUNNEL_ADDRESS_RE.test(publicUrl)) return { ok: false, error: 'Use an https address with no path, like https://music.example.com', field: 'publicUrl' };
+  const t = json['token'];
+  let token: string | null = null;
+  if (t !== undefined && t !== null) {
+    // Never echoed: the answer names the field only.
+    token = typeof t === 'string' ? tunnelTokenFrom(t) : '';
+    if (!TUNNEL_TOKEN_RE.test(token)) return { ok: false, error: 'Paste the tunnel token or the install command from Cloudflare', field: 'token' };
+  }
+  // Left out (Replace token, Change address): the player's port stays as it is.
+  const playerLocalOnly = json['playerLocalOnly'] ?? null;
+  if (playerLocalOnly !== null && typeof playerLocalOnly !== 'boolean') return { ok: false, error: 'playerLocalOnly must be true or false' };
+  return { ok: true, value: { publicUrl, token, playerLocalOnly } };
+}
+
+export function tunnelDisableBody(json: Record<string, unknown>): TunnelBody<{ publicUrl: string; deleteToken: boolean }> {
+  const raw = json['publicUrl'];
+  const publicUrl = typeof raw === 'string' ? normalizeTunnelAddress(raw) : '';
+  if (!TUNNEL_BACK_ADDRESS_RE.test(publicUrl) || originOf(publicUrl) === null) return { ok: false, error: 'Use an http or https address with no path, like http://192.168.1.10:3100', field: 'publicUrl' };
+  const deleteToken = json['deleteToken'];
+  if (typeof deleteToken !== 'boolean') return { ok: false, error: 'deleteToken must be true or false' };
+  return { ok: true, value: { publicUrl, deleteToken } };
+}
 
 export interface UpdaterOptions {
   installDir: string;
@@ -175,6 +239,13 @@ export interface UpdaterOptions {
   lock?: RepairLock | null;
   /** How often the move after a hand-over tries while something else runs, and the pause between tries (default 10, 60 s). */
   handoverLayoutRetry?: { tries: number; gapMs: number };
+  /**
+   * Tunnel runs: limits (default 60 s for cloudflared and the address, the
+   * update's health limit and poll), how long a cut-off run's recovery waits
+   * for the lock before it warns (default 120 s; it keeps waiting) and how
+   * often it asks (default 2 s), and chown(2) (tests record it).
+   */
+  tunnel?: { config?: Partial<TunnelConfig>; lockWaitMs?: number; lockRetryMs?: number; chown?: TunnelBaseDeps['chown'] };
 }
 
 /** What the service needs of the music healer (music-heal.ts). */
@@ -259,12 +330,22 @@ export class UpdaterService {
   private tookOver = false;
   /** The move after a hand-over holds the repair claim now. */
   private checkingLayout = false;
+  private readonly tunnelPath: string;
+  /** The current or last tunnel run. */
+  private tunnelRun: TunnelRun | null = null;
+  /** A tunnel run (or the recovery of a cut-off one) under way: it holds the run slot and the lock until it settles. */
+  private tunnelActive: Promise<TunnelRun> | null = null;
+  /** The tunnel run under way (confirm() reaches a turn-off through it). */
+  private tunnelOp: TunnelOperation | TunnelOffOperation | TunnelRecovery | null = null;
+  /** The action of the tunnel run that holds or claims the slot (its refusal says on or off). */
+  private tunnelAction: TunnelRun['action'] = 'enable';
 
   constructor(private readonly opts: UpdaterOptions) {
     this.verifier = new SignatureVerifier(opts.appSecret);
     this.statePath = join(opts.installDir, STATE_DIR, 'state.json');
     this.modulePath = join(opts.installDir, STATE_DIR, 'module-run.json');
     this.repairPath = join(opts.installDir, REPAIR_STATE_FILE);
+    this.tunnelPath = join(opts.installDir, TUNNEL_RUN_FILE);
     this.lock = opts.lock === undefined
       ? new RepairLock({ installDir: opts.installDir, ...(opts.now ? { now: () => opts.now!().getTime() } : {}) })
       : opts.lock;
@@ -296,9 +377,10 @@ export class UpdaterService {
     return this.updating() || this.repairRunning() || this.repairElsewhere();
   }
 
-  /** An update or a module run is moving containers (never a repair: a repair's own remount must not be refused). */
+  /** An update, a module run or a tunnel run is moving containers (never a repair: a repair's own remount must not be refused). */
   updating(): boolean {
-    return this.active !== null || this.moduleActive !== null || this.claimed === 'update' || this.claimed === 'module';
+    return this.active !== null || this.moduleActive !== null || this.tunnelActive !== null
+      || this.claimed === 'update' || this.claimed === 'module' || this.claimed === 'tunnel';
   }
 
   private repairRunning(): boolean {
@@ -344,8 +426,16 @@ export class UpdaterService {
     void this.readServices();
     await this.loadModuleRun();
     await this.loadUpdateRun();
+    // Before any run is accepted (a waiting repair's watcher too): a cut-off
+    // tunnel run holds the slot from here until it is put back.
+    await this.loadTunnelRun();
     await this.loadRepair();
-    this.resuming = this.finishStuckUpdate().catch(() => undefined).finally(() => { this.resuming = null; });
+    const tunnel = this.tunnelActive;
+    this.resuming = (async () => {
+      // A repair of a stuck update waits for the tunnel's recovery (or resumed wait) to end.
+      await tunnel?.catch(() => undefined);
+      await this.finishStuckUpdate();
+    })().catch(() => undefined).finally(() => { this.resuming = null; });
   }
 
   private async loadUpdateRun(): Promise<void> {
@@ -372,6 +462,88 @@ export class UpdaterService {
       this.run = run;
     } catch {
       /* an unreadable state file is ignored */
+    }
+  }
+
+  /**
+   * tunnel.json: a run still `running` was cut off (tunnel runs run only in
+   * this service). With its snapshot it is put back, or resumed at confirm
+   * when the sign-in is saved or its deadline is still ahead; without one (it never got past
+   * preflight) it fails, as nothing had changed. Never throws.
+   */
+  private async loadTunnelRun(): Promise<void> {
+    let run: TunnelRun;
+    try {
+      const text = await readText(this.tunnelPath);
+      if (!text) return;
+      run = JSON.parse(text) as TunnelRun;
+    } catch {
+      return; /* an unreadable state file is ignored */
+    }
+    this.tunnelRun = run;
+    if (run.status !== 'running') return tidyEndedRun(this.opts.installDir, run);
+    const snap = await readTunnelSnapshot(this.opts.installDir);
+    if (!snap || snap.runId !== run.id || snap.action !== run.action) {
+      await this.failCutOff(run, `Press Turn ${run.action === 'disable' ? 'off' : 'on'} again.`);
+      return;
+    }
+    const confirm = run.steps.find((s) => s.id === 'confirm');
+    const resume = run.action === 'disable' && !snap.done.includes('confirm')
+      && (snap.done.includes('signed in') || (confirm?.status === 'running' && run.confirmBy !== null && Date.parse(run.confirmBy) > this.now().getTime()));
+    this.tunnelAction = run.action;
+    this.startTunnelActive(this.recoverTunnel(run, snap, resume), null);
+  }
+
+  /** A cut-off tunnel run with nothing to put back: failed, `then` after the reason. */
+  private async failCutOff(run: TunnelRun, then: string): Promise<TunnelRun> {
+    const at = this.now().toISOString();
+    const step = run.steps.find((s) => s.status === 'running');
+    if (step) Object.assign(step, { status: 'failed', finishedAt: at });
+    for (const s of run.steps) if (s.status === 'pending') s.status = 'skipped';
+    Object.assign(run, { status: 'failed', finishedAt: at, confirmBy: null, reason: `${RESTARTED_DURING_TUNNEL}. ${then}` });
+    run.log.push({ at, level: 'error', message: 'the updater restarted in the middle of this run' });
+    await this.saveTunnelRun(run).catch(() => undefined);
+    return run;
+  }
+
+  /** Puts back (or resumes) a cut-off tunnel run under .updater/repair.lock. */
+  private async recoverTunnel(run: TunnelRun, found: TunnelSnapshot, resume: boolean): Promise<TunnelRun> {
+    const release = await this.tunnelLock();
+    try {
+      // Read again under the lock: install-tagave.sh disable-tunnel, run meanwhile, took it away.
+      const snap = await readTunnelSnapshot(this.opts.installDir);
+      if (snap?.runId !== found.runId) return await this.failCutOff(run, 'The tunnel was turned off with install-tagave.sh since.');
+      if (resume) {
+        const op = new TunnelOffOperation(this.tunnelDeps(), run, { deleteToken: snap.deleteToken });
+        this.tunnelOp = op;
+        return await op.resume(snap);
+      }
+      const op = new TunnelRecovery(this.tunnelDeps(), run, snap);
+      this.tunnelOp = op;
+      return await op.execute();
+    } finally {
+      await release().catch(() => undefined);
+    }
+  }
+
+  /**
+   * The lock for a recovery. A dead holder's lock goes stale after 90 s and
+   * RepairLock takes it over; one still held is a live process's (the
+   * installer's repair, whose app wait alone is 600 s), so the recovery waits
+   * for it however long it takes, with one warning after lockWaitMs.
+   */
+  private async tunnelLock(): Promise<Release> {
+    const warnAt = Date.now() + (this.opts.tunnel?.lockWaitMs ?? TUNNEL_LOCK_WAIT_MS);
+    const retryMs = this.opts.tunnel?.lockRetryMs ?? TUNNEL_LOCK_RETRY_MS;
+    let warned = false;
+    for (;;) {
+      const got = await this.lockParts('tunnel');
+      if (typeof got === 'function') return got;
+      if (!warned && Date.now() >= warnAt) {
+        warned = true;
+        this.warn(`.updater/repair.lock ${got === null ? 'cannot be written' : `is held (${got})`}: the cut-off tunnel run is put back once it is ${got === null ? 'there' : 'free'}`, {});
+      }
+      await new Promise<void>((resolve) => { setTimeout(resolve, retryMs).unref?.(); });
     }
   }
 
@@ -567,23 +739,37 @@ export class UpdaterService {
     const restarting = await this.selfReplace.refusal();
     if (restarting) return { ok: false, status: 409, error: restarting, selfReplace: this.selfReplace.current };
     if (this.active) return { ok: false, status: 409, error: 'an update is already running' };
+    if (this.tunnelActive) return this.claimedRefusal('tunnel');
     await this.refreshModuleRun();
     const elsewhere = !this.moduleActive && this.moduleRun?.status === 'running' && this.now().getTime() - Date.parse(this.moduleRun.startedAt) < 60 * 60_000;
     if (this.moduleActive || elsewhere) return this.claimedRefusal('module');
     if (await this.repairElsewhereOrHere()) return this.claimedRefusal('repair');
-    // A repair also takes the lock other processes see (the installer's
-    // one-off, or the service): held there, this one is refused, not failed.
+    // A repair, a module run and a tunnel run (R10) also take the lock other processes see
+    // (the installer's one-off, or the service): held there, this one is refused, not failed.
     let release: Release | null = null;
-    if (kind === 'repair') {
-      const got = await this.lockParts('repair');
-      if (got === 'repair') return this.claimedRefusal('repair');
-      if (got === 'heal') return { ok: false, status: 409, error: HEALING_ERROR };
+    if (kind !== 'update') {
+      const got = await this.lockParts(kind);
+      if (got === null) return { ok: false, status: 503, error: LOCK_UNWRITABLE };
+      if (typeof got !== 'function') return this.heldElsewhere(got);
       release = got;
+    } else {
+      // An update takes no lock, but writes the same .env as the installer's tunnel commands and its update.
+      const held = await this.lock?.heldBy();
+      if (held === 'tunnel' || held === 'update') return this.heldElsewhere(held);
+    }
+    const pending = await this.settleTunnel();
+    if (pending) {
+      await release?.();
+      return pending;
     }
     // No await from here on: the checks and the claim are one step. The
     // healer sets attempting() with no await after its busy() (moving())
     // read either, so of a start and a self-heal attempt exactly one goes.
+    // Runs that began during this claim's awaits (a tunnel recovery, an update, a module run) count too.
     const refused = this.claimed ? this.claimedRefusal(this.claimed)
+      : this.tunnelActive ? this.claimedRefusal('tunnel')
+      : this.active ? this.claimedRefusal('update')
+      : this.moduleActive ? this.claimedRefusal('module')
       : this.healer?.attempting() ? { ok: false as const, status: 409, error: HEALING_ERROR }
       : null;
     if (refused) {
@@ -598,20 +784,65 @@ export class UpdaterService {
 
   /**
    * Takes the cross-process lock (repair-lock.ts) for `holder`: its release,
-   * or who holds it now. Without a lock, or when it cannot be written here,
-   * a release that does nothing (the in-process checks still apply).
+   * or who holds it now. Without a lock, a release that does nothing (the
+   * in-process checks still apply). A lock that cannot be written: the same
+   * for a repair and a self-heal; null for a tunnel or module run, which
+   * never goes ahead without it.
    */
-  async lockParts(holder: LockHolder): Promise<Release | LockHolder> {
+  async lockParts(holder: 'repair' | 'heal'): Promise<Release | LockHolder>;
+  async lockParts(holder: LockHolder): Promise<Release | LockHolder | null>;
+  async lockParts(holder: LockHolder): Promise<Release | LockHolder | null> {
     if (!this.lock) return async () => undefined;
     const got = await this.lock.acquire(holder);
     if (got.ok) return got.release;
-    return got.holder ?? (async () => undefined);
+    if (got.holder) return got.holder;
+    return holder === 'tunnel' || holder === 'module' ? null : async () => undefined;
+  }
+
+  /** The refusal for what another process does: it names the kind of run, as the lock says no more. */
+  private heldElsewhere(holder: LockHolder): RefusedStart {
+    if (holder === 'repair' || holder === 'update') return this.claimedRefusal(holder);
+    const error = holder === 'heal' ? HEALING_ERROR : holder === 'tunnel' ? 'the tunnel is being changed' : 'a module is being turned on or off';
+    return { ok: false, status: 409, error };
+  }
+
+  /**
+   * Before any start, with no tunnel run active here: what the last one left
+   * on disk. Saved as running, with its snapshot: the updater died in it and
+   * puts the whole .env back when it starts (the installer's one-off does
+   * not), so nothing may change .env first, whatever its age. One that ended
+   * here but could not be saved is saved now. An ended run's leftovers go.
+   */
+  private async settleTunnel(): Promise<RefusedStart | null> {
+    // A recovery that began during this claim's awaits: claim() refuses for it.
+    if (this.tunnelActive) return null;
+    let run: TunnelRun | null;
+    try {
+      run = JSON.parse((await readText(this.tunnelPath)) ?? 'null') as TunnelRun | null;
+    } catch {
+      return null; /* an unreadable state file is ignored */
+    }
+    if (!run) return null;
+    if (run.status === 'running') {
+      if ((await readTunnelSnapshot(this.opts.installDir))?.runId !== run.id) return null;
+      const ended = this.tunnelRun;
+      if (ended?.id !== run.id || ended.status === 'running') return { ok: false, status: 409, error: TUNNEL_PENDING };
+      try {
+        await this.saveTunnelRun(ended);
+      } catch {
+        return { ok: false, status: 503, error: TUNNEL_UNSAVED };
+      }
+      run = ended;
+    }
+    await tidyEndedRun(this.opts.installDir, run);
+    return null;
   }
 
   private claimedRefusal(kind: Claim): RefusedStart {
     if (kind === 'update') return { ok: false, status: 409, error: 'an update is already running' };
     if (kind === 'repair' && this.checkingLayout && this.claimed === 'repair') return { ok: false, status: 409, error: LAYOUT_CHECKING };
     if (kind === 'repair') return { ok: false, status: 409, error: 'a repair is running' };
+    if (kind === 'tunnel') return { ok: false, status: 409, error: `the tunnel is being turned ${this.tunnelAction === 'disable' ? 'off' : 'on'}` };
     return { ok: false, status: 409, error: `${this.moduleRun?.moduleName ?? 'a module'} is being turned ${this.moduleRun?.action === 'disable' ? 'off' : 'on'}` };
   }
 
@@ -1169,8 +1400,99 @@ export class UpdaterService {
     );
     await this.saveModuleRun(run);
     this.partsChanged();
-    this.moduleActive = op.execute().finally(() => { this.moduleActive = null; this.runEnded(); });
+    // The claim's lock is this run's until its last write.
+    const release = this.claimRelease;
+    this.claimRelease = null;
+    this.moduleActive = op.execute().finally(async () => {
+      await release?.().catch(() => undefined);
+      this.moduleActive = null;
+      this.runEnded();
+    });
     return { ok: true, run };
+  }
+
+  // -- tunnel ----------------------------------------------------------------------
+
+  async tunnel(): Promise<UpdaterTunnel> {
+    return tunnelState(this.opts.installDir, this.tunnelRun);
+  }
+
+  private tunnelDeps(): TunnelBaseDeps {
+    const c = this.opts.config;
+    const t = this.opts.tunnel;
+    return {
+      installDir: this.opts.installDir,
+      docker: this.opts.docker,
+      app: this.opts.app,
+      config: { healthTimeoutMs: c.healthTimeoutMs, readyTimeoutMs: TUNNEL_WAIT_MS, reachTimeoutMs: TUNNEL_WAIT_MS, pollMs: c.pollMs, commandTimeoutMs: c.commandTimeoutMs, ...t?.config },
+      save: (r) => this.saveTunnelRun(r),
+      ...(this.opts.now ? { now: this.opts.now } : {}),
+      ...(t?.chown ? { chown: t.chown } : {}),
+    };
+  }
+
+  private async saveTunnelRun(run: TunnelRun): Promise<void> {
+    this.tunnelRun = run;
+    await mkdirKeepingOwner(join(this.opts.installDir, STATE_DIR), 0o700);
+    await writeFileAtomic(this.tunnelPath, `${JSON.stringify(run, null, 2)}\n`, false);
+  }
+
+  /** Turns the tunnel on (also: replaces its token, changes its address); the run goes on in the background. */
+  startTunnelOn(publicUrl: string, token: string | null, playerLocalOnly: boolean | null): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
+    return this.withClaim('tunnel', () => this.beginTunnel('enable', publicUrl, { token, playerLocalOnly, deleteToken: false }));
+  }
+
+  /** Turns the tunnel off, going back to `publicUrl`; the run waits at confirm for a sign-in there. */
+  startTunnelOff(publicUrl: string, deleteToken: boolean): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
+    return this.withClaim('tunnel', () => this.beginTunnel('disable', publicUrl, { token: null, playerLocalOnly: null, deleteToken }));
+  }
+
+  /** The owner signed in at the return address: the run, only while run `runId` waits at confirm. Throws when the sign-in cannot be saved. */
+  async confirmTunnel(runId: string): Promise<TunnelRun | null> {
+    const op = this.tunnelOp;
+    return op instanceof TunnelOffOperation && op.run.id === runId && (await op.confirm()) ? op.run : null;
+  }
+
+  private async beginTunnel(action: TunnelRun['action'], publicUrl: string, input: { token: string | null; playerLocalOnly: boolean | null; deleteToken: boolean }): Promise<{ ok: true; run: TunnelRun } | RefusedStart> {
+    this.tunnelAction = action;
+    // The claim's lock is this run's until it settles.
+    const release = this.claimRelease;
+    this.claimRelease = null;
+    let op: TunnelOperation | TunnelOffOperation;
+    let run: TunnelRun;
+    try {
+      run = newTunnelRun(randomUUID(), action, publicUrl, this.now());
+      if (action === 'enable') {
+        const current = await this.currentRelease();
+        if (!current.verified) {
+          await release?.();
+          return { ok: false, status: 422, error: `cloudflared comes only from the signed release that runs here, and ${current.problem}`, check: 'manifest' };
+        }
+        op = new TunnelOperation({ ...this.tunnelDeps(), release: current.verified, platform: await this.platform() }, run, { token: input.token, playerLocalOnly: input.playerLocalOnly });
+      } else {
+        op = new TunnelOffOperation(this.tunnelDeps(), run, { deleteToken: input.deleteToken });
+      }
+      await this.saveTunnelRun(run);
+    } catch (err) {
+      await release?.();
+      // The message never quotes the request (the token).
+      return { ok: false, status: 500, error: `the tunnel run could not start: ${(err as Error).message}` };
+    }
+    this.tunnelOp = op;
+    this.startTunnelActive(op.execute(), release);
+    return { ok: true, run };
+  }
+
+  /** `running` holds the run slot (and `release`'s lock) until it settles; then both go, the lock first. */
+  private startTunnelActive(running: Promise<TunnelRun>, release: Release | null): void {
+    this.partsChanged();
+    const active: Promise<TunnelRun> = running.finally(async () => {
+      await release?.().catch(() => undefined);
+      if (this.tunnelActive === active) this.tunnelActive = null;
+      this.tunnelOp = null;
+      this.runEnded();
+    });
+    this.tunnelActive = active;
   }
 
   private async save(run: UpdateRun): Promise<void> {
@@ -1322,6 +1644,7 @@ export class UpdaterService {
   async idle(): Promise<void> {
     await this.active?.catch(() => undefined);
     await this.moduleActive?.catch(() => undefined);
+    await this.tunnelActive?.catch(() => undefined);
     await this.resuming;
     await this.repairActive?.catch(() => undefined);
   }
@@ -1365,6 +1688,31 @@ export class UpdaterService {
       return result.ok ? send(202, { run: result.run }) : refused(result);
     }
     if (req.method === 'GET' && path === '/v1/modules') return send(200, await this.modules());
+    if (req.method === 'GET' && path === '/v1/tunnel') return send(200, await this.tunnel());
+    if (req.method === 'POST' && path === '/v1/tunnel/enable') {
+      const checked = tunnelEnableBody(json);
+      if (!checked.ok) return send(400, { error: checked.error, ...(checked.field ? { field: checked.field } : {}) });
+      const { publicUrl, token, playerLocalOnly } = checked.value;
+      const result = await this.startTunnelOn(publicUrl, token, playerLocalOnly);
+      return result.ok ? send(202, { run: result.run }) : refused(result);
+    }
+    if (req.method === 'POST' && path === '/v1/tunnel/disable') {
+      const checked = tunnelDisableBody(json);
+      if (!checked.ok) return send(400, { error: checked.error, ...(checked.field ? { field: checked.field } : {}) });
+      const result = await this.startTunnelOff(checked.value.publicUrl, checked.value.deleteToken);
+      return result.ok ? send(202, { run: result.run }) : refused(result);
+    }
+    if (req.method === 'POST' && path === '/v1/tunnel/confirm') {
+      const runId = text('runId');
+      if (!runId) return send(400, { error: 'runId is required' });
+      let run: TunnelRun | null;
+      try {
+        run = await this.confirmTunnel(runId);
+      } catch (err) {
+        return send(503, { error: `the sign-in could not be saved: ${(err as Error).message}` });
+      }
+      return run ? send(200, { run }) : send(409, { error: 'that run is not waiting for a sign-in' });
+    }
     if (req.method === 'POST' && path === '/v1/release') {
       const manifest = text('manifest');
       if (!manifest) return send(400, { error: 'manifest is required' });

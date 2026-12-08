@@ -17,6 +17,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /api/v1/auth/setup': 'public',
   'GET /api/v1/auth/setup-required': 'public',
   'GET /api/v1/health': 'public',
+  // Proof that a tunnel address reaches this install (routes/core/tunnelProof.ts): an HMAC of the caller's nonce, rate limited.
+  'GET /api/v1/tunnel/proof': 'public',
   'GET /api/v1/internal/updater/versions': 'public',
   'GET /api/v1/internal/updater/music': 'public',
   'POST /api/v1/internal/updater/music-heal': 'public',
@@ -388,6 +390,9 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /api/v1/updater': 'system.manage',
   'POST /api/v1/updater/update': 'system.manage',
   'POST /api/v1/updater/repair': 'system.manage',
+  // Settings › Remote access (routes/core/tunnel.ts): the tunnel, through the updater; enable, disable and confirm.
+  'GET /api/v1/tunnel': 'system.manage',
+  'POST /api/v1/tunnel/:action': 'system.manage',
   // users.manage: Owner: Settings › Users.
   'GET /api/v1/users': 'users.manage',
   'DELETE /api/v1/users/:userId': 'users.manage',

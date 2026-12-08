@@ -1,0 +1,267 @@
+/*
+ * Settings › Remote access: the status under the title, then SettingsGroups
+ * (In Cloudflare, In tagave, Tunnel). The numbered steps sit in the group's
+ * right column; on a phone the groups stack and Turn on goes full width.
+ */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) 0;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+}
+
+.statusAddress::before { content: '·'; margin: 0 0.5em; color: var(--ink-3); }
+.statusAddress { overflow-wrap: anywhere; min-width: 0; }
+
+.quiet { color: var(--ink-3); }
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- the numbered steps ---------- */
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.step {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  column-gap: var(--space-md);
+  align-items: start;
+}
+
+.num {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.stepTitle {
+  margin: 0;
+  font: var(--type-title);
+  color: var(--ink);
+  line-height: 2rem;
+}
+
+.stepText {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-relaxed);
+}
+
+/* Subdomain, Domain, Path, Service URL */
+.route {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  margin: var(--space-xs) 0 0;
+  font-size: var(--font-size-sm);
+}
+
+.route dt { color: var(--ink-3); }
+.route dd { margin: 0; min-width: 0; }
+
+.copyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--r-tight);
+  background: var(--wash);
+  color: var(--ink);
+  flex: none;
+  white-space: nowrap;
+}
+
+/* ---------- the form ---------- */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  max-width: 30rem;
+}
+
+/* a choice: its label, then Off | On */
+.choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  min-height: 44px;
+  min-width: 0;
+}
+
+.choiceLabel { color: var(--ink); font-size: var(--font-size-sm); font-weight: 500; }
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--line);
+}
+
+.kicker {
+  margin: 0 0 var(--space-xs);
+  color: var(--ink-3);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.changeList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.command { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; min-width: 0; }
+.command code {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.commands { display: flex; flex-direction: column; gap: var(--space-sm); padding: 10px 0; }
+
+/* ---------- on ---------- */
+
+.connection {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+  font-size: var(--font-size-sm);
+  text-align: right;
+}
+
+/* ---------- a run ---------- */
+
+.run { max-width: 40rem; }
+
+.next {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--line);
+}
+
+.nextText {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.nextRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.addressLink { max-width: 100%; text-decoration: none; }
+.addressLink > span { overflow-wrap: anywhere; }
+
+.left {
+  color: var(--ink-2);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  /* the number beside the step's title; what follows takes the whole width */
+  .step { grid-template-columns: 1.75rem minmax(0, 1fr); column-gap: var(--space-sm); row-gap: var(--space-sm); }
+  .stepBody { display: contents; }
+  .stepBody > * { grid-column: 1 / -1; }
+  .stepBody > .stepTitle { grid-column: 2; }
+  .num { width: 1.75rem; height: 1.75rem; font-size: var(--font-size-xs); }
+  .stepTitle { line-height: 1.75rem; }
+  .route { grid-template-columns: 5.75rem minmax(0, 1fr); column-gap: var(--space-sm); }
+  .form { max-width: none; }
+  /* the Service URL's Copy may wrap under it: the label stays level with the URL */
+  .route { align-items: start; }
+  .route dt { line-height: 1.75rem; }
+  .route dd { min-height: 1.75rem; display: flex; align-items: center; }
+  .primary { width: 100%; }
+  .actions > * { flex: 1 1 auto; }
+  .addressLink { width: 100%; }
+  .nextRow { width: 100%; }
+}

@@ -1,9 +1,16 @@
 /**
- * One repair or music self-heal at a time on an install, across processes.
+ * One repair, music self-heal, module run or tunnel run at a time on an
+ * install, across processes.
  * The updater service (Repair button, a held update's repair, the self-heal
- * timer) and the installer's one-off (cli.js repair) move the same parts;
+ * timer, module and tunnel runs) and the installer's one-off (cli.js repair,
+ * cli.js module) move the same parts and write the same .env;
  * each process already keeps its own runs apart (the service's claim, the
  * healer's queue), and this file keeps the processes apart.
+ *
+ * install-tagave.sh holds it too, as a tunnel run for enable-tunnel and
+ * disable-tunnel, and as 'update' for update (tunnel_lock there: the same body
+ * and staleness rules). An updater from before a holder's name existed takes
+ * it for a repair's and judges it by its file time, which each beat renews.
  *
  * .updater/repair.lock is created exclusively (O_EXCL) by whoever starts and
  * removed when it ends. The holder writes the time into it again every
@@ -12,18 +19,19 @@
  * link to it is read, and the path removed only when it still holds the file
  * that looked stale, so the path is never empty while another taker looks.
  *
- * A caller that finds the lock held is told who holds it ("repair" or
- * "heal") and does nothing: that is "already running", never a failure.
+ * A caller that finds the lock held is told who holds it (LockHolder) and
+ * does nothing: that is "already running", never a failure.
  */
 import { randomUUID } from 'node:crypto';
-import { link, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { link, open, readFile, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { mkdirKeepingOwner } from './safe-write.js';
 
 export const REPAIR_LOCK_FILE = '.updater/repair.lock';
 
-/** Who holds the lock: a repair (any trigger) or a self-heal attempt. */
-export type LockHolder = 'repair' | 'heal';
+/** Who holds the lock: a repair (any trigger), a self-heal attempt, a module run, a tunnel run or install-tagave.sh update. */
+export type LockHolder = 'repair' | 'heal' | 'module' | 'tunnel' | 'update';
+const HOLDERS: readonly unknown[] = ['repair', 'heal', 'module', 'tunnel', 'update'] satisfies LockHolder[];
 
 /** Ends a hold: removes the lock when it is still this one. Safe to call twice. */
 export type Release = () => Promise<void>;
@@ -45,6 +53,8 @@ export interface RepairLockOptions {
   staleMs?: number;
   /** How often a holder writes its time (default 20 s). */
   beatMs?: number;
+  /** Gives the open lock file its owner (tests). */
+  chown?: (file: FileHandle, uid: number, gid: number) => Promise<void>;
 }
 
 const isCode = (err: unknown, code: string) => (err as NodeJS.ErrnoException)?.code === code;
@@ -70,7 +80,7 @@ export class RepairLock {
       for (let attempt = 0; attempt < 2; attempt++) {
         const body: LockBody = { token: randomUUID(), holder, at: new Date(this.now()).toISOString() };
         try {
-          await writeFile(this.path, JSON.stringify(body), { flag: 'wx', mode: 0o600 });
+          await this.create(JSON.stringify(body));
           return { ok: true, release: this.hold(body) };
         } catch (err) {
           if (!isCode(err, 'EEXIST')) return { ok: false, holder: null };
@@ -89,6 +99,28 @@ export class RepairLock {
     return { ok: false, holder: null };
   }
 
+  /**
+   * The new lock file, owned like its folder so install-tagave.sh can read it
+   * without sudo. Through the open file, never by path: the folder's owner
+   * could swap the path for a link. Not allowed: the lock is taken all the same.
+   */
+  private async create(body: string): Promise<void> {
+    const fh = await open(this.path, 'wx', 0o600);
+    try {
+      await fh.writeFile(body);
+      const chown = this.opts.chown ?? ((f: FileHandle, uid: number, gid: number) => f.chown(uid, gid));
+      await stat(dirname(this.path)).then((folder) => chown(fh, folder.uid, folder.gid)).catch(() => undefined);
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /** Who holds the lock now, without taking it; null when nobody does (or it is stale). */
+  async heldBy(): Promise<LockHolder | null> {
+    const seen = await this.read(this.path);
+    return seen === 'missing' || (await this.stale(seen)) ? null : seen?.holder ?? 'repair';
+  }
+
   /** The lock's body; null when it cannot be read as one (half written, or not ours); 'missing' when there is none. */
   private async read(path: string): Promise<LockBody | null | 'missing'> {
     let text: string;
@@ -99,7 +131,7 @@ export class RepairLock {
     }
     try {
       const b = JSON.parse(text) as Partial<LockBody>;
-      return typeof b.token === 'string' && (b.holder === 'repair' || b.holder === 'heal') && typeof b.at === 'string' ? (b as LockBody) : null;
+      return typeof b.token === 'string' && HOLDERS.includes(b.holder) && typeof b.at === 'string' ? (b as LockBody) : null;
     } catch {
       return null;
     }

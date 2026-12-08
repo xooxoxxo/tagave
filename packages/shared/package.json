@@ -19,16 +19,19 @@
     "./listening": "./dist/src/listening.js",
     "./env": "./dist/src/env.js",
     "./listen-links": "./dist/src/listenLinks.js",
-    "./mounts": "./dist/src/mounts.js"
+    "./mounts": "./dist/src/mounts.js",
+    "./tunnel": "./dist/src/tunnel.js"
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "zod": "^4.6.5"
   },
   "devDependencies": {
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.3"
   }
 }

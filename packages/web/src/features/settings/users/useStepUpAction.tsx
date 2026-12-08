@@ -26,7 +26,8 @@ export function isStepUpRequired(err: unknown): boolean {
   return e?.status === 403 && e.title === 'Step-up required';
 }
 
-export function useStepUpAction(): { run: <T>(action: string, fn: () => Promise<T>, signal?: AbortSignal) => Promise<T | undefined>; dialog: ReactNode } {
+/** `reprove`: the action needs a re-verification in this session; a recent sign-in is not enough (the login service's popup is waited for). */
+export function useStepUpAction({ reprove = false }: { reprove?: boolean } = {}): { run: <T>(action: string, fn: () => Promise<T>, signal?: AbortSignal) => Promise<T | undefined>; dialog: ReactNode } {
   const [pending, setPending] = useState<Pending | null>(null);
 
   const run = useCallback(async <T,>(action: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> => {
@@ -46,7 +47,7 @@ export function useStepUpAction(): { run: <T>(action: string, fn: () => Promise<
   }, []);
 
   const dialog = pending ? (
-    <StepUpDialog action={pending.action} methods={pending.methods} oidcName={pending.oidcName} onDone={pending.done} onCancel={pending.cancel} />
+    <StepUpDialog action={pending.action} methods={pending.methods} oidcName={pending.oidcName} reprove={reprove} onDone={pending.done} onCancel={pending.cancel} />
   ) : null;
   return { run, dialog };
 }

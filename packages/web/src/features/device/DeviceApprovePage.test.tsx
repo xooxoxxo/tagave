@@ -11,7 +11,7 @@ import { DeviceApprove, DeviceShell, type DeviceApproveProps } from './DeviceApp
 import { createDeviceApproval, deviceApi, type DeviceApi, type StepUpRun } from './useDeviceApproval';
 import { displayUserCode, normaliseUserCode, leaveDevicePage, rememberDeviceCode, rememberedDeviceCode } from './deviceCode';
 import { authRedirect } from '../../app/shell/authRedirect';
-import { rememberConsentRequest, signInTarget } from '../onboarding/connectReturn';
+import { expectOidcReturn, rememberConsentRequest, signInTarget } from '../onboarding/connectReturn';
 
 const ACCOUNT = 'deniz@example.com';
 const STEP_UP = { status: 403, type: 'about:blank', title: 'Step-up required', detail: 'Confirm it is you.' };
@@ -52,6 +52,12 @@ function fakeRun(confirm: boolean) {
     }
   };
   return { run, opened };
+}
+
+/** The router's location for a page. */
+function at(pathname: string, search: object) {
+  const query = new URLSearchParams(search as Record<string, string>).toString();
+  return { pathname, search, href: query ? `${pathname}?${query}` : pathname };
 }
 
 function flow(answers: Parameters<typeof fakeApi>[0], opts: { confirm?: boolean; framed?: boolean } = {}) {
@@ -98,10 +104,10 @@ describe('the code', () => {
 
 describe('signed out', () => {
   it('goes to /login, remembers the code, and comes back to /device after sign-in (full router)', async () => {
-    const out = authRedirect({ pathname: '/device', search: { user_code: 'wdjb-mjht' } }, { signedIn: false, signedOut: true });
+    const out = authRedirect(at('/device', { user_code: 'wdjb-mjht' }), { signedIn: false, signedOut: true });
     expect(out).toEqual({ to: '/login' });
     // password, 2FA and passkey sign-ins all finish through signInTarget (afterSignIn)
-    const back = authRedirect({ pathname: '/login', search: {} }, { signedIn: true, signedOut: false });
+    const back = authRedirect(at('/login', {}), { signedIn: true, signedOut: false });
     expect(back).toEqual({ to: '/device', search: { user_code: 'WDJB-MJHT' } });
     expect(signInTarget()).toEqual(back);
 
@@ -130,11 +136,12 @@ describe('signed out', () => {
   it('the latest of /device and a consent page is where sign-in goes', () => {
     const request = `mcq_${'a'.repeat(43)}`;
     const out = { signedIn: false, signedOut: true };
-    authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, out);
-    authRedirect({ pathname: '/connect/consent', search: { request } }, out);
+    authRedirect(at('/device', { user_code: 'WDJBMJHT' }), out);
+    authRedirect(at('/connect/consent', { request }), out);
     expect(signInTarget()).toEqual({ to: '/connect/consent', search: { request } });
-    expect(authRedirect({ pathname: '/', search: {} }, { signedIn: true, signedOut: false, firstLoad: true })).toBeNull();
-    authRedirect({ pathname: '/device', search: {} }, out);
+    expectOidcReturn();
+    expect(authRedirect(at('/', {}), { signedIn: true, signedOut: false })).toEqual(signInTarget());
+    authRedirect(at('/device', {}), out);
     expect(signInTarget()).toEqual({ to: '/device', search: {} });
     // the abandoned one does not come back once this one is done
     rememberConsentRequest('not a request');
@@ -143,7 +150,7 @@ describe('signed out', () => {
 
   it('the session ends on a typed code: sign-in comes back to that code, not the address\'s', async () => {
     const lapse = (search: object) => {
-      authRedirect({ pathname: '/device', search }, { signedIn: false, signedOut: true });
+      authRedirect(at('/device', search), { signedIn: false, signedOut: true });
       return signInTarget();
     };
     const { c } = flow({ claim: [claimed()], approve: [{ status: 401 }] });
@@ -160,14 +167,15 @@ describe('signed out', () => {
     expect(lapse({ user_code: 'ABCDEFGH' })).toEqual({ to: '/device', search: { user_code: 'ABCD-EFGH' } });
   });
 
-  it('a login-service (OIDC) sign-in lands on Home first: the first load there goes on to /device', () => {
-    authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, { signedIn: false, signedOut: true });
-    expect(authRedirect({ pathname: '/', search: {} }, { signedIn: true, signedOut: false, firstLoad: true })).toEqual({
+  it('a login-service (OIDC) sign-in lands on Home first: that goes on to /device, once', () => {
+    authRedirect(at('/device', { user_code: 'WDJBMJHT' }), { signedIn: false, signedOut: true });
+    expectOidcReturn();
+    expect(authRedirect(at('/', {}), { signedIn: true, signedOut: false })).toEqual({
       to: '/device',
       search: { user_code: 'WDJB-MJHT' },
     });
     // a later visit to Home inside the app stays there
-    expect(authRedirect({ pathname: '/', search: {} }, { signedIn: true, signedOut: false, firstLoad: false })).toBeNull();
+    expect(authRedirect(at('/', {}), { signedIn: true, signedOut: false })).toBeNull();
   });
 
   it('remembers the code for 10 minutes, and only a well-formed code', () => {
@@ -183,35 +191,37 @@ describe('signed out', () => {
 
   it('/device without a code: signing in comes back to the entry form, once', async () => {
     const signedIn = { signedIn: true, signedOut: false };
-    authRedirect({ pathname: '/device', search: {} }, { signedIn: false, signedOut: true });
-    expect(authRedirect({ pathname: '/login', search: {} }, signedIn)).toEqual({ to: '/device', search: {} });
-    expect(authRedirect({ pathname: '/', search: {} }, { ...signedIn, firstLoad: true })).toEqual({ to: '/device', search: {} });
+    authRedirect(at('/device', {}), { signedIn: false, signedOut: true });
+    expect(authRedirect(at('/login', {}), signedIn)).toEqual({ to: '/device', search: {} });
+    expectOidcReturn();
+    expect(authRedirect(at('/', {}), signedIn)).toEqual({ to: '/device', search: {} });
     expect(signInTarget(Date.now() + 10 * 60 * 1000)).toEqual({ to: '/' });
-    authRedirect({ pathname: '/device', search: {} }, { signedIn: false, signedOut: true });
+    authRedirect(at('/device', {}), { signedIn: false, signedOut: true });
     const { c } = flow({});
     await c.start(undefined);
     expect(c.getState().step).toEqual({ step: 'enter', code: '' });
     expect(signInTarget()).toEqual({ to: '/' });
     // never from inside a frame
-    authRedirect({ pathname: '/device', search: {} }, { signedIn: false, signedOut: true, framed: true });
+    authRedirect(at('/device', {}), { signedIn: false, signedOut: true, framed: true });
     expect(signInTarget()).toEqual({ to: '/' });
   });
 
   it('the remembered code is used once: back on /device signed in, it is forgotten', async () => {
-    authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, { signedIn: false, signedOut: true });
+    authRedirect(at('/device', { user_code: 'WDJBMJHT' }), { signedIn: false, signedOut: true });
     expect(rememberedDeviceCode()).toBe('WDJBMJHT');
     // App sends the signed-in person back; the page starts on the code in the address
     const { c } = flow({ claim: [{ user_code: 'WDJBMJHT', status: 'pending' }] });
     await c.start('WDJBMJHT');
     expect(rememberedDeviceCode()).toBeNull();
-    // whatever the claim said (here: someone else's code), a fresh load of Home stays there
-    expect(authRedirect({ pathname: '/', search: {} }, { signedIn: true, signedOut: false, firstLoad: true })).toBeNull();
+    // whatever the claim said (here: someone else's code), a login-service sign-in stays on Home
+    expectOidcReturn();
+    expect(authRedirect(at('/', {}), { signedIn: true, signedOut: false })).toBeNull();
     // and a later sign-in goes to the normal target
-    expect(authRedirect({ pathname: '/login', search: {} }, { signedIn: true, signedOut: false })).toEqual({ to: '/' });
+    expect(authRedirect(at('/login', {}), { signedIn: true, signedOut: false })).toEqual({ to: '/' });
   });
 
   it('inside a frame, a signed-out /device remembers nothing, and the framed page forgets nothing', async () => {
-    expect(authRedirect({ pathname: '/device', search: { user_code: 'WDJBMJHT' } }, { signedIn: false, signedOut: true, framed: true })).toEqual({ to: '/login' });
+    expect(authRedirect(at('/device', { user_code: 'WDJBMJHT' }), { signedIn: false, signedOut: true, framed: true })).toEqual({ to: '/login' });
     expect(rememberedDeviceCode()).toBeNull();
     rememberDeviceCode('WDJBMJHT');
     const { c } = flow({ claim: [claimed()] }, { framed: true });

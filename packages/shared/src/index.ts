@@ -654,3 +654,4 @@ export * from './collection.js';
 
 // Pocket index (Track 4 PR 4B): offline library buckets for the phone
 export * from './pocketIndex.js';
+export * from './tunnel.js';

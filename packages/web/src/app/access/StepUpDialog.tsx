@@ -1,6 +1,7 @@
 /**
  * "Confirm it is you": the re-verification a sensitive action asks for when
- * the last sign-in is older than five minutes. It offers the strongest
+ * the last sign-in is older than five minutes, or, with `reprove` (the
+ * tunnel), when there was no re-verification in that time. It offers the strongest
  * method the account has first (passkey or security key, then the
  * authenticator app; the password only for an account with neither) and
  * lets the owner switch between the ones they have at any time.
@@ -29,11 +30,13 @@ export interface StepUpDialogProps {
   methods: StepUpMethod[];
   /** The login service's name, for the `oidc` method. */
   oidcName?: string | null | undefined;
+  /** A recent sign-in is not enough: the text does not blame an old one, and the login service's re-verification itself is waited for. */
+  reprove?: boolean;
   onDone: () => void;
   onCancel: () => void;
 }
 
-export function StepUpDialog({ action, methods, oidcName, onDone, onCancel }: StepUpDialogProps) {
+export function StepUpDialog({ action, methods, oidcName, reprove = false, onDone, onCancel }: StepUpDialogProps) {
   const service = oidcName || 'your login service';
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -91,7 +94,7 @@ export function StepUpDialog({ action, methods, oidcName, onDone, onCancel }: St
       : undefined;
     try {
       if (method === 'passkey') await stepUpWithPasskey(ctrl.signal);
-      else if (method === 'oidc') await stepUpWithOidc(ctrl.signal);
+      else if (method === 'oidc') await stepUpWithOidc(ctrl.signal, reprove);
       else if (method === 'totp') await stepUpWithTotp(value, ctrl.signal);
       else await stepUpWithPassword(value, ctrl.signal);
       if (pending.current !== ctrl) return;
@@ -121,11 +124,11 @@ export function StepUpDialog({ action, methods, oidcName, onDone, onCancel }: St
       <form className={styles.panel} onSubmit={submit}>
         <h2 id={titleId} className={styles.title}>Confirm it is you</h2>
         <p className={styles.message}>
-          {action} needs a fresh confirmation: your last sign-in was more than five minutes ago.
+          {action} needs a fresh confirmation{reprove ? '.' : ': your last sign-in was more than five minutes ago.'}
         </p>
         {!method && (
           <p className={styles.error} role="alert">
-            This account has no way to confirm here. Sign out and sign in again, then start the update within five minutes.
+            This account has no way to confirm here.{!reprove && ' Sign out and sign in again, then retry within five minutes.'}
           </p>
         )}
         {method === 'passkey' && (

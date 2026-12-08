@@ -3,7 +3,7 @@
  * objects on one install folder stand for two processes (the updater service
  * and the installer's one-off cli.js repair).
  */
-import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -126,6 +126,28 @@ describe('repair.lock', () => {
     await writeFile(join(dir, REPAIR_LOCK_FILE), '');
     const real = new RepairLock({ installDir: dir });
     expect(await real.acquire('heal')).toEqual({ ok: false, holder: 'repair' });
+  });
+
+  it("a new lock gets its folder's owner through the open file, mode 600; a refused chown does not stop it", async () => {
+    const path = join(dir, REPAIR_LOCK_FILE);
+    const given: Array<[number, number, number]> = [];
+    const chown = async (fh: FileHandle, uid: number, gid: number) => { given.push([(await fh.stat()).ino, uid, gid]); };
+    const a = await new RepairLock({ installDir: dir, chown }).acquire('tunnel');
+    expect(a.ok).toBe(true);
+    const [folder, file] = [await stat(join(dir, '.updater')), await stat(path)];
+    expect(given).toEqual([[file.ino, folder.uid, folder.gid]]);
+    expect(file.mode & 0o777).toBe(0o600);
+    // somebody else's lock is left as it is
+    expect(await new RepairLock({ installDir: dir, chown }).acquire('heal')).toEqual({ ok: false, holder: 'tunnel' });
+    expect(given).toHaveLength(1);
+    if (a.ok) await a.release();
+
+    const refused = async () => { throw Object.assign(new Error('chown'), { code: 'EPERM' }); };
+    const b = await new RepairLock({ installDir: dir, chown: refused }).acquire('tunnel');
+    expect(b.ok).toBe(true);
+    expect(await onDisk()).toMatchObject({ holder: 'tunnel' });
+    if (b.ok) await b.release();
+    expect(await exists()).toBe(false);
   });
 
   it('a folder that cannot be written: not taken, and nobody is named', async () => {

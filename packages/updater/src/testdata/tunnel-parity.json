@@ -1,0 +1,68 @@
+{
+  "source": "scripts/test-installer.sh: install-tagave.sh enable-tunnel --yes --no-start --public-url https://music.example.com on a role-all install opened at https://nas.tail.ts.net, as uid:gid 4321:4321",
+  "before": {
+    "COMPOSE_PROFILES": "app,files",
+    "PUBLIC_URL": "https://nas.tail.ts.net",
+    "ALLOWED_ORIGINS": "http://localhost:3100",
+    "ALLOW_INSECURE_HTTP": "true"
+  },
+  "input": { "publicUrl": "https://music.example.com", "tunnelUser": "4321:4321", "playerLocalOnly": true },
+  "after": {
+    "COMPOSE_PROFILES": "app,files,tunnel",
+    "PUBLIC_URL": "https://music.example.com",
+    "ALLOWED_ORIGINS": "http://localhost:3100,https://nas.tail.ts.net",
+    "TAGAVE_TUNNEL_URL": "http://tunnel:2000",
+    "TAGAVE_TUNNEL_USER": "4321:4321",
+    "TAGAVE_PLAYER_BIND": "127.0.0.1",
+    "ALLOW_INSECURE_HTTP": "false"
+  },
+  "updaterOnly": { "TAGAVE_PRE_TUNNEL_URL": "https://nas.tail.ts.net" },
+  "casesSource": "read from install-tagave.sh enable-tunnel (merge_origins, --keep-player-port, the chown as root); checked by the updater's tests only",
+  "cases": [
+    {
+      "name": "a re-run with the player on loopback and --keep-player-port (playerLocalOnly false)",
+      "before": {
+        "COMPOSE_PROFILES": "app,files,player,tunnel",
+        "PUBLIC_URL": "https://music.example.com",
+        "ALLOWED_ORIGINS": "http://localhost:3100,https://nas.tail.ts.net",
+        "TAGAVE_TUNNEL_URL": "http://tunnel:2000",
+        "TAGAVE_TUNNEL_USER": "",
+        "TAGAVE_PLAYER_BIND": "127.0.0.1",
+        "ALLOW_INSECURE_HTTP": "false"
+      },
+      "input": { "publicUrl": "https://music.example.com", "tunnelUser": "", "playerLocalOnly": false },
+      "after": {
+        "COMPOSE_PROFILES": "app,files,player,tunnel",
+        "PUBLIC_URL": "https://music.example.com",
+        "ALLOWED_ORIGINS": "http://localhost:3100,https://nas.tail.ts.net",
+        "TAGAVE_TUNNEL_URL": "http://tunnel:2000",
+        "TAGAVE_TUNNEL_USER": "",
+        "TAGAVE_PLAYER_BIND": "",
+        "ALLOW_INSECURE_HTTP": "false"
+      },
+      "updaterOnly": { "TAGAVE_PRE_TUNNEL_URL": null }
+    },
+    {
+      "name": "a kept token file owned by a non-root user, on rootful Docker (enable-tunnel run as root)",
+      "before": {
+        "COMPOSE_PROFILES": "app,files",
+        "PUBLIC_URL": "http://192.168.1.10:3100",
+        "ALLOWED_ORIGINS": "http://192.168.1.10:3100,http://localhost:3100",
+        "TAGAVE_TUNNEL_USER": "4321:4321",
+        "ALLOW_INSECURE_HTTP": "true"
+      },
+      "input": { "publicUrl": "https://music.example.com", "tunnelUser": "", "playerLocalOnly": true },
+      "after": {
+        "COMPOSE_PROFILES": "app,files,tunnel",
+        "PUBLIC_URL": "https://music.example.com",
+        "ALLOWED_ORIGINS": "http://localhost:3100",
+        "TAGAVE_TUNNEL_URL": "http://tunnel:2000",
+        "TAGAVE_TUNNEL_USER": "",
+        "TAGAVE_PLAYER_BIND": "127.0.0.1",
+        "ALLOW_INSECURE_HTTP": "false"
+      },
+      "updaterOnly": { "TAGAVE_PRE_TUNNEL_URL": "http://192.168.1.10:3100" },
+      "keptToken": { "docker": "rootful", "owner": "4321:4321", "chown": [65532, 65532] }
+    }
+  ]
+}

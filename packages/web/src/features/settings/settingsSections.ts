@@ -6,7 +6,7 @@
  * - Server (role-gated via @tagave/shared permissions):
  *   Listener: none (no "Server" heading shown).
  *   Editor: Tag writing, Follow rules.
- *   Owner: Library, Tag writing, Follow rules, People, Modules, Backups,
+ *   Owner: Library, Tag writing, Follow rules, People, Modules, Remote access, Backups,
  *   Updates, Status (+ unlisted setup-checklist).
  *
  * Plain module (not the lazy SettingsPage chunk) so Layout and router can read it.
@@ -30,6 +30,7 @@ export const SERVER_SECTIONS: readonly ServerSection[] = [
   { value: 'follow-rules', label: 'Follow rules', permission: 'library.edit' },
   { value: 'people', label: 'People', permission: 'users.manage' },
   { value: 'modules', label: 'Modules', permission: 'system.manage' },
+  { value: 'remote-access', label: 'Remote access', permission: 'system.manage' },
   { value: 'backups', label: 'Backups', permission: 'system.manage' },
   { value: 'updates', label: 'Updates', permission: 'system.manage' },
   { value: 'status', label: 'Status', permission: 'system.manage' },
