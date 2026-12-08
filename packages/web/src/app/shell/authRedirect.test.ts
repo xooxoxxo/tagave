@@ -14,7 +14,7 @@ const PAGE = '/settings/remote-access';
 /** A tab: the app loaded at `at`, its shell effect run until it stays put. */
 async function load(at: string) {
   const root = createRootRoute();
-  const paths = ['/', '/login', '/login/2fa', '/setup', '/onboarding', '/connect/consent', '/device', '/invite/$token', '/albums', PAGE];
+  const paths = ['/', '/login', '/login/2fa', '/setup', '/onboarding', '/connect/consent', '/device', '/invite/$token', '/albums', PAGE, '$'];
   const router = createRouter({
     routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))),
     history: createMemoryHistory({ initialEntries: [at] }),
@@ -105,7 +105,7 @@ describe('authRedirect', () => {
   }
 
   it('inside a frame a /device code is not carried through any sign-in', async () => {
-    for (const page of ['/device?user_code=WDJB-MJHT', '/device/?user_code=WDJB-MJHT', '/%64evice?user_code=WDJB-MJHT']) {
+    for (const page of ['/device?user_code=WDJB-MJHT', '/device/?user_code=WDJB-MJHT', '/%64evice?user_code=WDJB-MJHT', '/device/$?user_code=WDJB-MJHT', '/device/%24/x?user_code=WDJB-MJHT']) {
       const tab = await load(page);
       expect(await tab.shell(false, null, true), page).toBe('/login');
       await tab.signIn();

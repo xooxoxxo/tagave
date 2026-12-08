@@ -93,6 +93,11 @@ describe('consent sign-in return', () => {
       expect(signInTarget(1)).toEqual({ to: '/connect/consent', search: { request: ID } });
     });
 
+    it('a path the router reads as a template, the sign-in pages in any case, /logout, and one that resolves to another host: not kept', () => {
+      for (const p of ['/device/$', '/login/$', '/albums/$/x', '/albums/%24', '/albums/{-$x}', '/LOGIN', '/Setup/', '/logout', '/.//evil.example']) expect(safeReturnPath(p), p).toBeNull();
+      expect(safeReturnPath('/albums?q=$')).toBe('/albums?q=$');
+    });
+
     it('/device is never kept as a path, however it is spelled; in a frame nothing of it is kept', () => {
       for (const p of ['/device', '/device/', '//device', '/%64evice', '/x/../device']) expect(safeReturnPath(`${p}?user_code=WDJB-MJHT`), p).toBeNull();
       for (const p of ['/device', '/device/', '/%64evice']) {

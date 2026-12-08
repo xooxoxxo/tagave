@@ -53,7 +53,7 @@ export function forgetConsentRequest(): void {
 
 const PATH_KEY = 'tagave-return-path';
 /** Pages a sign-in never comes back to by their path: /device and the consent page have their own way back. */
-const NOT_A_RETURN = new Set(['/', '/login', '/login/2fa', '/setup', '/connect/consent', '/device']);
+const NOT_A_RETURN = new Set(['/', '/login', '/login/2fa', '/setup', '/connect/consent', '/device', '/logout']);
 
 /** The page a path opens: the router decodes it and ignores extra slashes ("/%64evice/" is /device). */
 function pageOf(pathname: string): string {
@@ -63,7 +63,8 @@ function pageOf(pathname: string): string {
 /**
  * `raw` as a path on this origin ("/settings/remote-access?x=1"), or null:
  * never an absolute or protocol-relative address, a backslash, a control
- * character or anything that resolves to another origin (no open redirect).
+ * character or anything that resolves to another origin (no open redirect),
+ * nor a page a sign-in must not come back to, however it is spelled.
  */
 export function safeReturnPath(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 1024 || !raw.startsWith('/') || raw.startsWith('//')) return null;
@@ -71,7 +72,9 @@ export function safeReturnPath(raw: unknown): string | null {
   const base = 'http://tagave.invalid';
   try {
     const u = new URL(raw, base);
-    if (u.origin !== base || NOT_A_RETURN.has(pageOf(u.pathname))) return null;
+    const page = pageOf(u.pathname);
+    // "$": the router reads a target as a route template and drops such a part ("/device/$" opens /device)
+    if (u.origin !== base || u.pathname.startsWith('//') || page.includes('$') || NOT_A_RETURN.has(page.toLowerCase())) return null;
     return `${u.pathname}${u.search}${u.hash}`;
   } catch {
     return null;
