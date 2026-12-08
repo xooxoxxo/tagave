@@ -23,7 +23,9 @@ pub(crate) fn body(err: &ApiError) -> ErrorBody {
 /// The connection to the server is no use until something changes.
 pub(crate) fn is_final(err: &ApiError) -> bool {
     match err {
-        ApiError::Http(status, _) => matches!(status, 401 | 403 | 404),
+        // a proxy's: asking again and again can get an address banned
+        ApiError::Http(401, _) => true,
+        ApiError::Http(403 | 404, detail) => !detail.is_empty(),
         ApiError::Unauthorized
         | ApiError::NoPlayer
         | ApiError::AccessLogin
@@ -31,6 +33,17 @@ pub(crate) fn is_final(err: &ApiError) -> bool {
         | ApiError::Redirect
         | ApiError::ServerTooOld
         | ApiError::BadCredentials => true,
+        _ => false,
+    }
+}
+
+/// The server or the network is away for now. A 403 or 404 without tagave's
+/// own words is a proxy that cannot reach it.
+pub(crate) fn is_away(err: &ApiError) -> bool {
+    match err {
+        ApiError::Connect(_) | ApiError::Net(_) | ApiError::PlayerServer(_) => true,
+        ApiError::Http(403 | 404, detail) => detail.is_empty(),
+        ApiError::Http(status, _) => matches!(status, 408 | 429 | 500..),
         _ => false,
     }
 }

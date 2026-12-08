@@ -28,13 +28,20 @@ impl Player {
             Ask::Toggle(_) => before.is_some(),
             _ => false,
         };
+        // these start a track even when it is the one that plays
+        let starts = matches!(ask, Ask::Jump(_) | Ask::Next | Ask::Previous);
         let answer = self.ask(ask);
         if quiet && self.shared.is_handed() {
             self.shared.hold_back();
             return Ok(None);
         }
         let now = playing(self);
-        if answer.is_ok() && now.is_some() && now != before {
+        if answer.is_ok() && now.is_some() && (starts || now != before) {
+            // another device may have played unnoticed while this one was
+            // paused, and a handoff has changed the server's queue
+            if before.is_none() || self.shared.is_handed() {
+                self.own(true);
+            }
             self.pressed();
         }
         answer
@@ -99,6 +106,11 @@ impl Player {
                 }
                 self.turn = turn;
                 self.emptied = turn;
+            }
+            Ask::HoldBack => {
+                if self.shared.is_handed() {
+                    self.shared.hold_back();
+                }
             }
             Ask::GiveUp(presses) => self.give_up(presses),
             Ask::Sent(device, action) => self.sent(&device, action),

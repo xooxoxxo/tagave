@@ -151,3 +151,16 @@ async fn a_signed_out_terminal_hears_it() {
     assert_eq!(events.next().await, Err(ApiError::Unauthorized));
     assert_eq!(*seen.lock().unwrap(), [1]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_can_be_hurried() {
+    let away = || Err(ApiError::Net("refused".into()));
+    let then = vec![away(), away(), away(), connection(&[HELLO], true)];
+    let (mut events, seen) = reader(connection(&[], false), then);
+    // the fourth try would come at 15 s
+    let early = tokio::time::timeout(Duration::from_secs(8), events.next()).await;
+    assert!(early.is_err());
+    events.hurry();
+    assert_eq!(events.next().await, Ok(PlayerEvent::Hello));
+    assert_eq!(*seen.lock().unwrap(), [1, 3, 7, 8]);
+}

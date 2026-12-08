@@ -209,6 +209,13 @@ impl Fake {
             .layer(middleware::from_fn_with_state(self.clone(), gate))
             .with_state(self.clone());
         let app = Router::new().nest("/api/v1", api);
+        let fake = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                fake.world().presence.tell_due();
+            }
+        });
         let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         let address = listener.local_addr().unwrap();
         let serving = tokio::spawn(async move {
@@ -217,6 +224,30 @@ impl Fake {
         });
         (address, serving)
     }
+}
+
+/// `Date.toISOString`, for a time in 2026 or later.
+fn iso(ms: i64) -> String {
+    let (mut days, ms) = (ms / 86_400_000, ms % 86_400_000);
+    let mut year = 1970;
+    let leap = |year: i64| i64::from(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    while days >= 365 + leap(year) {
+        days -= 365 + leap(year);
+        year += 1;
+    }
+    let lengths = [31, 28 + leap(year), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut month = 0;
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    let (h, m, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
+    format!(
+        "{year:04}-{:02}-{:02}T{h:02}:{m:02}:{s:02}.{:03}Z",
+        month + 1,
+        days + 1,
+        ms % 1000
+    )
 }
 
 /// middleware/errorHandler.ts, `ApiError.toJSON`.
@@ -239,6 +270,13 @@ async fn gate(
         }
         if !path.contains("/player/stream/") {
             world.calls.push((path, peer.port()));
+        }
+        if let Some((_, route)) = request.uri().path().split_once("/me/player/") {
+            let tried = (format!("{} {route}", request.method()), Instant::now());
+            world.presence.tried.push(tried);
+        }
+        if let Some(status) = world.presence.proxy {
+            return presence::away(status);
         }
         if world.presence.away {
             drop(world);

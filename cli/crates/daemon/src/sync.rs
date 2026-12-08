@@ -4,23 +4,20 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tagave_api::{ApiError, QueueWrite};
 use tagave_proto::{ErrorBody, ErrorCode};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::device::{CALL, Devices};
-use crate::errors::{self, Verdict, is_final, verdict};
+use crate::device::Devices;
+use crate::errors::{self, is_away, is_final};
 use crate::player::{Added, Edit, Msg, News, NotDone, Plan, Wants};
 use crate::session::Session;
 
-/// The server looks every album of the queue up.
-const READ: Duration = Duration::from_secs(30);
 /// A handed-off queue that cannot be read is not waited for much longer than
 /// the device that sent it does.
-const HANDOFF_TRIES: u32 = 4;
+const HANDOFF_TRIES: u32 = 3;
 /// How often an edit is made again on a queue that keeps changing.
 const EDIT_TRIES: u32 = 4;
 
@@ -41,10 +38,10 @@ impl Job {
     }
 }
 
-/// A step that failed and is tried again.
-struct Again {
+/// The server was away at the last step.
+struct Away {
     step: Wants,
-    tries: u32,
+    /// When to try again.
     at: Instant,
     why: ErrorBody,
 }
@@ -56,40 +53,61 @@ impl Devices {
         session: &Arc<Session>,
         jobs: &mut mpsc::UnboundedReceiver<Job>,
     ) -> Result<Infallible, ApiError> {
-        let mut again: Option<Again> = None;
+        let mut ups = self.ups.subscribe();
+        let mut away: Option<Away> = None;
+        let mut tries = 0;
+        // of the same handoff
+        let mut reads = 0;
         let mut save_at: Option<Instant> = None;
         loop {
             let Some(wants) = self.player.get(Msg::Wants).await else {
                 return std::future::pending().await;
             };
             let now = Instant::now();
-            again = again.filter(|again| again.step == wants);
-            let due = match (&again, wants) {
-                (Some(again), _) => Some(again.at),
-                (None, Wants::Nothing) => None,
-                (None, Wants::Save) => Some(*save_at.get_or_insert(now + self.tuning.save)),
-                (None, _) => Some(now),
-            };
             if wants != Wants::Save {
                 save_at = None;
             }
+            let due = match (&away, wants) {
+                (_, Wants::Nothing) => {
+                    away = None;
+                    None
+                }
+                // a new play or handoff does not wait for an old failure
+                (Some(away), Wants::Claim(_) | Wants::TakeOver(_)) if away.step != wants => {
+                    Some(now)
+                }
+                (Some(away), _) => Some(away.at),
+                (None, Wants::Save) => Some(*save_at.get_or_insert(now + self.tuning.save)),
+                (None, _) => Some(now),
+            };
             if due.is_some_and(|due| due <= now) {
                 save_at = None;
-                let tries = again.as_ref().map_or(0, |again| again.tries);
-                again = match self.step(session, wants, tries).await {
-                    Ok(()) => None,
+                if away.as_ref().is_none_or(|away| away.step != wants) {
+                    reads = 0;
+                }
+                reads += 1;
+                ups.mark_unchanged();
+                match self.step(session, wants, reads).await {
+                    // dropped or given up: that says nothing about the server
+                    Ok(false) => {}
+                    Ok(true) => {
+                        if away.take().is_some() {
+                            self.back();
+                        }
+                        // the claim it is for may fail again
+                        if !matches!(wants, Wants::Check(_)) {
+                            tries = 0;
+                        }
+                    }
                     Err(err) if is_final(&err) => return Err(err),
                     Err(err) => {
-                        let mut tries = tries;
-                        let at = Instant::now() + self.tuning.wait(&mut tries);
-                        Some(Again {
+                        away = Some(Away {
                             step: wants,
-                            tries,
-                            at,
+                            at: Instant::now() + self.tuning.away(&mut tries),
                             why: errors::body(&err),
-                        })
+                        });
                     }
-                };
+                }
                 continue;
             }
             let later = async {
@@ -101,50 +119,85 @@ impl Devices {
             tokio::select! {
                 () = self.wakes.sync.notified() => {}
                 () = later => {}
-                Some(job) = jobs.recv() => match again.as_ref().filter(|a| a.step != Wants::Save) {
-                    // what is here is not what the server has
-                    Some(again) => job.refuse(again.why.clone()),
-                    None => self.run_job(session, job).await?,
-                },
+                _ = ups.changed() => {
+                    if let Some(away) = &mut away {
+                        away.at = Instant::now();
+                    }
+                }
+                Some(job) = jobs.recv() => {
+                    // what is here may not be what the server has
+                    match self.catch_up(session).await {
+                        Ok(()) => {
+                            // a save that failed goes on waiting
+                            if away.take_if(|away| away.step != Wants::Save).is_some() {
+                                self.back();
+                            }
+                            self.run_job(session, job).await?;
+                        }
+                        Err(err) => {
+                            let why = away.as_ref().map(|away| away.why.clone());
+                            job.refuse(why.unwrap_or_else(|| errors::body(&err)));
+                            if is_final(&err) {
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// An error is worth another try, or final.
-    async fn step(&self, session: &Arc<Session>, wants: Wants, tries: u32) -> Result<(), ApiError> {
+    /// True when the server answered. An error is worth another try, or final.
+    async fn step(
+        &self,
+        session: &Arc<Session>,
+        wants: Wants,
+        tries: u32,
+    ) -> Result<bool, ApiError> {
         match wants {
-            Wants::Claim => {
+            Wants::Claim(_) => {
                 let Some(Some((claim, write))) = self.player.get(Msg::ClaimWrite).await else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let written = self.put(session, &write).await;
                 let (answer, done) = self.outcome(written);
+                if answer.is_ok() {
+                    // it can come in place of the first read
+                    self.synced();
+                }
                 self.tell(session, News::Claimed(claim, answer));
-                done
+                done.map(|()| true)
             }
             Wants::Save => {
                 let Some(Some((moved, write))) = self.player.get(Msg::SaveWrite).await else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 match self.put(session, &write).await {
                     Err(ApiError::Conflict) => {
                         self.tell(session, News::Stale);
-                        Ok(())
+                        Ok(true)
                     }
                     written => {
                         let (answer, done) = self.outcome(written);
                         self.tell(session, News::Saved(moved, answer));
-                        done
+                        done.map(|()| true)
                     }
                 }
             }
-            Wants::TakeOver(_) | Wants::Read(_) => self.read(session, wants, tries).await,
-            Wants::Nothing => Ok(()),
+            Wants::Check(_) | Wants::TakeOver(_) | Wants::Read(_) => {
+                self.read(session, wants, tries).await
+            }
+            Wants::Nothing => Ok(false),
         }
     }
 
     /// Drops the read when something more urgent or newer comes.
-    async fn read(&self, session: &Arc<Session>, wants: Wants, tries: u32) -> Result<(), ApiError> {
+    async fn read(
+        &self,
+        session: &Arc<Session>,
+        wants: Wants,
+        tries: u32,
+    ) -> Result<bool, ApiError> {
         let newer = async {
             loop {
                 self.wakes.sync.notified().await;
@@ -154,8 +207,8 @@ impl Devices {
             }
         };
         let queue = tokio::select! {
-            queue = timeout(READ, session.api.queue()) => queue,
-            () = newer => return Ok(()),
+            queue = timeout(self.tuning.lookup, session.api.queue()) => queue,
+            () = newer => return Ok(false),
         };
         let queue = queue.unwrap_or_else(|_| Err(ApiError::Net("timed out".into())));
         match (wants, queue) {
@@ -163,13 +216,14 @@ impl Devices {
                 self.tell(session, News::TakeOver(n, Ok(Box::new(queue))));
             }
             (Wants::TakeOver(n), Err(err)) if !is_final(&err) => {
-                if verdict(&err) == Verdict::Retry && tries + 1 < HANDOFF_TRIES {
+                if is_away(&err) && tries < HANDOFF_TRIES {
                     return Err(err);
                 }
                 let why = errors::body(&err);
                 self.tell(session, News::TakeOver(n, Err(why)));
-                return Ok(());
+                return Ok(false);
             }
+            (Wants::Check(n), Ok(queue)) => self.tell(session, News::Checked(n, Box::new(queue))),
             (Wants::Read(n), Ok(queue)) => self.tell(session, News::Read(n, Box::new(queue))),
             (_, Ok(_)) => {}
             (_, Err(err)) => {
@@ -178,15 +232,20 @@ impl Devices {
                 return Err(err);
             }
         }
+        self.synced();
+        Ok(true)
+    }
+
+    /// The queue here is the server's.
+    fn synced(&self) {
         self.world.send_modify(|world| {
             world.synced = true;
             world.down = None;
         });
-        Ok(())
     }
 
     async fn put(&self, session: &Session, write: &QueueWrite) -> Result<u64, ApiError> {
-        match timeout(CALL, session.api.put_queue(write)).await {
+        match timeout(self.tuning.call, session.api.put_queue(write)).await {
             Ok(written) => Ok(written?.revision),
             Err(_) => Err(ApiError::Net("timed out".into())),
         }
@@ -199,9 +258,7 @@ impl Devices {
     ) -> (Result<u64, NotDone>, Result<(), ApiError>) {
         match written {
             Ok(revision) => (Ok(revision), Ok(())),
-            Err(err) if is_final(&err) || verdict(&err) == Verdict::Retry => {
-                (Err(NotDone::Later), Err(err))
-            }
+            Err(err) if is_final(&err) || is_away(&err) => (Err(NotDone::Later), Err(err)),
             Err(err) => {
                 let why = errors::body(&err);
                 self.hub.error(why);
@@ -233,8 +290,8 @@ impl Devices {
             Job::Settle(save, reply) => {
                 let saved = match save {
                     true => match self.step(session, Wants::Save, 0).await {
-                        Ok(()) => self.catch_up(session).await,
-                        failed => failed,
+                        Ok(_) => self.catch_up(session).await,
+                        Err(err) => Err(err),
                     },
                     false => Ok(()),
                 };
@@ -251,8 +308,9 @@ impl Devices {
 
     /// Does what is more urgent than a save.
     async fn catch_up(&self, session: &Arc<Session>) -> Result<(), ApiError> {
-        while let Some(wants @ (Wants::Claim | Wants::TakeOver(_) | Wants::Read(_))) =
-            self.player.get(Msg::Wants).await
+        while let Some(
+            wants @ (Wants::Claim(_) | Wants::Check(_) | Wants::TakeOver(_) | Wants::Read(_)),
+        ) = self.player.get(Msg::Wants).await
         {
             self.step(session, wants, HANDOFF_TRIES).await?;
         }
@@ -262,7 +320,7 @@ impl Devices {
     async fn edit(
         &self,
         session: &Arc<Session>,
-        edit: Edit,
+        mut edit: Edit,
     ) -> Result<Result<Option<Added>, ErrorBody>, ApiError> {
         for _ in 0..EDIT_TRIES {
             let plan = self.player.get(|reply| Msg::Plan(edit.clone(), reply));
@@ -270,19 +328,22 @@ impl Devices {
                 None => break,
                 Some(Err(why)) => return Ok(Err(why)),
                 Some(Ok(Plan::Done(added))) => return Ok(Ok(added)),
-                Some(Ok(Plan::Delete(edit, over))) => {
-                    let deleted = timeout(CALL, session.api.clear_queue()).await;
+                Some(Ok(Plan::Delete(change))) => {
+                    let deleted = timeout(self.tuning.call, session.api.clear_queue()).await;
                     deleted.unwrap_or_else(|_| Err(ApiError::Net("timed out".into())))?;
-                    Ok((edit, over, 0, None))
+                    Ok((change, 0, None))
                 }
-                Some(Ok(Plan::Write(edit, write, over, added))) => {
+                Some(Ok(Plan::Write(again, write, change, added))) => {
+                    edit = again;
                     let written = self.put(session, &write).await;
-                    written.map(|revision| (edit, over, revision, added))
+                    written.map(|revision| (change, revision, added))
                 }
             };
             match written {
-                Ok((edit, over, revision, added)) => {
-                    self.tell(session, News::Edited(edit, over, revision));
+                Ok((change, revision, added)) => {
+                    self.tell(session, News::Edited(change, revision));
+                    // the answer comes once it is done here too
+                    let _ = self.player.get(Msg::Wants).await;
                     return Ok(Ok(added));
                 }
                 Err(ApiError::Conflict) => {

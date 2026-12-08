@@ -56,6 +56,11 @@ impl SseStream {
     pub async fn next(&mut self) -> Result<PlayerEvent> {
         self.0.next().await
     }
+
+    /// The server answers again: a reconnect that waits is made now.
+    pub fn hurry(&mut self) {
+        self.0.hurry();
+    }
 }
 
 trait Chunks {
@@ -164,6 +169,12 @@ impl<S: Chunks> Reader<S> {
                     }
                 }
             }
+        }
+    }
+
+    fn hurry(&mut self) {
+        if let State::Waiting(until) = &mut self.state {
+            *until = Instant::now();
         }
     }
 

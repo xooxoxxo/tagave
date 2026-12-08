@@ -6,6 +6,8 @@
 mod fake;
 #[path = "suite/handoff.rs"]
 mod handoff;
+#[path = "suite/outage.rs"]
+mod outage;
 #[allow(dead_code)]
 mod rig;
 #[path = "suite/shared.rs"]
@@ -113,6 +115,61 @@ async fn queue(rig: &Rig) -> (String, u64) {
     });
     let items: Vec<_> = items.collect();
     (items.join(" "), queue["revision"].as_u64().unwrap())
+}
+
+/// A browser that does nothing, once this terminal knows it.
+async fn joins(rig: &Rig, device: &str) {
+    presence(rig).browser(device, None, false, 0);
+    listed(rig, device).await;
+}
+
+async fn listed(rig: &Rig, device: &str) {
+    for _ in 0..1000 {
+        let list = rig.ok("devices.list", json!({})).await;
+        if list.to_string().contains(device) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{device} is not listed");
+}
+
+async fn until_queue(rig: &Rig, wanted: &str) {
+    let mut now = String::new();
+    for _ in 0..1000 {
+        now = queue(rig).await.0;
+        if now == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{now}, not {wanted}");
+}
+
+/// Whose queue the server has, and the tracks in it.
+fn kept(rig: &Rig) -> String {
+    let queue = presence(rig).queue.clone().expect("a queue");
+    let n = |item: &Value| {
+        item["id"]
+            .as_str()
+            .unwrap()
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse()
+    };
+    let items: Vec<u32> = queue.items.iter().map(|item| n(item).unwrap()).collect();
+    format!("{} {items:?}", queue.device)
+}
+
+async fn until_kept(rig: &Rig, wanted: &str) {
+    for _ in 0..1000 {
+        if presence(rig).queue.is_some() && kept(rig) == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{}, not {wanted}", kept(rig));
 }
 
 async fn silent(rig: &Rig) -> bool {

@@ -19,8 +19,9 @@ use tagave_api::{
 use tagave_proto::{DeviceRef, ErrorBody, PlayState, Status, TrackReason, TrackView};
 
 use super::Player;
+use super::claim::{Claim, Known, Stage, ids};
 use super::decks::Voice;
-use super::edits::Edit;
+use super::edits::Change;
 use crate::queue::{Queue, view};
 use crate::report::MAX_MS;
 use crate::session::Session;
@@ -34,7 +35,9 @@ pub(super) const ANY: u64 = u64::MAX;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wants {
     /// Say that this device plays now.
-    Claim,
+    Claim(u64),
+    /// Read the queue, to see whether this claim still stands.
+    Check(u64),
     /// Read the queue for this handoff.
     TakeOver(u64),
     /// Read the queue. The number changes when a read under way is too old.
@@ -51,14 +54,18 @@ pub(crate) enum News {
     Read(u64, Box<QueueState>),
     /// For [`Wants::TakeOver`].
     TakeOver(u64, Result<Box<QueueState>, ErrorBody>),
+    /// For [`Wants::Check`].
+    Checked(u64, Box<QueueState>),
     /// The answer to [`Player::claim_write`]: the revision written.
     Claimed(u64, Result<u64, NotDone>),
     /// The answer to [`Player::save_write`].
     Saved(u64, Result<u64, NotDone>),
     /// A write was refused: the queue changed.
     Stale,
-    /// An edit was written, over the queue with this count of changes.
-    Edited(Edit, u64, u64),
+    /// An edit was written, as this revision.
+    Edited(Change, u64),
+    /// The connection was given up.
+    GivenUp,
 }
 
 pub(crate) enum NotDone {
@@ -78,6 +85,8 @@ pub(crate) struct Place {
     pub at: Option<(u32, u64)>,
     /// See [`Shared::presses`].
     pub presses: u64,
+    /// Another queue is on its way to this device.
+    pub handed: bool,
 }
 
 pub(super) struct Handoff {
@@ -93,10 +102,12 @@ pub(super) struct Shared {
     /// This device plays the queue, as far as it knows. Playing implies it.
     pub holds: bool,
     /// A play here that the server has not confirmed.
-    pub claim: Option<u64>,
+    pub claim: Option<Claim>,
     pub claims: u64,
     /// The server's revision of the copy here, 0 for none.
     pub revision: u64,
+    /// That revision's device and tracks.
+    pub known: Option<Known>,
     /// The revision of the last play here.
     pub played: u64,
     /// What another device wrote while a claim was on its way. The answer to
@@ -118,6 +129,9 @@ pub(super) struct Shared {
     pub presses: u64,
     pub devices: Vec<DeviceView>,
     pub active: Option<ActiveDevice>,
+    /// The other device's track that the queue was read for, and the revision
+    /// it was missing from: reading that again does not help.
+    missing: Option<(String, u64)>,
     /// When `devices` came, on the clock.
     pub heard: Duration,
     /// The track, index and device shown last, while another one plays.
@@ -247,6 +261,7 @@ impl Player {
                 .ok()
                 .map(|index| (index, position)),
             presses: self.shared.presses,
+            handed: self.shared.is_handed(),
         }
     }
 
@@ -288,7 +303,7 @@ impl Player {
     pub(super) fn wants(&self) -> Wants {
         let s = &self.shared;
         match (&s.claim, &s.handoff, s.read) {
-            (Some(_), ..) => Wants::Claim,
+            (Some(claim), ..) => claim.wants(),
             (_, Some(handoff), _) => Wants::TakeOver(handoff.n),
             (.., Some(_)) => Wants::Read(s.reads),
             _ if s.holds && s.moved != s.saved && !self.queue.is_empty() => Wants::Save,
@@ -308,14 +323,6 @@ impl Player {
             mode,
             revision: (mode != WriteMode::Play).then_some(self.shared.revision),
         }
-    }
-
-    pub(super) fn claim_write(&self) -> Option<(u64, QueueWrite)> {
-        let claim = self.shared.claim?;
-        Some((
-            claim,
-            self.write(&self.queue, self.index(), WriteMode::Play),
-        ))
     }
 
     /// `None` when there is nothing of this device's to save.
@@ -341,21 +348,6 @@ impl Player {
         }
     }
 
-    /// Music starts here: the queue is this device's. `new`: whatever the
-    /// server thinks.
-    pub(super) fn own(&mut self, new: bool) {
-        let s = &mut self.shared;
-        if new || !s.holds {
-            s.holds = true;
-            s.claims += 1;
-            s.claim = Some(s.claims);
-            // a read under way is from before it
-            s.read = None;
-            s.shown = None;
-            self.parts.wakes.sync.notify_one();
-        }
-    }
-
     /// Someone pressed play on this machine: that ends a handoff being read.
     pub(super) fn pressed(&mut self) {
         self.shared.presses += 1;
@@ -373,6 +365,7 @@ impl Player {
         }
         self.shared.let_go();
         self.rest();
+        self.parts.wakes.beat.notify_one();
     }
 
     pub(super) fn rest(&mut self) {
@@ -419,25 +412,34 @@ impl Player {
                 }
             }
             News::TakeOver(n, queue) => self.take_over(n, queue),
+            News::Checked(n, queue) => self.checked(n, *queue),
+            News::GivenUp => {
+                // music must not start long after it was sent here
+                self.shared.handoff = None;
+                self.shared.waiting.clear();
+            }
             News::Claimed(claim, answer) => self.claimed(claim, answer),
             News::Saved(moved, answer) => match answer {
                 Ok(revision) => {
                     // cleared or taken meanwhile: that came later
                     if self.shared.holds && self.shared.revision > 0 {
                         self.shared.reached(revision);
+                        self.note_known(self.me());
                     }
                     self.shared.saved = moved;
                 }
                 Err(NotDone::Later) => {}
                 Err(NotDone::No) => self.shared.saved = moved,
             },
-            News::Edited(edit, over, revision) => {
+            News::Edited(change, revision) => {
                 // also before a claim that waits: it would undo the edit
-                if self.queue.changes() == over {
+                if self.queue.changes() == change.over {
                     self.shared.reached(revision);
                     // a clear starts the revisions again
                     self.shared.played = self.shared.played.min(revision);
-                    self.edited(edit);
+                    self.edited(change.queue);
+                    let device = self.shared.known.take().map(|(device, _)| device);
+                    self.note_known(device.unwrap_or_else(|| self.me()));
                 }
             }
         }
@@ -448,13 +450,14 @@ impl Player {
         self.shared.devices = event.devices;
         self.shared.active = event.active;
         self.shared.heard = self.parts.clock.now();
-        self.follow_place();
+        self.follow_place(true);
         self.show(TrackReason::Other);
     }
 
     /// While another device has the queue, the place here is that device's. If
-    /// it goes away, this is where `play` goes on.
-    fn follow_place(&mut self) {
+    /// it goes away, this is where `play` goes on. `fresh`: its state is new, so
+    /// a track missing here is worth a read.
+    pub(super) fn follow_place(&mut self, fresh: bool) {
         let s = &self.shared;
         let Some(active) = s.active.as_ref().filter(|_| !s.holds) else {
             return;
@@ -476,8 +479,13 @@ impl Player {
                 });
                 self.rest();
             }
-            // not in the copy here
-            None if device.online => self.shared.read_after(ANY),
+            None if fresh && device.online => {
+                let missing = Some((track.local_track_id.clone(), self.shared.revision));
+                if self.shared.missing != missing {
+                    self.shared.missing = missing;
+                    self.shared.read_after(ANY);
+                }
+            }
             None => {}
         }
     }
@@ -486,19 +494,19 @@ impl Player {
     pub(super) fn show(&mut self, reason: TrackReason) {
         let Some(status) = self.remote_status() else {
             if self.shared.shown.take().is_some() {
-                self.track_changed(reason);
+                self.tell_track(reason);
             }
             return;
         };
         let track = status.track.as_ref().map(|track| track.id.clone());
         let now = (track, status.index, status.device.id);
         if self.shared.shown.as_ref() == Some(&now) {
-            self.changed();
+            self.tell_state();
         } else {
             let other = |shown: &(_, _, String)| shown.2 != now.2;
             let moved = self.shared.shown.as_ref().is_none_or(other);
             self.shared.shown = Some(now);
-            self.track_changed(if moved { TrackReason::Transfer } else { reason });
+            self.tell_track(if moved { TrackReason::Transfer } else { reason });
         }
     }
 
@@ -510,7 +518,12 @@ impl Player {
             s.revision = 0;
             s.played = 0;
             s.active = None;
+            s.known = None;
             s.meanwhile = None;
+            match &mut s.claim {
+                Some(claim) if claim.stage != Stage::Doubt => claim.cleared = true,
+                claim => *claim = None,
+            }
             s.read_after(ANY);
             return;
         };
@@ -522,9 +535,17 @@ impl Player {
                 revision,
             });
         }
-        if s.claim.is_some() {
-            if !mine {
-                s.meanwhile = Some(revision);
+        if let Some(claim) = &s.claim {
+            match event.mode {
+                // a save or an edit is no play
+                QueueChange::Play if mine => {
+                    s.meanwhile = s.meanwhile.filter(|other| *other > revision);
+                }
+                QueueChange::Play if claim.stage == Stage::Doubt => {
+                    self.taken_meanwhile(revision);
+                }
+                QueueChange::Play => s.meanwhile = Some(revision),
+                _ => {}
             }
             return;
         }
@@ -536,7 +557,7 @@ impl Player {
             let taken = event.mode == QueueChange::Play;
             if s.holds || (taken && s.handoff.is_some()) {
                 self.lose();
-                self.follow_place();
+                self.follow_place(false);
                 self.show(TrackReason::Transfer);
             }
             self.shared.read_after(revision);
@@ -544,41 +565,6 @@ impl Player {
             // this device's own writes need no read
             s.read_after(revision);
         }
-    }
-
-    fn claimed(&mut self, claim: u64, answer: Result<u64, NotDone>) {
-        let s = &mut self.shared;
-        let newest = s.claim == Some(claim);
-        match answer {
-            Ok(revision) => {
-                s.reached(revision);
-                s.played = revision;
-                if !newest {
-                    return;
-                }
-                s.claim = None;
-                match s.meanwhile.take().filter(|other| *other > revision) {
-                    Some(other) => self.taken_meanwhile(other),
-                    None => {
-                        let device_id = self.me();
-                        self.shared.active = Some(ActiveDevice {
-                            device_id,
-                            revision,
-                        });
-                    }
-                }
-            }
-            Err(_) if newest && s.meanwhile.is_some() => self.taken_meanwhile(ANY),
-            Err(NotDone::No) if newest => s.claim = None,
-            Err(_) => {}
-        }
-    }
-
-    fn taken_meanwhile(&mut self, revision: u64) {
-        self.lose();
-        self.shared.read_after(revision);
-        self.follow_place();
-        self.show(TrackReason::Transfer);
     }
 
     /// Takes the server's queue as it is.
@@ -592,6 +578,7 @@ impl Player {
             device_id,
             revision: queue.revision,
         });
+        s.known = queue.device_id.clone().map(|device| (device, ids(&queue)));
         let index = usize::try_from(queue.index).ok();
         let playing = self.state == PlayState::Playing;
         if s.holds && mine {
@@ -634,7 +621,10 @@ impl Player {
         });
         self.shared.holds = mine;
         self.rest();
-        self.follow_place();
+        self.follow_place(false);
+        if mine {
+            self.parts.wakes.beat.notify_one();
+        }
         if self.queue.changes() != before.0 {
             self.new_queue_id();
             self.queue_changed();

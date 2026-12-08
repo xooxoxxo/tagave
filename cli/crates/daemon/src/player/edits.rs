@@ -11,7 +11,7 @@ use super::commands::{busy, not_found, why_not};
 use super::decks::Voice;
 use super::{Added, Player};
 use crate::items::Found;
-use crate::queue::Queue;
+use crate::queue::{Entry, Queue};
 use crate::session::Session;
 
 #[derive(Clone)]
@@ -24,6 +24,10 @@ pub(crate) enum Edit {
     },
     Remove(QueueRemoveArgs),
     Move(QueueMoveArgs),
+    /// The same two, by entry: made again on a queue that changed, they still
+    /// mean the tracks that were asked for.
+    RemoveThese(Vec<u64>),
+    MoveTo(u64, u64),
     /// With the command's turn.
     Clear(u64),
     /// What is left of a clear while another device plays: its track stays.
@@ -34,9 +38,17 @@ pub(crate) enum Edit {
 pub(crate) enum Plan {
     /// Nothing, or nothing more.
     Done(Option<Added>),
-    Write(Edit, QueueWrite, u64, Option<Added>),
+    /// With the edit to make again when the queue changed meanwhile.
+    Write(Edit, Box<QueueWrite>, Change, Option<Added>),
     /// No queue is left.
-    Delete(Edit, u64),
+    Delete(Change),
+}
+
+/// The queue that an edit leads to, `None` for no queue.
+pub(crate) struct Change {
+    /// [`Queue::changes`] of the queue it was worked out from.
+    pub over: u64,
+    pub queue: Option<Box<Queue>>,
 }
 
 impl Player {
@@ -103,41 +115,63 @@ impl Player {
     }
 
     pub(super) fn plan(&mut self, edit: Edit) -> Result<Plan, ErrorBody> {
+        let over = self.queue.changes();
+        let uid = |index: &u32| self.queue.entries()[*index as usize].uid;
         let mut added = None;
+        let mut queue = self.queue.clone();
+        let cur = self.cur.as_ref().map(|cur| cur.uid);
+        let mut again = edit.clone();
         match &edit {
             Edit::Add {
                 turn,
                 session,
                 found,
-                ..
+                next,
             } => {
                 let of = self.check_tracks(session, found, *turn, self.emptied)?;
-                if self.queue.is_empty() {
+                if queue.is_empty() {
                     return self.add_first(*turn, session.clone(), &found.tracks, of);
                 }
-                if self.queue.room() == 0 {
+                if queue.room() == 0 {
                     return Err(busy("The queue is full"));
                 }
                 added = Some(Added {
-                    tracks: of.min(self.queue.room() as u32),
+                    tracks: of.min(queue.room() as u32),
                     of,
                 });
+                let cur = cur.and_then(|uid| queue.position(uid)).filter(|_| *next);
+                let at = cur.map_or(queue.entries().len(), |cur| cur + 1);
+                queue.insert(at, found.tracks.clone(), &Origin::Queued);
             }
             Edit::Remove(args) => {
                 self.check(args.revision, &args.indexes)?;
-                // a browser keeps what it plays, and would bring it back
-                let index = u32::try_from(self.index());
-                if index.is_ok_and(|index| args.indexes.contains(&index))
-                    && let Some(device) = self.remote()
-                {
-                    return Err(busy(&format!("{}: playing this track", device.state.name)));
+                let these: Vec<_> = args.indexes.iter().map(uid).collect();
+                self.remove_from(&mut queue, &these)?;
+                if args.revision.is_none() {
+                    again = Edit::RemoveThese(these);
                 }
+            }
+            Edit::RemoveThese(these) => {
+                if !these.iter().any(|uid| queue.get(*uid).is_some()) {
+                    return Ok(Plan::Done(None));
+                }
+                self.remove_from(&mut queue, these)?;
             }
             Edit::Move(args) => {
                 self.check(args.revision, &[args.from, args.to])?;
                 if args.from == args.to {
                     return Ok(Plan::Done(None));
                 }
+                queue.move_entry(args.from as usize, args.to as usize);
+                if args.revision.is_none() {
+                    again = Edit::MoveTo(uid(&args.from), uid(&args.to));
+                }
+            }
+            Edit::MoveTo(from, to) => {
+                let (Some(from), Some(to)) = (queue.position(*from), queue.position(*to)) else {
+                    return Err(busy("The queue changed"));
+                };
+                queue.move_entry(from, to);
             }
             Edit::Clear(turn) => {
                 self.turn = self.turn.max(*turn);
@@ -145,30 +179,45 @@ impl Player {
                 if self.remote().is_some() && self.cur.is_some() {
                     return self.plan(Edit::ClearRest);
                 }
-                return Ok(Plan::Delete(edit, self.queue.changes()));
+                return Ok(Plan::Delete(Change { over, queue: None }));
             }
             Edit::ClearRest => {
-                if self.queue.entries().len() <= 1 {
+                if queue.entries().len() <= 1 {
                     return Ok(Plan::Done(None));
                 }
+                let entries = queue.entries().iter().map(|entry| entry.uid);
+                let others: Vec<_> = entries.filter(|uid| Some(*uid) != cur).collect();
+                queue.remove(&indexes(&queue, &others));
             }
         }
-        let mut queue = self.queue.clone();
-        self.apply(&edit, &mut queue);
         if queue.is_empty() {
-            return Ok(Plan::Delete(Edit::Clear(0), self.queue.changes()));
+            return Ok(Plan::Delete(Change { over, queue: None }));
         }
-        let cur = self.cur.as_ref().map(|cur| cur.uid);
-        let index = match cur.and_then(|uid| queue.position(uid)) {
-            Some(at) => Some(at),
-            None => self.successor(&edit).and_then(|uid| queue.position(uid)),
-        };
+        let at = |uid| queue.position(uid);
+        let index = cur.and_then(at).or_else(|| at(self.successor(&queue)?));
         let mode = match self.shared.holds {
             true => WriteMode::Save,
             false => WriteMode::Edit,
         };
         let write = self.write(&queue, index.map_or(-1, |at| at as i32), mode);
-        Ok(Plan::Write(edit, write, self.queue.changes(), added))
+        let queue = Some(Box::new(queue));
+        Ok(Plan::Write(
+            again,
+            Box::new(write),
+            Change { over, queue },
+            added,
+        ))
+    }
+
+    fn remove_from(&self, queue: &mut Queue, these: &[u64]) -> Result<(), ErrorBody> {
+        // a browser keeps what it plays, and would bring it back
+        if let (Some(cur), Some(device)) = (&self.cur, self.remote())
+            && these.contains(&cur.uid)
+        {
+            return Err(busy(&format!("{}: playing this track", device.state.name)));
+        }
+        queue.remove(&indexes(queue, these));
+        Ok(())
     }
 
     /// Tracks added to no queue are played. Without a sound device nothing is
@@ -193,60 +242,30 @@ impl Player {
         })))
     }
 
-    /// The entry that plays in place of the current one when an edit takes
-    /// that out: the next one that stays.
-    fn successor(&self, edit: &Edit) -> Option<u64> {
-        let gone = |at: usize| match edit {
-            Edit::Remove(args) => args.indexes.contains(&(at as u32)),
-            _ => false,
-        };
+    /// The entry that plays in place of the current one when `queue` has no
+    /// longer got that: the next one that stays.
+    fn successor(&self, queue: &Queue) -> Option<u64> {
         let from = usize::try_from(self.index()).ok()?;
-        let entries = self.queue.entries().iter().enumerate().skip(from);
-        let mut rest = entries.filter(|(at, entry)| !gone(*at) && entry.playable());
-        rest.next().map(|(_, entry)| entry.uid)
+        let mut rest = self.queue.entries().iter().skip(from);
+        let stays = |entry: &&Entry| entry.playable() && queue.get(entry.uid).is_some();
+        rest.find(stays).map(|entry| entry.uid)
     }
 
-    /// Changes the entries. Returns the first one added.
-    fn apply(&self, edit: &Edit, queue: &mut Queue) -> Option<u64> {
-        match edit {
-            Edit::Add { found, next, .. } => {
-                let cur = self.cur.as_ref().and_then(|cur| queue.position(cur.uid));
-                let end = queue.entries().len();
-                let at = cur.filter(|_| *next).map_or(end, |cur| cur + 1);
-                return queue.insert(at, found.tracks.clone(), &Origin::Queued);
-            }
-            Edit::Remove(args) => queue.remove(&args.indexes),
-            Edit::Move(args) => queue.move_entry(args.from as usize, args.to as usize),
-            Edit::ClearRest => {
-                let cur = self.cur.as_ref().and_then(|cur| queue.position(cur.uid));
-                let others = 0..queue.entries().len() as u32;
-                let others: Vec<u32> = others.filter(|at| Some(*at as usize) != cur).collect();
-                queue.remove(&others);
-            }
-            Edit::Clear(_) => queue.clear(),
-        }
-        None
-    }
-
-    /// The server has this edit: the same here. Nothing changed since its plan.
-    pub(super) fn edited(&mut self, edit: Edit) {
-        if matches!(edit, Edit::Clear(_)) {
+    /// The server has this queue: the same here, whatever plays by now.
+    pub(super) fn edited(&mut self, queue: Option<Box<Queue>>) {
+        let Some(queue) = queue else {
             return self.clear();
-        }
-        let gone = match &edit {
-            Edit::Remove(args) => {
-                u32::try_from(self.index()).is_ok_and(|index| args.indexes.contains(&index))
-            }
-            _ => false,
         };
-        let successor = self.successor(&edit).filter(|_| gone);
+        let cur = self.cur.as_ref().map(|cur| cur.uid);
+        let gone = cur.is_some_and(|uid| queue.get(uid).is_none());
+        let successor = self.successor(&queue).filter(|_| gone);
+        let mut entries = queue.entries().iter().map(|entry| entry.uid);
+        let first = entries.find(|uid| self.queue.get(*uid).is_none());
         if gone {
             self.leave();
             self.cur = None;
         }
-        let mut queue = std::mem::take(&mut self.queue);
-        let first = self.apply(&edit, &mut queue);
-        self.queue = queue;
+        self.queue.become_planned(*queue);
         self.queue_changed();
         if !gone {
             if self.cur.is_none() && first.is_some() {
@@ -298,4 +317,10 @@ impl Player {
             None => Ok(()),
         }
     }
+}
+
+/// Where these entries are; those that left are skipped.
+fn indexes(queue: &Queue, these: &[u64]) -> Vec<u32> {
+    let at = these.iter().filter_map(|uid| queue.position(*uid));
+    at.map(|at| at as u32).collect()
 }

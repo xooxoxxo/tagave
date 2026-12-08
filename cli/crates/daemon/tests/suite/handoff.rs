@@ -212,3 +212,83 @@ async fn a_pause_here_holds_back_a_queue_on_its_way() {
     shows(&rig, "Desk 1 paused").await;
     assert!(silent(&rig).await);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handed_track_that_left_the_library_gives_way_to_the_next() {
+    let rig = desk().await;
+    presence(&rig).gone = vec![1, 3];
+    presence(&rig).writes_as(KITCHEN, "play", &[1, 2, 3, 4, 5], 2);
+    until_queue(&rig, "2 [4] 5").await;
+}
+
+/// The play here reaches the server first, then the kitchen's, then a handoff
+/// to this device; the answer to the first comes last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_after_a_play_elsewhere_stands() {
+    let rig = desk().await;
+    presence(&rig).hold_writes = true;
+    rig.play_album("b").await;
+    owns(&rig, DESK).await;
+    kitchen_plays(&rig, &[3], 0);
+    presence(&rig).hand(DESK, &[1, 2], 1, 0);
+    caught_up(&rig, 40).await;
+    presence(&rig).hold_writes = false;
+    shows(&rig, "Desk 2 playing").await;
+    assert!(!silent(&rig).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_is_forgotten_when_the_connection_is_given_up() {
+    let rig = desk().await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
+    let before = presence(&rig).reads;
+    presence(&rig).hold_reads = 1;
+    presence(&rig).hand(DESK, &[1, 2], 0, 0);
+    reads(&rig, before + 1).await;
+    rig.fake.world().proxy_401 = true;
+    events.next("error").await;
+    rig.fake.world().proxy_401 = false;
+    presence(&rig).hold_reads = 0;
+    // long afterwards
+    assert_eq!(queue(&rig).await.0, "[1] 2");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(status(&rig).await, "Desk 1 paused");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_the_same_track_again_also_ends_the_handoff_being_read() {
+    for (cmd, args) in [
+        ("queue.jump", json!({ "index": 0 })),
+        ("previous", json!({})),
+    ] {
+        let rig = desk().await;
+        plays(&rig, "b").await;
+        let before = presence(&rig).reads;
+        presence(&rig).hold_reads = 1;
+        presence(&rig).hand(DESK, &[1, 2, 3], 0, 0);
+        reads(&rig, before + 1).await;
+        rig.ok(cmd, args).await;
+        presence(&rig).hold_reads = 0;
+        until_kept(&rig, &format!("{DESK} [4, 5]")).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(status(&rig).await, "Desk 4 playing", "{cmd}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_here_holds_back_a_transfer_from_the_device_that_plays() {
+    for args in [json!({}), json!({ "on": "here" })] {
+        let rig = desk().await;
+        kitchen_plays(&rig, &[1, 2], 0);
+        shows(&rig, "Kitchen 1 playing").await;
+        let before = presence(&rig).reads;
+        presence(&rig).hold_reads = 1;
+        presence(&rig).command(DESK, "transfer", json!(0), json!(1));
+        reads(&rig, before + 1).await;
+        rig.ok("pause", args).await;
+        presence(&rig).hold_reads = 0;
+        shows(&rig, "Desk 2 paused").await;
+        assert!(silent(&rig).await);
+    }
+}

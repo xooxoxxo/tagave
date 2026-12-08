@@ -3,7 +3,9 @@
 //!
 //! While someone is signed in, three loops run side by side: `beats`, `listen`
 //! and `sync` (the queue, in `sync.rs`). The first error that trying again does
-//! not fix ends all three; a command or a new sign-in starts them again.
+//! not fix ends all three; a command or a new sign-in starts them again. While
+//! the server is away each waits longer and longer, and the first one that gets
+//! through brings back the other two.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -15,7 +17,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::SharedConfig;
-use crate::errors::{self, is_final};
+use crate::errors::{self, is_away, is_final};
 use crate::fetch::Tuning;
 use crate::hub::Hub;
 use crate::player::{Msg, News, PlayerTx, Wakes};
@@ -24,11 +26,6 @@ use crate::sync::Job;
 
 /// The server takes about four states a second from all devices together.
 const BEAT_PAUSE: Duration = Duration::from_millis(250);
-/// For a short call whose answer is needed soon.
-pub(crate) const CALL: Duration = Duration::from_secs(10);
-/// Seconds between tries to open the event stream, which then follows the same
-/// waits by itself.
-const WAITS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 
 /// What is known of the person's devices.
 #[derive(Default)]
@@ -91,6 +88,8 @@ pub(crate) struct Devices {
     jobs: mpsc::UnboundedSender<Job>,
     /// See [`Devices::nudge`].
     again: Notify,
+    /// See [`Devices::back`].
+    pub ups: watch::Sender<()>,
 }
 
 impl Devices {
@@ -114,6 +113,7 @@ impl Devices {
             world: watch::Sender::default(),
             jobs,
             again: Notify::new(),
+            ups: watch::Sender::default(),
         };
         (devices, rx)
     }
@@ -133,6 +133,11 @@ impl Devices {
         }
     }
 
+    /// The server answers again: whoever waits to try tries now.
+    pub fn back(&self) {
+        self.ups.send_replace(());
+    }
+
     pub fn send_job(&self, job: Job) {
         let _ = self.jobs.send(job);
     }
@@ -145,6 +150,8 @@ impl Devices {
             let why = match self.accounts.session(false).await {
                 Err(why) => why,
                 Ok(session) => {
+                    // this sign-in is no change; one that ended is noticed below
+                    changes.mark_unchanged();
                     let ended = async {
                         let mut changes = self.accounts.changes();
                         while self.accounts.is_current(&session) {
@@ -158,6 +165,7 @@ impl Devices {
                         Err(err) = self.listen(&session) => err,
                         Err(err) = self.sync(&session, &mut jobs) => err,
                     };
+                    self.player.send(Msg::News(session.clone(), News::GivenUp));
                     let why = self.accounts.failed(&session, &err);
                     if why.code != ErrorCode::NotSignedIn {
                         // everybody was told about that one
@@ -183,13 +191,28 @@ impl Devices {
 
     /// Tells the server what this device does, now and then and on a change.
     async fn beats(&self, session: &Session) -> Result<Infallible, ApiError> {
+        let mut ups = self.ups.subscribe();
+        let mut tries = 0;
         loop {
             let Some(state) = self.player.get(Msg::Device).await else {
                 return std::future::pending().await;
             };
             let sent = Instant::now();
-            match timeout(CALL, session.api.heartbeat(&state)).await {
-                Ok(Err(err)) if is_final(&err) => return Err(err),
+            ups.mark_unchanged();
+            let told = timeout(self.tuning.call, session.api.heartbeat(&state)).await;
+            match told.unwrap_or_else(|_| Err(ApiError::Net("timed out".into()))) {
+                Err(err) if is_final(&err) => return Err(err),
+                Err(err) if is_away(&err) => {
+                    tokio::select! {
+                        () = sleep(self.tuning.away(&mut tries)) => {}
+                        _ = ups.changed() => {}
+                    }
+                    continue;
+                }
+                Ok(()) if tries > 0 => {
+                    tries = 0;
+                    self.back();
+                }
                 // the next one tells it
                 _ => {}
             }
@@ -201,12 +224,31 @@ impl Devices {
     }
 
     async fn listen(&self, session: &Arc<Session>) -> Result<Infallible, ApiError> {
+        let mut ups = self.ups.subscribe();
         let mut events = self.connect(session).await?;
+        let mut connected = false;
         loop {
-            let event = events.next().await?;
+            let event = tokio::select! {
+                event = events.next() => event,
+                _ = ups.changed() => {
+                    events.hurry();
+                    continue;
+                }
+            };
+            let event = match event {
+                Ok(event) => event,
+                Err(err) if is_final(&err) => return Err(err),
+                // the stream tries again
+                Err(_) => continue,
+            };
             match &event {
-                // it may have forgotten this device
-                PlayerEvent::Hello => self.wakes.beat.notify_one(),
+                PlayerEvent::Hello => {
+                    // the server may have forgotten this device
+                    self.wakes.beat.notify_one();
+                    if std::mem::replace(&mut connected, true) {
+                        self.back();
+                    }
+                }
                 PlayerEvent::Devices(event) => {
                     let before = self.world.borrow().rows(&self.config);
                     self.world.send_modify(|world| {
@@ -228,8 +270,10 @@ impl Devices {
 
     /// Only the first connection: the stream makes the later ones itself.
     async fn connect(&self, session: &Session) -> Result<SseStream, ApiError> {
-        let mut waits = WAITS.into_iter();
+        let mut ups = self.ups.subscribe();
+        let mut tries = 0;
         loop {
+            ups.mark_unchanged();
             match session.api.events().await {
                 Err(err) if !is_final(&err) => {
                     let why = errors::body(&err);
@@ -237,11 +281,16 @@ impl Devices {
                 }
                 done => {
                     self.world.send_modify(|world| world.down = None);
+                    if tries > 0 && done.is_ok() {
+                        self.back();
+                    }
                     return done;
                 }
             }
-            let wait = waits.next().unwrap_or(WAITS[WAITS.len() - 1]);
-            sleep(Duration::from_secs(wait)).await;
+            tokio::select! {
+                () = sleep(self.tuning.away(&mut tries)) => {}
+                _ = ups.changed() => {}
+            }
         }
     }
 }

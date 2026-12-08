@@ -50,6 +50,11 @@ impl Queue {
         self.changes
     }
 
+    pub fn ids(&self) -> Vec<String> {
+        let tracks = self.entries.iter().map(|entry| &entry.track.track);
+        tracks.map(|track| track.local_track_id.clone()).collect()
+    }
+
     /// The entries as the server keeps them.
     pub fn items(&self) -> Vec<QueueItem> {
         let items = self.entries.iter().map(|entry| QueueItem {
@@ -71,6 +76,17 @@ impl Queue {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.uid == uid) {
             entry.broken = broken;
         }
+    }
+
+    /// Becomes `planned`, a changed copy of this queue. Failures since the copy
+    /// was made are kept.
+    pub fn become_planned(&mut self, mut planned: Queue) {
+        for entry in &mut planned.entries {
+            if let Some(now) = self.get(entry.uid) {
+                entry.broken = now.broken;
+            }
+        }
+        *self = planned;
     }
 
     /// How many more entries fit.

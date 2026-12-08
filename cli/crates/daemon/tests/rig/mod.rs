@@ -32,6 +32,9 @@ pub const TUNING: Tuning = Tuning {
     heartbeat: Duration::from_millis(200),
     respond: PATIENCE,
     save: Duration::from_millis(50),
+    call: Duration::from_secs(10),
+    lookup: PATIENCE,
+    reconnect: Duration::from_millis(50),
 };
 
 /// A stereo WAV: left counts the frames, right is the track's number.

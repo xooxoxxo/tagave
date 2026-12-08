@@ -44,6 +44,13 @@ pub struct Tuning {
     pub respond: Duration,
     /// The wait before a new place is saved: changes come in bursts.
     pub save: Duration,
+    /// How long a short call may take.
+    pub call: Duration,
+    /// The same where the server looks every album of a queue up.
+    pub lookup: Duration,
+    /// The first wait while the server is away; then 2, 4, 8, 16 and 30 times
+    /// this. The event stream's own waits are always in seconds.
+    pub reconnect: Duration,
 }
 
 impl Default for Tuning {
@@ -56,6 +63,9 @@ impl Default for Tuning {
             heartbeat: Duration::from_secs(5),
             respond: Duration::from_secs(5),
             save: Duration::from_millis(800),
+            call: Duration::from_secs(10),
+            lookup: Duration::from_secs(30),
+            reconnect: Duration::from_secs(1),
         }
     }
 }
@@ -71,13 +81,17 @@ impl Tuning {
     }
 
     pub(crate) async fn pause(&self, tries: &mut u32) {
-        sleep(self.wait(tries)).await;
-    }
-
-    pub(crate) fn wait(&self, tries: &mut u32) -> Duration {
         let wait = self.backoff * 2u32.pow((*tries).min(10));
         *tries += 1;
-        wait.min(Duration::from_secs(5))
+        sleep(wait.min(Duration::from_secs(5))).await;
+    }
+
+    /// The wait after one more call that found the server away.
+    pub(crate) fn away(&self, tries: &mut usize) -> Duration {
+        let steps = [1, 2, 4, 8, 16, 30];
+        let wait = self.reconnect * steps[(*tries).min(steps.len() - 1)];
+        *tries += 1;
+        wait
     }
 }
 

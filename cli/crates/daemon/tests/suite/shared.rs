@@ -1,7 +1,7 @@
 //! The heartbeat, the queue that the devices share, and a server that goes
 //! away.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tagave_daemon::Tuning;
@@ -112,18 +112,6 @@ async fn an_edit_elsewhere_joins_what_plays() {
     assert_eq!(heard(&rig).await, 1, "it plays on");
     rig.ok("next", json!({})).await;
     assert_eq!(status(&rig).await, "Desk 3 playing");
-}
-
-async fn until_queue(rig: &Rig, wanted: &str) {
-    let mut now = String::new();
-    for _ in 0..1000 {
-        now = queue(rig).await.0;
-        if now == wanted {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("{now}, not {wanted}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,13 +244,16 @@ async fn music_plays_on_while_the_server_is_away() {
     until(|| presence(&rig).opened.len() == 1).await;
     presence(&rig).go_away();
     assert_eq!(heard(&rig).await, 1);
-    until(|| presence(&rig).opened.len() == 2).await;
+    until(|| presence(&rig).opened.len() == 3).await;
     // meanwhile, on another network
     presence(&rig).writes_as(KITCHEN, "edit", &[1, 5], 0);
     assert_eq!(heard(&rig).await, 1);
     presence(&rig).away = false;
+    let back = Instant::now();
     until_queue(&rig, "[1] 5").await;
-    until(|| presence(&rig).opened.len() == 3).await;
+    // the stream's own wait is 4 s by now: the first call that works ends it
+    until(|| presence(&rig).opened.len() == 4).await;
+    assert!(back.elapsed() < Duration::from_secs(3));
     assert_eq!(heard(&rig).await, 1);
     let opened = presence(&rig).opened.clone();
     let wait = opened[2] - opened[1];
@@ -307,4 +298,79 @@ async fn a_command_brings_back_a_connection_that_was_given_up() {
         rig.ok(cmd, json!({})).await;
         until(|| presence(&rig).opened.len() > opened).await;
     }
+}
+
+/// Its own state comes a moment after its play.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_whose_track_is_not_in_the_queue_causes_few_reads() {
+    let rig = desk().await;
+    kitchen_plays(&rig, &[1, 2], 0);
+    shows(&rig, "Kitchen 1 playing").await;
+    let before = presence(&rig).reads;
+    presence(&rig).writes_as(KITCHEN, "play", &[4, 5], 0);
+    for at in 0..4 {
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        presence(&rig).browser(KITCHEN, Some((1, 0)), true, 1000 * at);
+    }
+    let reads = presence(&rig).reads - before;
+    assert!(reads <= 3, "{reads} reads");
+    presence(&rig).browser(KITCHEN, Some((4, 0)), true, 0);
+    shows(&rig, "Kitchen 4 playing").await;
+    assert_eq!(queue(&rig).await.0, "[4] 5");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_device_s_states_cause_no_heartbeats() {
+    let rig = desk_with(Tuning {
+        heartbeat: Duration::from_secs(60),
+        ..TUNING
+    })
+    .await;
+    kitchen_plays(&rig, &[1, 2, 3], 0);
+    shows(&rig, "Kitchen 1 playing").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let before = presence(&rig).beats.len();
+    for n in [2, 3, 1] {
+        presence(&rig).browser(KITCHEN, Some((n, i64::from(n) - 1)), true, 0);
+        shows(&rig, &format!("Kitchen {n} playing")).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(presence(&rig).beats.len(), before);
+}
+
+/// The other device inserted above them, and this terminal has not heard.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_made_again_means_the_same_tracks() {
+    for (cmd, args, wanted) in [
+        ("queue.remove", json!({ "indexes": [1] }), "[1] 4 3"),
+        ("queue.move", json!({ "from": 2, "to": 1 }), "[1] 4 3 2"),
+    ] {
+        let rig = desk().await;
+        kitchen_plays(&rig, &[1, 2, 3], 0);
+        shows(&rig, "Kitchen 1 playing").await;
+        assert_eq!(queue(&rig).await.0, "[1] 2 3");
+        presence(&rig).quietly = true;
+        presence(&rig).writes_as(KITCHEN, "save", &[1, 4, 2, 3], 0);
+        presence(&rig).quietly = false;
+        rig.ok(cmd, args).await;
+        assert_eq!(queue(&rig).await.0, wanted, "{cmd}");
+    }
+}
+
+/// "Next" is after the track that played when it was asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_is_made_here_as_it_was_written() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    until(|| modes(&rig).contains(&"save".to_string())).await;
+    let writes = modes(&rig).len();
+    presence(&rig).hold_writes = true;
+    let add = rig.ok("queue.next", json!({ "item": item("album", "b") }));
+    let next = async {
+        until(|| modes(&rig).len() > writes).await;
+        rig.ok("next", json!({})).await;
+        presence(&rig).hold_writes = false;
+    };
+    tokio::join!(add, next);
+    assert_eq!(queue(&rig).await.0, "1 4 5 [2] 3");
 }

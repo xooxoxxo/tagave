@@ -8,6 +8,7 @@
 use tagave_api::{CommandAction, CommandEvent, DeviceView, QueueState};
 use tagave_proto::{ErrorBody, QueueJumpArgs, SeekTo, TrackReason, VolTo};
 
+use super::claim::Stage;
 use super::commands::not_found;
 use super::shared::{ANY, Handoff};
 use super::{Ask, Player};
@@ -29,6 +30,9 @@ impl Player {
                 });
                 // they were for the queue that this one replaces
                 s.waiting.clear();
+                // this came later than those
+                s.meanwhile = None;
+                s.claim.take_if(|claim| claim.stage == Stage::Doubt);
             }
             // the volume is the device's, not the queue's
             CommandAction::Volume(_) if s.handoff.is_some() => self.command(event.action),

@@ -98,6 +98,7 @@ async fn devices_are_listed_and_found_by_name() {
 async fn an_album_plays_on_another_device_with_one_call() {
     let rig = desk().await;
     presence(&rig).browser(KITCHEN, Some((4, 0)), true, 0);
+    listed(&rig, KITCHEN).await;
     presence(&rig).answers.insert(KITCHEN.into(), "playing");
     plays(&rig, "b").await;
     let play = json!({ "item": item("album", "a"), "on": "kitchen" });
@@ -135,7 +136,7 @@ async fn an_album_plays_on_another_device_with_one_call() {
 async fn a_device_that_cannot_play_leaves_the_queue_alone() {
     let rig = desk().await;
     plays(&rig, "b").await;
-    presence(&rig).browser(KITCHEN, None, false, 0);
+    joins(&rig, KITCHEN).await;
     let on = |album: &str| json!({ "item": item("album", album), "on": KITCHEN });
     let revision = || presence(&rig).queue.as_ref().unwrap().revision;
     // the place saved at the start
@@ -171,7 +172,7 @@ async fn a_device_that_stays_quiet_is_not_responding() {
 #[tokio::test(flavor = "multi_thread")]
 async fn send_moves_the_music_and_stops_here_once_it_plays_there() {
     let rig = desk().await;
-    presence(&rig).browser(KITCHEN, None, false, 0);
+    joins(&rig, KITCHEN).await;
     plays(&rig, "a").await;
     rig.ok("next", json!({})).await;
     rig.ok("pause", json!({})).await;
@@ -206,7 +207,7 @@ async fn music_that_is_sent_plays_on_until_the_other_device_has_it() {
         ..TUNING
     })
     .await;
-    presence(&rig).browser(KITCHEN, None, false, 0);
+    joins(&rig, KITCHEN).await;
     plays(&rig, "a").await;
     let send = json!({ "to": "kitchen" });
     assert_eq!(
@@ -257,4 +258,40 @@ async fn when_the_device_that_played_is_gone_play_goes_on_here() {
     assert!(rig.now().await.starts_with("1 playing 60"));
     assert_eq!(heard(&rig).await, 2);
     owns(&rig, DESK).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_that_the_server_cannot_do_changes_nothing() {
+    let rig = desk().await;
+    joins(&rig, KITCHEN).await;
+    plays(&rig, "b").await;
+    presence(&rig).handoff_fails = true;
+    let play = json!({ "item": item("album", "a"), "on": "kitchen" });
+    assert_eq!(rig.code("play", play).await, "server");
+    assert_eq!(kept(&rig), format!("{DESK} [4, 5]"));
+    assert_eq!(heard(&rig).await, 4);
+}
+
+/// The server looks every album up first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_may_take_longer_than_other_calls() {
+    let rig = desk_with(Tuning {
+        call: Duration::from_millis(300),
+        ..TUNING
+    })
+    .await;
+    joins(&rig, KITCHEN).await;
+    presence(&rig).answers.insert(KITCHEN.into(), "playing");
+    presence(&rig).hold_handoffs = true;
+    let play = rig.call(
+        "play",
+        json!({ "item": item("album", "a"), "on": "kitchen" }),
+    );
+    let server = async {
+        until(|| !presence(&rig).handoffs.is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        presence(&rig).hold_handoffs = false;
+    };
+    let (played, ()) = tokio::join!(play, server);
+    assert_eq!(played.unwrap()["device"]["name"], "Kitchen");
 }

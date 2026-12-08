@@ -15,7 +15,6 @@ use tagave_proto::{
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout};
 
-use crate::device::CALL;
 use crate::dispatch::{Dispatcher, bad, data, gone, no_answer};
 use crate::items::Found;
 use crate::names::find;
@@ -147,6 +146,8 @@ impl Dispatcher {
             (Some(None), None) => None,
             (Some(None), Some(_)) => match key {
                 Key::Volume(_) => None,
+                // it holds back the music that is on its way here
+                Key::Pause | Key::Stop if place.handed => None,
                 Key::Toggle => return self.here().await.map(|_| None),
                 _ => return Err(nothing_plays()),
             },
@@ -165,7 +166,12 @@ impl Dispatcher {
             if let Key::Jump(args) = &key {
                 self.ask(Ask::CheckJump(*args)).await?;
             }
-            return self.command(session, &remote, key.action(&remote)).await;
+            let action = key.action(&remote);
+            if action == CommandAction::Pause && on.is_none() {
+                // the music may be on its way here from that device
+                self.ask(Ask::HoldBack).await?;
+            }
+            return self.command(session, &remote, action).await;
         }
         let pause = key == Key::Pause;
         let coming = self.coming.load(std::sync::atomic::Ordering::Acquire) > 0;
@@ -199,7 +205,7 @@ impl Dispatcher {
             action,
             from: Some(self.config.device().id),
         };
-        let sent = timeout(CALL, session.api.command(&command)).await;
+        let sent = timeout(self.devices.tuning.call, session.api.command(&command)).await;
         self.called(session, device, sent.unwrap_or_else(|_| Err(slow())))
     }
 
@@ -320,7 +326,8 @@ impl Dispatcher {
             position_ms: 0,
         };
         let since = Instant::now();
-        let written = timeout(CALL, session.api.handoff(&handoff)).await;
+        // it looks every album up
+        let written = timeout(self.devices.tuning.lookup, session.api.handoff(&handoff)).await;
         let revision = self.called(session, target, written.unwrap_or_else(|_| Err(slow())))?;
         // the event stream says so too, unless it is down
         let event = QueueEvent {

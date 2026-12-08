@@ -7,6 +7,7 @@
 //!
 //! - `commands`: what clients ask for.
 //! - `edits`: changes to the queue's entries.
+//! - `claim`: a play here, until the server has it.
 //! - `shared`: the queue that the person's devices share.
 //! - `handoff`: commands from them, and the queue moving between them.
 //! - `decks`: opening the output, starts and seeks.
@@ -23,6 +24,7 @@
 //! at a time plays it (`shared`). While another does, the queue here is a copy
 //! that rests at that device's place.
 
+mod claim;
 mod commands;
 mod decks;
 mod edits;
@@ -124,6 +126,8 @@ pub(crate) enum Ask {
     Here,
     /// A play on another device, with its turn: refused when it comes late.
     Elsewhere(u64),
+    /// Keep music that is on its way to this device from starting.
+    HoldBack,
     /// Go quiet, unless someone pressed play here since ([`Place::presses`]).
     GiveUp(u64),
     /// Another device got this command.
@@ -385,21 +389,31 @@ impl Player {
         at.map_or(-1, |at| at as i32)
     }
 
-    /// Tells the subscribers what plays, and how.
+    /// This device's state changed.
     fn changed(&self) {
         self.parts.wakes.beat.notify_one();
+        self.tell_state();
+    }
+
+    /// Tells the subscribers what plays, and how.
+    fn tell_state(&self) {
         self.parts.hub.emit(&EventBody::State(self.status()));
     }
 
     fn track_changed(&mut self, reason: TrackReason) {
         self.moved();
+        self.parts.wakes.beat.notify_one();
+        self.tell_track(reason);
+    }
+
+    fn tell_track(&self, reason: TrackReason) {
         let Status { track, index, .. } = self.status();
         self.parts.hub.emit(&EventBody::Track(TrackEvent {
             track,
             index,
             reason,
         }));
-        self.changed();
+        self.tell_state();
     }
 
     fn queue_changed(&self) {

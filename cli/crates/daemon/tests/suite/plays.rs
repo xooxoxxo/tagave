@@ -125,7 +125,16 @@ async fn a_new_daemon_can_start_while_the_old_one_sends_its_last_events() {
     until(|| rig.events().len() == 1).await;
     rig.ok("quit", json!({})).await;
     until(|| !rig.socket().exists()).await;
-    let new = tokio::spawn(run(opts(rig.dir.path(), &rig.token)));
+    let (dir, token) = (rig.dir.path().to_owned(), rig.token.clone());
+    let new = tokio::spawn(async move {
+        loop {
+            // the lock goes a moment after the socket file
+            match run(opts(&dir, &token)).await {
+                Err(DaemonError::AlreadyRunning) => tokio::task::yield_now().await,
+                ended => return ended,
+            }
+        }
+    });
     until(|| rig.socket().exists()).await;
     assert!(!rig.daemon.is_finished(), "the old one still waits");
     rig.ok("status", json!({})).await;

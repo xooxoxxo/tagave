@@ -1,9 +1,9 @@
 //! The person's devices, their shared queue and the event stream: what
 //! playerDevices.ts, playerPresence.ts and playQueue.ts do (cli-server
-//! 69a98e90), without the throttle and the database.
+//! 69a98e90), without the database and the limit on heartbeats.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
@@ -11,7 +11,21 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::{Fake, Json, World, problem, track_id};
+use super::{Fake, Json, World, iso, problem, track_id};
+
+/// `DEVICES_THROTTLE_MS`.
+const THROTTLE: Duration = Duration::from_millis(250);
+
+/// What happens to queue writes.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Writes {
+    #[default]
+    Work,
+    /// A proxy answers 503, and the server gets nothing.
+    Fail,
+    /// They are done, and the answer gets lost.
+    Unanswered,
+}
 
 pub struct Device {
     pub state: Value,
@@ -29,6 +43,7 @@ pub struct Queue {
     pub position_ms: u64,
     pub device: String,
     pub revision: u64,
+    pub updated: SystemTime,
 }
 
 #[derive(Default)]
@@ -37,6 +52,18 @@ pub struct Presence {
     pub queue: Option<Queue>,
     /// The device that plays, and the revision that made it so.
     active: Option<(String, u64)>,
+    /// When the last devices event went out, and whether one waits to.
+    told: Option<Instant>,
+    due: bool,
+    /// Every call to a player route: `PUT queue`.
+    pub tried: Vec<(String, Instant)>,
+    pub queue_writes: Writes,
+    /// Every call gets a proxy's answer with this status.
+    pub proxy: Option<u16>,
+    /// A handoff gets tagave's 502.
+    pub handoff_fails: bool,
+    /// Holds back the answers to handoffs, after they are done.
+    pub hold_handoffs: bool,
     streams: Vec<UnboundedSender<String>>,
     /// Every heartbeat, command, queue write and handoff.
     pub beats: Vec<Value>,
@@ -83,14 +110,36 @@ impl Presence {
         json!({ "devices": devices.collect::<Vec<_>>(), "active": active })
     }
 
+    /// At once, or together with what changes until the throttle allows it.
     pub fn tell_devices(&mut self) {
-        let snapshot = self.snapshot();
-        self.send("devices", &snapshot);
+        self.due = true;
+        self.tell_due();
+    }
+
+    pub fn tell_due(&mut self) {
+        if self.due && self.told.is_none_or(|told| told.elapsed() >= THROTTLE) {
+            self.due = false;
+            self.told = Some(Instant::now());
+            let snapshot = self.snapshot();
+            self.send("devices", &snapshot);
+        }
     }
 
     /// A state arrives, as from `PUT /me/player/device`.
     pub fn state(&mut self, state: Value) {
         let id = state["deviceId"].as_str().unwrap().to_owned();
+        // `sameShown`
+        let same = |old: &Value| {
+            let keys = [
+                "name", "playing", "index", "blocked", "hidden", "casting", "volume",
+            ];
+            keys.iter().all(|key| old[key] == state[key])
+                && old["track"]["localTrackId"] == state["track"]["localTrackId"]
+        };
+        let mut devices = self.devices.iter();
+        let known = devices.any(|(other, d)| *other == id && d.online && same(&d.state));
+        // the device that plays keeps the others' clocks true
+        let plays = self.active.as_ref().is_some_and(|(other, _)| *other == id);
         self.devices.retain(|(other, _)| *other != id);
         let device = Device {
             state,
@@ -100,7 +149,9 @@ impl Presence {
         self.devices.push((id, device));
         self.devices
             .sort_by_key(|(_, d)| d.state["name"].to_string());
-        self.tell_devices();
+        if !known || plays {
+            self.tell_devices();
+        }
     }
 
     /// A browser's state: track `n` at `index`, or none.
@@ -144,6 +195,7 @@ impl Presence {
             position_ms: body["positionMs"].as_u64().unwrap(),
             device: device.into(),
             revision: 1,
+            updated: SystemTime::now(),
         };
         if let Some(old) = &self.queue {
             let fresh = body["revision"].as_u64().is_none_or(|r| r == old.revision);
@@ -218,26 +270,23 @@ impl Presence {
         self.tell_devices();
     }
 
-    /// `POST /me/player/handoff` for an online device. Returns the revision.
+    /// `POST /me/player/handoff` for an online device, with all its tracks in
+    /// the library. Returns the revision.
     pub fn hand(&mut self, device: &str, tracks: &[u32], index: i64, at_ms: u64) -> u64 {
         let item = |n: &u32| json!({ "id": track_id(*n), "origin": "context" });
         let items: Vec<_> = tracks.iter().map(item).collect();
-        self.hand_items(device, &json!(items), &Value::Null, index, at_ms)
+        let body = json!({ "items": items, "context": null, "index": index, "positionMs": at_ms });
+        self.hand_items(device, &body, (index, at_ms))
     }
 
-    fn hand_items(
-        &mut self,
-        device: &str,
-        items: &Value,
-        context: &Value,
-        index: i64,
-        at_ms: u64,
-    ) -> u64 {
-        let body = json!({ "items": items, "context": context, "index": index, "positionMs": at_ms,
-            "deviceId": device, "mode": "play" });
-        let revision = self.write(&body).unwrap();
-        let value = json!(at_ms as f64 / 1000.0);
-        self.command_at(device, "transfer", value, json!(index), Some(revision));
+    /// `found`: the entry and the place once missing tracks dropped out.
+    fn hand_items(&mut self, device: &str, body: &Value, found: (i64, u64)) -> u64 {
+        let mut write = body.clone();
+        write["deviceId"] = json!(device);
+        write["mode"] = json!("play");
+        let revision = self.write(&write).unwrap();
+        let value = json!(found.1 as f64 / 1000.0);
+        self.command_at(device, "transfer", value, json!(found.0), Some(revision));
         revision
     }
 
@@ -257,32 +306,46 @@ impl Presence {
     }
 }
 
-/// `readQueue`: tracks that left the library drop out, and the index follows.
+/// `resolveItems`: tracks that left the library drop out, and the index
+/// follows. The place in the entries left, and those entries' indexes.
+fn resolve(world: &World, items: &[Value], at: i64, place: u64) -> (i64, u64, Vec<usize>) {
+    let here = |item: &Value| {
+        let mut tracks = world.tracks.iter();
+        tracks.any(|t| json!(track_id(t.n)) == item["id"] && !world.presence.gone.contains(&t.n))
+    };
+    let left: Vec<_> = (0..items.len()).filter(|i| here(&items[*i])).collect();
+    let before = left.iter().filter(|i| (**i as i64) < at).count() as i64;
+    if at < 0 || left.contains(&(at as usize)) {
+        return (if at < 0 { -1 } else { before }, place, left);
+    }
+    (before.min(left.len() as i64 - 1), 0, left)
+}
+
+/// `readQueue`.
 fn view(world: &World) -> Value {
     let Some(queue) = &world.presence.queue else {
         return json!({ "items": [], "context": null, "index": -1, "positionMs": 0,
             "deviceId": null, "revision": 0, "updatedAt": null });
     };
-    let (mut items, mut index, mut place) = (Vec::new(), -1, queue.position_ms);
-    for (at, item) in queue.items.iter().enumerate() {
+    let (index, place, left) = resolve(world, &queue.items, queue.index, queue.position_ms);
+    let items = left.iter().map(|at| {
+        let item = &queue.items[*at];
         let mut tracks = world.tracks.iter();
         let track = tracks.find(|track| json!(track_id(track.n)) == item["id"]);
-        let Some(track) = track.filter(|track| !world.presence.gone.contains(&track.n)) else {
-            continue;
-        };
-        if at as i64 == queue.index {
-            index = items.len() as i64;
-        }
-        let mut entry = track.json();
+        let mut entry = track.unwrap().json();
         entry["origin"] = item["origin"].clone();
-        items.push(entry);
-    }
-    if index < 0 && queue.index >= 0 {
-        index = queue.index.min(items.len() as i64 - 1);
-        place = 0;
-    }
-    json!({ "items": items, "context": queue.context, "index": index, "positionMs": place,
-        "deviceId": queue.device, "revision": queue.revision, "updatedAt": "2026-12-08T00:00:00Z" })
+        entry
+    });
+    let updated = queue.updated.duration_since(SystemTime::UNIX_EPOCH);
+    json!({ "items": items.collect::<Vec<_>>(), "context": queue.context, "index": index,
+        "positionMs": place, "deviceId": queue.device, "revision": queue.revision,
+        "updatedAt": iso(updated.unwrap().as_millis() as i64) })
+}
+
+/// A proxy's answer, without tagave's body.
+pub fn away(status: u16) -> Response {
+    let status = axum::http::StatusCode::from_u16(status).unwrap();
+    (status, "<html>No backend</html>").into_response()
 }
 
 pub async fn read_queue(State(fake): State<Fake>) -> Json<Value> {
@@ -293,7 +356,7 @@ pub async fn read_queue(State(fake): State<Fake>) -> Json<Value> {
         (view(&world), held)
     };
     while held && fake.world().presence.hold_reads > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     Json(view)
 }
@@ -301,11 +364,19 @@ pub async fn read_queue(State(fake): State<Fake>) -> Json<Value> {
 pub async fn write_queue(State(fake): State<Fake>, Json(body): Json<Value>) -> Response {
     let written = {
         let mut world = fake.world();
+        let writes = world.presence.queue_writes;
+        if writes == Writes::Fail {
+            return away(503);
+        }
         world.presence.writes.push(body.clone());
-        world.presence.write(&body)
+        let written = world.presence.write(&body);
+        if writes == Writes::Unanswered {
+            return away(503);
+        }
+        written
     };
     while fake.world().presence.hold_writes {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     match written {
         Some(revision) => Json(json!({ "updatedAt": "x", "revision": revision })).into_response(),
@@ -346,32 +417,30 @@ pub async fn command(State(fake): State<Fake>, Json(body): Json<Value>) -> Respo
 }
 
 pub async fn handoff(State(fake): State<Fake>, Json(body): Json<Value>) -> Response {
-    let mut world = fake.world();
+    let answer = handed(&mut fake.world(), &body);
+    while fake.world().presence.hold_handoffs {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    answer
+}
+
+fn handed(world: &mut World, body: &Value) -> Response {
     let to = body["deviceId"].as_str().unwrap().to_owned();
     if !world.presence.is_online(&to) {
         return problem(404, "Not Found", "That device is not online");
     }
-    if world.no_player {
+    if world.presence.handoff_fails {
         return problem(502, "Bad Gateway", "The player did not answer");
     }
-    let here = |item: &Value| {
-        let mut tracks = world.tracks.iter();
-        let track = tracks.find(|track| json!(track_id(track.n)) == item["id"]);
-        track.is_some_and(|track| !world.presence.gone.contains(&track.n))
-    };
-    if !body["items"].as_array().unwrap().iter().any(here) {
+    let items = body["items"].as_array().unwrap();
+    let (at, place) = (body["index"].as_i64(), body["positionMs"].as_u64());
+    let found = resolve(world, items, at.unwrap(), place.unwrap());
+    if found.0 < 0 {
         let why = "items: none of these tracks is in the library";
         return problem(400, "Bad Request", why);
     }
     world.presence.handoffs.push(body.clone());
-    let (index, at_ms) = (body["index"].as_i64(), body["positionMs"].as_u64());
-    let revision = world.presence.hand_items(
-        &to,
-        &body["items"],
-        &body["context"],
-        index.unwrap(),
-        at_ms.unwrap(),
-    );
+    let revision = world.presence.hand_items(&to, body, (found.0, found.1));
     Json(json!({ "revision": revision })).into_response()
 }
 
