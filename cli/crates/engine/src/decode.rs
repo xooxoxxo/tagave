@@ -42,6 +42,7 @@
 
 use std::fmt;
 use std::io::{Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
@@ -177,8 +178,8 @@ fn codecs() -> &'static CodecRegistry {
 /// written at `out_rate`, with `read_ahead_s` seconds of ring (at least 0.5 s,
 /// room for a stretch pre-roll).
 ///
-/// Errors while decoding later end the stream early: the deck gets the end
-/// mark and sends `Ended`.
+/// Errors while decoding later, a decoder's panic among them, end the stream
+/// early: the deck gets the end mark and sends `Ended`.
 ///
 /// Seeking needs a seekable reader (a file, or an HTTP reader that serves
 /// ranges): check [`SourceInfo::seekable`]. A seek the reader cannot do
@@ -190,10 +191,16 @@ pub fn open_source(
     out_rate: u32,
     read_ahead_s: f32,
 ) -> Result<(DeckSource, SourceInfo), DecodeError> {
-    let (src, info, state) = prepare(reader, hint, out_rate, read_ahead_s)?;
+    let opening = AssertUnwindSafe(|| prepare(reader, hint, out_rate, read_ahead_s));
+    let (src, info, mut state) = catch_unwind(opening)
+        .unwrap_or_else(|_| Err(DecodeError::Unsupported("the decoder panicked".into())))?;
     thread::Builder::new()
         .name("tagave-decode".into())
-        .spawn(move || state.run())
+        .spawn(move || {
+            while catch_unwind(AssertUnwindSafe(|| state.run())).is_err() {
+                state.give_up();
+            }
+        })
         .map_err(|e| DecodeError::Setup(e.to_string()))?;
     Ok((src, info))
 }
@@ -380,7 +387,17 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn run(mut self) {
+    /// After a panic: what is decoded still plays, then the stream ends.
+    /// Later seeks fail.
+    fn give_up(&mut self) {
+        self.format = None;
+        self.resampler = None;
+        self.at_eof = true;
+        self.held.clear();
+        self.done = true;
+    }
+
+    fn run(&mut self) {
         loop {
             if self.feeder.is_abandoned() {
                 return;
@@ -661,14 +678,15 @@ fn first_kept(packet: &Packet) -> i64 {
         .saturating_add(i64::try_from(packet.trim_start.get()).unwrap_or(i64::MAX))
 }
 
-/// The frames a packet decodes to: its duration less its trims.
+/// The frames a packet decodes to: its duration less its trims. At most a
+/// second, whatever the container says.
 fn packet_frames(packet: &Packet, tb: TimeBase, rate: u32) -> usize {
     let to_frames = |ts: u64| {
-        let n = u128::from(ts) * u128::from(tb.numer.get()) * u128::from(rate);
-        (n / u128::from(tb.denom.get())) as usize
+        u128::from(ts) * u128::from(tb.numer.get()) * u128::from(rate) / u128::from(tb.denom.get())
     };
-    let dur = to_frames(packet.dur.get());
-    dur.saturating_sub(to_frames(packet.trim_start.get()) + to_frames(packet.trim_end.get()))
+    let trims = to_frames(packet.trim_start.get()) + to_frames(packet.trim_end.get());
+    let frames = to_frames(packet.dur.get()).saturating_sub(trims);
+    frames.min(u128::from(rate)) as usize
 }
 
 /// A stereo fold-down: the (left, right) gain of each input channel, in
@@ -843,6 +861,17 @@ mod tests {
                 packets += 1;
             }
             assert!(packets > 10, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_packet_is_at_most_a_second_of_silence() {
+        use symphonia::core::units::Duration;
+        let tb = TimeBase::try_from_recip(1).unwrap();
+        for (seconds, frames) in [(1, 44_100), (1 << 20, 44_100), (u64::MAX, 44_100)] {
+            let dur = Duration::new(seconds);
+            let packet = Packet::new(0, Timestamp::new(0), dur, Vec::new());
+            assert_eq!(packet_frames(&packet, tb, 44_100), frames, "{seconds}");
         }
     }
 

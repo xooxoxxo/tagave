@@ -32,12 +32,20 @@ pub(crate) struct Trim {
     pub frames: Option<u64>,
 }
 
-/// Parses an `iTunSMPB` value. `None` when it is malformed.
+/// The longest delay or padding taken from a tag, 4 s at 48 kHz. Encoders
+/// write a few thousand frames, and the padding is held in memory.
+const MAX_TRIM: u32 = 192_000;
+
+/// Parses an `iTunSMPB` value. `None` when it is malformed or trims more
+/// than [`MAX_TRIM`].
 pub(crate) fn parse_itunsmpb(value: &str) -> Option<Trim> {
     let mut words = value.split_whitespace();
     let _zero = words.next()?;
     let delay = u32::from_str_radix(words.next()?, 16).ok()?;
     let padding = u32::from_str_radix(words.next()?, 16).ok()?;
+    if delay > MAX_TRIM || padding > MAX_TRIM {
+        return None;
+    }
     let frames = words
         .next()
         .and_then(|w| u64::from_str_radix(w, 16).ok())
@@ -282,6 +290,12 @@ mod tests {
         assert_eq!(parse_itunsmpb(""), None);
         assert_eq!(parse_itunsmpb("00000000 zz 00000000"), None);
         assert_eq!(parse_itunsmpb("00000000 00000840"), None);
+    }
+
+    #[test]
+    fn refuses_a_trim_no_encoder_makes() {
+        assert_eq!(parse_itunsmpb("00000000 00000840 7FFFFFFF"), None);
+        assert_eq!(parse_itunsmpb("00000000 7FFFFFFF 00000000"), None);
     }
 
     /// Builds a box.

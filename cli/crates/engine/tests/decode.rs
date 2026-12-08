@@ -208,6 +208,86 @@ fn unsupported_input_is_an_error() {
     assert!(open_source(Box::new(junk), "", RATE, 1.0).is_err());
 }
 
+/// A file that makes its decoder panic after `left` bytes.
+struct Panics {
+    file: Cursor<Vec<u8>>,
+    left: usize,
+}
+
+impl std::io::Read for Panics {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        assert!(n <= self.left, "a decoder that panics (wanted by a test)");
+        self.left -= n;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Panics {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+impl symphonia::core::io::MediaSource for Panics {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Renders until `done` likes an event, for at most 10 s.
+fn render_until(
+    out: &mut OfflineOutput,
+    events: &mut EventRx,
+    done: impl Fn(&EngineEvent) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !drain(events).iter().any(&done) {
+        assert!(Instant::now() < deadline, "the event never came");
+        out.render(1024);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_decoder_that_panics_ends_the_track() {
+    for src_rate in [RATE, 44_100] {
+        let mut out = OfflineOutput::new(RATE);
+        let (engine, mut events) = Engine::new(Box::new(out.clone())).unwrap();
+        let reader = Panics {
+            file: Cursor::new(ramp_wav(src_rate, 5 * src_rate)),
+            left: 1_000_000,
+        };
+        let (src, _) = open_source(Box::new(reader), "wav", RATE, 0.5).unwrap();
+        engine.load(DeckId::A, src).unwrap();
+        let start = DeckCmd::Start { ramp: false };
+        engine.send(DeckId::A, At::Now, start).unwrap();
+        render_until(&mut out, &mut events, |e| {
+            matches!(e, EngineEvent::Ended { .. })
+        });
+        // and it still answers a seek
+        let seek = DeckCmd::Seek { frame: 100 };
+        engine.send(DeckId::A, At::Now, seek).unwrap();
+        let start = DeckCmd::Start { ramp: false };
+        engine.send(DeckId::A, At::Now, start).unwrap();
+        render_until(&mut out, &mut events, |e| {
+            matches!(e, EngineEvent::SeekFailed { .. })
+        });
+    }
+}
+
+#[test]
+fn a_panic_while_opening_is_an_error() {
+    let reader = Panics {
+        file: Cursor::new(ramp_wav(RATE, RATE)),
+        left: 0,
+    };
+    assert!(open_source(Box::new(reader), "wav", RATE, 1.0).is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Seeking through the decoder
 
