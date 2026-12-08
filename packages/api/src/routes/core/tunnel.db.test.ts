@@ -431,6 +431,14 @@ describe.skipIf(!url)('tunnel routes (integration)', () => {
       expect(posts()).toEqual([]);
     });
 
+    it("a new terminal's session, held as a cookie: refused, re-verified too", async () => {
+      await handle.sql`update auth_sessions set client_kind = 'terminal' where id = ${sessionId}`;
+      expect((await post('confirm', { runId: 'off1' })).json()).toMatchObject(again);
+      await reprove();
+      expect((await post('confirm', { runId: 'off1' })).json()).toMatchObject(again);
+      expect(posts()).toEqual([]);
+    });
+
     it('a missing or null Origin, or another address: refused, whatever host it names', async () => {
       const bare = { host: 'localhost:3100', 'x-forwarded-host': 'localhost:3100', cookie: cookieHeader(jar), 'content-type': 'application/json' };
       for (const h of [bare, { ...bare, origin: 'null' }, { ...bare, origin: 'https://music.example.com' }]) {

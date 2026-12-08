@@ -142,11 +142,11 @@ async function signInGuard(userId: string, target: string): Promise<void> {
 
 /**
  * A browser signed in after `since`: the session itself is newer (a
- * re-verification does not count), and it came by cookie, not as a bearer
- * token. A session kind that is no browser (a terminal) belongs here too.
+ * re-verification does not count), and it is a browser's. A terminal's
+ * (client_kind) does not count, as a bearer token or held as a cookie.
  */
 async function newBrowserSignIn(request: FastifyRequest, since: string): Promise<boolean> {
-  if (!request.sessionId || /^bearer\b/i.test(request.headers.authorization ?? '')) return false;
+  if (!request.sessionId || request.clientKind !== 'browser') return false;
   const [row] = await getAuthHandle().sql<Array<{ created_at: Date }>>`select created_at from auth_sessions where id = ${request.sessionId}`;
   return row !== undefined && new Date(row.created_at).getTime() > Date.parse(since);
 }
