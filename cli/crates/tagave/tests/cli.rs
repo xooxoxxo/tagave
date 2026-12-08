@@ -19,6 +19,8 @@ mod play;
 #[path = "../../daemon/tests/rig/mod.rs"]
 #[allow(dead_code)]
 mod rig;
+#[path = "suite/screen.rs"]
+mod screen;
 #[path = "suite/start.rs"]
 mod start;
 mod term;

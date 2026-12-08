@@ -13,8 +13,12 @@ tagave-api.workspace = true
 tagave-proto.workspace = true
 tagave-daemon.workspace = true
 clap.workspace = true
+# the now-playing screen
 ratatui.workspace = true
 crossterm.workspace = true
+signal-hook.workspace = true
+jpeg-decoder.workspace = true
+base64.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 # is there a keychain
 keyring.workspace = true

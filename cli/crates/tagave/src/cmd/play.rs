@@ -71,22 +71,11 @@ pub fn choose(named: &Command, exact: impl FnOnce(ItemRef) -> Command) -> Result
 /// Says what the person would not expect of music that went somewhere.
 pub fn played(data: Value) -> Result<(), Failure> {
     let data: PlayData = super::read(data)?;
-    if let Some(queued) = data.queued {
-        cut(queued);
-    }
-    if data.waiting_for_tap {
-        let device = out::clean(&data.device.name);
-        out::line(format!("{device}: waiting for a tap"));
-    }
+    out::played(&data).into_iter().for_each(out::line);
     Ok(())
 }
 
 /// Says so when the queue did not take everything.
-pub fn cut(queued: Queued) {
-    let tracks = queued.tracks;
-    match queued.total {
-        _ if !queued.truncated => {}
-        Some(total) => out::line(format!("Queued {tracks} of {total} tracks")),
-        None => out::line(format!("Queued {tracks} tracks, limit reached")),
-    }
+pub fn cut(queued: &Queued) {
+    out::queued(queued).into_iter().for_each(out::line);
 }

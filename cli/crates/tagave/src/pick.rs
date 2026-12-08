@@ -233,7 +233,7 @@ pub(crate) fn column(text: &str, width: usize) -> String {
 }
 
 /// At most `width` columns, with `…` for what is missing.
-fn cut(text: &str, width: usize) -> String {
+pub(crate) fn cut(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }

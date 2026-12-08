@@ -280,7 +280,10 @@ fn main() {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     let Some(command) = cli.command else {
-        // until there is a now-playing screen
+        // the now-playing screen needs a terminal for keys and for cells
+        if tagave::ui::possible() {
+            return tagave::ui::run();
+        }
         out::line(Cli::command().render_help().to_string().trim_end());
         return Ok(());
     };

@@ -73,7 +73,7 @@ fn add(added: Added, command: fn(QueueAddArgs) -> Command) -> Result<(), Failure
         })
     })?;
     if !data.is_null() {
-        cut(super::read(data)?);
+        cut(&super::read(data)?);
     }
     Ok(())
 }

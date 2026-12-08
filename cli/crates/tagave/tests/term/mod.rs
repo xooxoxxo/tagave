@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -224,6 +224,8 @@ pub fn hold(home: &Home, extension: &str) -> Arc<AtomicBool> {
 pub struct Screen {
     pub child: Child,
     keys: File,
+    /// Kept open, so the settings the program left can be read.
+    line: OwnedFd,
     shown: Receiver<Vec<u8>>,
     bytes: Vec<u8>,
 }
@@ -244,6 +246,7 @@ impl Screen {
         assert_eq!(opened, 0);
         // SAFETY: just opened, and nothing else has them
         let (keys, slave) = unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let line = slave.try_clone().unwrap();
         let child = command
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
@@ -261,6 +264,7 @@ impl Screen {
         Self {
             child,
             keys,
+            line,
             shown,
             bytes: Vec::new(),
         }
@@ -268,14 +272,46 @@ impl Screen {
 
     /// Reads until the screen has shown `wanted`; returns all it showed.
     pub fn shows(&mut self, wanted: &str) -> String {
+        // a screen that plays shows something every second
+        let until = Instant::now() + PATIENCE;
         loop {
             let text = String::from_utf8_lossy(&self.bytes).into_owned();
             if text.contains(wanted) {
                 return text;
             }
-            let Ok(more) = self.shown.recv_timeout(PATIENCE) else {
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok(more) = self.shown.recv_timeout(left) else {
                 let _ = self.child.kill();
                 panic!("no {wanted:?} in {text:?}");
+            };
+            self.bytes.extend(more);
+        }
+    }
+
+    /// The terminal edits and echoes lines, as a shell expects it.
+    pub fn cooked(&self) -> bool {
+        // SAFETY: zeroes are valid settings, and the file is open
+        let (read, mode) = unsafe {
+            let mut mode: libc::termios = std::mem::zeroed();
+            (libc::tcgetattr(self.line.as_raw_fd(), &mut mode), mode)
+        };
+        assert_eq!(read, 0);
+        let both = libc::ICANON | libc::ECHO;
+        mode.c_lflag & both == both
+    }
+
+    /// Waits until `wanted` is on the screen now; returns the screen.
+    pub fn displays(&mut self, wanted: &str) -> String {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let text = picture(&self.bytes);
+            if text.contains(wanted) {
+                return text;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok(more) = self.shown.recv_timeout(left) else {
+                let _ = self.child.kill();
+                panic!("no {wanted:?} on\n{text}");
             };
             self.bytes.extend(more);
         }
@@ -284,4 +320,47 @@ impl Screen {
     pub fn press(&mut self, keys: &str) {
         self.keys.write_all(keys.as_bytes()).unwrap();
     }
+}
+
+/// What 80 × 40 cells show after these bytes: text, moves of the cursor and
+/// clearing. Colours and the rest are left out; every character is one wide.
+fn picture(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut cells = vec![[' '; 80]; 40];
+    let (mut row, mut col) = (0, 0);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            if !c.is_control() && row < 40 && col < 80 {
+                cells[row][col] = c;
+                col += 1;
+            }
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                let mut args = String::new();
+                let last = chars.by_ref().find(|c| {
+                    args.push(*c);
+                    ('@'..='~').contains(c)
+                });
+                args.pop();
+                match last {
+                    Some('H') => {
+                        let mut at = args.split(';').map(|n| n.parse().unwrap_or(1) - 1);
+                        (row, col) = (at.next().unwrap_or(0), at.next().unwrap_or(0));
+                    }
+                    Some('J') => cells = vec![[' '; 80]; 40],
+                    _ => {}
+                }
+            }
+            // a question for the terminal, up to its ST
+            Some(']' | '_') => {
+                let _ = chars.by_ref().find(|c| *c == '\\');
+            }
+            _ => {}
+        }
+    }
+    let lines: Vec<String> = cells.iter().map(|row| row.iter().collect()).collect();
+    lines.join("\n")
 }

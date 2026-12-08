@@ -6,7 +6,9 @@ use std::io::{self, IsTerminal, Write};
 
 use crossterm::terminal;
 use serde_json::Value;
-use tagave_proto::{ErrorBody, PlayState, Status, TrackView, exit_code};
+use tagave_proto::{
+    DeviceView, ErrorBody, PlayData, PlayState, Queued, Status, TrackView, exit_code,
+};
 use unicode_width::UnicodeWidthStr;
 
 use crate::pick::{GAP, column};
@@ -158,6 +160,44 @@ pub fn table(rows: &[Row], width: Option<u16>) -> Vec<String> {
         line.trim_end().to_owned()
     };
     rows.iter().zip(&cells).map(line).collect()
+}
+
+/// A device as `tagave devices` and the screen list it.
+pub fn device_row(device: &DeviceView) -> Row {
+    let note = if device.here {
+        "this terminal"
+    } else if !device.online {
+        "offline"
+    } else if device.blocked {
+        "waiting for a tap"
+    } else {
+        ""
+    };
+    Row {
+        marked: device.playing,
+        n: Some(device.n),
+        cells: vec![device.name.clone(), note.into()],
+    }
+}
+
+/// What the person would not expect of music that went somewhere.
+pub fn played(data: &PlayData) -> Vec<String> {
+    let mut lines: Vec<String> = data.queued.as_ref().and_then(queued).into_iter().collect();
+    if data.waiting_for_tap {
+        let device = clean(&data.device.name);
+        lines.push(format!("{device}: waiting for a tap"));
+    }
+    lines
+}
+
+/// When the queue did not take everything.
+pub fn queued(queued: &Queued) -> Option<String> {
+    let tracks = queued.tracks;
+    match queued.total {
+        _ if !queued.truncated => None,
+        Some(total) => Some(format!("Queued {tracks} of {total} tracks")),
+        None => Some(format!("Queued {tracks} tracks, limit reached")),
+    }
 }
 
 /// `1:05`, `1:02:05`.

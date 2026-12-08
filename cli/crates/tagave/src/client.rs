@@ -35,9 +35,29 @@ const NOT_STARTED: &str = "The player did not start";
 pub struct Client {
     stream: BufReader<UnixStream>,
     id: u64,
+    /// Never writes `waiting…`: the screen is up.
+    quiet: bool,
 }
 
 impl Client {
+    /// [`Client::connect`], for the screen: nothing on stderr.
+    pub fn connect_quietly() -> Result<Self, Failure> {
+        match Self::find(true)? {
+            Some(client) => Ok(client),
+            None => Self::start().map(Self::hushed),
+        }
+    }
+
+    /// [`Client::running`], for the screen: nothing on stderr.
+    pub fn running_quietly() -> Result<Option<Self>, Failure> {
+        Self::find(true)
+    }
+
+    fn hushed(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
     /// Starts the daemon when it is not running. Commands at the same moment
     /// may both start one: the second gives up, and its client finds the
     /// first. A daemon that is stopping is waited for, and then replaced.
@@ -77,6 +97,10 @@ impl Client {
 
     /// The daemon that runs now. One that is stopping does not count.
     pub fn running() -> Result<Option<Self>, Failure> {
+        Self::find(false)
+    }
+
+    fn find(quiet: bool) -> Result<Option<Self>, Failure> {
         let socket = paths().socket;
         let stream = match UnixStream::connect(&socket) {
             Ok(stream) => stream,
@@ -90,6 +114,7 @@ impl Client {
         let mut client = Self {
             stream: BufReader::new(stream),
             id: 0,
+            quiet,
         };
         // A daemon that is stopping does not answer this. So a command is sent
         // only once, and never again after it may have been done.
@@ -163,7 +188,7 @@ impl Client {
                     if limit.is_some_and(|limit| start.elapsed() >= limit) {
                         return Err(Failure::new("The player does not answer"));
                     }
-                    if start.elapsed() >= SLOW {
+                    if start.elapsed() >= SLOW && !self.quiet {
                         label.get_or_insert_with(Waiting::show);
                     }
                 }
