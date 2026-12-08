@@ -5,13 +5,14 @@ use std::time::Duration;
 use qrcode::render::unicode::Dense1x2;
 use qrcode::{EcLevel, QrCode};
 use serde_json::json;
-use tagave::client::Client;
+use tagave::client::{Client, wait_for_end};
 use tagave::out::{self, Failure, Waiting};
-use tagave::{machine, secret};
-use tagave_api::{ApiError, Creds, CredsError, DeviceCode, LoginError, Storage, device_login};
+use tagave::{machine, secret, servers};
+use tagave_api::{ApiError, Creds, CredsError, DeviceCode, LoginError, Storage, Url, device_login};
 use tagave_daemon::{Config, api_error, creds_error, paths};
 use tagave_proto::{Command, ConfigSetArgs, ErrorBody, ErrorCode};
 use tokio::runtime::Runtime;
+use tokio::task::JoinSet;
 
 /// How long the server may take to sign this terminal out.
 const SIGN_OUT: Duration = Duration::from_secs(10);
@@ -52,7 +53,7 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     };
     let access = match access_id {
         Some(id) => Some((id, secret::read("Access client secret")?)),
-        None => stored.access,
+        None => stored.access.clone(),
     };
 
     let mut creds = Creds {
@@ -76,26 +77,55 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     })?);
 
     let client = tagave_api::Client::new(server.clone(), creds.clone());
-    let storage = machine::save_creds(&server, &creds).map_err(|err| {
+    let storage = keep(&server, &creds, &stored).inspect_err(|_| {
         // nobody has this sign-in now
         rt.block_on(sign_out(&client));
-        unstored(&err)
     })?;
-    // also when it is the same: the daemon then reads the credentials again
-    Client::connect()?.call(&Command::ConfigSet(ConfigSetArgs {
-        key: "server".into(),
-        value: server.into(),
-    }))?;
-    let me = rt.block_on(client.me()).map_err(|err| api_error(&err))?;
+    let person = match rt.block_on(client.me()) {
+        Ok(me) => format!(" as {}", out::clean(&me.email)),
+        Err(_) => String::new(),
+    };
     out::line(format!(
-        "Signed in as {} · this terminal is \"{}\"",
-        out::clean(&me.email),
+        "Signed in{person} · this terminal is \"{}\"",
         out::clean(&config.name)
     ));
     if storage == Storage::File {
         out::line("Credentials: ~/.config/tagave/credentials");
     }
     Ok(())
+}
+
+/// Stores the sign-in and has the daemon use it. After an error this machine
+/// has the one from before, which the daemon may still be using.
+fn keep(server: &Url, creds: &Creds, before: &Creds) -> Result<Storage, Failure> {
+    // before the token, so that `logout` finds it whatever happens here
+    let new = servers::add(server).map_err(|err| {
+        let list = paths().servers;
+        Failure::new(format!("{}: {err}", list.display()))
+    })?;
+    let forget = || {
+        if new {
+            let _ = servers::forget(server);
+        }
+    };
+    let storage = machine::save_creds(server, creds).map_err(|err| {
+        forget();
+        unstored(&err)
+    })?;
+    // also when it is the same: the daemon then reads the credentials again
+    let set = Command::ConfigSet(ConfigSetArgs {
+        key: "server".into(),
+        value: server.to_string(),
+    });
+    let used = Client::connect().and_then(|mut daemon| Ok(daemon.call(&set)?));
+    used.inspect_err(|_| {
+        if before.token.is_some() {
+            let _ = machine::save_creds(server, before);
+        } else if machine::delete_creds(server).is_ok() {
+            forget();
+        }
+    })?;
+    Ok(storage)
 }
 
 /// A failed sign-in is an error, not a "not signed in".
@@ -134,23 +164,54 @@ async fn sign_out(client: &tagave_api::Client) -> bool {
     matches!(done, Ok(Ok(())))
 }
 
-/// Here first, so that nothing is left on this machine whatever the server
-/// does.
+/// Of every server. Here first, so that nothing is left on this machine
+/// whatever the servers do.
 pub fn logout() -> Result<(), Failure> {
-    let config = config()?;
-    let server = config.server.as_ref();
-    let stored = server.map_or(Ok(Creds::default()), machine::load_creds);
-    let stopped = Client::running().and_then(|daemon| daemon.map_or(Ok(()), Client::quit));
-    let deleted = server.map_or(Ok(()), machine::delete_creds);
-    let confirmed = match (server, stored) {
-        (_, Err(_)) => false,
-        (Some(server), Ok(creds)) if creds.token.is_some() => {
-            let client = tagave_api::Client::new(server.clone(), creds);
-            runtime()?.block_on(sign_out(&client))
+    let stop = || Client::running().and_then(|daemon| daemon.map_or(Ok(()), Client::quit));
+    // before the keychain, which may ask the person; tried again below
+    let _ = stop();
+    let listed = servers::list();
+    // without the list there may be others
+    let mut confirmed = listed.is_ok();
+    let listed = listed.unwrap_or_default();
+    let mut all = listed.clone();
+    all.extend(Config::load_server(&paths().config).filter(|server| !listed.contains(server)));
+
+    let mut deleted = Ok(());
+    let mut clients = Vec::new();
+    for server in all {
+        let stored = machine::load_creds(&server);
+        let gone = machine::delete_creds(&server);
+        let found = !matches!(&stored, Ok(creds) if creds.token.is_none());
+        // it may be in a keychain that cannot be reached from here
+        let hidden = !found && listed.contains(&server) && !machine::has_keychain();
+        confirmed &= stored.is_ok() && !hidden;
+        if gone.is_ok() && !hidden {
+            let _ = servers::forget(&server);
         }
-        // there was nothing to sign out
-        _ => true,
-    };
+        deleted = deleted.and(gone);
+        if let Ok(creds) = stored
+            && found
+        {
+            clients.push(tagave_api::Client::new(server, creds));
+        }
+    }
+    // something may have started it again, with the credentials
+    let stopped = stop();
+    if !clients.is_empty() {
+        // its last requests need the token
+        wait_for_end();
+        runtime()?.block_on(async {
+            // all at once, so it takes no longer than one
+            let mut answers = JoinSet::new();
+            for client in clients {
+                answers.spawn(async move { sign_out(&client).await });
+            }
+            while let Some(done) = answers.join_next().await {
+                confirmed &= done.unwrap_or(false);
+            }
+        });
+    }
     deleted.map_err(|err| match err {
         CredsError::Locked => Failure::new("Keychain locked: unlock it, then tagave logout"),
         err => Failure::new(err.to_string()),

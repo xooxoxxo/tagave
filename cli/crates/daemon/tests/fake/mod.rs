@@ -133,6 +133,8 @@ pub struct World {
     /// Terminals that signed themselves out, and the status they get.
     pub sign_outs: usize,
     pub sign_out_status: Option<u16>,
+    /// `/auth/me` gets a 500.
+    pub nameless: bool,
     /// Every call gets a proxy's 401.
     pub proxy_401: bool,
     pub no_player: bool,
@@ -340,10 +342,14 @@ async fn gate(
     response
 }
 
-async fn me() -> Json<Value> {
+async fn me(State(fake): State<Fake>) -> Response {
+    if fake.world().nameless {
+        return problem(500, "Error", "No names today");
+    }
     Json(
         json!({ "user": { "id": "u1", "email": "ada@example.com", "displayName": "Ada", "role": "owner" } }),
     )
+    .into_response()
 }
 
 async fn sign_out(State(fake): State<Fake>) -> Response {

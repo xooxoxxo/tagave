@@ -136,6 +136,7 @@ impl DaemonOpts {
 /// Runs the player until `quit` or a signal.
 pub async fn run(opts: DaemonOpts) -> Result<()> {
     let socket = Socket::bind(&opts.paths.socket)?;
+    let _alive = socket::alive(&opts.paths.socket);
     let config = SharedConfig::load(opts.paths.config).map_err(DaemonError::Config)?;
     let rt = Handle::current();
     let hub = Arc::new(Hub::default());

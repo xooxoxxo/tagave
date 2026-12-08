@@ -186,6 +186,12 @@ impl Config {
         Ok(config)
     }
 
+    /// The server in a file whose other settings may be wrong.
+    pub fn load_server(path: &Path) -> Option<Url> {
+        let doc = read(path).ok()?;
+        server(&scalar("server", doc.get("server")?).ok()?)
+    }
+
     /// Writes the keys that differ from the file's.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let mut doc = read(path)?;

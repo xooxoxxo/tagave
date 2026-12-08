@@ -20,11 +20,13 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// With exit code 1.
+    /// With exit code 1. Several lines become one.
     pub fn new(text: impl AsRef<str>) -> Self {
+        let lines = text.as_ref().lines().map(|line| clean(line.trim()));
+        let lines: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
         Self {
             code: 1,
-            text: clean(text.as_ref()),
+            text: lines.join(" "),
         }
     }
 }
@@ -33,7 +35,7 @@ impl From<ErrorBody> for Failure {
     fn from(err: ErrorBody) -> Self {
         Self {
             code: exit_code(&err.code),
-            text: clean(&err.message),
+            ..Self::new(&err.message)
         }
     }
 }

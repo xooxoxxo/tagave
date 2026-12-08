@@ -183,6 +183,13 @@ async fn events() {
     }
 }
 
+/// systemctl and launchctl say what went wrong in several lines.
+#[test]
+fn an_error_is_one_line() {
+    let failure = out::Failure::new("Failed to connect\r\n  See the log.\n");
+    assert_eq!(failure.text, "Failed to connect See the log.");
+}
+
 #[test]
 fn a_narrow_terminal_cuts_the_widest_column() {
     let row = |n, title: &str| out::Row {

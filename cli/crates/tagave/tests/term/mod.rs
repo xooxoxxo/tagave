@@ -2,10 +2,13 @@
 //! services and sound: a home folder of its own, `TAGAVE_TEST`, and no `PATH`.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -28,12 +31,18 @@ pub fn paths(home: &Path) -> Paths {
     } else {
         "run"
     };
+    let state = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".local/state"
+    };
     let config = home.join(".config/tagave");
     Paths {
         socket: home.join(run).join("tagave/daemon.sock"),
         config: config.join("config.toml"),
         cache: home.join("cache"),
         creds: config.join("credentials"),
+        servers: home.join(state).join("tagave/servers"),
     }
 }
 
@@ -121,7 +130,7 @@ impl Home {
                 format!("server = \"{server}\"\nname = \"Desk\"\ndevice_id = \"desk-0001\"\n");
             std::fs::create_dir_all(home.paths().creds.parent().unwrap()).unwrap();
             std::fs::write(home.paths().config, config).unwrap();
-            sign_in(home.path());
+            sign_in(home.path(), &[server]);
         }
         home
     }
@@ -156,10 +165,59 @@ impl Drop for Home {
     }
 }
 
-/// Puts the fake server's token where the program looks for it.
-pub fn sign_in(home: &Path) {
-    let creds = format!("{{\"token\":\"{}\"}}", crate::fake::TOKEN);
-    std::fs::write(paths(home).creds, creds).unwrap();
+/// Puts the fake server's token where the program looks for it, for these
+/// servers and no others.
+pub fn sign_in(home: &Path, servers: &[&str]) {
+    let creds = servers.iter().map(|server| {
+        let token = serde_json::json!({ "token": crate::fake::TOKEN });
+        (server.trim_end_matches('/').to_owned(), token)
+    });
+    let creds = serde_json::Value::Object(creds.collect());
+    std::fs::write(paths(home).creds, creds.to_string()).unwrap();
+}
+
+/// Something that answers like a daemon, until it was told to quit so often.
+pub fn stub(home: &Home, quits: usize) -> Arc<AtomicUsize> {
+    let socket = home.socket();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    std::thread::spawn(move || {
+        while count.load(Ordering::Acquire) < quits {
+            let (stream, _) = listener.accept().unwrap();
+            let mut to = stream.try_clone().unwrap();
+            for line in BufReader::new(stream).lines() {
+                let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let quit = request["cmd"] == "quit";
+                if quit && count.fetch_add(1, Ordering::AcqRel) + 1 == quits {
+                    std::fs::remove_file(&socket).unwrap();
+                }
+                let reply = serde_json::json!({ "id": request["id"], "ok": true });
+                writeln!(to, "{reply}").unwrap();
+                if quit {
+                    break;
+                }
+            }
+        }
+    });
+    told
+}
+
+/// Holds one of the daemon's locks for half a second; then true.
+pub fn hold(home: &Home, extension: &str) -> Arc<AtomicBool> {
+    let path = home.socket().with_extension(extension);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = File::create(path).unwrap();
+    file.lock().unwrap();
+    let free = Arc::new(AtomicBool::new(false));
+    let set = free.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        set.store(true, Ordering::Release);
+        drop(file);
+    });
+    free
 }
 
 /// The program on a pseudo-terminal.

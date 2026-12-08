@@ -350,6 +350,7 @@ pub fn paths(dir: &Path) -> Paths {
         config: dir.join("config.toml"),
         cache: dir.join("cache"),
         creds: dir.join("credentials"),
+        servers: dir.join("servers"),
     }
 }
 

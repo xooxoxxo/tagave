@@ -11,7 +11,7 @@ use crate::testing;
 pub fn load_creds(server: &Url) -> Result<Creds, CredsError> {
     #[cfg(debug_assertions)]
     if testing::on() {
-        return testing::load();
+        return testing::load(server);
     }
     tagave_api::load_creds(server)
 }
@@ -19,7 +19,7 @@ pub fn load_creds(server: &Url) -> Result<Creds, CredsError> {
 pub fn save_creds(server: &Url, creds: &Creds) -> Result<Storage, CredsError> {
     #[cfg(debug_assertions)]
     if testing::on() {
-        return testing::save(creds);
+        return testing::save(server, creds);
     }
     tagave_api::save_creds(server, creds)
 }
@@ -27,9 +27,19 @@ pub fn save_creds(server: &Url, creds: &Creds) -> Result<Storage, CredsError> {
 pub fn delete_creds(server: &Url) -> Result<(), CredsError> {
     #[cfg(debug_assertions)]
     if testing::on() {
-        return testing::delete();
+        return testing::delete(server);
     }
     tagave_api::delete_creds(server)
+}
+
+/// False over ssh into a Linux desktop, for one: what is in its keychain
+/// cannot be seen or deleted then.
+pub fn has_keychain() -> bool {
+    #[cfg(debug_assertions)]
+    if testing::on() {
+        return testing::has_keychain();
+    }
+    keyring::Entry::store_status().is_ok()
 }
 
 pub fn daemon_opts() -> DaemonOpts {

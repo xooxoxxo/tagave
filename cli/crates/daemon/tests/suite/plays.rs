@@ -125,6 +125,9 @@ async fn a_new_daemon_can_start_while_the_old_one_sends_its_last_events() {
     until(|| rig.events().len() == 1).await;
     rig.ok("quit", json!({})).await;
     until(|| !rig.socket().exists()).await;
+    // `tagave logout` waits for this one before it ends the sign-in
+    let alive = std::fs::File::open(rig.socket().with_extension("alive")).unwrap();
+    assert!(alive.try_lock().is_err());
     let (dir, token) = (rig.dir.path().to_owned(), rig.token.clone());
     let new = tokio::spawn(async move {
         loop {
@@ -146,4 +149,5 @@ async fn a_new_daemon_can_start_while_the_old_one_sends_its_last_events() {
     assert_eq!(third, Err(DaemonError::AlreadyRunning));
     rig.ok("quit", json!({})).await;
     assert_eq!(new.await.unwrap(), Ok(()));
+    alive.try_lock().unwrap();
 }

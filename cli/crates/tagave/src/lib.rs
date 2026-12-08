@@ -5,6 +5,7 @@ pub mod machine;
 pub mod out;
 pub mod pick;
 pub mod secret;
+pub mod servers;
 pub mod service;
 #[cfg(debug_assertions)]
 mod testing;

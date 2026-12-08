@@ -3,8 +3,9 @@
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 
-use crate::term::{Home, sign_in};
+use crate::term::{Home, hold, stub};
 use crate::*;
 
 async fn served() -> (Fake, Home) {
@@ -120,33 +121,18 @@ async fn a_locked_keychain() {
     }
 }
 
+/// The lock is free a moment after the socket is gone.
 #[tokio::test(flavor = "multi_thread")]
-async fn logout() {
-    let (fake, home) = served().await;
-    let creds = home.paths().creds;
-    let unconfirmed = "Server sign-out not confirmed: Settings › Security › Terminals\n";
-    // 401: signed out in Settings already
-    for (status, signed_out, wanted) in [
-        (None, false, "Signed out\n"),
-        (Some(500), false, unconfirmed),
-        (None, true, "Signed out\n"),
-    ] {
-        fake.world().signed_out = false;
-        sign_in(home.path());
-        home.run(&["daemon", "--detach"]).await.says("");
-        fake.world().sign_out_status = status;
-        fake.world().signed_out = signed_out;
-        home.run(&["logout"]).await.says(wanted);
-        assert!(!creds.exists());
-        assert!(!home.daemon_lives());
-    }
-    assert_eq!(fake.world().sign_outs, 2);
-    // and without a server to ask
-    sign_in(home.path());
-    std::fs::write(home.paths().config, "server = \"http://127.0.0.1:1/\"\n").unwrap();
-    home.run(&["logout"]).await.says(unconfirmed);
-    assert!(!creds.exists());
-    home.run(&["logout"]).await.says("Signed out\n");
+async fn a_daemon_that_is_stopping_is_waited_for() {
+    let home = Home::new(None);
+    stub(&home, 1);
+    let free = hold(&home, "lock");
+    home.run(&["quit"]).await.says("");
+    assert!(free.load(Ordering::Acquire));
+    // and one to come
+    hold(&home, "lock");
+    home.run(&["daemon", "--detach"]).await.says("");
+    assert!(home.daemon_lives());
 }
 
 #[tokio::test(flavor = "multi_thread")]

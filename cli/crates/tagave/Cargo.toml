@@ -16,6 +16,8 @@ clap.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# is there a keychain
+keyring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # columns in the pick list

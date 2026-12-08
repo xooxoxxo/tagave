@@ -10,6 +10,8 @@
 mod fake;
 #[path = "suite/login.rs"]
 mod login;
+#[path = "suite/logout.rs"]
+mod logout;
 #[path = "suite/output.rs"]
 mod output;
 #[path = "suite/play.rs"]
@@ -47,7 +49,8 @@ async fn desk() -> Rig {
     let paths = term::paths(home.path());
     let config = "name = \"Desk\"\ndevice_id = \"desk-0001\"";
     let rig = Rig::at(home, paths, fake, config, TUNING).await;
-    term::sign_in(rig.dir.path());
+    let server = rig.ok("config.get", json!({ "key": "server" })).await;
+    term::sign_in(rig.dir.path(), &[server["value"].as_str().unwrap()]);
     rig.ok("devices.list", json!({})).await;
     rig
 }

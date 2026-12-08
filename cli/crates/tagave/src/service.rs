@@ -56,17 +56,33 @@ pub fn by_launchd() -> bool {
 pub fn install(manager: &Manager, home: &Path, exe: &Path, run: &mut Run) -> Result<(), String> {
     let file = manager.file(home);
     let failed = |err: io::Error| format!("{}: {err}", file.display());
-    let before = file.exists();
+    let before = match fs::read(&file) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        text => Some(text.map_err(failed)?),
+    };
     fs::create_dir_all(file.parent().unwrap_or(home)).map_err(failed)?;
-    fs::write(&file, manager.text(exe)).map_err(failed)?;
-    let started = match manager {
+    let put = |text: &[u8], run: &mut Run| {
+        fs::write(&file, text).map_err(failed)?;
+        load(manager, &file, before.is_some(), run)
+    };
+    put(manager.text(exe).as_bytes(), run).inspect_err(|_| {
+        // as it was
+        let _ = match &before {
+            Some(before) => put(before, run),
+            None => remove(manager, home, run),
+        };
+    })
+}
+
+fn load(manager: &Manager, file: &Path, again: bool, run: &mut Run) -> Result<(), String> {
+    match manager {
         Manager::Launchd { uid } => {
-            if before {
+            if again {
                 // fails when it was not loaded
                 let _ = run(&["launchctl", "bootout", &format!("gui/{uid}/{LABEL}")]);
             }
             let (domain, path) = (format!("gui/{uid}"), file.to_string_lossy());
-            let mut tries = if before { TRIES } else { 1 };
+            let mut tries = if again { TRIES } else { 1 };
             loop {
                 let loaded = run(&["launchctl", "bootstrap", &domain, &path]);
                 tries -= 1;
@@ -78,10 +94,7 @@ pub fn install(manager: &Manager, home: &Path, exe: &Path, run: &mut Run) -> Res
         }
         Manager::Systemd => run(&["systemctl", "--user", "daemon-reload"])
             .and_then(|()| run(&["systemctl", "--user", "enable", "--now", UNIT])),
-    };
-    started.inspect_err(|_| {
-        let _ = fs::remove_file(&file);
-    })
+    }
 }
 
 /// Stops it too. Does nothing when it is not installed.
@@ -166,7 +179,8 @@ pub fn plist(exe: &Path) -> String {
 pub fn unit(exe: &Path) -> String {
     let exe = exe.to_string_lossy();
     let exe = exe.replace('\\', "\\\\").replace('"', "\\\"");
-    let exe = exe.replace('%', "%%").replace('$', "$$");
+    // a `$` stays: systemd replaces it in arguments, not in the program's path
+    let exe = exe.replace('%', "%%");
     format!(
         r#"[Unit]
 Description=tagave player

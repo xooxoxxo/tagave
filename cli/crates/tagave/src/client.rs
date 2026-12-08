@@ -1,5 +1,6 @@
 //! Talks to the daemon over its socket, and starts it when it is not there.
 
+use std::fs::{File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -15,6 +16,8 @@ use crate::out::{Failure, Waiting};
 /// How long the daemon may take to start, or to give way to the next one.
 const START: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
+/// How long one that quits may take. Its last requests get 2 s.
+const END: Duration = Duration::from_secs(3);
 /// For the first answer of a daemon that took the connection.
 const HELLO: Duration = Duration::from_secs(10);
 /// For any answer. `play` can take 36 s here and 35 s on another device, after
@@ -39,10 +42,19 @@ impl Client {
     /// may both start one: the second gives up, and its client finds the
     /// first. A daemon that is stopping is waited for, and then replaced.
     pub fn connect() -> Result<Self, Failure> {
+        match Self::running()? {
+            Some(client) => Ok(client),
+            None => Self::start(),
+        }
+    }
+
+    fn start() -> Result<Self, Failure> {
         let deadline = Instant::now() + START;
         let mut starting: Option<Starting> = None;
         loop {
-            if let Some(client) = Self::running()? {
+            if starting.is_some()
+                && let Some(client) = Self::running()?
+            {
                 return Ok(client);
             }
             match &mut starting {
@@ -99,10 +111,11 @@ impl Client {
         }
     }
 
-    /// Stops the daemon, and waits until it serves nobody.
+    /// Stops the daemon, and waits until the next one can start.
     pub fn quit(mut self) -> Result<(), Failure> {
         self.call(&Command::Quit(Empty {}))?;
         while self.line(Some(HELLO))?.is_some() {}
+        wait_for("lock");
         Ok(())
     }
 
@@ -165,18 +178,24 @@ pub fn detach() -> Result<(), Failure> {
     if Client::running()?.is_some() {
         return Err(DaemonError::AlreadyRunning.into());
     }
-    let deadline = Instant::now() + START;
-    let mut daemon = Starting::new()?;
-    while Client::running()?.is_none() {
-        if let Some(why) = daemon.ended()? {
-            return Err(why);
-        }
-        if Instant::now() > deadline {
-            return Err(Failure::new(NOT_STARTED));
-        }
+    Client::start().map(drop)
+}
+
+/// Waits until the daemon that was told to quit has sent its last requests.
+pub fn wait_for_end() {
+    wait_for("alive");
+}
+
+/// Waits, but not for long, until no daemon holds this lock (`socket.rs` in
+/// `tagave-daemon`).
+fn wait_for(lock: &str) {
+    let Ok(file) = File::open(paths().socket.with_extension(lock)) else {
+        return;
+    };
+    let deadline = Instant::now() + END;
+    while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < deadline {
         std::thread::sleep(POLL);
     }
-    Ok(())
 }
 
 impl From<DaemonError> for Failure {

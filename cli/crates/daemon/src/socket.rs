@@ -6,6 +6,8 @@
 //! - **One daemon.** `daemon.lock` beside the socket is locked while a daemon
 //!   lives, and only its holder replaces or removes the socket. The lock file
 //!   stays: removing it would let two daemons lock two files.
+//! - **The end.** `daemon.alive` is locked, shared, until a daemon's last
+//!   requests are done. That is after the next one may start.
 //! - **Clients.** One JSON line per request, at most [`MAX_LINE`] bytes,
 //!   answered in order. A client that closes its writing side still gets the
 //!   replies to what it sent; then the connection closes, subscribed or not.
@@ -85,6 +87,20 @@ impl Socket {
             _lock: lock,
         })
     }
+}
+
+/// Keep it until the daemon has ended. Without it nobody waits for that.
+pub(crate) fn alive(socket: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(socket.with_extension("alive"))
+        .ok()?;
+    file.try_lock_shared().ok()?;
+    Some(file)
 }
 
 impl Drop for Socket {

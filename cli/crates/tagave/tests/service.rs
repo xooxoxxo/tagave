@@ -40,7 +40,7 @@ fn the_files() {
 Description=tagave player
 
 [Service]
-ExecStart="/opt/R&D \"x\" 100%%/$$tagave" daemon
+ExecStart="/opt/R&D \"x\" 100%%/$tagave" daemon
 Restart=on-failure
 RestartPreventExitStatus=3
 SuccessExitStatus=3
@@ -91,20 +91,54 @@ fn installed_and_removed() {
 }
 
 #[test]
-fn a_failed_install_leaves_no_file() {
+fn a_failed_install_leaves_nothing() {
     let home = tempfile::tempdir().unwrap();
-    let mut run = |_: &[&str]| Err("no bus".to_string());
-    let failed = install(
-        &Manager::Systemd,
-        home.path(),
-        Path::new("/bin/tagave"),
-        &mut run,
-    );
+    let mut ran = Vec::new();
+    let mut run = |words: &[&str]| {
+        ran.push(words[2..].join(" "));
+        Err("no bus".to_string())
+    };
+    let exe = Path::new("/bin/tagave");
+    let failed = install(&Manager::Systemd, home.path(), exe, &mut run);
     assert_eq!(failed, Err("no bus".into()));
-    assert!(
-        !home
-            .path()
-            .join(".config/systemd/user/tagave.service")
-            .exists()
-    );
+    let file = home.path().join(".config/systemd/user/tagave.service");
+    assert!(!file.exists());
+    let off = "disable --now tagave.service";
+    assert_eq!(ran, ["daemon-reload", off, "daemon-reload"]);
+}
+
+#[test]
+fn a_failed_reinstall_keeps_the_old_service() {
+    let home = tempfile::tempdir().unwrap();
+    for (manager, file, load) in [
+        (
+            Manager::Launchd { uid: 501 },
+            "Library/LaunchAgents/dev.tagave.daemon.plist",
+            "bootstrap",
+        ),
+        (
+            Manager::Systemd,
+            ".config/systemd/user/tagave.service",
+            "enable",
+        ),
+    ] {
+        let file = home.path().join(file);
+        let mut loaded = 0;
+        // the new one does not load
+        let mut run = |words: &[&str]| {
+            if !words.contains(&load) {
+                return Ok(());
+            }
+            if std::fs::read_to_string(&file).unwrap().contains("/new/") {
+                return Err("no".to_string());
+            }
+            loaded += 1;
+            Ok(())
+        };
+        let mut put = |exe: &str| install(&manager, home.path(), Path::new(exe), &mut run);
+        put("/old/tagave").unwrap();
+        assert_eq!(put("/new/tagave"), Err("no".into()));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("/old/"));
+        assert_eq!(loaded, 2);
+    }
 }

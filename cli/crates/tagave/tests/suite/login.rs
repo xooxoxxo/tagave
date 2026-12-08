@@ -24,7 +24,7 @@ async fn a_new_terminal() {
     );
     let creds = home.paths().creds;
     let stored: Value = serde_json::from_slice(&std::fs::read(&creds).unwrap()).unwrap();
-    assert_eq!(stored["token"], fake::TOKEN);
+    assert_eq!(stored[server.trim_end_matches('/')]["token"], fake::TOKEN);
     assert_eq!(
         creds.metadata().unwrap().permissions().mode() & 0o777,
         0o600
@@ -102,4 +102,45 @@ async fn no_sign_in() {
         .fails(1, bad);
     home.run(&["login", "ftp://nas/"]).await.fails(1, bad);
     assert!(!home.paths().creds.exists() && !home.daemon_lives());
+}
+
+/// The daemon refuses a folder that is a symlink.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_cannot_be_used_is_undone() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(None);
+    let folder = home.socket().parent().unwrap().to_owned();
+    let elsewhere = home.path().join("elsewhere");
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(elsewhere, folder).unwrap();
+    let creds = home.paths().creds;
+
+    let failed = home.run(&["login", &server]).await;
+    assert!(
+        failed.code == 1 && failed.err.contains("symlink"),
+        "{failed:?}"
+    );
+    assert!(!creds.exists());
+    assert_eq!(fake.world().sign_outs, 1);
+    // the sign-in that was there stays
+    let old = json!({ server.trim_end_matches('/'): { "token": "old.sig" } });
+    std::fs::write(&creds, old.to_string()).unwrap();
+    assert_eq!(home.run(&["login", &server]).await.code, 1);
+    assert_eq!(fake.world().sign_outs, 2);
+    assert!(std::fs::read_to_string(&creds).unwrap().contains("old.sig"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_person_s_name() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    fake.world().nameless = true;
+    let home = Home::new(None);
+    home.run(&["config", "set", "name", "Desk"]).await.says("");
+    home.run(&["login", &server]).await.says(&format!(
+        "{CODE}Signed in · this terminal is \"Desk\"\n\
+         Credentials: ~/.config/tagave/credentials\n"
+    ));
 }

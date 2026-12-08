@@ -3830,6 +3830,7 @@ dependencies = [
  "clap",
  "crossterm",
  "futures-util",
+ "keyring",
  "libc",
  "qrcode",
  "ratatui",
