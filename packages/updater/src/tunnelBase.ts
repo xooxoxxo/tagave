@@ -40,6 +40,8 @@ export interface TunnelBaseDeps {
   sleep?: (ms: number) => Promise<void>;
   /** chown(2); tests record it instead. */
   chown?: (path: string, uid: number, gid: number) => Promise<void>;
+  /** unlink(2) for the copies a killed writer left; tests make it fail. */
+  unlink?: (path: string) => Promise<void>;
 }
 
 // Copies of @tagave/shared's lists (the image has no runtime packages); the types keep them equal.
@@ -170,6 +172,18 @@ export const KEPT_NOT_USED = `${KEPT_NEW_TOKEN} To use it, run docker compose up
 export function andThen(reason: string, extra: string): string {
   return `${reason.replace(/[.\s]+$/, '')}. ${extra}`;
 }
+
+/** unlink(2); a file that is not there is fine. */
+export async function unlinkIfThere(path: string, unlink: (path: string) => Promise<void> = nodeFs.unlink): Promise<void> {
+  try {
+    await unlink(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+/** The temp files of writePrivate, and of write_tunnel_token in install-tagave.sh: a token, or a snapshot with .env. Both write only under .updater/repair.lock. */
+const TEMP_FILES = [['secrets', /^\.tunnel(-token)?\.tmp\./], ['.updater', /^\.tunnel\.tmp\./]] as const;
 
 /** Writes `content` through a temp file in the same folder, mode 600, then renames it over `path`. */
 export async function writePrivate(path: string, content: string): Promise<void> {
@@ -378,6 +392,40 @@ export abstract class TunnelRunBase {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.log('warn', `could not delete ${TUNNEL_SNAPSHOT_FILE}; delete it by hand: ${(err as Error).message}`);
     }
+  }
+
+  // -- token files ------------------------------------------------------------------
+
+  /**
+   * Deletes what a writer killed before its rename left (TEMP_FILES). Only
+   * under the lock: no other writer is at work. Plain files only, never what a
+   * link points to. Each that stays is a warning, and is returned.
+   */
+  protected async dropTempFiles(): Promise<string[]> {
+    const left: string[] = [];
+    const stays = (name: string, err: Error) => {
+      left.push(name);
+      this.log('warn', `could not delete ${name}; delete it by hand: ${err.message}`);
+    };
+    for (const [folder, re] of TEMP_FILES) {
+      const entries = await nodeFs.readdir(join(this.base.installDir, folder), { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') stays(`${folder}/.tunnel*.tmp.*`, err);
+        return [];
+      });
+      for (const e of entries) {
+        if (!e.isFile() || !re.test(e.name)) continue;
+        await unlinkIfThere(join(this.base.installDir, folder, e.name), this.base.unlink).catch((err: Error) => stays(`${folder}/${e.name}`, err));
+      }
+    }
+    return left;
+  }
+
+  /** The saved token and every copy of it. Throws when one stays. */
+  protected async deleteTokens(): Promise<void> {
+    for (const file of [TOKEN_BAK, TOKEN_NEW, TOKEN_FILE]) await unlinkIfThere(join(this.base.installDir, file));
+    this.log('info', `deleted ${TOKEN_FILE}`);
+    const left = await this.dropTempFiles();
+    if (left.length) this.fail(`${left.join(', ')} could not be deleted: delete it by hand`);
   }
 
   // -- the check connector ----------------------------------------------------------

@@ -3547,6 +3547,7 @@ run_enable_tunnel() {
   [ "$ROLE" != "files" ] || die "this computer runs only the file worker; run enable-tunnel on the app computer"
   tunnel_lock
   refuse_cut_off_tunnel
+  drop_token_copies || true # it warned
   migrate_install_env
   env_file="$INSTALL_DIR/.env"
   token_file="$INSTALL_DIR/secrets/tunnel-token"
@@ -3719,6 +3720,25 @@ run_enable_tunnel() {
   [ -z "$(pending_setup_code)" ] || say "  Setup pending: ./install-tagave.sh status shows the setup code"
 }
 
+# drop_token_copies: deletes the temp files a killed writer left (this script's
+# write_tunnel_token, the updater's writePrivate): a token, or a snapshot with
+# .env. Only under the lock. Plain files only, no links. Returns 1, after a
+# warning, when one stays or a folder cannot be looked into.
+drop_token_copies() {
+  local dir file status=0
+  for dir in "$INSTALL_DIR/secrets" "$INSTALL_DIR/.updater"; do
+    if [ -d "$dir" ] && { [ ! -r "$dir" ] || [ ! -x "$dir" ]; }; then
+      warn "could not look for old copies of the tunnel token in $dir"
+      status=1
+    fi
+  done
+  for file in "$INSTALL_DIR"/secrets/.tunnel.tmp.* "$INSTALL_DIR"/secrets/.tunnel-token.tmp.* "$INSTALL_DIR"/.updater/.tunnel.tmp.*; do
+    if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
+    rm -f "$file" || { warn "could not delete $file; delete it by hand"; status=1; }
+  done
+  return "$status"
+}
+
 # retire_tunnel_run TOKEN_FILE: deletes what a tunnel run from Settings kept to
 # put back later, the snapshot last. A backup that is the only token left (a
 # swap cut off halfway) becomes the token again, unless --delete-data.
@@ -3757,7 +3777,8 @@ run_disable_tunnel() {
   set_env_key "$env_file" TAGAVE_TUNNEL_URL ""
   ok "COMPOSE_PROFILES=$profiles; TAGAVE_TUNNEL_URL cleared"
   # From here an updater that starts must not put an older .env or token back.
-  retire_tunnel_run "$token_file" \
+  # A copy of the token that stays fails only a run that is to delete it.
+  { retire_tunnel_run "$token_file" && { drop_token_copies || [ "$DELETE_DATA" != "1" ]; }; } \
     || die "could not delete what an earlier tunnel run left in $INSTALL_DIR/secrets and $INSTALL_DIR/.updater (see above). Run this again with sudo."
   validate_compose
   public_url="$(env_get PUBLIC_URL "$env_file")"

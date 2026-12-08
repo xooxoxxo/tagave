@@ -50,21 +50,13 @@ import type { TunnelRun } from '@tagave/shared/tunnel';
 import { readText, writeFileAtomic } from './envFile.js';
 import { withTunnelUser } from './tunnelEnv.js';
 import {
-  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NOT_USED, KEPT_NEW_TOKEN, STAYS_STOPPED, WAY_OUT, checkLeft, hasProfile, projectOf, readTunnelSnapshot, tail, type TunnelBaseDeps,
+  TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TUNNEL_SNAPSHOT_FILE, TunnelRunBase, KEPT_NOT_USED, KEPT_NEW_TOKEN, STAYS_STOPPED, WAY_OUT, checkLeft, hasProfile, projectOf, readTunnelSnapshot, tail, unlinkIfThere, type TunnelBaseDeps,
   type TunnelSnapshot,
 } from './tunnelBase.js';
 
 export const RESTARTED_DURING_TUNNEL = 'The updater restarted during the run';
 
 const exists = (path: string) => nodeFs.stat(path).then(() => true, () => false);
-
-async function unlinkIfThere(path: string): Promise<void> {
-  try {
-    await nodeFs.unlink(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
-}
 
 /**
  * A run saved as ended whose updater died before its clean-up: what the run
@@ -93,6 +85,7 @@ export class TunnelRecovery extends TunnelRunBase {
   async execute(): Promise<TunnelRun> {
     const cut = this.run.steps.find((s) => s.status === 'running');
     this.log('error', `the updater restarted in the middle of this run${cut ? ` (at "${cut.label}")` : ''}`);
+    await this.dropTempFiles();
     // The stop writes .env without the profile only once cloudflared is gone: read from disk too,
     // as a restart may come between that write and its note.
     // Missing or unreadable: says nothing about the stop (T9).
@@ -132,11 +125,7 @@ export class TunnelRecovery extends TunnelRunBase {
   // -- turn off after the sign-in --------------------------------------------------
 
   private async finishStop(): Promise<void> {
-    if (this.snap.deleteToken) {
-      await unlinkIfThere(this.bakPath);
-      await unlinkIfThere(this.tokenPath);
-      this.log('info', 'deleted the token');
-    }
+    if (this.snap.deleteToken) await this.deleteTokens();
     this.end('rollback', 'skipped');
     this.run.status = 'succeeded';
     this.log('info', `the tunnel is off: tagave answers at ${this.run.publicUrl}`);

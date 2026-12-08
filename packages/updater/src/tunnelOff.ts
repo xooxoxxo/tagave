@@ -50,7 +50,7 @@ import { join } from 'node:path';
 import type { TunnelRun, UpdaterTunnel } from '@tagave/shared/tunnel';
 import { envGet, readText, writeFileAtomic } from './envFile.js';
 import { TUNNEL_BACK_ADDRESS_RE, originOf, tunnelOffEnv, tunnelStopEnv, tunnelSwitchBackEnv } from './tunnelEnv.js';
-import { CHECK_LABEL, TOKEN_BAK, TOKEN_FILE, STAYS_STOPPED, TunnelRunBase, WAY_OUT, checkName, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
+import { CHECK_LABEL, TOKEN_FILE, STAYS_STOPPED, TunnelRunBase, WAY_OUT, checkName, hasProfile, projectOf, tail, type TunnelBaseDeps, type TunnelSnapshot } from './tunnelBase.js';
 
 export interface TunnelOffInput {
   /** Delete secrets/tunnel-token too, once cloudflared is gone. */
@@ -82,6 +82,7 @@ export class TunnelOffOperation extends TunnelRunBase {
   }
 
   async execute(): Promise<TunnelRun> {
+    await this.dropTempFiles();
     const run = await this.drive([
       ['preflight', () => this.preflight()],
       ['switch', () => this.switchBack()],
@@ -116,6 +117,8 @@ export class TunnelOffOperation extends TunnelRunBase {
       ['confirm', () => this.waitForSignIn(Number.isFinite(deadline) ? deadline : this.now().getTime())],
       ['stop', () => this.stop()],
     ]);
+    // Not before: confirm() may be writing the snapshot from the start.
+    await this.dropTempFiles();
     await this.settleSnapshot();
     await this.persist();
     return run;
@@ -241,14 +244,8 @@ export class TunnelOffOperation extends TunnelRunBase {
       }
       return;
     }
-    // The backup first: deleting the token is the last thing the run does, so no failure follows it.
-    await nodeFs.unlink(join(this.base.installDir, TOKEN_BAK)).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== 'ENOENT') throw err;
-    });
-    if (await nodeFs.stat(this.tokenPath).catch(() => null)) {
-      await nodeFs.unlink(this.tokenPath);
-      this.log('info', `deleted ${TOKEN_FILE}`);
-    }
+    // The last thing the run does: nothing after it can need the token back.
+    await this.deleteTokens();
   }
 
   /** Check connectors a turn-on could not remove: they serve the public address too. Before the switch, and again before cloudflared, so a failure stops nothing. */

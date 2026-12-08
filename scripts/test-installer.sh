@@ -987,14 +987,18 @@ with open(sys.argv[1], "w") as f:
 os.utime(sys.argv[1], (at.timestamp(), at.timestamp()))
 PY
 }
-# cut_off DIR STATUS: a tunnel run saved with STATUS, its snapshot and token files left.
+# cut_off DIR STATUS: a tunnel run saved with STATUS, its snapshot, its token files and the copies a killed writer left.
 cut_off() {
   mkdir -p "$1/.updater" "$1/secrets"
   printf '{\n  "id": "r1",\n  "kind": "tunnel",\n  "status": "%s",\n  "steps": [\n    {\n      "status": "running"\n    }\n  ]\n}\n' "$2" >"$1/.updater/tunnel.json"
   printf '{"runId":"r1"}\n' >"$1/.updater/tunnel-snapshot.json"
   printf 'new\n' >"$1/secrets/.tunnel-token.new"
   printf 'old\n' >"$1/secrets/.tunnel-token.bak"
+  token_copies "$1"
 }
+# The temp files of the updater's writePrivate and the installer's write_tunnel_token.
+copies=(secrets/.tunnel.tmp.7.0a1b2c3d secrets/.tunnel-token.tmp.4242 .updater/.tunnel.tmp.7.0a1b2c3d)
+token_copies() { local name; for name in "${copies[@]}"; do printf 'copy\n' >"$1/$name"; done; }
 # A docker that notes the lock it is called under, then goes on to the stand-in; an mv that notes it for .env.
 # calls.log: "LOCK <- what ran", LOCK being none when there is none. LOCK_PLANT: a lock that appears when the images are looked up.
 mkdir -p "$work/lockbin"
@@ -1014,7 +1018,13 @@ cat >"$work/lockbin/mv" <<'FAKE'
 case "$*" in */.env) printf '%s <- write .env\n' "$(cat "$LOCK_DIR/.updater/repair.lock" 2>/dev/null || echo none)" >>"$LOCK_DIR/calls.log" ;; esac
 exec /bin/mv "$@"
 FAKE
-chmod +x "$work/lockbin/docker" "$work/lockbin/mv"
+# LOCK_RM_FAIL: a file rm cannot delete.
+cat >"$work/lockbin/rm" <<'FAKE'
+#!/bin/sh
+case "$*" in *"${LOCK_RM_FAIL:-no such file}"*) echo 'fake rm: Operation not permitted' >&2; exit 1 ;; esac
+exec /bin/rm "$@"
+FAKE
+chmod +x "$work/lockbin/docker" "$work/lockbin/mv" "$work/lockbin/rm"
 tunlock() {
   LOCK_DIR="$work/tun-lock" LOCK_NEXT="$work/bin" PATH="$work/lockbin:$work/bin:$work/nonroot:$PATH" REAL_DOCKER="$real_docker" FAKE_LOG="$work/tun-docker.log" FAKE_STATE="$work/tun-state" \
     TAGAVE_TEST_DOCKER_SECURITY=name=seccomp TAGAVE_TEST_TUNNEL_WAIT=2 "$installer" "$@" --dir "$work/tun-lock" --yes </dev/null
@@ -1077,7 +1087,7 @@ for status in running rollback_failed; do
   cut_off "$work/tun-lock" "$status"
   lock_file "$work/tun-lock" tunnel 95
   tunlock disable-tunnel >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "disable-tunnel after a run left $status"; }
-  for left in .updater/tunnel-snapshot.json secrets/.tunnel-token.new secrets/.tunnel-token.bak; do
+  for left in .updater/tunnel-snapshot.json secrets/.tunnel-token.new secrets/.tunnel-token.bak "${copies[@]}"; do
     [ ! -e "$work/tun-lock/$left" ] || fail "disable-tunnel: left $left of a run left $status"
   done
   [ "$(cat "$work/tun-lock/secrets/tunnel-token")" = kept ] || fail "disable-tunnel: changed the saved token ($status)"
@@ -1090,6 +1100,22 @@ tunlock disable-tunnel >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" 
 cut_off "$work/tun-lock" running
 tunlock disable-tunnel --delete-data >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "disable-tunnel --delete-data after a cut-off run"; }
 [ -z "$(ls -A "$work/tun-lock/secrets")" ] || fail "disable-tunnel --delete-data: left a token file"
+# A copy that cannot be deleted: a warning when the token stays, no success when it is to go. A link is not followed.
+for flag in '' --delete-data; do
+  cut_off "$work/tun-lock" rollback_failed
+  rm -f "$work/tun-lock/${copies[1]}"
+  ln -s "$work/tun-lock/.env" "$work/tun-lock/${copies[1]}"
+  status=0
+  LOCK_RM_FAIL="${copies[0]}" tunlock disable-tunnel ${flag:+"$flag"} >"$work/tun-lock.log" 2>&1 || status=$?
+  if [ "$status" != 0 ] && [ -z "$flag" ]; then cat "$work/tun-lock.log" >&2; fail "disable-tunnel: a copy that stays failed it"; fi
+  [ "$status" != 0 ] || [ -z "$flag" ] || fail "disable-tunnel --delete-data: reports success although a copy of the token stays"
+  grep -qF "${copies[0]}" "$work/tun-lock.log" || fail "disable-tunnel: does not name the copy that stays"
+  if [ -e "$work/tun-lock/${copies[2]}" ] || [ ! -L "$work/tun-lock/${copies[1]}" ]; then fail "disable-tunnel: deleted a link, or stopped at the first copy"; fi
+  rm -f "$work/tun-lock/${copies[1]}"
+done
+token_copies "$work/tun-lock"
+tunlock enable-tunnel "${tunnel_args[@]}" >"$work/tun-lock.log" 2>&1 || { cat "$work/tun-lock.log" >&2; fail "enable-tunnel over copies a killed writer left"; }
+for left in "${copies[@]}"; do [ ! -e "$work/tun-lock/$left" ] || fail "enable-tunnel: left $left"; done
 # A removal that fails keeps them: nothing changed.
 cut_off "$work/tun-lock" running
 if FAKE_TUNNEL_LEFT=1 tunlock disable-tunnel >"$work/tun-lock.log" 2>&1; then fail "disable-tunnel: went on although cloudflared stayed"; fi
@@ -1498,6 +1524,7 @@ case "$(lay_line)" in
   *"/tagave-updater:0.39.0 /opt/tagave/updater/dist/cli.js music-layout --apply") ;;
   *) cat "$work/docker.log" >&2; fail "layout move: the files computer's update did not run music-layout --apply" ;;
 esac
+[ ! -e "$work/mv-files/.updater" ] || fail "update: took the updater's lock on the music computer"
 printf '0.4.1' >"$work/state/version"
 : >"$work/docker.log"
 FAKE_FILE_WORKERS=0 TAGAVE_RELEASE_ASSETS_URL="$lay_assets" fake update --dir "$work/split-app" --version 0.39.0 --yes >"$work/mv-app.log" 2>&1 \

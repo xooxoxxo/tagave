@@ -277,6 +277,16 @@ describe('tunnel turn on', () => {
     expect(saved.at(-1)!.status).toBe('succeeded');
   });
 
+  it('enable: copies of a token or a snapshot a killed writer left go at the start', async () => {
+    await mkdir(join(dir, 'secrets'));
+    await mkdir(join(dir, '.updater'));
+    const copies = ['secrets/.tunnel.tmp.7.0a1b2c3d', 'secrets/.tunnel-token.tmp.4242', '.updater/.tunnel.tmp.7.0a1b2c3d'];
+    for (const n of copies) await writeFile(join(dir, n), TOKEN);
+    // a run that ends in preflight too
+    expect((await turnOn(fakeDocker(), { token: null })).status).toBe('failed');
+    for (const n of copies) await expect(stat(join(dir, n))).rejects.toThrow();
+  });
+
   it('enable: a token never appears in argv, the saved run, any log line, .env or .env.bak', async () => {
     const fake = fakeDocker({ ready: false });
     // the whole dashboard command, as pasted

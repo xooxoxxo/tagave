@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import { assertAllowed } from './argv-guard.testkit.js';
 import type { CommandResult, RunOptions } from './runner.js';
 import { newTunnelRun, type TunnelBaseDeps } from './tunnelBase.js';
 import { TunnelOffOperation, tunnelState } from './tunnelOff.js';
+import { TunnelRecovery } from './tunnelRecover.js';
 
 const TOKEN = 'abcd1234efgh5678ijkl9012mnop3456/qrst+uvwx=';
 const ADDRESS = 'https://music.example.com';
@@ -642,6 +643,61 @@ describe('tunnel turn off', () => {
     await writeFile(join(dir, '.env'), ENV_ON.replace('player,tunnel', 'player, tunnel'));
     expect((await turnOff(fakeDocker(), { deleteToken: false })).status).toBe('succeeded');
     expect(envGet(await env(), 'COMPOSE_PROFILES')).toBe('app,files,updater,player');
+  });
+
+  // Final review: a writer killed before its rename leaves a copy of the token (or a snapshot with .env).
+  describe('copies a killed writer left', () => {
+    const COPIES = ['secrets/.tunnel.tmp.7.0a1b2c3d', 'secrets/.tunnel-token.tmp.4242', '.updater/.tunnel.tmp.7.0a1b2c3d'];
+    const OTHERS = ['secrets/x.tunnel.tmp.1', 'secrets/.tunnel-token.tmp', '.updater/.tunnel-token.tmp.1', '.updater/.tunnel.json.tmp.1.2', 'elsewhere'];
+    const SNAP = { runId: 'off1', action: 'disable' as const, env: ENV_ON, token: { existed: true, mode: 0o600, uid: 0, gid: 0 }, tunnelUser: '', running: ['app', 'tunnel'], done: ['preflight', 'switch', 'signed in'], lastStep: 'signed in', deleteToken: true };
+    const left = async (names: string[]) => (await Promise.all(names.map((n) => lstat(join(dir, n)).then(() => n, () => null)))).filter(Boolean);
+    const plant = async () => {
+      await mkdir(join(dir, '.updater'), { recursive: true });
+      for (const n of [...COPIES, ...OTHERS]) await writeFile(join(dir, n), `${TOKEN}\n`, { mode: 0o600 });
+    };
+    const stuck = (name: string): Partial<TunnelBaseDeps> => ({ unlink: async (p) => { if (p === join(dir, name)) throw new Error('EPERM: operation not permitted'); await unlink(p); } });
+    /** Turned off, resumed at the sign-in, and recovered once .env had lost the profile: each deletes the token. */
+    const ways: Array<[string, (extra?: Partial<TunnelBaseDeps>) => Promise<TunnelRun>]> = [
+      ['turned off', (extra) => turnOff(fakeDocker(), { deleteToken: true }, undefined, extra)],
+      ['resumed', (extra) => start(fakeDocker(), { deleteToken: true }, undefined, extra).op.resume(SNAP)],
+      ['recovered', (extra) => {
+        const { op } = start(fakeDocker(), { deleteToken: true }, undefined, extra);
+        return new TunnelRecovery(op['base'], op.run, { ...SNAP, done: [...SNAP.done, 'confirm', 'stopped'] }).execute();
+      }],
+    ];
+
+    it.each(ways)('%s with deleteToken: they go with the token, the staged and the old one; nothing else does, no link is followed', async (_, go) => {
+      await plant();
+      for (const n of ['.tunnel-token.new', '.tunnel-token.bak']) await writeFile(join(dir, 'secrets', n), `${TOKEN}\n`);
+      await symlink(join(dir, 'elsewhere'), join(dir, 'secrets', '.tunnel.tmp.link'));
+      await mkdir(join(dir, 'secrets', '.tunnel.tmp.folder'));
+      expect((await go()).status).toBe('succeeded');
+      expect(await left([...COPIES, 'secrets/tunnel-token', 'secrets/.tunnel-token.new', 'secrets/.tunnel-token.bak'])).toEqual([]);
+      expect(await left([...OTHERS, 'secrets/.tunnel.tmp.link', 'secrets/.tunnel.tmp.folder'])).toHaveLength(OTHERS.length + 2);
+    });
+
+    it.each(ways)('%s with deleteToken, one cannot be deleted: failed, naming it; the rest is gone', async (_, go) => {
+      await plant();
+      const run = await go(stuck(COPIES[0]!));
+      expect(run.status).toBe('failed');
+      expect(run.reason).toMatch(/secrets\/\.tunnel\.tmp\.7\.0a1b2c3d could not be deleted: delete it by hand$/);
+      expect(await left([...COPIES, 'secrets/tunnel-token'])).toEqual([COPIES[0]]);
+    });
+
+    it('the token is kept: they go too; one that stays is a warning', async () => {
+      await plant();
+      expect((await turnOff(fakeDocker({ stuck: true }), { deleteToken: false })).status).toBe('failed');
+      expect(await left(COPIES)).toEqual([]);
+      // a resumed run that nobody confirms
+      await plant();
+      expect((await start(fakeDocker(), { deleteToken: false, confirmAfterMs: null }).op.resume({ ...SNAP, done: ['preflight', 'switch'], deleteToken: false })).status).toBe('rolled_back');
+      expect(await left(COPIES)).toEqual([]);
+      await plant();
+      const run = await turnOff(fakeDocker(), { deleteToken: false }, undefined, stuck(COPIES[1]!));
+      expect(run.status).toBe('succeeded');
+      expect(run.log).toContainEqual(expect.objectContaining({ level: 'warn', message: 'could not delete secrets/.tunnel-token.tmp.4242; delete it by hand: EPERM: operation not permitted' }));
+      expect(await readFile(tokenPath(), 'utf8')).toBe(`${TOKEN}\n`);
+    });
   });
 
   // Codex r1 #11

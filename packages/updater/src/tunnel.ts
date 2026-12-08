@@ -586,6 +586,7 @@ export class TunnelOperation extends TunnelRunBase {
 
   async execute(): Promise<TunnelRun> {
     try {
+      await this.dropTempFiles();
       return await this.runSteps();
     } finally {
       // Whichever way the run ended: no .new file, no old token left behind (connect and the roll back see to the check connector).
