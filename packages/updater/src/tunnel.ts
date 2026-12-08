@@ -42,7 +42,7 @@
  * it. For the same reason a cloudflared the run never began to replace is not
  * recreated: it still serves on the old one. So while cloudflared runs, preflight asks it which tunnel it serves and
  * refuses a token, pasted or saved, of another one, or any token when it does
- * not say (refuseOtherTunnel). When cloudflared did not run before (off, or
+ * not say and is not between two restarts (refuseOtherTunnel). When cloudflared did not run before (off, or
  * stopped by the owner), it is removed and the token file is as it was (none,
  * or the saved one).
  *
@@ -246,16 +246,18 @@ export class TunnelOperation extends TunnelRunBase {
    * cloudflared is recreated on this run's token, the saved one too: another
    * tunnel's would take the connector that serves now off its tunnel. While
    * it runs, only it can say which tunnel that is: the saved file may have
-   * changed since it started (enable-tunnel --no-start).
+   * changed since it started (enable-tunnel --no-start). One that keeps
+   * restarting (Cloudflare refuses its token) serves nothing and reads the
+   * saved file at its next start, so that file is compared, as for a stopped one.
    */
   private async refuseOtherTunnel(running: boolean): Promise<void> {
     const other = 'This token is for another tunnel. Turn the tunnel off first, then turn it on with this token';
-    if (!running) {
+    const wanted = tunnelIdOf(this.token ?? this.savedToken);
+    const serves = running && wanted ? await this.runningTunnel() : null;
+    if (!running || (!serves && !(await this.servicesUp(['running'])).includes('tunnel'))) {
       if (this.token !== null && this.wasOn && isOtherTunnel(this.savedToken, this.token)) this.fail(other);
       return;
     }
-    const wanted = tunnelIdOf(this.token ?? this.savedToken);
-    const serves = wanted && (await this.runningTunnel());
     if (!serves) this.fail(`tagave can't tell which tunnel is running. Turn the tunnel off first, then turn it on ${this.token === null ? 'again' : 'with this token'}`);
     if (serves !== wanted) this.fail(this.token === null ? 'The saved token is for another tunnel than the one running. Replace it with a token of the running tunnel, or turn the tunnel off first, then turn it on again' : other);
   }

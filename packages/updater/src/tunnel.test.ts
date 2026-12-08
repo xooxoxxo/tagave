@@ -97,6 +97,8 @@ interface FakeOptions {
   inspectFails?: boolean;
   /** What `compose ps` says runs (default app and player, and the tunnel in 'with the tunnel on'); null: it fails. */
   running?: string[] | null;
+  /** From the nth ask for the tunnel's id on, cloudflared is between two restarts: 'restarting', not 'running'. */
+  loopsFrom?: number;
   /** What the /diag/tunnel probe prints at its nth ask (default RUNNING_ID); null: no answer. */
   tunnelId?: (ask: number) => string | null;
   /** The check connector survives `docker rm -f`. */
@@ -163,13 +165,15 @@ function fakeDocker(o: FakeOptions = {}) {
       if (!o.noTunnelService) services['tunnel'] = { image: o.image ?? `cloudflare/cloudflared:2026.10.7${pin ? `@${pin}` : ''}`, networks: on(n.tunnel) };
       return ok(JSON.stringify({ name: 't1', services, networks: Object.fromEntries(Object.entries(n.names).map(([k, name]) => [k, { name }])) }));
     }
+    if (a.join(' ') === 'ps --services --status running' && o.loopsFrom !== undefined && asked >= o.loopsFrom) return ok('app\nplayer\n');
     if (a[0] === 'ps') return o.running === null ? no('Cannot connect to the Docker daemon') : ok(`${(o.running ?? ['app', 'player', ...(tunnelRuns ? ['tunnel'] : [])]).join('\n')}\n`);
     if (a[0] === 'up' || a[0] === 'rm') return ok();
     if (a[0] === 'logs') return ok(`ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\nINF retrying\n`);
     if (a[0] === 'exec') {
       const url = a.find((x) => x.startsWith('TAGAVE_PROBE_URL='))?.slice('TAGAVE_PROBE_URL='.length) ?? '';
       if (url === 'http://tunnel:2000/diag/tunnel') {
-        const id = o.tunnelId ? o.tunnelId(++asked) : RUNNING_ID;
+        asked++;
+        const id = o.tunnelId ? o.tunnelId(asked) : RUNNING_ID;
         return id === null ? no('') : ok(id);
       }
       if (url === 'http://tunnel:2000/ready') return o.ready === false ? no('') : ok();
@@ -841,6 +845,22 @@ describe('tunnel turn on', () => {
           expect(await env()).toBe(ENV_ON);
           expect(await readFile(tokenPath(), 'utf8')).toBe(`${NOW_ON}\n`);
         }
+      });
+
+      // Review r4: cloudflared gives up on a refused token and Docker restarts it; it reads the saved file each time.
+      it.each([
+        ['from the start', 1, () => null],
+        ['after the pull', 2, (n: number) => (n === 1 ? RUNNING_ID : null)],
+      ])('cloudflared restarts in a loop %s and says no tunnel: compared with the saved token', async (_, loopsFrom, tunnelId) => {
+        const other = fakeDocker({ loopsFrom, tunnelId });
+        expect(await turnOn(other, { token: OTHER })).toMatchObject({ status: 'failed', leftChanged: false, reason: ANOTHER });
+        expect(moved(other)).toEqual([]);
+        // Change address: the saved token is proved, and refused
+        expect((await turnOn(fakeDocker({ loopsFrom, tunnelId, checkReady: false, checkExited: true }), { token: null })).reason).toMatch(/^the saved token did not connect to Cloudflare/);
+        const fake = fakeDocker({ loopsFrom, tunnelId });
+        expect((await turnOn(fake, { token: ROTATED })).status).toBe('succeeded');
+        expect(fake.checkFiles).toEqual([`${ROTATED}\n`]);
+        expect(await readFile(tokenPath(), 'utf8')).toBe(`${ROTATED}\n`);
       });
 
       it('a connector that answers a moment later is waited for', async () => {
