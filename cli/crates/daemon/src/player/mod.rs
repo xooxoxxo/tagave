@@ -71,6 +71,8 @@ const TICK: Duration = Duration::from_millis(20);
 const PAUSED_TICK: Duration = Duration::from_millis(250);
 /// A sleep that is noticed.
 const SLEPT: Duration = Duration::from_secs(3);
+/// A track that is silent for this long waits for the server.
+const DRY: Duration = Duration::from_secs(1);
 /// Tracks in a row that may fail before playback stops.
 const MAX_FAILURES: u32 = 5;
 
@@ -258,6 +260,10 @@ pub(crate) struct Player {
     quiet: u64,
     /// [`Clock::asleep`] at the last look.
     asleep: Duration,
+    /// Since when the track that plays has no data, on the clock.
+    dry_since: Option<Duration>,
+    /// That was told.
+    waiting: bool,
 }
 
 impl Player {
@@ -285,6 +291,8 @@ impl Player {
             turn: 0,
             emptied: 0,
             quiet: 0,
+            dry_since: None,
+            waiting: false,
         }
     }
 
@@ -396,6 +404,22 @@ impl Player {
         self.stamp_handover();
         self.release_when_idle();
         self.save_now_and_then();
+        self.notice_wait();
+    }
+
+    /// Tells when the track that plays has been silent for want of data, and
+    /// when that is over.
+    fn notice_wait(&mut self) {
+        let now = self.parts.clock.now();
+        let playing = self.state == PlayState::Playing;
+        let dry = playing && self.live.is_some() && self.cur.as_ref().is_some_and(Voice::is_dry);
+        self.dry_since = dry.then(|| self.dry_since.unwrap_or(now));
+        let waiting = self
+            .dry_since
+            .is_some_and(|since| now.saturating_sub(since) > DRY);
+        if std::mem::replace(&mut self.waiting, waiting) != waiting && playing {
+            self.tell_state();
+        }
     }
 
     fn status(&self) -> Status {
@@ -411,6 +435,8 @@ impl Player {
             index: self.index(),
             device: self.parts.config.device(),
             here: true,
+            waiting: (self.waiting && self.state == PlayState::Playing)
+                .then(|| "Waiting for the server".into()),
         }
     }
 

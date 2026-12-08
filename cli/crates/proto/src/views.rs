@@ -46,6 +46,10 @@ pub struct Status {
     pub device: DeviceRef,
     /// `device` is this daemon.
     pub here: bool,
+    /// What the music waits for, as a label: it is `playing`, and silent.
+    /// Left out while it is heard. A `state` event tells when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]

@@ -377,6 +377,24 @@ fn the_position_moves() {
 }
 
 #[test]
+fn music_that_waits_says_so_and_stands_still() {
+    let mut ui = Ui::new(100, 24);
+    let mut waits = status("So What");
+    waits["waiting"] = json!("Waiting for the server");
+    let line = tagave::out::now(&serde_json::from_value(waits.clone()).unwrap());
+    let place = "4:12 / 9:22  Desk";
+    assert!(line.ends_with(&format!("{place}  Waiting for the server")));
+    ui.state(waits);
+    ui.now += Duration::from_secs(3);
+    let text = ui.text();
+    assert!(text.contains("Waiting for the server") && text.contains("4:12"));
+    ui.state(status("So What"));
+    ui.now += Duration::from_secs(3);
+    let text = ui.text();
+    assert!(!text.contains("Waiting") && text.contains("4:15"));
+}
+
+#[test]
 fn an_answer_that_never_comes_does_not_spin() {
     let mut ui = Ui::new(100, 24);
     ui.code(KeyCode::Tab);

@@ -227,11 +227,14 @@ pub fn now(status: &Status) -> String {
         return state.into();
     };
     let length = playing.duration_ms.map(|ms| format!(" / {}", clock(ms)));
+    let waiting = status.waiting.as_ref();
+    let waiting = waiting.map(|why| format!("  {}", clean(why)));
     format!(
-        "{state:<7}  {}  {}{}  {}",
+        "{state:<7}  {}  {}{}  {}{}",
         track(playing),
         clock(status.position_ms),
         length.unwrap_or_default(),
-        clean(&status.device.name)
+        clean(&status.device.name),
+        waiting.unwrap_or_default()
     )
 }

@@ -242,7 +242,7 @@ impl App {
     pub fn position(&self, now: Instant) -> u64 {
         let Some(status) = &self.status else { return 0 };
         let mut ms = status.position_ms;
-        if status.state == PlayState::Playing {
+        if status.state == PlayState::Playing && status.waiting.is_none() {
             ms += now.saturating_duration_since(self.since).as_millis() as u64;
         }
         let length = status.track.as_ref().and_then(|track| track.duration_ms);
@@ -258,7 +258,12 @@ impl App {
         let flash = self.flash.as_ref().map(|(text, _)| text.clone());
         // a message goes by itself; what is wrong shows again after it
         let note = self.down.clone().or(flash).or(self.trouble.clone());
-        note.or(slow.then(|| "waiting…".into()))
+        let silent = self
+            .status
+            .as_ref()
+            .and_then(|status| status.waiting.clone());
+        note.or(silent)
+            .or(slow.then(|| "waiting…".into()))
             .map(|note| out::clean(&note))
     }
 
@@ -289,7 +294,7 @@ impl App {
         {
             let at = self.position(now);
             let length = status.track.as_ref().and_then(|track| track.duration_ms);
-            if length.is_none_or(|length| at < length) {
+            if status.waiting.is_none() && length.is_none_or(|length| at < length) {
                 times.push(now + Duration::from_millis(1000 - at % 1000 + 1));
             }
             times.push(self.synced + SYNC);

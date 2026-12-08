@@ -176,6 +176,17 @@ impl Voice {
         slot.map_or(self.start_ms, |slot| slot.ms(slot.frame))
     }
 
+    /// It would play, and has no audio from the server yet, or none left.
+    pub fn is_dry(&self) -> bool {
+        match &self.sound {
+            Sound::Loading { .. } => true,
+            Sound::On(slot) if slot.net.is_some() => {
+                slot.waiting.is_some() || !slot.has(u64::from(slot.rate / 50))
+            }
+            _ => false,
+        }
+    }
+
     /// Takes the sound away and remembers the place.
     fn unload(&mut self) -> Sound {
         self.start_ms = self.position_ms();

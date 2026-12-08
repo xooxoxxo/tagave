@@ -222,6 +222,7 @@ impl Player {
                 name: state.name.clone(),
             },
             here: false,
+            waiting: None,
         })
     }
 

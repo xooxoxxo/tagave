@@ -72,6 +72,7 @@ fn status() -> Status {
         index: 1,
         device: kitchen(),
         here: false,
+        waiting: None,
     }
 }
 
@@ -207,6 +208,15 @@ fn enums_round_trip() {
 #[test]
 fn reply_data_round_trips() {
     round_trip(status(), status_json());
+    let mut waiting = status_json();
+    waiting["waiting"] = json!("Waiting for the server");
+    round_trip(
+        Status {
+            waiting: Some("Waiting for the server".into()),
+            ..status()
+        },
+        waiting,
+    );
     round_trip(
         PlayData {
             device: kitchen(),

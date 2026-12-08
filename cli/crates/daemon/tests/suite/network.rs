@@ -98,6 +98,40 @@ async fn a_file_that_changed_is_loaded_again() {
     panic!("the new file never played: {:?}", ranges(&rig));
 }
 
+/// Both the events and the status tell that the track waits for data.
+async fn waits(rig: &Rig, states: &mut crate::rig::Client) {
+    states.subscribe(&["state"]).await;
+    let mut state = rig.ok("status", json!({})).await;
+    while state.get("waiting").is_none() {
+        state = states.next("state").await;
+    }
+    for state in [state, rig.ok("status", json!({})).await] {
+        assert_eq!(state["waiting"], "Waiting for the server");
+        assert_eq!(state["state"], "playing");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_track_that_does_not_load_waits_for_the_server() {
+    let rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;
+    rig.fake.world().audio_status = Some((0, 503));
+    let mut states = rig.client().await;
+    let played = rig.play_album("a").await;
+    assert_eq!(played["queued"]["tracks"], 1);
+    let status = rig.ok("status", json!({})).await;
+    assert_eq!(status.get("waiting"), None, "not at once");
+    waits(&rig, &mut states).await;
+    // nobody waits for a track that is paused
+    rig.ok("pause", json!({})).await;
+    let status = rig.ok("status", json!({})).await;
+    assert_eq!(status.get("waiting"), None);
+    rig.ok("play", json!({})).await;
+    rig.fake.world().audio_status = None;
+    assert_eq!(track_of(*rig.hear(300).await.last().unwrap()), 1);
+    let status = rig.ok("status", json!({})).await;
+    assert_eq!(status.get("waiting"), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stall_is_reported_and_the_track_goes_on_after_it() {
     let rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;
@@ -114,8 +148,11 @@ async fn a_stall_is_reported_and_the_track_goes_on_after_it() {
     let asked = ranges(&rig).len();
     crate::rig::until(|| ranges(&rig).len() > asked + 1).await;
     assert!(rig.now().await.starts_with("0 playing"));
+    let mut states = rig.client().await;
+    waits(&rig, &mut states).await;
     rig.fake.world().audio_status = None;
     let heard = rig.hear(4800).await;
+    while states.next("state").await.get("waiting").is_some() {}
     let last = heard.iter().rfind(|f| track_of(**f) == 1);
     assert_eq!(count(*last.unwrap()), 19_999, "the last frame, 39 999");
     rig.reported(&["now_playing 1", "completed 1"]).await;

@@ -923,6 +923,13 @@
           "maximum": 100,
           "minimum": 0,
           "type": "integer"
+        },
+        "waiting": {
+          "description": "What the music waits for, as a label: it is `playing`, and silent.\nLeft out while it is heard. A `state` event tells when it changes.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
