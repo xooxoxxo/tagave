@@ -1,6 +1,6 @@
 //! What an exact item (an album, artist, playlist or track) plays.
 
-use tagave_api::{ApiError, ArtistRef, QueueTrack};
+use tagave_api::{ApiError, ArtistRef, ContextKind, QueueContext, QueueTrack};
 use tagave_proto::{ItemRef, Kind};
 
 use crate::random;
@@ -10,6 +10,26 @@ pub(crate) struct Found {
     pub tracks: Vec<QueueTrack>,
     /// The server's cap left some out.
     pub truncated: bool,
+}
+
+impl Found {
+    /// What the queue says it came from.
+    pub fn context(&self, item: &ItemRef) -> Option<QueueContext> {
+        let first = self.tracks.first()?;
+        let (kind, id, name) = match item.kind {
+            // it plays with the rest of its album
+            Kind::Track => (ContextKind::Album, &first.album_id, &first.track.album),
+            Kind::Album => (ContextKind::Album, item.id.as_ref()?, &item.title),
+            Kind::Artist => (ContextKind::Artist, item.id.as_ref()?, &item.title),
+            Kind::Playlist => (ContextKind::Playlist, item.id.as_ref()?, &item.title),
+        };
+        // the server's limits
+        (1..=64).contains(&id.len()).then(|| QueueContext {
+            kind,
+            id: id.clone(),
+            name: name.chars().take(250).collect(),
+        })
+    }
 }
 
 /// `with_rest`: a track brings the rest of its album along.

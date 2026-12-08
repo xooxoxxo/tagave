@@ -24,11 +24,14 @@ use crate::fake::{Fake, TOKEN, Track, track_id};
 pub const RATE: u32 = 8000;
 /// Only a hang takes this long.
 const PATIENCE: Duration = Duration::from_secs(30);
-const TUNING: Tuning = Tuning {
+pub const TUNING: Tuning = Tuning {
     stall: Duration::from_millis(300),
     give_up: Duration::from_secs(60),
     backoff: Duration::from_millis(10),
     flush: Duration::from_secs(60),
+    heartbeat: Duration::from_millis(200),
+    respond: PATIENCE,
+    save: Duration::from_millis(50),
 };
 
 /// A stereo WAV: left counts the frames, right is the track's number.
@@ -194,6 +197,11 @@ impl Rig {
     pub async fn tuned(tracks: Vec<Track>, config: &str, give_up: Duration) -> Self {
         let fake = Fake::default();
         fake.world().tracks = tracks;
+        Self::join(fake, config, Tuning { give_up, ..TUNING }).await
+    }
+
+    /// One more terminal of the same person.
+    pub async fn join(fake: Fake, config: &str, tuning: Tuning) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let server = fake.serve().await;
         let config = format!("server = \"{server}\"\n{config}\n");
@@ -205,7 +213,7 @@ impl Rig {
             audio: Box::new(sound.clone()),
             clock: clock.clone(),
             probe: probe.clone(),
-            tuning: Tuning { give_up, ..TUNING },
+            tuning,
             ..opts(dir.path(), &token)
         };
         let daemon = tokio::spawn(run(opts));

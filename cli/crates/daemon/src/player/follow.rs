@@ -262,6 +262,7 @@ impl Player {
             cur.retried = false;
         }
         self.set_state(PlayState::Paused);
+        self.moved();
         if why.code != ErrorCode::NotSignedIn {
             // everybody was told about that one
             self.parts.hub.error(why);
@@ -303,6 +304,7 @@ impl Player {
         self.close_output();
         if self.state == PlayState::Playing {
             self.set_state(PlayState::Paused);
+            self.moved();
         }
         self.parts
             .hub

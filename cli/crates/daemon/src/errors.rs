@@ -20,6 +20,21 @@ pub(crate) fn body(err: &ApiError) -> ErrorBody {
     ErrorBody::new(code, message)
 }
 
+/// The connection to the server is no use until something changes.
+pub(crate) fn is_final(err: &ApiError) -> bool {
+    match err {
+        ApiError::Http(status, _) => matches!(status, 401 | 403 | 404),
+        ApiError::Unauthorized
+        | ApiError::NoPlayer
+        | ApiError::AccessLogin
+        | ApiError::AccessDenied
+        | ApiError::Redirect
+        | ApiError::ServerTooOld
+        | ApiError::BadCredentials => true,
+        _ => false,
+    }
+}
+
 /// What to do about a failed audio request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {

@@ -6,6 +6,9 @@
 //! comes.
 //!
 //! - `commands`: what clients ask for.
+//! - `edits`: changes to the queue's entries.
+//! - `shared`: the queue that the person's devices share.
+//! - `handoff`: commands from them, and the queue moving between them.
 //! - `decks`: opening the output, starts and seeks.
 //! - `load`: loading tracks onto the decks.
 //! - `handover`: the next track, gapless or crossfaded.
@@ -16,14 +19,18 @@
 //! the next play opens a new one and loads the track again at its place. So
 //! there is one way to come back, whatever the rate is then.
 //!
-//! **For C7.** Remote commands become [`Ask`]s sent here. The device state
-//! comes from [`Player::status`], and [`Player::changed`] runs on each change.
+//! **This device is one of several.** The queue is the person's, and one device
+//! at a time plays it (`shared`). While another does, the queue here is a copy
+//! that rests at that device's place.
 
 mod commands;
 mod decks;
+mod edits;
 mod follow;
+mod handoff;
 mod handover;
 mod load;
+mod shared;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
@@ -31,13 +38,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::Value;
-use tagave_api::{PlayEvent, PlayEventKind};
+use tagave_api::{CommandAction, DeviceState, PlayEvent, PlayEventKind, QueueContext, QueueWrite};
 use tagave_proto::{
-    ErrorBody, EventBody, PlayState, QueueEvent, QueueJumpArgs, QueueMoveArgs, QueueRemoveArgs,
-    SeekTo, Status, TrackEvent, TrackReason, VolTo,
+    ErrorBody, EventBody, PlayState, QueueEvent, QueueJumpArgs, SeekTo, Status, TrackEvent,
+    TrackReason, VolTo,
 };
 use tokio::runtime::Handle;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use crate::clock::Clock;
 use crate::config::Config;
@@ -51,7 +58,10 @@ use crate::report::{MAX_MS, Reporter};
 use crate::session::{Accounts, Session};
 use crate::{DaemonError, SharedConfig, random};
 use decks::{Live, Voice};
+pub(crate) use edits::{Edit, Plan};
 use handover::Join;
+use shared::Shared;
+pub(crate) use shared::{News, NotDone, Place, Wants};
 
 /// How often the engine's events are read while something plays.
 const TICK: Duration = Duration::from_millis(20);
@@ -63,6 +73,7 @@ const MAX_FAILURES: u32 = 5;
 /// A command's data, if it has any, or its error.
 pub(crate) type Answer = Result<Option<Value>, ErrorBody>;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Added {
     pub tracks: u32,
     /// How many were to be added.
@@ -71,12 +82,27 @@ pub(crate) struct Added {
 
 pub(crate) enum Msg {
     Ask(Ask, oneshot::Sender<Answer>),
-    /// `Ask::Play` or `Ask::Add`.
-    Add(Ask, oneshot::Sender<Result<Added, ErrorBody>>),
+    /// Play these tracks here.
+    Play {
+        turn: u64,
+        session: Arc<Session>,
+        found: Found,
+        context: Option<QueueContext>,
+        reply: oneshot::Sender<Result<Added, ErrorBody>>,
+    },
+    Plan(Edit, oneshot::Sender<Result<Plan, ErrorBody>>),
+    News(Arc<Session>, News),
+    Wants(oneshot::Sender<Wants>),
+    /// What to write, and the number its answer comes back with.
+    ClaimWrite(oneshot::Sender<Option<(u64, QueueWrite)>>),
+    SaveWrite(oneshot::Sender<Option<(u64, QueueWrite)>>),
+    Device(oneshot::Sender<DeviceState>),
+    Place(oneshot::Sender<Place>),
     Loaded(u64, Result<Box<Loaded>, LoadError>),
     SignedOut,
     Probe(oneshot::Sender<Settled>),
-    Quit,
+    /// Answers with the place to save.
+    Quit(oneshot::Sender<Option<QueueWrite>>),
 }
 
 pub(crate) enum Ask {
@@ -90,22 +116,18 @@ pub(crate) enum Ask {
     Seek(SeekTo),
     Volume(VolTo),
     Stop(u64),
-    Clear(u64),
     Queue,
-    Remove(QueueRemoveArgs),
-    Move(QueueMoveArgs),
     Jump(QueueJumpArgs),
-    Play {
-        turn: u64,
-        session: Arc<Session>,
-        found: Found,
-    },
-    Add {
-        turn: u64,
-        session: Arc<Session>,
-        found: Found,
-        next: bool,
-    },
+    /// Whether another device may be sent there.
+    CheckJump(QueueJumpArgs),
+    /// Bring the music to this machine.
+    Here,
+    /// A play on another device, with its turn: refused when it comes late.
+    Elsewhere(u64),
+    /// Go quiet, unless someone pressed play here since ([`Place::presses`]).
+    GiveUp(u64),
+    /// Another device got this command.
+    Sent(String, CommandAction),
     Outputs,
     /// The key that was set, and the settings before that.
     ConfigChanged(String, Box<Config>),
@@ -118,6 +140,13 @@ impl PlayerTx {
     pub fn channel() -> (Self, Receiver<Msg>) {
         let (tx, rx) = channel();
         (Self(tx), rx)
+    }
+
+    /// `None` once the player has stopped.
+    pub async fn get<T>(&self, msg: impl FnOnce(oneshot::Sender<T>) -> Msg) -> Option<T> {
+        let (tx, rx) = oneshot::channel();
+        self.send(msg(tx));
+        rx.await.ok()
     }
 
     /// Lost once the player has stopped.
@@ -158,6 +187,15 @@ impl Probe {
     }
 }
 
+/// Wakes the tasks that tell the server about this device.
+#[derive(Default)]
+pub(crate) struct Wakes {
+    /// Its state changed.
+    pub beat: Notify,
+    /// [`Wants`] may have changed.
+    pub sync: Notify,
+}
+
 /// What the player works with.
 pub(crate) struct Parts {
     pub config: SharedConfig,
@@ -169,10 +207,12 @@ pub(crate) struct Parts {
     pub tuning: Tuning,
     pub rt: Handle,
     pub player: PlayerTx,
+    pub wakes: Arc<Wakes>,
 }
 
 pub(crate) struct Player {
     parts: Parts,
+    shared: Shared,
     /// Whose queue this is.
     session: Option<Arc<Session>>,
     queue: Queue,
@@ -208,6 +248,7 @@ impl Player {
     pub fn new(parts: Parts) -> Self {
         Self {
             parts,
+            shared: Shared::default(),
             session: None,
             queue: Queue::default(),
             queue_id: String::new(),
@@ -255,27 +296,58 @@ impl Player {
             self.tick();
             match msg {
                 Ok(Msg::Ask(ask, reply)) => {
-                    let _ = reply.send(self.ask(ask));
+                    let _ = reply.send(self.ask_here(ask));
                 }
-                Ok(Msg::Add(ask, reply)) => {
-                    let _ = reply.send(self.add(ask));
+                Ok(Msg::Play {
+                    turn,
+                    session,
+                    found,
+                    context,
+                    reply,
+                }) => {
+                    let _ = reply.send(self.play_new(turn, session, found, context));
+                }
+                Ok(Msg::Plan(edit, reply)) => {
+                    let _ = reply.send(self.plan(edit));
+                }
+                Ok(Msg::News(session, news)) => self.news(session, news),
+                Ok(Msg::Wants(reply)) => {
+                    let _ = reply.send(self.wants());
+                }
+                Ok(Msg::ClaimWrite(reply)) => {
+                    let _ = reply.send(self.claim_write());
+                }
+                Ok(Msg::SaveWrite(reply)) => {
+                    let _ = reply.send(self.save_write());
+                }
+                Ok(Msg::Device(reply)) => {
+                    let _ = reply.send(self.device_state());
+                }
+                Ok(Msg::Place(reply)) => {
+                    let _ = reply.send(self.whereabouts());
                 }
                 Ok(Msg::Loaded(id, result)) => self.loaded(id, result),
                 Ok(Msg::SignedOut) => self.signed_out(),
                 Ok(Msg::Probe(reply)) => {
                     let _ = reply.send(self.settled());
                 }
-                Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => {
-                    if self.cur.as_ref().is_some_and(|cur| cur.reported) {
-                        self.report(PlayEventKind::Skipped);
-                    }
-                    self.close_output();
+                Ok(Msg::Quit(reply)) => {
+                    self.quit();
+                    let _ = reply.send(self.save_write().map(|(_, write)| write));
                     return;
                 }
+                Err(RecvTimeoutError::Disconnected) => return self.quit(),
                 Err(RecvTimeoutError::Timeout) => continue,
             }
             self.tick();
         }
+    }
+
+    fn quit(&mut self) {
+        if self.cur.as_ref().is_some_and(|cur| cur.reported) {
+            self.report(PlayEventKind::Skipped);
+        }
+        self.close_output();
     }
 
     fn tick(&mut self) {
@@ -285,9 +357,13 @@ impl Player {
         self.prepare_next();
         self.stamp_handover();
         self.release_when_idle();
+        self.save_now_and_then();
     }
 
     fn status(&self) -> Status {
+        if let Some(status) = self.remote_status() {
+            return status;
+        }
         let entry = self.cur.as_ref().and_then(|cur| self.queue.get(cur.uid));
         Status {
             state: self.state,
@@ -311,10 +387,12 @@ impl Player {
 
     /// Tells the subscribers what plays, and how.
     fn changed(&self) {
+        self.parts.wakes.beat.notify_one();
         self.parts.hub.emit(&EventBody::State(self.status()));
     }
 
-    fn track_changed(&self, reason: TrackReason) {
+    fn track_changed(&mut self, reason: TrackReason) {
+        self.moved();
         let Status { track, index, .. } = self.status();
         self.parts.hub.emit(&EventBody::Track(TrackEvent {
             track,

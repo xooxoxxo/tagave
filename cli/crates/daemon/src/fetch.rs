@@ -38,6 +38,12 @@ pub struct Tuning {
     pub backoff: Duration,
     /// How long quitting may wait for the play events to go out.
     pub flush: Duration,
+    /// How often the server is told what this device does.
+    pub heartbeat: Duration,
+    /// How long a device may take to start what it was handed.
+    pub respond: Duration,
+    /// The wait before a new place is saved: changes come in bursts.
+    pub save: Duration,
 }
 
 impl Default for Tuning {
@@ -47,6 +53,9 @@ impl Default for Tuning {
             give_up: Duration::from_secs(45),
             backoff: Duration::from_millis(500),
             flush: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(5),
+            respond: Duration::from_secs(5),
+            save: Duration::from_millis(800),
         }
     }
 }
@@ -62,9 +71,13 @@ impl Tuning {
     }
 
     pub(crate) async fn pause(&self, tries: &mut u32) {
+        sleep(self.wait(tries)).await;
+    }
+
+    pub(crate) fn wait(&self, tries: &mut u32) -> Duration {
         let wait = self.backoff * 2u32.pow((*tries).min(10));
         *tries += 1;
-        sleep(wait.min(Duration::from_secs(5))).await;
+        wait.min(Duration::from_secs(5))
     }
 }
 

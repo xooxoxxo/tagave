@@ -175,6 +175,9 @@ async fn a_stuck_subscriber_is_dropped_and_holds_nobody_up() {
 async fn signed_out_is_told_to_everyone() {
     let rig = Rig::new(vec![track(1, "a", 1, 60_000)]).await;
     *rig.token.lock().unwrap() = None;
+    let server = rig.ok("config.get", json!({ "key": "server" })).await["value"].clone();
+    rig.ok("config.set", json!({ "key": "server", "value": server }))
+        .await;
     for cmd in ["status", "play", "pause", "queue.list", "stop"] {
         assert_eq!(rig.code(cmd, json!({})).await, "not_signed_in", "{cmd}");
     }
@@ -219,16 +222,21 @@ async fn signed_out_is_told_to_everyone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxy_s_401_is_an_error_and_not_a_sign_out() {
     let rig = Rig::new(vec![track(1, "a", 1, 60_000)]).await;
+    rig.ok("status", json!({})).await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
     rig.fake.world().proxy_401 = true;
+    // the heartbeat
+    assert_eq!(events.next("error").await["code"], "server");
     assert_eq!(
         rig.code("play", json!({ "item": item("album", "a") }))
             .await,
         "server"
     );
     let calls = rig.fake.world().calls.len();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(rig.fake.world().calls.len(), calls, "no retries");
     assert_eq!(rig.now().await, "-1 stopped 0");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rig.fake.world().calls.len() <= calls + 3, "no retries");
 }
 
 /// A sign-in on `server` while the daemon reads the credentials for another.

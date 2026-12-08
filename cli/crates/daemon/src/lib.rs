@@ -5,11 +5,15 @@
 //! engine and never waits for the network: tracks are found in the client's
 //! task (`items`), opened on threads of their own (`loader`, `fetch`,
 //! `cache`) and handed over as messages. Events go out through `hub`.
+//!
+//! The daemon is one of the person's devices (`device`), shares their queue
+//! with the others (`sync`) and steers them (`remote`).
 
 mod cache;
 mod cancel;
 mod clock;
 mod config;
+mod device;
 mod dispatch;
 mod errors;
 mod fetch;
@@ -17,14 +21,17 @@ mod hub;
 mod items;
 mod loader;
 mod loudness;
+mod names;
 mod output;
 mod paths;
 mod player;
 mod queue;
 mod random;
+mod remote;
 mod report;
 mod session;
 mod socket;
+mod sync;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -45,9 +52,10 @@ pub use session::LoadCreds;
 pub use socket::MAX_LINE;
 
 use cache::Cache;
+use device::Devices;
 use dispatch::Dispatcher;
 use hub::Hub;
-use player::{Msg, Player, PlayerTx};
+use player::{Msg, Player, PlayerTx, Wakes};
 use report::Reporter;
 use session::Accounts;
 use socket::Socket;
@@ -134,6 +142,7 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         Box::new(move || ended.send(Msg::SignedOut)),
     ));
     let (reporter, reports) = Reporter::start(&rt, accounts.clone(), opts.tuning);
+    let wakes = Arc::new(Wakes::default());
     let (thread, died) = Player::new(player::Parts {
         config: config.clone(),
         hub: hub.clone(),
@@ -144,15 +153,26 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
         tuning: opts.tuning,
         rt,
         player: player.clone(),
+        wakes: wakes.clone(),
     })
     .start(messages)?;
+    let (devices, jobs) = Devices::new(
+        config.clone(),
+        accounts.clone(),
+        hub.clone(),
+        player.clone(),
+        wakes,
+        opts.tuning,
+    );
+    let devices = Arc::new(devices);
 
     let quit = Arc::new(Notify::new());
     let dispatcher = Arc::new(Dispatcher {
-        config,
-        accounts,
+        config: config.clone(),
+        accounts: accounts.clone(),
         hub,
         player: player.clone(),
+        devices: devices.clone(),
         quit: quit.clone(),
         turns: AtomicU64::new(0),
         coming: AtomicUsize::new(0),
@@ -169,16 +189,26 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
     let ended = tokio::select! {
         () = socket::serve(&socket.listener, dispatcher) => Ok(()),
         () = stop => Ok(()),
+        () = Box::pin(devices.run(jobs)) => Ok(()),
         // its sender is dropped with the thread
         _ = died => Err(DaemonError::PlayerDied),
     };
-    player.send(Msg::Quit);
+    let place = player.get(Msg::Quit).await.flatten();
     let _ = tokio::task::spawn_blocking(move || thread.join()).await;
     // A new daemon can start from here on. The socket file goes while the lock
     // is still held, so it is never the new daemon's.
     drop(socket);
-    // the last play events
-    let _ = tokio::time::timeout(opts.tuning.flush, reports).await;
+    // the last play events and the place, and this device goes
+    let goodbye = async {
+        if let Some(session) = accounts.current() {
+            if let Some(place) = place {
+                let _ = session.api.put_queue(&place).await;
+            }
+            let _ = session.api.leave(&config.device().id).await;
+        }
+    };
+    let last = async { tokio::join!(reports, goodbye) };
+    let _ = tokio::time::timeout(opts.tuning.flush, last).await;
     ended
 }
 

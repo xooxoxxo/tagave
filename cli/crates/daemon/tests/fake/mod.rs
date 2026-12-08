@@ -1,6 +1,8 @@
 //! A tagave server in this process, with tagave's routes and bodies (copied
-//! by hand from feat/cli-server 742ba956). C7 adds the device, queue, command
-//! and event routes.
+//! by hand from feat/cli-server 742ba956). The devices and the queue are in
+//! `presence`.
+
+pub mod presence;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -15,7 +17,7 @@ use axum::extract::{ConnectInfo, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use serde_json::{Value, json};
 
 pub const LIBRARY: &str = "0199a000-0000-7000-8000-0000000000c1";
@@ -27,7 +29,7 @@ pub fn track_id(n: u32) -> String {
 }
 
 /// axum's own needs a serde_json feature that deny.toml bans.
-struct Json<T>(T);
+pub struct Json<T>(T);
 
 impl<T: serde::Serialize> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
@@ -86,6 +88,7 @@ pub struct Trouble {
 
 #[derive(Default)]
 pub struct World {
+    pub presence: presence::Presence,
     pub tracks: Vec<Track>,
     pub opus: Vec<u8>,
     /// Transcodes that come before `opus`, one per request.
@@ -192,6 +195,17 @@ impl Fake {
             .route("/player/stream/{id}", get(stream))
             .route("/player/events", post(events))
             .route("/me/dj/tracks", get(dj))
+            .route("/me/player/device", put(presence::heartbeat))
+            .route("/me/player/device/{id}", delete(presence::leave))
+            .route("/me/player/events", get(presence::events))
+            .route("/me/player/command", post(presence::command))
+            .route("/me/player/handoff", post(presence::handoff))
+            .route(
+                "/me/player/queue",
+                get(presence::read_queue)
+                    .put(presence::write_queue)
+                    .delete(presence::delete_queue),
+            )
             .layer(middleware::from_fn_with_state(self.clone(), gate))
             .with_state(self.clone());
         let app = Router::new().nest("/api/v1", api);
@@ -220,8 +234,15 @@ async fn gate(
     {
         let mut world = fake.world();
         let path = request.uri().path().to_owned();
+        if path.ends_with("/me/player/events") {
+            world.presence.opened.push(Instant::now());
+        }
         if !path.contains("/player/stream/") {
             world.calls.push((path, peer.port()));
+        }
+        if world.presence.away {
+            drop(world);
+            std::panic::resume_unwind(Box::new("no answer"));
         }
         if world.proxy_401 {
             return (StatusCode::UNAUTHORIZED, "<html>Who are you?</html>").into_response();

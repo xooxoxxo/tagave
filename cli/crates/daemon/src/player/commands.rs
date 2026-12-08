@@ -2,12 +2,12 @@
 
 use tagave_api::{PlayEventKind, QueueTrack};
 use tagave_proto::{
-    ErrorBody, ErrorCode, OutputView, OutputsData, PlayState, QueueData, QueueJumpArgs,
-    QueueMoveArgs, QueueRemoveArgs, SeekTo, TrackReason, VolTo,
+    ErrorBody, ErrorCode, OutputView, OutputsData, PlayState, QueueData, QueueJumpArgs, SeekTo,
+    TrackReason, VolTo,
 };
 
 use super::decks::Voice;
-use super::{Added, Answer, Ask, Player};
+use super::{Answer, Ask, Player};
 use crate::config::Config;
 use crate::dispatch::data;
 use crate::queue::view;
@@ -16,6 +16,31 @@ use crate::queue::view;
 const RESTART_MS: u64 = 3000;
 
 impl Player {
+    /// A command given on this machine.
+    pub(super) fn ask_here(&mut self, ask: Ask) -> Answer {
+        let playing = |player: &Self| {
+            let cur = player.cur.as_ref().map(|cur| cur.uid);
+            cur.filter(|_| player.state == PlayState::Playing)
+        };
+        let before = playing(self);
+        let quiet = match ask {
+            Ask::Pause(_) | Ask::Stop(_) => true,
+            Ask::Toggle(_) => before.is_some(),
+            _ => false,
+        };
+        let answer = self.ask(ask);
+        if quiet && self.shared.is_handed() {
+            self.shared.hold_back();
+            return Ok(None);
+        }
+        let now = playing(self);
+        if answer.is_ok() && now.is_some() && now != before {
+            self.pressed();
+        }
+        answer
+    }
+
+    /// The same for a command from another device.
     pub(super) fn ask(&mut self, ask: Ask) -> Answer {
         match ask {
             Ask::Status => return data(&self.status()),
@@ -45,11 +70,6 @@ impl Player {
                 self.quiet = self.quiet.max(turn);
                 self.stop();
             }
-            Ask::Clear(turn) => {
-                self.turn = self.turn.max(turn);
-                self.emptied = self.emptied.max(turn);
-                self.clear();
-            }
             Ask::Queue => {
                 let items = self.queue.entries().iter();
                 return data(&QueueData {
@@ -58,8 +78,6 @@ impl Player {
                     items: items.map(|entry| view(&entry.track)).collect(),
                 });
             }
-            Ask::Remove(args) => self.remove(&args)?,
-            Ask::Move(args) => self.move_entry(args)?,
             Ask::Jump(args) => self.jump(args)?,
             Ask::Outputs => {
                 let names = self.parts.audio.names().into_iter();
@@ -71,120 +89,24 @@ impl Player {
                 });
             }
             Ask::ConfigChanged(key, before) => self.config_changed(&key, &before),
-            // these come as `Msg::Add`
-            Ask::Play { .. } | Ask::Add { .. } => {}
+            Ask::CheckJump(args) => {
+                self.jump_target(args)?;
+            }
+            Ask::Here => self.here()?,
+            Ask::Elsewhere(turn) => {
+                if turn < self.turn {
+                    return Err(busy("Something else was played or stopped since"));
+                }
+                self.turn = turn;
+                self.emptied = turn;
+            }
+            Ask::GiveUp(presses) => self.give_up(presses),
+            Ask::Sent(device, action) => self.sent(&device, action),
         }
         Ok(None)
     }
 
-    pub(super) fn add(&mut self, ask: Ask) -> Result<Added, ErrorBody> {
-        let (session, found, turn, newest) = match &ask {
-            Ask::Play {
-                session,
-                found,
-                turn,
-            } => (session, found, *turn, self.turn),
-            Ask::Add {
-                session,
-                found,
-                turn,
-                ..
-            } => (session, found, *turn, self.emptied),
-            _ => return Err(not_found("Nothing to add")),
-        };
-        if !self.parts.accounts.is_current(session) {
-            return Err(ErrorBody::new(ErrorCode::NotSignedIn, "Not signed in"));
-        }
-        if turn < newest {
-            return Err(busy("Something else was played or stopped since"));
-        }
-        if !found.tracks.iter().any(|track| track.track.available) {
-            return Err(not_found(why_not(&found.tracks)));
-        }
-        let of = found.tracks.len();
-        let quiet = turn < self.quiet;
-        match ask {
-            Ask::Play {
-                turn,
-                session,
-                found,
-            } => {
-                self.turn = turn;
-                self.emptied = turn;
-                self.leave();
-                self.cur = None;
-                self.session = Some(session);
-                self.failures = 0;
-                self.queue.replace(found.tracks);
-                self.start_queue(quiet)?;
-            }
-            Ask::Add {
-                session,
-                found,
-                next,
-                ..
-            } => {
-                if self.queue.room() == 0 {
-                    return Err(busy("The queue is full"));
-                }
-                let tracks = of.min(self.queue.room());
-                let started = !self.queue.is_empty();
-                if !started && !quiet {
-                    // it will play: without a sound device nothing is added
-                    self.ensure_output()?;
-                }
-                let cur = self
-                    .cur
-                    .as_ref()
-                    .and_then(|cur| self.queue.position(cur.uid));
-                let end = self.queue.entries().len();
-                let at = if next {
-                    cur.map_or(end, |cur| cur + 1)
-                } else {
-                    end
-                };
-                let first = self.queue.insert(at, found.tracks);
-                self.session = Some(session);
-                if !started {
-                    self.start_queue(quiet)?;
-                } else {
-                    if self.cur.is_none() {
-                        // played to its end: `play` goes on with the new ones
-                        self.cur = first.map(Voice::new);
-                    }
-                    self.queue_changed();
-                }
-                return Ok(Added {
-                    tracks: tracks as u32,
-                    of: of as u32,
-                });
-            }
-            _ => {}
-        }
-        Ok(Added {
-            tracks: self.queue.entries().len() as u32,
-            of: of as u32,
-        })
-    }
-
-    /// Plays a queue that was just filled. `quiet`: someone paused since it
-    /// was asked for, so it waits for the next `play`.
-    fn start_queue(&mut self, quiet: bool) -> Result<(), ErrorBody> {
-        self.new_queue_id();
-        self.queue_changed();
-        match self.queue.playable_from(0) {
-            Some(first) if quiet => {
-                self.cur = Some(Voice::new(first));
-                self.set_state(PlayState::Paused);
-                self.track_changed(TrackReason::Play);
-                Ok(())
-            }
-            Some(first) => self.play_entry(first, TrackReason::Play),
-            None => Ok(()),
-        }
-    }
-
-    fn resume(&mut self) -> Result<(), ErrorBody> {
+    pub(super) fn resume(&mut self) -> Result<(), ErrorBody> {
         if self.state == PlayState::Playing {
             return Ok(());
         }
@@ -197,6 +119,7 @@ impl Player {
         };
         self.queue.set_broken(cur.uid, false);
         self.ensure_output()?;
+        self.own(false);
         self.set_state(PlayState::Playing);
         self.sound();
         self.changed();
@@ -204,12 +127,13 @@ impl Player {
     }
 
     fn pause(&mut self) -> Result<(), ErrorBody> {
-        if self.cur.is_none() || self.state == PlayState::Stopped {
+        if !self.has_music() {
             return Err(not_found("Nothing is playing"));
         }
         if self.state == PlayState::Playing {
             self.set_state(PlayState::Paused);
             self.hush();
+            self.moved();
             self.changed();
         }
         Ok(())
@@ -226,6 +150,7 @@ impl Player {
                     self.seek_to(0);
                 }
                 self.resume()?;
+                self.moved();
                 self.changed();
             }
         }
@@ -233,16 +158,21 @@ impl Player {
     }
 
     fn seek(&mut self, to: SeekTo) -> Result<(), ErrorBody> {
-        let cur = self.cur.as_ref();
-        let cur = cur.filter(|_| self.state != PlayState::Stopped);
+        let cur = self.cur.as_ref().filter(|_| self.has_music());
         let cur = cur.ok_or_else(|| not_found("Nothing is playing"))?;
         let ms = match to {
             SeekTo::Abs(ms) => ms,
             SeekTo::Rel(by) => cur.position_ms().saturating_add_signed(by),
         };
         self.seek_to(ms);
+        self.moved();
         self.changed();
         Ok(())
+    }
+
+    /// Plays, or is paused, on this device. A queue that rests here is none.
+    fn has_music(&self) -> bool {
+        self.shared.holds && self.cur.is_some() && self.state != PlayState::Stopped
     }
 
     /// Stops and goes back to the start of the track; the queue stays.
@@ -252,20 +182,8 @@ impl Player {
         }
         self.leave();
         self.set_state(PlayState::Stopped);
+        self.moved();
         self.changed();
-    }
-
-    /// Empties the queue.
-    pub(super) fn clear(&mut self) {
-        let had = !self.queue.is_empty();
-        self.leave();
-        self.cur = None;
-        self.set_state(PlayState::Stopped);
-        self.queue.clear();
-        if had {
-            self.queue_changed();
-            self.track_changed(TrackReason::Other);
-        }
     }
 
     pub(super) fn signed_out(&mut self) {
@@ -273,76 +191,23 @@ impl Player {
         if let Some(session) = &self.session
             && !self.parts.accounts.is_current(session)
         {
+            self.forget_devices();
             self.clear();
             self.session = None;
         }
     }
 
-    fn check(&self, revision: Option<u64>, indexes: &[u32]) -> Result<(), ErrorBody> {
-        if revision.is_some_and(|revision| revision != self.queue.revision()) {
-            return Err(busy("The queue changed"));
-        }
-        let len = self.queue.entries().len();
-        match indexes.iter().find(|index| **index as usize >= len) {
-            Some(index) => Err(ErrorBody::new(
-                ErrorCode::BadArgs,
-                format!("No queue entry at index {index}"),
-            )),
-            None => Ok(()),
-        }
-    }
-
-    fn remove(&mut self, args: &QueueRemoveArgs) -> Result<(), ErrorBody> {
-        self.check(args.revision, &args.indexes)?;
-        let index = self.index();
-        let gone = u32::try_from(index).is_ok_and(|index| args.indexes.contains(&index));
-        if gone {
-            self.leave();
-            self.cur = None;
-        }
-        self.queue.remove(&args.indexes);
-        self.queue_changed();
-        if gone {
-            // what came after it takes its place
-            let before = args.indexes.iter().filter(|i| (**i as i32) < index);
-            let mut before: Vec<_> = before.collect();
-            before.sort_unstable();
-            before.dedup();
-            match self.queue.playable_from(index as usize - before.len()) {
-                Some(uid) if self.state == PlayState::Playing => {
-                    // the entries are gone either way; a failure is an event
-                    let _ = self.play_entry(uid, TrackReason::Other);
-                }
-                uid => {
-                    self.cur = uid.map(Voice::new);
-                    self.set_state(PlayState::Stopped);
-                    self.track_changed(TrackReason::Other);
-                }
-            }
-        } else {
-            // the index may have moved
-            self.changed();
-        }
-        Ok(())
-    }
-
-    fn move_entry(&mut self, args: QueueMoveArgs) -> Result<(), ErrorBody> {
-        self.check(args.revision, &[args.from, args.to])?;
-        if args.from != args.to {
-            self.queue.move_entry(args.from as usize, args.to as usize);
-            self.queue_changed();
-            self.changed();
-        }
-        Ok(())
-    }
-
-    fn jump(&mut self, args: QueueJumpArgs) -> Result<(), ErrorBody> {
+    fn jump_target(&self, args: QueueJumpArgs) -> Result<u64, ErrorBody> {
         self.check(args.revision, &[args.index])?;
         let entry = &self.queue.entries()[args.index as usize];
         if !entry.track.track.available {
             return Err(not_found(why_not(std::slice::from_ref(&entry.track))));
         }
-        let uid = entry.uid;
+        Ok(entry.uid)
+    }
+
+    fn jump(&mut self, args: QueueJumpArgs) -> Result<(), ErrorBody> {
+        let uid = self.jump_target(args)?;
         self.queue.set_broken(uid, false);
         self.failures = 0;
         self.play_entry(uid, TrackReason::Jump)
@@ -351,16 +216,29 @@ impl Player {
     /// Plays an entry from its start, in place of the current one. Without a
     /// sound device it becomes the current one, paused.
     pub(super) fn play_entry(&mut self, uid: u64, reason: TrackReason) -> Result<(), ErrorBody> {
+        self.play_from(uid, 0, reason)
+    }
+
+    pub(super) fn play_from(
+        &mut self,
+        uid: u64,
+        start_ms: u64,
+        reason: TrackReason,
+    ) -> Result<(), ErrorBody> {
         self.call_back_handover();
-        let ready = self.next.take_if(|next| next.uid == uid);
+        let ready = self.next.take_if(|next| next.uid == uid && start_ms == 0);
         self.leave();
-        self.cur = Some(ready.unwrap_or_else(|| Voice::new(uid)));
+        self.cur = Some(ready.unwrap_or_else(|| Voice {
+            start_ms,
+            ..Voice::new(uid)
+        }));
         self.set_state(PlayState::Playing);
         if let Err(err) = self.ensure_output() {
             self.halt(err.clone());
             self.track_changed(reason);
             return Err(err);
         }
+        self.own(false);
         self.sound();
         self.track_changed(reason);
         Ok(())
@@ -409,7 +287,7 @@ impl Player {
     }
 }
 
-fn why_not(tracks: &[QueueTrack]) -> String {
+pub(super) fn why_not(tracks: &[QueueTrack]) -> String {
     use tagave_api::UnplayableReason::*;
     let reason = tracks.iter().find_map(|track| track.track.reason.as_ref());
     match reason {
@@ -422,10 +300,10 @@ fn why_not(tracks: &[QueueTrack]) -> String {
     }
 }
 
-fn not_found(message: impl Into<String>) -> ErrorBody {
+pub(super) fn not_found(message: impl Into<String>) -> ErrorBody {
     ErrorBody::new(ErrorCode::NotFound, message)
 }
 
-fn busy(message: &str) -> ErrorBody {
+pub(super) fn busy(message: &str) -> ErrorBody {
     ErrorBody::new(ErrorCode::Busy, message)
 }

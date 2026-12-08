@@ -235,14 +235,6 @@ async fn what_comes_later_says_so() {
         ("queue.add", json!({ "kind": "album", "query": ["blue"] })),
         ("resolve", json!({ "query": ["blue"] })),
         ("search", json!({ "query": ["blue"] })),
-        ("devices.list", json!({})),
-        ("devices.send", json!({ "to": "kitchen" })),
-        ("devices.here", json!({})),
-        ("pause", json!({ "on": "kitchen" })),
-        (
-            "play",
-            json!({ "item": item("album", "a"), "on": "kitchen" }),
-        ),
     ] {
         let (code, message) = rig.call(cmd, args).await.unwrap_err();
         assert_eq!(code, "bad_args", "{cmd}");

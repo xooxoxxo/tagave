@@ -2,7 +2,7 @@
 //! task; the player thread only gets the result.
 //!
 //! C8 turns words into an [`ItemRef`] where [`Dispatcher::find`] refuses them.
-//! C7 takes over where [`elsewhere`] refuses `on`, and `devices.*`.
+//! What another device has to do with is in `remote`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -13,16 +13,19 @@ use tagave_proto::{
 use tokio::sync::{Notify, oneshot};
 
 use crate::SharedConfig;
+use crate::device::Devices;
 use crate::hub::Hub;
 use crate::items::{self, Found};
-use crate::player::{Added, Answer, Ask, Msg, PlayerTx};
+use crate::player::{Added, Answer, Ask, Edit, Msg, PlayerTx};
 use crate::session::{Accounts, Session};
+use crate::sync::Job;
 
 pub(crate) struct Dispatcher {
     pub config: SharedConfig,
     pub accounts: Arc<Accounts>,
     pub hub: Arc<Hub>,
     pub player: PlayerTx,
+    pub devices: Arc<Devices>,
     pub quit: Arc<Notify>,
     /// Numbers the commands in the order they came in, so that tracks which
     /// arrive late do not undo a newer command.
@@ -73,42 +76,63 @@ impl Dispatcher {
             }
             Command::OutputsList(_) => self.ask(Ask::Outputs).await,
             Command::Resolve(_) | Command::Search(_) => Err(later("searching")),
-            Command::DevicesList(_) | Command::DevicesSend(_) | Command::DevicesHere(_) => {
-                Err(later("other devices"))
+            Command::Status(_) => {
+                self.accounts.session(false).await?;
+                let _ = self.ready(false).await;
+                self.ask(Ask::Status).await
+            }
+            Command::QueueList(_) => {
+                self.accounts.session(false).await?;
+                let _ = self.settle(false).await;
+                self.ask(Ask::Queue).await
             }
             Command::Play(args) => {
-                elsewhere(&args.on)?;
                 let session = self.accounts.session(true).await?;
                 if args.item.is_none() && args.query.is_empty() {
-                    return self.ask(Ask::Resume).await;
+                    return self.resume(&session, args.on).await;
                 }
                 self.play(turn, session, args).await
             }
             Command::QueueAdd(args) => self.add(turn, args, false).await,
             Command::QueueNext(args) => self.add(turn, args, true).await,
+            Command::QueueRemove(args) => self.edit(Edit::Remove(args)).await,
+            Command::QueueMove(args) => self.edit(Edit::Move(args)).await,
+            Command::QueueClear(_) => self.edit(Edit::Clear(turn)).await,
+            Command::DevicesList(_) => self.devices_list().await,
+            Command::DevicesSend(args) => self.send(&args.to).await,
+            Command::DevicesHere(_) => self.here().await,
             command => {
-                self.accounts.session(false).await?;
-                let pause = matches!(command, Command::Pause(_));
-                let coming = self.coming.load(Ordering::Acquire) > 0;
-                match self.ask(local(command, turn)?).await {
-                    // it holds back the music that is on its way
-                    Err(err) if pause && coming && err.code == ErrorCode::NotFound => Ok(None),
-                    answer => answer,
-                }
+                let session = self.accounts.session(false).await?;
+                self.steer(&session, turn, command).await
             }
         }
     }
 
     async fn play(&self, turn: u64, session: Arc<Session>, args: PlayArgs) -> Answer {
-        let found = self.find(&session, args.item, args.shuffle, true).await?;
+        let target = match &args.on {
+            Some(on) => self.target(on).await?,
+            None => {
+                self.devices.nudge();
+                None
+            }
+        };
+        let item = args.item;
+        let found = self.find(&session, &item, args.shuffle, true).await?;
+        let context = item.as_ref().and_then(|item| found.context(item));
+        if let Some(target) = target {
+            return self.hand_off(&session, turn, &target, found, context).await;
+        }
         let truncated = found.truncated;
-        let ask = Ask::Play {
+        let play = |reply| Msg::Play {
             turn,
             session,
             found,
+            context,
+            reply,
         };
+        let added = self.player.get(play).await.ok_or_else(gone)??;
         data(&PlayData {
-            queued: Some(self.added(ask, truncated).await?),
+            queued: Some(queued(added, truncated)),
             device: self.config.device(),
             waiting_for_tap: false,
         })
@@ -116,37 +140,43 @@ impl Dispatcher {
 
     async fn add(&self, turn: u64, args: QueueAddArgs, next: bool) -> Answer {
         let session = self.accounts.session(true).await?;
-        let found = self.find(&session, args.item, false, false).await?;
+        let found = self.find(&session, &args.item, false, false).await?;
         let truncated = found.truncated;
-        let ask = Ask::Add {
+        let edit = Edit::Add {
             turn,
             session,
-            found,
+            found: Arc::new(found),
             next: next || args.next,
         };
-        data(&self.added(ask, truncated).await?)
+        let added = self.change(edit).await?;
+        match added {
+            Some(added) => data(&queued(added, truncated)),
+            None => Ok(None),
+        }
     }
 
-    async fn added(&self, ask: Ask, truncated: bool) -> Result<Queued, ErrorBody> {
+    async fn edit(&self, edit: Edit) -> Answer {
+        self.accounts.session(false).await?;
+        self.change(edit).await?;
+        Ok(None)
+    }
+
+    /// Changes the person's queue, on the server and then here.
+    async fn change(&self, edit: Edit) -> Result<Option<Added>, ErrorBody> {
+        self.ready(true).await?;
         let (tx, rx) = oneshot::channel();
-        self.player.send(Msg::Add(ask, tx));
-        let Added { tracks, of } = rx.await.map_err(|_| gone())??;
-        Ok(Queued {
-            tracks,
-            // beyond the server's cap the total is not known
-            total: (!truncated).then_some(of),
-            truncated: truncated || tracks < of,
-        })
+        self.devices.send_job(Job::Edit(edit, tx));
+        rx.await.map_err(|_| no_answer())?
     }
 
     async fn find(
         &self,
         session: &Arc<Session>,
-        item: Option<ItemRef>,
+        item: &Option<ItemRef>,
         shuffle: bool,
         with_rest: bool,
     ) -> Result<Found, ErrorBody> {
-        let item = item.ok_or_else(|| later("playing by name"))?;
+        let item = item.as_ref().ok_or_else(|| later("playing by name"))?;
         let _coming = Coming::new(&self.coming);
         let wanted = self.config.read().library.clone();
         let library = session.library(wanted).await.inspect_err(|err| {
@@ -154,44 +184,24 @@ impl Dispatcher {
                 self.accounts.reject(session);
             }
         })?;
-        items::find(session, &library, &item, shuffle, with_rest)
+        items::find(session, &library, item, shuffle, with_rest)
             .await
             .map_err(|err| self.accounts.failed(session, &err))
     }
 
-    async fn ask(&self, ask: Ask) -> Answer {
-        let (tx, rx) = oneshot::channel();
-        self.player.send(Msg::Ask(ask, tx));
-        rx.await.map_err(|_| gone())?
+    /// Asks the player thread.
+    pub async fn ask(&self, ask: Ask) -> Answer {
+        let answer = self.player.get(|reply| Msg::Ask(ask, reply)).await;
+        answer.ok_or_else(gone)?
     }
 }
 
-/// The commands the player thread answers by itself.
-fn local(command: Command, turn: u64) -> Result<Ask, ErrorBody> {
-    let (on, ask) = match command {
-        Command::Status(_) => (None, Ask::Status),
-        Command::Pause(args) => (args.on, Ask::Pause(turn)),
-        Command::Toggle(args) => (args.on, Ask::Toggle(turn)),
-        Command::Next(args) => (args.on, Ask::Next),
-        Command::Previous(args) => (args.on, Ask::Previous),
-        Command::Seek(args) => (args.on, Ask::Seek(args.to)),
-        Command::Volume(args) => (args.on, Ask::Volume(args.to)),
-        Command::Stop(args) => (args.on, Ask::Stop(turn)),
-        Command::QueueList(_) => (None, Ask::Queue),
-        Command::QueueRemove(args) => (None, Ask::Remove(args)),
-        Command::QueueMove(args) => (None, Ask::Move(args)),
-        Command::QueueJump(args) => (None, Ask::Jump(args)),
-        Command::QueueClear(_) => (None, Ask::Clear(turn)),
-        other => return Err(bad(format!("{}: not here", other.name().as_str()))),
-    };
-    elsewhere(&on)?;
-    Ok(ask)
-}
-
-fn elsewhere(on: &Option<String>) -> Result<(), ErrorBody> {
-    match on {
-        Some(_) => Err(later("other devices")),
-        None => Ok(()),
+fn queued(Added { tracks, of }: Added, truncated: bool) -> Queued {
+    Queued {
+        tracks,
+        // beyond the server's cap the total is not known
+        total: (!truncated).then_some(of),
+        truncated: truncated || tracks < of,
     }
 }
 
@@ -199,11 +209,15 @@ fn later(what: &str) -> ErrorBody {
     bad(format!("This version cannot do that yet: {what}"))
 }
 
-fn bad(message: String) -> ErrorBody {
+pub(crate) fn bad(message: String) -> ErrorBody {
     ErrorBody::new(ErrorCode::BadArgs, message)
 }
 
-fn gone() -> ErrorBody {
+pub(crate) fn no_answer() -> ErrorBody {
+    ErrorBody::new(ErrorCode::Server, "The server did not answer")
+}
+
+pub(crate) fn gone() -> ErrorBody {
     ErrorBody::new(ErrorCode::Busy, "The player is stopping")
 }
 

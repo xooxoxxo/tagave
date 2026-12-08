@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use tagave_api::{ApiError, Client, Creds, CredsError, Secret, Url};
 use tagave_proto::{ErrorBody, ErrorCode};
+use tokio::sync::watch;
 
 use crate::SharedConfig;
 use crate::cache::Cache;
@@ -85,6 +86,7 @@ pub(crate) struct Accounts {
     state: Mutex<State>,
     /// One look at the credentials at a time.
     looking: tokio::sync::Mutex<()>,
+    changed: watch::Sender<()>,
 }
 
 impl Accounts {
@@ -104,11 +106,21 @@ impl Accounts {
             ended,
             state: Mutex::default(),
             looking: tokio::sync::Mutex::default(),
+            changed: watch::Sender::default(),
         }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Told when a sign-in begins or ends, or may have been made elsewhere.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub fn current(&self) -> Option<Arc<Session>> {
+        self.state().session.clone()
     }
 
     pub fn is_current(&self, session: &Arc<Session>) -> bool {
@@ -122,12 +134,11 @@ impl Accounts {
     /// The sign-in, or `not_signed_in`. `urgent`: the person did something
     /// that is worth a keychain prompt.
     pub async fn session(&self, urgent: bool) -> Result<Arc<Session>, ErrorBody> {
-        let current = || self.state().session.clone();
-        if let Some(session) = current() {
+        if let Some(session) = self.current() {
             return Ok(session);
         }
         let _one = self.looking.lock().await;
-        if let Some(session) = current() {
+        if let Some(session) = self.current() {
             return Ok(session);
         }
         let found = loop {
@@ -184,6 +195,7 @@ impl Accounts {
         });
         state.session = Some(session.clone());
         self.hub.signed_in();
+        self.changed.send_replace(());
         Some(Ok(session))
     }
 
@@ -230,6 +242,7 @@ impl Accounts {
         state.changes += 1;
         state.rejected = None;
         state.locked = None;
+        self.changed.send_replace(());
         state.session.clone()
     }
 
@@ -238,6 +251,7 @@ impl Accounts {
         if had.is_some() {
             self.hub.signed_out();
             (self.ended)();
+            self.changed.send_replace(());
         }
     }
 

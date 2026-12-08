@@ -1,0 +1,247 @@
+//! This daemon as one of the person's devices: its heartbeat, and the event
+//! stream with the other devices, the queue's changes and their commands.
+//!
+//! While someone is signed in, three loops run side by side: `beats`, `listen`
+//! and `sync` (the queue, in `sync.rs`). The first error that trying again does
+//! not fix ends all three; a command or a new sign-in starts them again.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tagave_api::{ApiError, DeviceView, PlayerEvent, SseStream};
+use tagave_proto::{DeviceView as DeviceRow, DevicesData, ErrorBody, ErrorCode, EventBody};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+use crate::SharedConfig;
+use crate::errors::{self, is_final};
+use crate::fetch::Tuning;
+use crate::hub::Hub;
+use crate::player::{Msg, News, PlayerTx, Wakes};
+use crate::session::{Accounts, Session};
+use crate::sync::Job;
+
+/// The server takes about four states a second from all devices together.
+const BEAT_PAUSE: Duration = Duration::from_millis(250);
+/// For a short call whose answer is needed soon.
+pub(crate) const CALL: Duration = Duration::from_secs(10);
+/// Seconds between tries to open the event stream, which then follows the same
+/// waits by itself.
+const WAITS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+
+/// What is known of the person's devices.
+#[derive(Default)]
+pub(crate) struct World {
+    pub devices: Vec<DeviceView>,
+    /// When `devices` came.
+    pub heard: Option<Instant>,
+    /// The queue was read since the sign-in.
+    pub synced: bool,
+    /// Why there is no connection, once one was tried.
+    pub down: Option<ErrorBody>,
+    /// It is not tried again by itself.
+    pub stopped: bool,
+}
+
+impl World {
+    /// As `devices.list` numbers them, this one included.
+    pub fn rows(&self, config: &SharedConfig) -> Vec<DeviceRow> {
+        let me = config.device();
+        let row = |device: &DeviceView| {
+            let state = &device.state;
+            let here = state.device_id == me.id;
+            DeviceRow {
+                n: 0,
+                id: state.device_id.clone(),
+                name: if here { &me.name } else { &state.name }.clone(),
+                online: device.online || here,
+                playing: device.online && state.playing,
+                blocked: device.online && state.blocked,
+                here,
+            }
+        };
+        let mut rows: Vec<_> = self.devices.iter().map(row).collect();
+        if !rows.iter().any(|row| row.here) {
+            rows.push(DeviceRow {
+                n: 0,
+                id: me.id,
+                name: me.name,
+                online: true,
+                playing: false,
+                blocked: false,
+                here: true,
+            });
+        }
+        for (n, row) in (1..).zip(&mut rows) {
+            row.n = n;
+        }
+        rows
+    }
+}
+
+pub(crate) struct Devices {
+    config: SharedConfig,
+    accounts: Arc<Accounts>,
+    pub hub: Arc<Hub>,
+    pub player: PlayerTx,
+    pub wakes: Arc<Wakes>,
+    pub tuning: Tuning,
+    pub world: watch::Sender<World>,
+    jobs: mpsc::UnboundedSender<Job>,
+    /// See [`Devices::nudge`].
+    again: Notify,
+}
+
+impl Devices {
+    /// The receiver is for [`Devices::run`].
+    pub fn new(
+        config: SharedConfig,
+        accounts: Arc<Accounts>,
+        hub: Arc<Hub>,
+        player: PlayerTx,
+        wakes: Arc<Wakes>,
+        tuning: Tuning,
+    ) -> (Self, mpsc::UnboundedReceiver<Job>) {
+        let (jobs, rx) = mpsc::unbounded_channel();
+        let devices = Self {
+            config,
+            accounts,
+            hub,
+            player,
+            wakes,
+            tuning,
+            world: watch::Sender::default(),
+            jobs,
+            again: Notify::new(),
+        };
+        (devices, rx)
+    }
+
+    /// A command needs the server: a connection that was given up is tried
+    /// once more.
+    pub fn nudge(&self) {
+        let stopped = self.world.send_if_modified(|world| {
+            let stopped = std::mem::take(&mut world.stopped);
+            if stopped {
+                world.down = None;
+            }
+            stopped
+        });
+        if stopped {
+            self.again.notify_one();
+        }
+    }
+
+    pub fn send_job(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+
+    /// Runs until dropped.
+    pub async fn run(&self, mut jobs: mpsc::UnboundedReceiver<Job>) {
+        let mut changes = self.accounts.changes();
+        loop {
+            changes.mark_unchanged();
+            let why = match self.accounts.session(false).await {
+                Err(why) => why,
+                Ok(session) => {
+                    let ended = async {
+                        let mut changes = self.accounts.changes();
+                        while self.accounts.is_current(&session) {
+                            let _ = changes.changed().await;
+                        }
+                    };
+                    self.world.send_replace(World::default());
+                    let err = tokio::select! {
+                        () = ended => continue,
+                        Err(err) = self.beats(&session) => err,
+                        Err(err) = self.listen(&session) => err,
+                        Err(err) = self.sync(&session, &mut jobs) => err,
+                    };
+                    let why = self.accounts.failed(&session, &err);
+                    if why.code != ErrorCode::NotSignedIn {
+                        // everybody was told about that one
+                        self.hub.error(why.clone());
+                    }
+                    why
+                }
+            };
+            self.world.send_replace(World {
+                down: Some(why.clone()),
+                stopped: true,
+                ..World::default()
+            });
+            loop {
+                tokio::select! {
+                    _ = changes.changed() => break,
+                    () = self.again.notified() => break,
+                    Some(job) = jobs.recv() => job.refuse(why.clone()),
+                }
+            }
+        }
+    }
+
+    /// Tells the server what this device does, now and then and on a change.
+    async fn beats(&self, session: &Session) -> Result<Infallible, ApiError> {
+        loop {
+            let Some(state) = self.player.get(Msg::Device).await else {
+                return std::future::pending().await;
+            };
+            let sent = Instant::now();
+            match timeout(CALL, session.api.heartbeat(&state)).await {
+                Ok(Err(err)) if is_final(&err) => return Err(err),
+                // the next one tells it
+                _ => {}
+            }
+            tokio::select! {
+                () = sleep_until(sent + self.tuning.heartbeat) => {}
+                () = self.wakes.beat.notified() => sleep_until(sent + BEAT_PAUSE).await,
+            }
+        }
+    }
+
+    async fn listen(&self, session: &Arc<Session>) -> Result<Infallible, ApiError> {
+        let mut events = self.connect(session).await?;
+        loop {
+            let event = events.next().await?;
+            match &event {
+                // it may have forgotten this device
+                PlayerEvent::Hello => self.wakes.beat.notify_one(),
+                PlayerEvent::Devices(event) => {
+                    let before = self.world.borrow().rows(&self.config);
+                    self.world.send_modify(|world| {
+                        world.devices = event.devices.clone();
+                        world.heard = Some(Instant::now());
+                    });
+                    let devices = self.world.borrow().rows(&self.config);
+                    if devices != before {
+                        let data = DevicesData { devices };
+                        self.hub.emit(&EventBody::Devices(data));
+                    }
+                }
+                _ => {}
+            }
+            self.player
+                .send(Msg::News(session.clone(), News::Event(event)));
+        }
+    }
+
+    /// Only the first connection: the stream makes the later ones itself.
+    async fn connect(&self, session: &Session) -> Result<SseStream, ApiError> {
+        let mut waits = WAITS.into_iter();
+        loop {
+            match session.api.events().await {
+                Err(err) if !is_final(&err) => {
+                    let why = errors::body(&err);
+                    self.world.send_modify(|world| world.down = Some(why));
+                }
+                done => {
+                    self.world.send_modify(|world| world.down = None);
+                    return done;
+                }
+            }
+            let wait = waits.next().unwrap_or(WAITS[WAITS.len() - 1]);
+            sleep(Duration::from_secs(wait)).await;
+        }
+    }
+}
