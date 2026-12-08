@@ -267,6 +267,32 @@ async fn copies_of_an_album_show_their_tracks() {
     assert_eq!(subs, ["Ada", "Ada · 12 tracks", "Ada · 5 tracks"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_without_an_artist_show_only_their_tracks() {
+    let rig = library().await;
+    let mut copy = album_hit("a", "Blue", "", 0, 0);
+    copy["artist"] = Value::Null;
+    rig.fake.world().albums = vec![copy, album_hit("b", "Blue", "", 0, 0)];
+    let args = json!({ "kind": "album", "query": ["blue"] });
+    let found = rig.ok("resolve", args).await;
+    for n in 0..2 {
+        assert_eq!(found["choices"][n]["sub"], "5 tracks");
+    }
+}
+
+/// Nothing plays there, so a loose match does no harm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_for_one_character_lists_loose_matches() {
+    let rig = library().await;
+    rig.fake.world().playlists = Some(vec![("2".into(), "X mix".into())]);
+    let found = rig.ok("search", json!({ "query": ["x"] })).await;
+    assert_eq!(titles(&found["results"]), ["X mix"]);
+    assert_eq!(
+        rig.code("resolve", json!({ "query": ["x"] })).await,
+        "not_found"
+    );
+}
+
 /// The server does not search for those, so only playlists are left.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_character_plays_only_a_playlist_of_that_name() {

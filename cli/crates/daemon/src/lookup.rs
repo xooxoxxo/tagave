@@ -98,13 +98,17 @@ pub(crate) async fn matches(
         false => Ok(Default::default()),
     };
     let wants = |kind| name.kind.is_none_or(|wanted| wanted == kind);
-    let (albums, artists, tracks, playlists) = tokio::try_join!(
+    let (albums, artists, tracks, mut playlists) = tokio::try_join!(
         search(SearchKind::Albums, wants(Kind::Album)),
         search(SearchKind::Artists, wants(Kind::Artist)),
         search(SearchKind::Tracks, name.kind == Some(Kind::Track)),
         playlists(session, name),
     )?;
     let (albums, artists, tracks) = (albums.albums, artists.artists, tracks.tracks);
+    if name.kind.is_none() && words.encode_utf16().count() < 2 {
+        // too short for the server's search: there is nothing to compare with
+        playlists.retain(|list| rank(&list.name, words) == Some(0));
+    }
     let cut_albums = albums.get(PAGE - 1..).and_then(<[_]>::last);
     let cut_tracks = tracks.get(PAGE - 1..).and_then(<[_]>::last);
     let cut = cut_albums.map(|album| album.rank);
@@ -160,16 +164,11 @@ async fn playlists(session: &Session, name: &Name) -> Result<Vec<PlaylistSummary
     if !matches!(name.kind, None | Some(Kind::Playlist)) {
         return Ok(Vec::new());
     }
-    let mut found = match session.api.playlists().await {
+    match session.api.playlists().await {
         // turned off on the server
-        Err(ApiError::Http(409, _)) if name.kind.is_none() => Vec::new(),
-        found => found?,
-    };
-    if name.kind.is_none() && name.words.encode_utf16().count() < 2 {
-        // too short for the server's search: there is nothing to compare with
-        found.retain(|list| rank(&list.name, &name.words) == Some(0));
+        Err(ApiError::Http(409, _)) if name.kind.is_none() => Ok(Vec::new()),
+        found => found,
     }
-    Ok(found)
 }
 
 fn candidates(
@@ -242,6 +241,9 @@ fn candidates(
 fn told_apart<T: PartialEq>(artist: String, more: Option<String>, look: &T, all: &[T]) -> String {
     match more {
         Some(more) if all.iter().filter(|other| *other == look).count() > 1 => {
+            if artist.is_empty() {
+                return more;
+            }
             format!("{artist} · {more}")
         }
         _ => artist,
