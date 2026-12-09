@@ -878,6 +878,13 @@ jobs:
         working-directory: cli
         run: cargo fmt --check
 
+      # Before anything compiles a dependency: a too-new crate's build script
+      # or proc macro must not run on the runner.
+      - name: Crate age (5 days)
+        if: steps.changes.outputs.cli != 'false'
+        working-directory: cli
+        run: node ../scripts/cli/crate-age-check.mjs
+
       - name: cargo clippy
         if: steps.changes.outputs.cli != 'false'
         working-directory: cli
@@ -892,8 +899,3 @@ jobs:
         if: steps.changes.outputs.cli != 'false'
         working-directory: cli
         run: cargo deny --locked check
-
-      - name: Crate age (5 days)
-        if: steps.changes.outputs.cli != 'false'
-        working-directory: cli
-        run: node ../scripts/cli/crate-age-check.mjs
