@@ -376,3 +376,76 @@ async fn an_edit_is_made_here_as_it_was_written() {
     tokio::join!(add, next);
     assert_eq!(queue(&rig).await.0, "1 4 5 [2] 3");
 }
+
+/// Taking out every entry here does not take out one that another device
+/// added meanwhile, unheard.
+#[tokio::test(flavor = "multi_thread")]
+async fn emptying_the_queue_keeps_an_unheard_addition() {
+    for with_revision in [false, true] {
+        let rig = desk().await;
+        plays(&rig, "a").await;
+        let revision = queue(&rig).await.1;
+        presence(&rig).quietly = true;
+        presence(&rig).edits(&[1, 2, 3, 4]);
+        presence(&rig).quietly = false;
+        let mut args = json!({ "indexes": [0, 1, 2] });
+        if with_revision {
+            args["revision"] = json!(revision);
+            assert_eq!(rig.code("queue.remove", args).await, "busy");
+            assert_eq!(kept(&rig), format!("{DESK} [1, 2, 3, 4]"));
+        } else {
+            rig.ok("queue.remove", args).await;
+            assert_eq!(kept(&rig), format!("{DESK} [4]"));
+        }
+    }
+}
+
+/// A clear asked for while another edit is written waits for it; the sign-in
+/// changes meanwhile (`tagave login` as somebody else). The clear was not
+/// asked of the new one, so it is not made.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_is_not_made_by_the_next_sign_in() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    until(|| modes(&rig).contains(&"save".to_string())).await;
+    let writes = modes(&rig).len();
+    presence(&rig).hold_writes = true;
+    let add = rig.call("queue.next", json!({ "item": item("album", "b") }));
+    let clear = async {
+        until(|| modes(&rig).len() > writes).await;
+        rig.call("queue.clear", json!({})).await
+    };
+    let swap = async {
+        until(|| modes(&rig).len() > writes).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rig.fake.world().earlier_token = Some("other.sig");
+        *rig.token.lock().unwrap() = Some("other.sig".into());
+        let server = rig.ok("config.get", json!({ "key": "server" })).await["value"].clone();
+        rig.ok("config.set", json!({ "key": "server", "value": server }))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        presence(&rig).hold_writes = false;
+    };
+    let (_, cleared, ()) = tokio::join!(add, clear, swap);
+    assert!(cleared.is_err(), "{cleared:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(presence(&rig).queue.is_some(), "the queue was deleted");
+}
+
+/// The track that played was taken out: the next one is saved at its start,
+/// not at the place the old one had reached.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_out_the_current_track_saves_the_next_at_its_start() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    rig.ok("seek", json!({ "to": { "abs": 60_000 } })).await;
+    until(|| presence(&rig).writes.last().unwrap()["positionMs"] == 60_000).await;
+    let writes = presence(&rig).writes.len();
+    rig.ok("queue.remove", json!({ "indexes": [0] })).await;
+    let write = presence(&rig).writes[writes].clone();
+    assert_eq!(write["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        (&write["index"], &write["positionMs"]),
+        (&json!(0), &json!(0))
+    );
+}

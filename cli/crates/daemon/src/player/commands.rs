@@ -311,7 +311,7 @@ impl Player {
     }
 }
 
-pub(super) fn why_not(tracks: &[QueueTrack]) -> String {
+pub(crate) fn why_not(tracks: &[QueueTrack]) -> String {
     use tagave_api::UnplayableReason::*;
     let reason = tracks.iter().find_map(|track| track.track.reason.as_ref());
     match reason {

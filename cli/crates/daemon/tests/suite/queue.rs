@@ -203,6 +203,30 @@ async fn a_play_that_comes_late_is_dropped() {
     }
 }
 
+/// Only the first 2,000 tracks are queued: a playable one after them does
+/// not make the play worth replacing the queue for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_whose_queued_tracks_cannot_play_changes_nothing() {
+    let mut tracks = album(3);
+    // the sound's own number would not fit in a sample
+    let base = track(4, "long", 1, 50);
+    for n in 0..2001 {
+        let mut long = base.clone();
+        (long.n, long.track_no) = (100 + n, n + 1);
+        long.etag = format!("\"{}\"", long.n);
+        long.available = n == 2000;
+        tracks.push(long);
+    }
+    let rig = Rig::new(tracks).await;
+    rig.play_album("a").await;
+    assert_eq!(
+        rig.code("play", json!({ "item": item("album", "long") }))
+            .await,
+        "not_found"
+    );
+    assert_eq!(shown(&rig).await, "[1] 2 3");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tracks_that_are_not_available_are_passed_over() {
     let mut tracks = album(3);

@@ -94,6 +94,23 @@ async fn devices_are_listed_and_found_by_name() {
     }
 }
 
+/// Nothing of it can play: the kitchen's queue stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_album_that_cannot_play_is_not_handed_off() {
+    let fake = crate::fake::Fake::default();
+    let mut gone = crate::rig::track(6, "c", 1, 120_000);
+    gone.available = false;
+    fake.world().tracks = [tracks(), vec![gone]].concat();
+    let rig = terminal(&fake, DESK, "Desk", TUNING).await;
+    presence(&rig).browser(KITCHEN, Some((4, 0)), true, 0);
+    listed(&rig, KITCHEN).await;
+    plays(&rig, "b").await;
+    let play = json!({ "item": item("album", "c"), "on": "kitchen" });
+    assert_eq!(rig.code("play", play).await, "not_found");
+    assert!(presence(&rig).handoffs.is_empty());
+    assert_eq!(kept(&rig), format!("{DESK} [4, 5]"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_album_plays_on_another_device_with_one_call() {
     let rig = desk().await;

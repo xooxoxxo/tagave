@@ -207,12 +207,21 @@ impl Accounts {
         tokio::task::spawn_blocking(move || load(&from)).await.ok()
     }
 
-    /// tagave answered that this sign-in is over.
+    /// tagave answered that this sign-in is over. Checked and ended under
+    /// one lock: a late answer to an old sign-in never ends a new one.
     pub fn reject(&self, session: &Arc<Session>) {
-        if self.is_current(session) {
-            self.state().rejected = session.creds.token.clone();
-            self.end();
+        let mut state = self.state();
+        if !state
+            .session
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, session))
+        {
+            return;
         }
+        state.rejected = session.creds.token.clone();
+        state.session = None;
+        drop(state);
+        self.ended_now();
     }
 
     /// Another server: its credentials are read at the next command.
@@ -251,10 +260,15 @@ impl Accounts {
     fn end(&self) {
         let had = self.state().session.take();
         if had.is_some() {
-            self.hub.signed_out();
-            (self.ended)();
-            self.changed.send_replace(());
+            self.ended_now();
         }
+    }
+
+    /// Tells everyone that the session was just taken out of the state.
+    fn ended_now(&self) {
+        self.hub.signed_out();
+        (self.ended)();
+        self.changed.send_replace(());
     }
 
     /// An API error as the socket shows it; a 401 from tagave also ends the

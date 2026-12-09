@@ -19,7 +19,7 @@ use crate::device::Try;
 use crate::dispatch::{Dispatcher, bad, data, gone, no_answer};
 use crate::items::Found;
 use crate::names::find;
-use crate::player::{Answer, Ask, Msg, News, Place};
+use crate::player::{Answer, Ask, Msg, News, Place, why_not};
 use crate::session::Session;
 use crate::sync::Job;
 
@@ -329,6 +329,11 @@ impl Dispatcher {
         found: Found,
         context: Option<QueueContext>,
     ) -> Answer {
+        // the server would replace the queue with tracks the device cannot start
+        let queued = &found.tracks[..found.tracks.len().min(tagave_api::QUEUE_MAX_ITEMS)];
+        if !queued.iter().any(|track| track.track.available) {
+            return Err(ErrorBody::new(ErrorCode::NotFound, why_not(queued)));
+        }
         self.ask(Ask::Elsewhere(turn)).await?;
         let of = found.tracks.len() as u32;
         let tracks = found.tracks.into_iter().take(tagave_api::QUEUE_MAX_ITEMS);

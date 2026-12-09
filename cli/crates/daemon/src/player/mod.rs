@@ -59,6 +59,7 @@ use crate::queue::{Queue, view};
 use crate::report::{MAX_MS, Reporter};
 use crate::session::{Accounts, Session};
 use crate::{DaemonError, SharedConfig, random};
+pub(crate) use commands::why_not;
 use decks::{Live, Opening, Voice};
 pub(crate) use edits::{Edit, Plan};
 use handover::Join;

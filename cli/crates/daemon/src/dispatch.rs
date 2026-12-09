@@ -179,11 +179,11 @@ impl Dispatcher {
         let truncated = found.truncated;
         let edit = Edit::Add {
             turn,
-            session,
+            session: session.clone(),
             found: Arc::new(found),
             next: next || args.next,
         };
-        let added = self.change(edit).await?;
+        let added = self.change(session, edit).await?;
         match added {
             Some(added) => data(&queued(added, truncated)),
             None => Ok(None),
@@ -191,16 +191,16 @@ impl Dispatcher {
     }
 
     async fn edit(&self, edit: Edit) -> Answer {
-        self.accounts.session(false).await?;
-        self.change(edit).await?;
+        let session = self.accounts.session(false).await?;
+        self.change(session, edit).await?;
         Ok(None)
     }
 
     /// Changes the person's queue, on the server and then here.
-    async fn change(&self, edit: Edit) -> Result<Option<Added>, ErrorBody> {
+    async fn change(&self, session: Arc<Session>, edit: Edit) -> Result<Option<Added>, ErrorBody> {
         self.ready(Try::Act).await?;
         let (tx, rx) = oneshot::channel();
-        self.devices.send_job(Job::Edit(edit, tx));
+        self.devices.send_job(Job::Edit(session, edit, tx));
         rx.await.map_err(|_| no_answer())?
     }
 

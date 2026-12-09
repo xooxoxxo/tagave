@@ -24,7 +24,12 @@ const EDIT_TRIES: u32 = 4;
 /// What a client's command needs of the queue on the server. It runs once the
 /// copy here is up to date.
 pub(crate) enum Job {
-    Edit(Edit, oneshot::Sender<Result<Option<Added>, ErrorBody>>),
+    /// With the sign-in it was asked under: it is made under that one only.
+    Edit(
+        Arc<Session>,
+        Edit,
+        oneshot::Sender<Result<Option<Added>, ErrorBody>>,
+    ),
     /// The copy is up to date; `true`: the place is to be saved too.
     Settle(bool, oneshot::Sender<Result<(), ErrorBody>>),
 }
@@ -32,7 +37,7 @@ pub(crate) enum Job {
 impl Job {
     pub fn refuse(self, why: ErrorBody) {
         match self {
-            Self::Edit(_, reply) => drop(reply.send(Err(why))),
+            Self::Edit(_, _, reply) => drop(reply.send(Err(why))),
             Self::Settle(_, reply) => drop(reply.send(Err(why))),
         }
     }
@@ -256,6 +261,11 @@ impl Devices {
         });
     }
 
+    async fn delete(&self, session: &Session) -> Result<(), ApiError> {
+        let deleted = timeout(self.tuning.call, session.api.clear_queue()).await;
+        deleted.unwrap_or_else(|_| Err(ApiError::Net("timed out".into())))
+    }
+
     async fn put(&self, session: &Session, write: &QueueWrite) -> Result<u64, ApiError> {
         match timeout(self.tuning.call, session.api.put_queue(write)).await {
             Ok(written) => Ok(written?.revision),
@@ -289,7 +299,11 @@ impl Devices {
             (why, if is_final(&err) { Err(err) } else { Ok(()) })
         };
         match job {
-            Job::Edit(edit, reply) => match self.edit(session, edit).await {
+            Job::Edit(asked, _, reply) if !Arc::ptr_eq(&asked, session) => {
+                let why = "Signed in again since it was asked for";
+                let _ = reply.send(Err(ErrorBody::new(ErrorCode::Busy, why)));
+            }
+            Job::Edit(_, edit, reply) => match self.edit(session, edit).await {
                 Ok(answer) => {
                     let _ = reply.send(answer);
                 }
@@ -341,9 +355,15 @@ impl Devices {
                 Some(Err(why)) => return Ok(Err(why)),
                 Some(Ok(Plan::Done(added))) => return Ok(Ok(added)),
                 Some(Ok(Plan::Delete(change))) => {
-                    let deleted = timeout(self.tuning.call, session.api.clear_queue()).await;
-                    deleted.unwrap_or_else(|_| Err(ApiError::Net("timed out".into())))?;
+                    self.delete(session).await?;
                     Ok((change, 0, None))
+                }
+                Some(Ok(Plan::Empty(again, write, change))) => {
+                    edit = again;
+                    match self.put(session, &write).await {
+                        Ok(_) => self.delete(session).await.map(|()| (change, 0, None)),
+                        Err(err) => Err(err),
+                    }
                 }
                 Some(Ok(Plan::Write(again, write, change, added))) => {
                     edit = again;

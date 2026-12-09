@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use tagave_api::{Origin, QueueContext, QueueTrack, QueueWrite, WriteMode};
+use tagave_api::{Origin, QUEUE_MAX_ITEMS, QueueContext, QueueTrack, QueueWrite, WriteMode};
 use tagave_proto::{ErrorBody, ErrorCode, PlayState, QueueMoveArgs, QueueRemoveArgs, TrackReason};
 
 use super::commands::{busy, not_found, why_not};
@@ -40,8 +40,12 @@ pub(crate) enum Plan {
     Done(Option<Added>),
     /// With the edit to make again when the queue changed meanwhile.
     Write(Edit, Box<QueueWrite>, Change, Option<Added>),
-    /// No queue is left.
+    /// A clear: no queue is left, whatever the server has now.
     Delete(Change),
+    /// An edit that leaves no entry: the empty queue is written first, so
+    /// that the server refuses it when the queue changed meanwhile, then
+    /// the queue is deleted. With the edit to make again.
+    Empty(Edit, Box<QueueWrite>, Change),
 }
 
 /// The queue that an edit leads to, `None` for no queue.
@@ -60,7 +64,7 @@ impl Player {
         found: Found,
         context: Option<QueueContext>,
     ) -> Result<Added, ErrorBody> {
-        let of = self.check_tracks(&session, &found, turn, self.turn)?;
+        let of = self.check_tracks(&session, &found, turn, self.turn, QUEUE_MAX_ITEMS)?;
         self.turn = turn;
         self.emptied = turn;
         self.leave();
@@ -75,13 +79,16 @@ impl Player {
         })
     }
 
-    /// Returns how many tracks there are.
+    /// Returns how many tracks there are. One of the first `room`, those
+    /// that will be queued, must be playable; with no room the caller says
+    /// that the queue is full.
     fn check_tracks(
         &self,
         session: &Arc<Session>,
         found: &Found,
         turn: u64,
         newest: u64,
+        room: usize,
     ) -> Result<u32, ErrorBody> {
         if !self.parts.accounts.is_current(session) {
             return Err(ErrorBody::new(ErrorCode::NotSignedIn, "Not signed in"));
@@ -89,8 +96,9 @@ impl Player {
         if turn < newest {
             return Err(busy("Something else was played or stopped since"));
         }
-        if !found.tracks.iter().any(|track| track.track.available) {
-            return Err(not_found(why_not(&found.tracks)));
+        let queued = &found.tracks[..found.tracks.len().min(room)];
+        if room > 0 && !queued.iter().any(|track| track.track.available) {
+            return Err(not_found(why_not(queued)));
         }
         Ok(found.tracks.len() as u32)
     }
@@ -128,7 +136,11 @@ impl Player {
                 found,
                 next,
             } => {
-                let of = self.check_tracks(session, found, *turn, self.emptied)?;
+                let room = match queue.is_empty() {
+                    true => QUEUE_MAX_ITEMS,
+                    false => queue.room(),
+                };
+                let of = self.check_tracks(session, found, *turn, self.emptied, room)?;
                 if queue.is_empty() {
                     return self.add_first(*turn, session.clone(), &found.tracks, of);
                 }
@@ -190,16 +202,22 @@ impl Player {
                 queue.remove(&indexes(&queue, &others));
             }
         }
-        if queue.is_empty() {
-            return Ok(Plan::Delete(Change { over, queue: None }));
-        }
-        let at = |uid| queue.position(uid);
-        let index = cur.and_then(at).or_else(|| at(self.successor(&queue)?));
         let mode = match self.shared.holds {
             true => WriteMode::Save,
             false => WriteMode::Edit,
         };
-        let write = self.write(&queue, index.map_or(-1, |at| at as i32), mode);
+        if queue.is_empty() {
+            let write = Box::new(self.write(&queue, -1, mode));
+            return Ok(Plan::Empty(again, write, Change { over, queue: None }));
+        }
+        let at = |uid| queue.position(uid);
+        let kept = cur.and_then(at);
+        let index = kept.or_else(|| at(self.successor(&queue)?));
+        let mut write = self.write(&queue, index.map_or(-1, |at| at as i32), mode);
+        if kept.is_none() {
+            // another entry, which starts from its beginning
+            write.position_ms = 0;
+        }
         let queue = Some(Box::new(queue));
         Ok(Plan::Write(
             again,
