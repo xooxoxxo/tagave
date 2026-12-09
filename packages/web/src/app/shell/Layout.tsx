@@ -396,6 +396,9 @@ export function Layout() {
         <DiskSpaceNotice />
         {/* the app is down and the pocket index answers: its line instead of the down screen */}
         <PocketDownLine />
+        {/* the owner only, while a music folder's latest scan was aborted (unmounted share);
+            above <main> so the Search row never covers it */}
+        <MusicFolderNotice />
         <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main} data-search-row={showFloating ? '' : undefined}>
           {showFloating && (
             <FloatingSearchTrigger
@@ -415,8 +418,6 @@ export function Layout() {
           )}
           <PageBackContext.Provider value={renderInlineBack}>
             <PageBackActionContext.Provider value={backAct}>
-              {/* the owner only, while a music folder's latest scan was aborted (unmounted share) */}
-              <MusicFolderNotice />
               <div className={styles.page}><Outlet /></div>
             </PageBackActionContext.Provider>
           </PageBackContext.Provider>

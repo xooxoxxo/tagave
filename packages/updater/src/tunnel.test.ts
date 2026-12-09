@@ -1131,6 +1131,8 @@ describe('tunnel turn on', () => {
       const fake = fakeDocker({ ready: false, logToken: OLD_TOKEN, running: ['app', 'player'] });
       const run = await turnOn(fake, { token: null });
       expect(run.status).toBe('rolled_back');
+      // nothing was pasted: the fix is Replace token, not copy it again
+      expect(run.reason).toMatch(/^Cloudflare did not accept the saved token\. Use Replace token/);
       expect(run.log.some((l) => l.message.endsWith('Invalid tunnel secret" ***'))).toBe(true);
       for (const text of [JSON.stringify(run), JSON.stringify(saved), ...fake.calls.map((c) => JSON.stringify(c))]) expect(text).not.toContain(OLD_TOKEN);
       expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);

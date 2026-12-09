@@ -132,6 +132,10 @@ describe('page shells', () => {
     expect(nav).toMatch(/padding:\s*20px /);
     expect(px(wrap, 'top') + px(pill, 'height') / 2).toBe(20 + 28 / 2);
     expect(source('./Layout.tsx')).toMatch(/data-search-row=\{showFloating/);
+    // a notice in <main> would sit in the pill's row: they go above it
+    const tsx = source('./Layout.tsx');
+    expect(tsx.indexOf('<MusicFolderNotice />')).toBeLessThan(tsx.indexOf('<main '));
+    expect(tsx.indexOf('<DiskSpaceNotice />')).toBeLessThan(tsx.indexOf('<main '));
     const css = read('./Layout.module.css');
     expect(css).toMatch(/@media \(min-width: 901px\) \{\s*\.main\[data-search-row\] > \.page:not\(:has\(\[data-album-flow\], \[data-artist-flow\]\)\) \{\s*padding-top: max\(0px, calc\(67px - var\(--page-top\)\)\);/);
     expect(px(wrap, 'top') + px(pill, 'height')).toBeLessThan(67);

@@ -473,7 +473,7 @@ export class TunnelOperation extends TunnelRunBase {
     const issue = await this.waitFor(() => this.probe(`${TUNNEL_URL}/ready`), this.deps.config.readyTimeoutMs);
     if (issue) {
       const logs = await this.compose(['logs', '--no-color', '--tail', '20', 'tunnel'], { quiet: true, timeoutMs: 30_000 });
-      this.failConnect(logs, `the ${this.token === null ? 'saved' : 'new'} token`, false, null);
+      this.failConnect(logs, `the ${this.token === null ? 'saved' : 'new'} token`, false, this.token === null ? 'Use Replace token' : null);
     }
     this.tunnelReady = true;
     this.log('info', 'cloudflared is connected to Cloudflare');
