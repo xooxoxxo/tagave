@@ -150,6 +150,8 @@ pub struct World {
     pub sign_out_status: Option<u16>,
     /// A bearer the server takes besides `TOKEN`: an earlier sign-in.
     pub earlier_token: Option<&'static str>,
+    /// The bearer of each request to sign a terminal out, known or not.
+    pub ended: Vec<String>,
     /// `/auth/me` gets a 500.
     pub nameless: bool,
     /// Every call gets a proxy's 401.
@@ -336,6 +338,11 @@ async fn gate(
         let path = request.uri().path().to_owned();
         if path.ends_with("/me/player/events") {
             world.presence.opened.push(Instant::now());
+        }
+        if path.ends_with("/me/terminals/current") {
+            let bearer = request.headers().get("authorization");
+            let bearer = bearer.and_then(|value| value.to_str().ok());
+            world.ended.push(bearer.unwrap_or_default().to_owned());
         }
         if !path.contains("/player/stream/") {
             world.calls.push((path, peer.port()));

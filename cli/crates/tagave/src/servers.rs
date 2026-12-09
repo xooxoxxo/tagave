@@ -15,6 +15,9 @@ use tagave_daemon::{Config, paths};
 /// fails rather than write over the other's change. On a file system that
 /// cannot lock at all, the list is changed without the lock.
 const LOCK: Duration = Duration::from_secs(1);
+/// How long a login waits for another one to finish replacing a sign-in:
+/// that one may be starting the daemon.
+const LOGIN: Duration = Duration::from_secs(30);
 
 /// Where a token may be. Neither: not known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,13 +97,8 @@ pub fn list() -> io::Result<List> {
 
 pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
     let path = paths().servers;
-    if let Some(folder) = path.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
-    }
-    let _lock = lock(&path.with_extension("lock"))?;
+    folder(&path)?;
+    let _lock = lock(&path.with_extension("lock"), LOCK)?;
     let before = list()?;
     let mut servers = before.clone();
     edit(&mut servers);
@@ -110,16 +108,32 @@ pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
     write(&path, &servers)
 }
 
-/// The list's lock, held until the file is dropped; `None` where the file
-/// system cannot lock.
-fn lock(path: &Path) -> io::Result<Option<File>> {
+/// Held while a login reads the sign-in it replaces and stores its own, so
+/// that two logins replace one after the other and each ends the one it
+/// replaced. Not held while the person approves the code.
+pub fn hold_login() -> io::Result<Option<File>> {
+    let path = paths().servers.with_extension("login");
+    folder(&path)?;
+    lock(&path, LOGIN)
+}
+
+fn folder(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(folder) => DirBuilder::new().recursive(true).mode(0o700).create(folder),
+        None => Ok(()),
+    }
+}
+
+/// A lock, held until the file is dropped; `None` where the file system
+/// cannot lock.
+fn lock(path: &Path, wait: Duration) -> io::Result<Option<File>> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .open(path)?;
-    let deadline = Instant::now() + LOCK;
+    let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
@@ -186,13 +200,13 @@ mod tests {
     fn a_list_held_by_another_is_not_changed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("servers.lock");
-        let held = lock(&path).expect("free");
+        let held = lock(&path, LOCK).expect("free");
         assert_eq!(
-            lock(&path).err().map(|err| err.kind()),
+            lock(&path, LOCK).err().map(|err| err.kind()),
             Some(io::ErrorKind::WouldBlock)
         );
         drop(held);
-        assert!(lock(&path).is_ok());
+        assert!(lock(&path, LOCK).is_ok());
     }
 
     /// Some network file systems cannot lock at all: the list is then
@@ -211,6 +225,6 @@ mod tests {
     #[test]
     fn a_lock_that_cannot_be_opened_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(lock(&dir.path().join("no/such/folder.lock")).is_err());
+        assert!(lock(&dir.path().join("no/such/folder.lock"), LOCK).is_err());
     }
 }
