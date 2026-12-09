@@ -168,17 +168,50 @@ async fn a_keychain_sign_in_that_cannot_be_ended_is_named() {
     assert_eq!(fake.world().ended, ["Bearer file.sig"]);
 }
 
-/// A daemon that cannot reach the keychain the new sign-in went to (started
-/// over ssh, the login in the desktop): it cannot use the sign-in, so the
-/// login is undone, and the one from before stays.
+/// The player runs, perhaps started over ssh without the keychain, and
+/// its sign-in is in the file. Saving to the keychain would take it from
+/// the file, where nothing could put it back: the login stops before the
+/// code, and the player keeps the sign-in it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_could_take_the_player_s_sign_in_stops_first() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    fake.world().earlier_token = Some("old.sig");
+    let home = Home::new(Some(&server));
+    let origin = server.trim_end_matches('/');
+    let old = json!({ origin: { "token": "old.sig" } }).to_string();
+    std::fs::write(home.paths().creds, &old).unwrap();
+    // without a keychain
+    home.run(&["config", "get", "name"]).await.says("Desk\n");
+    let mut desk = command(home.path(), &["login"]);
+    desk.env("TAGAVE_TEST", "desk");
+    let run = finish(desk, "").await;
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(run.out, "", "{run:?}");
+    assert!(run.err.contains("tagave quit"), "{run:?}");
+    assert!(fake.world().codes.is_empty() && fake.world().ended.is_empty());
+    // where it was, and the player still uses it
+    assert_eq!(std::fs::read_to_string(home.paths().creds).unwrap(), old);
+    assert!(!home.paths().creds.with_extension("keychain").exists());
+    assert_eq!(home.run(&["now"]).await.code, 0);
+}
+
+/// A player that cannot read the keychain the new sign-in went to: the
+/// login is undone, the new sign-in ended, and the one from before goes
+/// back to the keychain it came from.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_the_daemon_cannot_read_is_undone() {
     let fake = Fake::default();
     let server = fake.serve().await;
     let home = Home::new(Some(&server));
+    std::fs::remove_file(home.paths().creds).unwrap();
     let origin = server.trim_end_matches('/');
+    let keychain = home.paths().creds.with_extension("keychain");
     let old = json!({ origin: { "token": "old.sig" } }).to_string();
-    std::fs::write(home.paths().creds, &old).unwrap();
+    std::fs::write(&keychain, &old).unwrap();
+    let servers = home.paths().servers;
+    std::fs::create_dir_all(servers.parent().unwrap()).unwrap();
+    std::fs::write(&servers, format!("{origin} keychain\n")).unwrap();
     // without a keychain
     home.run(&["config", "get", "name"]).await.says("Desk\n");
     let mut desk = command(home.path(), &["login"]);
@@ -192,10 +225,65 @@ async fn a_sign_in_the_daemon_cannot_read_is_undone() {
     assert!(!run.out.contains("Signed in"), "{run:?}");
     // the new one is ended, the old one is not
     assert_eq!(fake.world().ended, [format!("Bearer {}", fake::TOKEN)]);
-    let keychain = home.paths().creds.with_extension("keychain");
-    let kept = [home.paths().creds, keychain]
-        .map(|store| std::fs::read_to_string(store).unwrap_or_default());
-    assert!(kept.iter().any(|text| text.contains("old.sig")), "{kept:?}");
+    let stored: Value = serde_json::from_slice(&std::fs::read(&keychain).unwrap()).unwrap();
+    assert_eq!(stored[origin]["token"], "old.sig");
+    assert!(!home.paths().creds.exists());
+    assert_eq!(
+        std::fs::read_to_string(&servers).unwrap(),
+        format!("{origin} keychain\n")
+    );
+}
+
+/// Another login is storing its sign-in: this one waits for it, after the
+/// code was approved, and only then reads and replaces.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_waits_while_another_stores_its_sign_in() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(Some(&server));
+    let origin = server.trim_end_matches('/');
+    let creds = |token: &str| json!({ origin: { "token": token } }).to_string();
+    std::fs::write(home.paths().creds, creds("old.sig")).unwrap();
+    let lock = home.paths().servers.with_extension("login");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = std::fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let login = tokio::spawn(finish(command(home.path(), &["login"]), ""));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !fake.world().codes.is_empty(),
+        "the code is shown meanwhile"
+    );
+    assert!(fake.world().ended.is_empty() && !login.is_finished());
+    // the other one stores its own, and lets go
+    std::fs::write(home.paths().creds, creds("mid.sig")).unwrap();
+    drop(held);
+    let run = login.await.unwrap();
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(fake.world().ended, ["Bearer mid.sig"]);
+}
+
+/// The other login does not let go in time: this one's sign-in is ended,
+/// and it says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_cannot_wait_longer_says_its_sign_in_is_ended() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(Some(&server));
+    let lock = home.paths().servers.with_extension("login");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = std::fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let mut login = command(home.path(), &["login"]);
+    login.env("TAGAVE_TEST_LOGIN_WAIT_MS", "200");
+    let run = finish(login, "").await;
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(
+        run.err.contains("another tagave login") && run.err.contains("this sign-in is ended"),
+        "{run:?}"
+    );
+    assert_eq!(fake.world().ended, [format!("Bearer {}", fake::TOKEN)]);
+    drop(held);
 }
 
 #[tokio::test(flavor = "multi_thread")]

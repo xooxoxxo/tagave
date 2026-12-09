@@ -114,7 +114,15 @@ pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
 pub fn hold_login() -> io::Result<Option<File>> {
     let path = paths().servers.with_extension("login");
     folder(&path)?;
-    lock(&path, LOGIN)
+    let mut wait = LOGIN;
+    #[cfg(debug_assertions)]
+    if crate::testing::on()
+        && let Some(ms) = std::env::var("TAGAVE_TEST_LOGIN_WAIT_MS").ok()
+        && let Ok(ms) = ms.parse()
+    {
+        wait = Duration::from_millis(ms);
+    }
+    lock(&path, wait)
 }
 
 fn folder(path: &Path) -> io::Result<()> {
