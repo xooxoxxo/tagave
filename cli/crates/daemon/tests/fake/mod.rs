@@ -617,6 +617,10 @@ async fn stream(
             drop(world);
             let file = Bytes::from(track.file.clone());
             let whole = body(open, file, Trouble::default(), false);
+            // an empty one: no ETag at all
+            if track.etag.is_empty() {
+                return whole.into_response();
+            }
             return ([("etag", track.etag)], whole).into_response();
         }
         let all = format!("bytes 0-0/{}", track.file.len());

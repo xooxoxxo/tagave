@@ -70,14 +70,16 @@ impl Cache {
 
     /// Where the transcode of this track belongs. Asks the server for one
     /// byte of the original, to see which file it is now. While the server is
-    /// away, the newest transcode in the cache will do.
+    /// away, the newest transcode in the cache will do. `None` when nothing
+    /// tells which file it is (no length, no ETag, no time): its transcode
+    /// is neither taken from the cache nor kept there.
     pub async fn path(
         &self,
         client: &Client,
         streams: &Streams,
         track_id: &str,
         tuning: Tuning,
-    ) -> Result<PathBuf, ApiError> {
+    ) -> Result<Option<PathBuf>, ApiError> {
         if !is_uuid(track_id) {
             return Err(ApiError::Http(404, "not a track id".into()));
         }
@@ -97,7 +99,7 @@ impl Cache {
                 Err(_) => quiet(),
             };
             if let Some(cached) = cached.as_ref().filter(|_| verdict(&err) == Verdict::Retry) {
-                return Ok(cached.clone());
+                return Ok(Some(cached.clone()));
             }
             if verdict(&err) != Verdict::Retry || !tuning.again(&mut tries, start).await {
                 return Err(err);
@@ -109,15 +111,12 @@ impl Cache {
             Some(file) => Some(file).hash(&mut hash),
             // the whole file, without a length: the tags still tell versions apart
             None => match Meta::tags(&response) {
-                (None, None) => {
-                    // nothing tells which file it is: no transcode is reused
-                    random::uuid().hash(&mut hash);
-                }
+                (None, None) => return Ok(None),
                 tags => tags.hash(&mut hash),
             },
         }
         let name = format!("{track_id}-{:016x}.opus", hash.finish());
-        Ok(self.folder.join(name))
+        Ok(Some(self.folder.join(name)))
     }
 
     fn newest(&self, track_id: &str) -> Option<PathBuf> {

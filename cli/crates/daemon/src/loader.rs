@@ -125,7 +125,7 @@ impl Job {
             Some((opened, net)) => (opened, Some(net), None),
             None => {
                 let (opened, path) = self.opus(rt, cancel)?;
-                (opened, None, Some(path))
+                (opened, None, path)
             }
         };
         Ok(Loaded {
@@ -176,7 +176,8 @@ impl Job {
     /// A new one is kept only when it is as long as the library says. The
     /// library can be wrong, so a short one also counts as whole when two
     /// downloads are equally long.
-    fn opus(&self, rt: &Handle, cancel: &Cancel) -> Result<(Opened, PathBuf), LoadError> {
+    /// `None` for the file when the transcode is not kept (`Cache::path`).
+    fn opus(&self, rt: &Handle, cancel: &Cancel) -> Result<(Opened, Option<PathBuf>), LoadError> {
         let (session, id) = (&self.session, &self.track.local_track_id);
         let (cache, tuning) = (&session.cache, self.tuning);
         let (with, track) = (session.clone(), id.clone());
@@ -185,7 +186,7 @@ impl Job {
             with.cache.path(audio, streams, &track, tuning).await
         });
         let path = path.ok_or(LoadError::Cancelled)?.map_err(LoadError::Api)?;
-        if let Some(file) = cache.get(&path)
+        if let Some(file) = path.as_ref().and_then(|path| cache.get(path))
             && let Ok(opened) = self.decode(Box::new(file), "opus")
         {
             return Ok((opened, path));
@@ -214,8 +215,12 @@ impl Job {
                 lengths.push(has);
                 continue;
             }
-            let kept = cache.keep(&part, &path, self.cache_max);
-            kept.map_err(LoadError::Api)?;
+            if let Some(path) = &path {
+                cache
+                    .keep(&part, path, self.cache_max)
+                    .map_err(LoadError::Api)?;
+            }
+            // not kept: the open file plays on after the part is removed
             return Ok((opened, path));
         }
         Err(LoadError::Audio("The transcode breaks off".into()))

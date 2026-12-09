@@ -302,6 +302,26 @@ async fn a_replaced_original_is_transcoded_again_without_a_length() {
     }
 }
 
+/// Neither a length nor a tag: which file it is cannot be told, so its
+/// transcode is played but not kept, and the cache does not fill with copies.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transcode_that_cannot_be_verified_is_not_kept() {
+    let mut dsd = track(1, "a", 1, 1000);
+    dsd.codec = "DSD".into();
+    dsd.etag = String::new();
+    let rig = Rig::new(vec![dsd]).await;
+    rig.fake.world().opus = OPUS.into();
+    rig.fake.world().versions_whole = true;
+    for wanted in [1, 2] {
+        rig.play_album("a").await;
+        let heard = rig.hear(300).await;
+        let loudest = heard.iter().map(|f| f.0).fold(0.0, f32::max);
+        assert!(loudest > 0.05, "{loudest}");
+        assert_eq!(ranges(&rig).len(), wanted);
+        assert!(cached(&rig, 1).is_empty(), "kept");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_oldest_cache_files_go_first() {
     let mut tracks: Vec<_> = (1..=3)
