@@ -257,3 +257,51 @@ fn an_install_in_another_config_folder_is_removed() {
     assert!(old.iter().all(|file| !file.exists()));
     assert_eq!(ran, ["disable --now tagave.service", "daemon-reload"]);
 }
+
+/// systemd quotes a value with spaces or special characters, the way a
+/// shell reads it back; it is decoded, not run.
+#[test]
+fn a_quoted_config_folder_is_decoded() {
+    let shown = "XDG_CONFIG_HOME=$'/home/ada/my config\\'s \\\\x\\tz'\n";
+    assert_eq!(
+        manager_config(shown),
+        Some("/home/ada/my config's \\x\tz".into())
+    );
+    let shown = "XDG_CONFIG_HOME=\"/home/ada/a b \\\"q\\\" \\$x\"\n";
+    assert_eq!(manager_config(shown), Some("/home/ada/a b \"q\" $x".into()));
+    assert_eq!(
+        manager_config("XDG_CONFIG_HOME=$'/h/\\xc3\\xa9'\n"),
+        Some("/h/\u{e9}".into())
+    );
+    // not something systemd writes: no guess
+    assert_eq!(manager_config("XDG_CONFIG_HOME=$'/h/\\q'\n"), None);
+    assert_eq!(manager_config("XDG_CONFIG_HOME=$'/h/unended\n"), None);
+}
+
+/// A unit that was installed runs the new program at once: reinstalling
+/// restarts it (and starts it if it was stopped).
+#[test]
+fn a_reinstall_restarts_the_unit() {
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::Systemd {
+        config: None,
+        shell: None,
+    };
+    let mut ran = Vec::new();
+    let mut run = |words: &[&str]| {
+        ran.push(words[2..].join(" "));
+        Ok(())
+    };
+    install(&manager, home.path(), Path::new("/old/tagave"), &mut run).unwrap();
+    install(&manager, home.path(), Path::new("/new/tagave"), &mut run).unwrap();
+    assert_eq!(
+        ran,
+        [
+            "daemon-reload",
+            "enable --now tagave.service",
+            "daemon-reload",
+            "enable tagave.service",
+            "restart tagave.service",
+        ]
+    );
+}

@@ -1,6 +1,8 @@
 //! Starts the daemon at login: a launchd agent on macOS, a systemd user unit
 //! on Linux.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -130,8 +132,16 @@ fn load(manager: &Manager, file: &Path, again: bool, run: &mut Run) -> Result<()
                 std::thread::sleep(Duration::from_millis(300));
             }
         }
-        Manager::Systemd { .. } => run(&["systemctl", "--user", "daemon-reload"])
-            .and_then(|()| run(&["systemctl", "--user", "enable", "--now", UNIT])),
+        Manager::Systemd { .. } => {
+            run(&["systemctl", "--user", "daemon-reload"])?;
+            if !again {
+                return run(&["systemctl", "--user", "enable", "--now", UNIT]);
+            }
+            // `--now` starts a stopped unit, but leaves a running one on the
+            // old program
+            run(&["systemctl", "--user", "enable", UNIT])?;
+            run(&["systemctl", "--user", "restart", UNIT])
+        }
     }
 }
 
@@ -172,11 +182,69 @@ pub fn remove(manager: &Manager, home: &Path, run: &mut Run) -> Result<(), Strin
 /// `XDG_CONFIG_HOME` in `systemctl --user show-environment`; `None` when it
 /// is not set there, or not absolute (systemd ignores that).
 pub fn manager_config(shown: &str) -> Option<PathBuf> {
-    let line = shown
+    let value = shown
         .lines()
         .find_map(|line| line.strip_prefix("XDG_CONFIG_HOME="))?;
-    let config = PathBuf::from(line);
+    let config = PathBuf::from(OsString::from_vec(unquote(value)?));
     config.is_absolute().then_some(config)
+}
+
+/// A value as systemd quotes it for a shell: bare, `"…"` with `\` before
+/// `"`, `\`, `` ` `` and `$`, or `$'…'` with C escapes. Decoded, never run;
+/// `None` for anything else.
+fn unquote(value: &str) -> Option<Vec<u8>> {
+    if let Some(inner) = value.strip_prefix("$'") {
+        let inner = inner.strip_suffix('\'')?;
+        let mut out = Vec::new();
+        let mut bytes = inner.bytes();
+        while let Some(byte) = bytes.next() {
+            if byte == b'\'' {
+                return None;
+            }
+            if byte != b'\\' {
+                out.push(byte);
+                continue;
+            }
+            let escaped = match bytes.next()? {
+                b'\\' => b'\\',
+                b'\'' => b'\'',
+                b'"' => b'"',
+                b'n' => b'\n',
+                b't' => b'\t',
+                b'r' => b'\r',
+                b'a' => 0x07,
+                b'b' => 0x08,
+                b'f' => 0x0c,
+                b'v' => 0x0b,
+                b'x' => {
+                    let hex = [bytes.next()?, bytes.next()?];
+                    u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?
+                }
+                _ => return None,
+            };
+            out.push(escaped);
+        }
+        return Some(out);
+    }
+    if let Some(inner) = value.strip_prefix('"') {
+        let inner = inner.strip_suffix('"')?;
+        let mut out = Vec::new();
+        let mut bytes = inner.bytes();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'\\' => match bytes.next()? {
+                    escaped @ (b'"' | b'\\' | b'`' | b'$') => out.push(escaped),
+                    _ => return None,
+                },
+                b'"' => return None,
+                byte => out.push(byte),
+            }
+        }
+        return Some(out);
+    }
+    // a bare value has nothing a shell would read differently
+    let plain = !value.bytes().any(|b| b"'\"\\$` \t".contains(&b));
+    plain.then(|| value.as_bytes().to_vec())
 }
 
 /// Runs it on this machine.
