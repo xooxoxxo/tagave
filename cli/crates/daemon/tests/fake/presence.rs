@@ -71,8 +71,6 @@ pub struct Presence {
     pub writes: Vec<Value>,
     pub handoffs: Vec<Value>,
     pub left: Vec<String>,
-    /// Deleting the queue gets a 503.
-    pub delete_fails: bool,
     /// Holds back a device's leave, once it is asked for.
     pub hold_leaves: bool,
     pub leaving: usize,
@@ -417,9 +415,6 @@ pub async fn write_queue(State(fake): State<Fake>, Json(body): Json<Value>) -> R
 }
 
 pub async fn delete_queue(State(fake): State<Fake>) -> Response {
-    if fake.world().presence.delete_fails {
-        return problem(503, "Error", "No deletes today");
-    }
     fake.world().presence.clear();
     Json(json!({ "ok": true })).into_response()
 }

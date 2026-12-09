@@ -450,13 +450,13 @@ async fn taking_out_the_current_track_saves_the_next_at_its_start() {
     );
 }
 
-/// The empty queue was written, and only the delete after it failed: the
-/// queue is empty on the server, so the edit is done.
+/// Taking out the last entries writes an empty queue at the revision it was
+/// planned on, and nothing more: no unconditional delete after it, which
+/// could take a newer queue from another device.
 #[tokio::test(flavor = "multi_thread")]
-async fn emptying_the_queue_is_done_once_the_empty_queue_is_written() {
+async fn emptying_the_queue_leaves_the_empty_queue() {
     let rig = desk().await;
     plays(&rig, "a").await;
-    presence(&rig).delete_fails = true;
     rig.ok("queue.remove", json!({ "indexes": [0, 1, 2] }))
         .await;
     assert_eq!(kept(&rig), format!("{DESK} []"));

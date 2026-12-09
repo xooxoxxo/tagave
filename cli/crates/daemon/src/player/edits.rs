@@ -42,9 +42,10 @@ pub(crate) enum Plan {
     Write(Edit, Box<QueueWrite>, Change, Option<Added>),
     /// A clear: no queue is left, whatever the server has now.
     Delete(Change),
-    /// An edit that leaves no entry: the empty queue is written first, so
-    /// that the server refuses it when the queue changed meanwhile, then
-    /// the queue is deleted. With the edit to make again.
+    /// An edit that leaves no entry: the empty queue is written at the
+    /// revision it was planned on, so that the server refuses it when the
+    /// queue changed meanwhile. It is not deleted. With the edit to make
+    /// again.
     Empty(Edit, Box<QueueWrite>, Change),
 }
 
