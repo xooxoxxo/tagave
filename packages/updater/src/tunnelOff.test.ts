@@ -508,7 +508,9 @@ describe('tunnel turn off', () => {
     const fake = fakeDocker({ stuck: true, upTunnelFails: true });
     const run = await turnOff(fake, { deleteToken: true });
     expect(run.status).toBe('failed');
-    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: .*cloudflared could not be started again either \(.*port is already allocated\).*\.\/install-tagave\.sh disable-tunnel/);
+    expect(run.reason).toMatch(/^tagave answers at http:\/\/192\.168\.1\.10:3100; cloudflared could not be removed: .*cloudflared could not be started again either\. .*\.\/install-tagave\.sh disable-tunnel/);
+    expect(run.reason).not.toContain('port is already allocated');
+    expect(run.log.some((l) => l.message.includes('port is already allocated'))).toBe(true);
     const e = await env();
     expect(envGet(e, 'PUBLIC_URL')).toBe(BACK);
     expect(envGet(e, 'ALLOWED_ORIGINS')).toBe('http://nas.local:3100');

@@ -311,7 +311,7 @@ export class TunnelOffOperation extends TunnelRunBase {
       const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
       reason = up.code === 0
         ? `${at}; ${what}. cloudflared was started again; .env still has the tunnel profile. ${WAY_OUT}`
-        : `${at}; ${what}. cloudflared could not be started again either (${tail(up.stderr, 3)}). ${WAY_OUT}`;
+        : `${at}; ${what}. cloudflared could not be started again either. ${WAY_OUT}`;
     } else {
       reason = `${at}; ${what}. ${WAY_OUT}`;
     }

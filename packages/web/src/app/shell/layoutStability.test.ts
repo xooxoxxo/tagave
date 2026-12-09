@@ -137,7 +137,7 @@ describe('page shells', () => {
     expect(tsx.indexOf('<MusicFolderNotice />')).toBeLessThan(tsx.indexOf('<main '));
     expect(tsx.indexOf('<DiskSpaceNotice />')).toBeLessThan(tsx.indexOf('<main '));
     const css = read('./Layout.module.css');
-    expect(css).toMatch(/@media \(min-width: 901px\) \{\s*\.main\[data-search-row\] > \.page:not\(:has\(\[data-album-flow\], \[data-artist-flow\]\)\) \{\s*padding-top: max\(0px, calc\(67px - var\(--page-top\)\)\);/);
+    expect(css).toMatch(/@media \(min-width: 901px\) \{\s*\.main\[data-search-row\] > \.page:is\(:not\(:has\(\[data-album-flow\], \[data-artist-flow\]\)\), :has\(\[data-inspector\]\)\) \{\s*padding-top: max\(0px, calc\(67px - var\(--page-top\)\)\);/);
     expect(px(wrap, 'top') + px(pill, 'height')).toBeLessThan(67);
     // the flows that skip the row clear it with their own top padding
     expect(px(rule(read('../../features/albums/detail/AlbumDetailPage.module.css'), '.hero'), 'padding')).toBeGreaterThanOrEqual(67);

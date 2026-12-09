@@ -30,7 +30,7 @@ export function remediationFor(check: Pick<Check, 'id' | 'status' | 'detail'>): 
         ? see('Restart the app: it updates the database when it starts. Its log says why if it does not.', 'operations.md#what-happens-when-you-update')
         : see('Run the same tagave version on the app and every worker.', 'operations.md#what-happens-when-you-update');
     case 'backups':
-      return see('Updates stop until the app can back up the database. Make the backups folder writable.', 'operations.md#what-happens-when-you-update');
+      return see('Updates stop until the app can back up the database. Fix what the check names, then restart the app.', 'operations.md#what-happens-when-you-update');
     case 'contactString':
       return 'Add an email address or a website under Settings › Integrations. MusicBrainz and Discogs refuse requests without one.';
     case 'workerHeartbeat':
@@ -56,8 +56,8 @@ export function remediationFor(check: Pick<Check, 'id' | 'status' | 'detail'>): 
         : 'A busy MusicBrainz clears by itself. Replace a Discogs token it refuses under Settings › Integrations.';
     case 'appSecret':
       return failed
-        ? see('APP_SECRET is too short. Set it to the output of `openssl rand -hex 32` and restart.', 'install.md#generate-your-app-secret')
-        : see('Set the same strong APP_SECRET on every computer that runs tagave.', 'install.md#generate-your-app-secret');
+        ? see('APP_SECRET is too short. Change it with `tagave-doctor reseal`, which keeps stored passwords and keys readable.', 'security.md#rotate-your-secret')
+        : see('Set the same APP_SECRET on every computer that runs tagave. To change it, use `tagave-doctor reseal`.', 'security.md#rotate-your-secret');
     case 'publicUrl':
       if (failed) return 'Set PUBLIC_URL in .env to scheme, host and port only, like https://music.example.com, then restart.';
       if (/not set here/.test(check.detail)) {

@@ -105,6 +105,12 @@ interface FakeOptions {
   tunnelId?: (ask: number) => string | null;
   /** The check connector survives `docker rm -f`. */
   checkStuck?: boolean;
+  /** `docker pull` fails with this on stderr. */
+  pullFails?: string;
+  /** `docker compose up` of the app fails with this on stderr. */
+  upFails?: string;
+  /** Reading a container's log fails (Docker answers with an error). */
+  logsFail?: boolean;
   /** The networks of `compose config` (default: the compose file's). */
   networks?: { app: string[]; tunnel: string[]; names: Record<string, string> };
 }
@@ -131,6 +137,7 @@ function fakeDocker(o: FakeOptions = {}) {
     const ok = (stdout = ''): CommandResult => ({ code: 0, stdout, stderr: '' });
     const no = (stderr: string): CommandResult => ({ code: 1, stdout: '', stderr });
     if (args[0] === 'info') return ok(o.rootless ? 'name=seccomp,profile=builtin name=rootless name=cgroupns ' : 'name=seccomp,profile=builtin name=cgroupns ');
+    if (args[0] === 'pull' && o.pullFails) return no(o.pullFails);
     if (args[0] === 'pull' || args[0] === 'tag') return ok();
     if (args[0] === 'container' && args[1] === 'inspect') {
       if (o.inspectFails) return no('Cannot connect to the Docker daemon');
@@ -150,6 +157,7 @@ function fakeDocker(o: FakeOptions = {}) {
       return ok();
     }
     if (args[0] === 'inspect') return ok(o.checkExited ? 'exited\n' : 'running\n');
+    if (args[0] === 'logs' && o.logsFail) return no('Error response from daemon: Unauthorized');
     if (args[0] === 'logs') return ok(o.logText ?? `ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\n`);
     if (args[0] === 'image' && args[1] === 'inspect') {
       const [repo, wanted] = args.at(-1)!.split('@') as [string, string];
@@ -169,6 +177,7 @@ function fakeDocker(o: FakeOptions = {}) {
     }
     if (a.join(' ') === 'ps --services --status running' && o.loopsFrom !== undefined && asked >= o.loopsFrom) return ok('app\nplayer\n');
     if (a[0] === 'ps') return o.running === null ? no('Cannot connect to the Docker daemon') : ok(`${(o.running ?? ['app', 'player', ...(tunnelRuns ? ['tunnel'] : [])]).join('\n')}\n`);
+    if (a[0] === 'up' && o.upFails && a.includes('app')) return no(o.upFails);
     if (a[0] === 'up' || a[0] === 'rm') return ok();
     if (a[0] === 'logs') return ok(o.logText ?? `ERR Couldn't start tunnel error="Unauthorized: Invalid tunnel secret" ${o.logToken ?? TOKEN}\nINF retrying\n`);
     if (a[0] === 'exec') {
@@ -518,6 +527,27 @@ describe('tunnel turn on', () => {
     const run = await turnOn(fakeDocker({ checkReady: false, ...o, logText: 'ERR failed to dial edge\nINF Retrying connection in up to 4s\n' }), { token: TOKEN });
     expect(run.reason).toBe(reason);
     expect(run.log.map((l) => l.message)).toEqual(expect.arrayContaining(['cloudflared: ERR failed to dial edge', 'cloudflared: INF Retrying connection in up to 4s']));
+  });
+
+  it('the check connector log cannot be read: no refused-token verdict from Docker\'s error', async () => {
+    const run = await turnOn(fakeDocker({ checkReady: false, logsFail: true }), { token: TOKEN });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toBe('the new token did not connect to Cloudflare: a wrong token, or outbound connections blocked. Nothing was changed.');
+  });
+
+  it('docker cannot download cloudflared: one short reason, Docker\'s words in the log', async () => {
+    const stderr = 'Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: request canceled';
+    const run = await turnOn(fakeDocker({ pullFails: stderr }), { token: TOKEN });
+    expect(run.status).toBe('failed');
+    expect(run.reason).toBe('docker could not download cloudflared. The log says why. Nothing was changed.');
+    expect(run.log.some((l) => l.message.includes('request canceled'))).toBe(true);
+  });
+
+  it('the app does not restart: the reason holds no docker output', async () => {
+    const stderr = 'Error response from daemon: driver failed programming external connectivity';
+    const run = await turnOn(fakeDocker({ upFails: stderr }), { token: TOKEN });
+    expect(run.reason).toMatch(/docker compose could not restart app(, player)?\. The log says why/);
+    expect(run.reason).not.toContain('driver failed');
   });
 
   it('the check connector exits: failed at once with its log, the token masked', async () => {
@@ -1132,7 +1162,7 @@ describe('tunnel turn on', () => {
       const run = await turnOn(fake, { token: null });
       expect(run.status).toBe('rolled_back');
       // nothing was pasted: the fix is Replace token, not copy it again
-      expect(run.reason).toMatch(/^Cloudflare did not accept the saved token\. Use Replace token/);
+      expect(run.reason).toMatch(/^Cloudflare did not accept the saved token\. Copy a new token from Cloudflare/);
       expect(run.log.some((l) => l.message.endsWith('Invalid tunnel secret" ***'))).toBe(true);
       for (const text of [JSON.stringify(run), JSON.stringify(saved), ...fake.calls.map((c) => JSON.stringify(c))]) expect(text).not.toContain(OLD_TOKEN);
       expect(await readFile(tokenPath(), 'utf8')).toBe(`${OLD_TOKEN}\n`);
@@ -1140,8 +1170,8 @@ describe('tunnel turn on', () => {
 
     // Review r4: the tunnel id says which tunnel, not whether the saved token still works.
     it.each([
-      ['never connects', { checkReady: false }, /^Cloudflare did not accept the saved token\. Use Replace token\. Nothing/],
-      ['is refused', { checkReady: false, checkExited: true }, /^Cloudflare did not accept the saved token\. Use Replace token\. Nothing/],
+      ['never connects', { checkReady: false }, /^Cloudflare did not accept the saved token\. Copy a new token from Cloudflare\. Nothing/],
+      ['is refused', { checkReady: false, checkExited: true }, /^Cloudflare did not accept the saved token\. Copy a new token from Cloudflare\. Nothing/],
     ])('change address, the saved token %s: failed, nothing changed, the serving connector and the token file untouched', async (_, o, why) => {
       for (const rootless of [false, true]) {
         const before = await stat(tokenPath());

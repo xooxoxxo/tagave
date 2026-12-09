@@ -26,6 +26,19 @@ describe('remediationFor', () => {
     expect(remediationFor({ id: 'scanRoots', status: 'fail', detail: '' })).toMatch(/worker host/);
   });
 
+  it('changes an app secret only through reseal, so stored secrets stay readable', () => {
+    for (const status of ['fail', 'warn'] as const) {
+      const fix = remediationFor({ id: 'appSecret', status, detail: '' });
+      expect(fix).toMatch(/tagave-doctor reseal/);
+      expect(fix).toMatch(/security\/#rotate-your-secret$/);
+      expect(fix).not.toMatch(/openssl/);
+    }
+  });
+
+  it('a backup that cannot be written: the fix points at what the check names, not one cause', () => {
+    expect(remediationFor({ id: 'backups', status: 'warn', detail: 'pg_dump 15 is older than the server (16)' })).not.toMatch(/writable/);
+  });
+
   it('distinguishes a missing worker from a short one', () => {
     expect(remediationFor({ id: 'workerHeartbeat', status: 'fail', detail: '' })).toMatch(/docker compose up -d/);
     expect(remediationFor({ id: 'workerHeartbeat', status: 'warn', detail: '' })).toMatch(/No worker takes this kind of work/);

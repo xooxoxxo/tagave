@@ -466,9 +466,11 @@
 }
 /* Desktop: the Search pill's own row (17px + 34px, FloatingSearchTrigger);
    the page's top edge (its --page-top pad) sits 16px under it. The album
-   and artist flows paint their header to the top and pad it 72px+ already. */
+   and artist flows paint their header to the top and pad it 72px+ already;
+   beside the Maintenance inspector the album column is narrow enough that
+   its ⋮ would sit under the pill, so that page takes the row too. */
 @media (min-width: 901px) {
-  .main[data-search-row] > .page:not(:has([data-album-flow], [data-artist-flow])) {
+  .main[data-search-row] > .page:is(:not(:has([data-album-flow], [data-artist-flow])), :has([data-inspector])) {
     padding-top: max(0px, calc(67px - var(--page-top)));
   }
 }
