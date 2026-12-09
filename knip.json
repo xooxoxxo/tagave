@@ -12,7 +12,8 @@
     "ffmpeg",
     "ffprobe",
     "flac",
-    "metaflac"
+    "metaflac",
+    "dist"
   ],
   "workspaces": {
     ".": {

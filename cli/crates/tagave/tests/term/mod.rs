@@ -256,9 +256,11 @@ impl Screen {
             ws_xpixel: 800,
             ws_ypixel: 800,
         };
+        // A raw pointer: openpty takes `*mut winsize` on macOS and `*const winsize` on Linux.
+        let size: *mut libc::winsize = &mut size;
         // SAFETY: two ints to write to and a size; no name or settings
         let opened =
-            unsafe { libc::openpty(&mut master, &mut slave, none.cast(), none.cast(), &mut size) };
+            unsafe { libc::openpty(&mut master, &mut slave, none.cast(), none.cast(), size) };
         assert_eq!(opened, 0);
         // SAFETY: just opened, and nothing else has them
         let (keys, slave) = unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
