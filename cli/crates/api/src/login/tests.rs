@@ -222,6 +222,21 @@ async fn denied_expired_and_refused() {
     }
 }
 
+/// A poll that would come after the code runs out is not sent.
+#[tokio::test]
+async fn no_poll_after_the_code_runs_out() {
+    let mut short = code();
+    short["expires_in"] = json!(12);
+    let out = sign_in(short, vec![refused("authorization_pending")]).await;
+    assert_eq!(out.result, Err(LoginError::Expired));
+    // polls at 5 and 10 s, then waits out the rest: the next poll would be
+    // at 15, after the end at 12
+    assert_eq!(out.waits.len(), 3, "{:?}", out.waits);
+    assert_eq!(out.waits[..2], [5, 5]);
+    let polls = out.server.received_requests().await.unwrap();
+    assert_eq!(polls.len(), 1 + 2, "the code request and two polls");
+}
+
 #[tokio::test]
 async fn stops_when_the_code_runs_out_whatever_the_server_says() {
     let mut short = code();

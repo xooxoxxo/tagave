@@ -34,6 +34,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 const ERROR_BODY_MAX: usize = 64 * 1024;
 const ERROR_TEXT_MAX: usize = 300;
+/// The largest JSON answer read: far above any real one (a 2,000-track
+/// queue is a few MB), low enough that a broken server cannot exhaust the
+/// daemon's memory.
+const JSON_BODY_MAX: usize = 32 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 /// The server's caps per request.
 const ARTIST_QUEUE_MAX: u32 = 300;
@@ -604,8 +608,27 @@ fn same_origin(configured: &Url, to: &Url) -> bool {
 
 /// serde_json's messages quote values, so only the place is kept.
 pub(crate) async fn read_json<T: DeserializeOwned>(response: Response) -> Result<T> {
+    read_json_within(response, JSON_BODY_MAX).await
+}
+
+/// `read_json`, failing once the body passes `max` bytes, before it is all
+/// held in memory.
+async fn read_json_within<T: DeserializeOwned>(mut response: Response, max: usize) -> Result<T> {
     let status = response.status().as_u16();
-    let body = response.bytes().await.map_err(net)?;
+    let too_big = || ApiError::Http(status, format!("an answer over {max} bytes"));
+    if response
+        .content_length()
+        .is_some_and(|len| len > max as u64)
+    {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(net)? {
+        if body.len() + chunk.len() > max {
+            return Err(too_big());
+        }
+        body.extend_from_slice(&chunk);
+    }
     serde_json::from_slice(&body).map_err(|err| {
         let place = format!(
             "unexpected answer at line {} column {}",

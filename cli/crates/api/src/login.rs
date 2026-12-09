@@ -93,7 +93,12 @@ async fn login_with<F: Future<Output = ()>>(
         if left.is_zero() {
             return Err(LoginError::Expired);
         }
-        wait(next.min(left)).await;
+        if next >= left {
+            // the code runs out before the next poll may be sent
+            wait(left).await;
+            return Err(LoginError::Expired);
+        }
+        wait(next).await;
         match poll(client, &code.device_code).await? {
             Poll::Token(token) => return Ok(token),
             Poll::Pending => next = interval,

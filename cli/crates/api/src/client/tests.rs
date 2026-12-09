@@ -110,3 +110,24 @@ async fn a_redirect_loop_ends() {
         1 + MAX_REDIRECTS
     );
 }
+
+/// An oversized answer fails the call instead of filling memory.
+#[tokio::test]
+async fn an_oversized_answer_is_refused() {
+    let server = MockServer::start().await;
+    let body = serde_json::json!({ "revision": 3, "pad": "x".repeat(4096) });
+    Mock::given(path("/big"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let url = format!("{}/big", server.uri());
+    let response = reqwest::get(&url).await.unwrap();
+    let small: Result<serde_json::Value> = read_json_within(response, 1024).await;
+    assert_eq!(
+        small,
+        Err(ApiError::Http(200, "an answer over 1024 bytes".into()))
+    );
+    let response = reqwest::get(&url).await.unwrap();
+    let fits: serde_json::Value = read_json_within(response, 8192).await.unwrap();
+    assert_eq!(fits["revision"], 3);
+}
