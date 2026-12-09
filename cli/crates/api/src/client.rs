@@ -38,6 +38,8 @@ const ERROR_TEXT_MAX: usize = 300;
 /// queue is a few MB), low enough that a broken server cannot exhaust the
 /// daemon's memory.
 const JSON_BODY_MAX: usize = 32 * 1024 * 1024;
+/// The most read of an answer whose body is not used (a heartbeat's).
+const UNWANTED_BODY_MAX: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
 /// The server's caps per request.
 const ARTIST_QUEUE_MAX: u32 = 300;
@@ -425,8 +427,7 @@ impl Client {
     }
 
     async fn done(&self, call: Call) -> Result<()> {
-        // read to the end, so the next call can use the connection
-        let _ = self.success(call).await?.bytes().await;
+        drain(self.success(call).await?, UNWANTED_BODY_MAX).await;
         Ok(())
     }
 
@@ -604,6 +605,19 @@ fn next_hop(configured: &Url, from: &Url, location: &str) -> Option<Url> {
 /// A user or password in the address would replace the bearer.
 fn same_origin(configured: &Url, to: &Url) -> bool {
     to.origin() == configured.origin() && to.username().is_empty() && to.password().is_none()
+}
+
+/// Reads a body nobody wants to its end, so the next call can use the
+/// connection. Past `max` bytes it stops, and the connection is lost: false.
+async fn drain(mut response: Response, max: usize) -> bool {
+    let mut read = 0;
+    while let Ok(Some(chunk)) = response.chunk().await {
+        read += chunk.len();
+        if read > max {
+            return false;
+        }
+    }
+    true
 }
 
 /// serde_json's messages quote values, so only the place is kept.

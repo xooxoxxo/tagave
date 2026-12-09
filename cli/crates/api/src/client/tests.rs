@@ -131,3 +131,63 @@ async fn an_oversized_answer_is_refused() {
     let fits: serde_json::Value = read_json_within(response, 8192).await.unwrap();
     assert_eq!(fits["revision"], 3);
 }
+
+/// Serves one answer with a chunked body, no Content-Length: `size` bytes
+/// of a JSON string, or without end when `None`.
+async fn chunked(size: Option<usize>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await;
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                    transfer-encoding: chunked\r\n\r\n";
+        let chunk = |data: &[u8]| {
+            let mut out = format!("{:x}\r\n", data.len()).into_bytes();
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\r\n");
+            out
+        };
+        if stream.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        let _ = stream.write_all(&chunk(b"\"")).await;
+        let mut sent = 0;
+        while size.is_none_or(|size| sent < size) {
+            if stream.write_all(&chunk(&[b'x'; 1024])).await.is_err() {
+                return;
+            }
+            sent += 1024;
+        }
+        let _ = stream.write_all(&chunk(b"\"")).await;
+        let _ = stream.write_all(b"0\r\n\r\n").await;
+    });
+    format!("http://{address}/")
+}
+
+/// Without a Content-Length the cap is found while reading.
+#[tokio::test]
+async fn an_oversized_answer_without_a_length_is_refused() {
+    let response = reqwest::get(chunked(Some(4096)).await).await.unwrap();
+    assert_eq!(response.content_length(), None);
+    let big: Result<String> = read_json_within(response, 1024).await;
+    assert_eq!(
+        big,
+        Err(ApiError::Http(200, "an answer over 1024 bytes".into()))
+    );
+    let response = reqwest::get(chunked(Some(4096)).await).await.unwrap();
+    let fits: String = read_json_within(response, 8192).await.unwrap();
+    assert_eq!(fits.len(), 4096);
+}
+
+/// An answer whose body is not wanted is read only so far, even endless.
+#[tokio::test]
+async fn an_endless_body_that_is_not_wanted_is_left() {
+    let response = reqwest::get(chunked(None).await).await.unwrap();
+    let drained = tokio::time::timeout(Duration::from_secs(10), drain(response, 64 * 1024));
+    assert!(!drained.await.expect("it stops"));
+    let response = reqwest::get(chunked(Some(2048)).await).await.unwrap();
+    assert!(drain(response, 64 * 1024).await, "read to its end");
+}
