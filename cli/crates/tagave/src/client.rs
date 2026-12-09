@@ -169,10 +169,8 @@ impl Client {
         let mut label = None;
         let mut buf = Vec::new();
         loop {
-            let wait = limit.map(|limit| {
-                let until = if label.is_none() { SLOW } else { limit };
-                until.saturating_sub(start.elapsed()).max(POLL)
-            });
+            let wait =
+                limit.map(|limit| read_wait(self.quiet, label.is_some(), start.elapsed(), limit));
             let _ = self.stream.get_ref().set_read_timeout(wait);
             match self.stream.read_until(b'\n', &mut buf) {
                 Ok(_) if buf.ends_with(b"\n") => {
@@ -191,6 +189,14 @@ impl Client {
             }
         }
     }
+}
+
+/// How long one read of an answer may block: until the label is due, then
+/// until the limit. A quiet client never shows the label, so it waits for
+/// the limit from the start.
+fn read_wait(quiet: bool, labelled: bool, elapsed: Duration, limit: Duration) -> Duration {
+    let until = if quiet || labelled { limit } else { SLOW };
+    until.saturating_sub(elapsed).max(POLL)
 }
 
 /// `tagave daemon --detach`.
@@ -274,5 +280,30 @@ impl Starting {
             code: status.code().filter(|code| *code != 0).unwrap_or(1),
             ..Failure::new(text)
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quiet_wait_sleeps_until_the_limit() {
+        let limit = Duration::from_secs(180);
+        let late = Duration::from_secs(5);
+        // no label to show: no reason to wake at SLOW, nor every POLL after it
+        assert_eq!(read_wait(true, false, late, limit), limit - late);
+        assert_eq!(read_wait(true, false, Duration::ZERO, limit), limit);
+    }
+
+    #[test]
+    fn a_shown_wait_wakes_for_the_label_then_the_limit() {
+        let limit = Duration::from_secs(180);
+        assert_eq!(read_wait(false, false, Duration::ZERO, limit), SLOW);
+        assert_eq!(
+            read_wait(false, true, Duration::from_secs(5), limit),
+            limit - Duration::from_secs(5)
+        );
+        assert_eq!(read_wait(false, true, limit, limit), POLL);
     }
 }

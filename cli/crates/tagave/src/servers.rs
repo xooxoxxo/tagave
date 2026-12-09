@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use tagave_api::{Storage, Url};
 use tagave_daemon::{Config, paths};
 
-/// How long another `login` or `logout` may hold the list. Then this one goes
-/// on without the lock.
+/// How long another `login` or `logout` may hold the list. Then this one
+/// fails rather than write over the other's change.
 const LOCK: Duration = Duration::from_secs(1);
 
 /// Where a token may be. Neither: not known.
@@ -99,7 +99,7 @@ pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
             .mode(0o700)
             .create(folder)?;
     }
-    let _lock = lock(&path.with_extension("lock"));
+    let _lock = lock(&path.with_extension("lock"))?;
     let before = list()?;
     let mut servers = before.clone();
     edit(&mut servers);
@@ -109,19 +109,30 @@ pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
     write(&path, &servers)
 }
 
-fn lock(path: &Path) -> Option<File> {
+/// The list's lock, held until the file is dropped.
+fn lock(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(path)
-        .ok()?;
+        .open(path)?;
     let deadline = Instant::now() + LOCK;
-    while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "another login or logout is changing it",
+                ));
+            }
+            Err(TryLockError::Error(err)) => return Err(err),
+        }
     }
-    Some(file)
 }
 
 /// A new file that is moved into place, so it is never half a list.
@@ -148,4 +159,28 @@ fn write(path: &Path, servers: &List) -> io::Result<()> {
     written.inspect_err(|_| {
         let _ = fs::remove_file(&new);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_held_by_another_is_not_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("servers.lock");
+        let held = lock(&path).expect("free");
+        assert_eq!(
+            lock(&path).err().map(|err| err.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        drop(held);
+        assert!(lock(&path).is_ok());
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_opened_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(lock(&dir.path().join("no/such/folder.lock")).is_err());
+    }
 }

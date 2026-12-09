@@ -62,6 +62,27 @@ async fn a_new_sign_in_ends_the_old_one() {
     assert_eq!(ended(), 1);
 }
 
+/// The old sign-in may still work: the person is told where to end it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_sign_in_the_server_did_not_end_is_named() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(Some(&server));
+    let old = json!({ server.trim_end_matches('/'): { "token": "old.sig" } });
+    std::fs::write(home.paths().creds, old.to_string()).unwrap();
+    fake.world().earlier_token = Some("old.sig");
+    fake.world().sign_out_status = Some(500);
+    let run = home.run(&["login"]).await;
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.out.ends_with(
+            "Earlier sign-in: server sign-out not confirmed: \
+             Settings › Account & security › Trusted devices\n"
+        ),
+        "{run:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_access_secret_is_typed() {
     const SECRET: &str = "s3cret-Value";

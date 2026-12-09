@@ -146,6 +146,8 @@ pub struct World {
     /// Terminals that signed themselves out, and the status they get.
     pub sign_outs: usize,
     pub sign_out_status: Option<u16>,
+    /// A bearer the server takes besides `TOKEN`: an earlier sign-in.
+    pub earlier_token: Option<&'static str>,
     /// `/auth/me` gets a 500.
     pub nameless: bool,
     /// Every call gets a proxy's 401.
@@ -351,7 +353,10 @@ async fn gate(
             return (StatusCode::UNAUTHORIZED, "<html>Who are you?</html>").into_response();
         }
         let bearer = request.headers().get("authorization");
-        let known = bearer.is_some_and(|value| value == &format!("Bearer {TOKEN}"));
+        let known = bearer.is_some_and(|value| {
+            let earlier = world.earlier_token.map(|token| format!("Bearer {token}"));
+            value == &format!("Bearer {TOKEN}") || earlier.is_some_and(|earlier| value == &earlier)
+        });
         if world.signed_out || !known {
             return problem(401, "Unauthorized", "Authentication required");
         }

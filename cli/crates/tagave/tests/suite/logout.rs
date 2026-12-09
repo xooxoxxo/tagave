@@ -116,7 +116,8 @@ async fn what_the_list_notes() {
     }
 }
 
-/// And while another one holds the list for good.
+/// And while another one holds the list for good: a login waits, then fails
+/// rather than write over the other's change; a logout still signs out.
 #[tokio::test(flavor = "multi_thread")]
 async fn side_by_side() {
     let fake = Fake::default();
@@ -132,7 +133,16 @@ async fn side_by_side() {
 
     let lock = fs::File::create(home.paths().servers.with_extension("lock")).unwrap();
     lock.lock().unwrap();
-    assert_eq!(home.run(&["login", &servers[0]]).await.code, 0);
+    let login = home.run(&["login", &servers[0]]).await;
+    assert_ne!(login.code, 0);
+    assert!(
+        login.err.contains("another login or logout is changing it"),
+        "{login:?}"
+    );
+    home.run(&["logout"]).await.says("Signed out\n");
+    // the list could not be emptied; the next logout does that
+    assert_eq!(list(&home).lines().count(), 6);
+    drop(lock);
     home.run(&["logout"]).await.says("Signed out\n");
     assert_eq!(list(&home), "");
 }
