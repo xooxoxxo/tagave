@@ -1,8 +1,13 @@
+import { docsUrl } from '@tagave/shared/docs';
 import type { Check } from './checks.js';
 
+/** One sentence or two, then where the longer answer is. */
+const see = (text: string, doc: string): string => `${text} ${docsUrl(doc)}`;
+
 /**
- * What to do about a check that did not pass, in plain words. Returns null
- * for a passing or skipped check. The text depends on the check id and its
+ * What to do about a check that did not pass: one or two short sentences,
+ * and a docs link when there is more to say. Returns null for a passing or
+ * skipped check. The text depends on the check id and its
  * status only (never on secrets), so it is safe to show next to the check on
  * the status page and in the first-run wizard, and to print from the CLI.
  *
@@ -16,67 +21,67 @@ export function remediationFor(check: Pick<Check, 'id' | 'status' | 'detail'>): 
 
   switch (check.id) {
     case 'database':
-      return 'The app cannot reach Postgres. Check that the database container or service is running, and that DATABASE_URL in the app environment has the right host, port, user and password. If the database runs on another machine, check that the app host can reach it on the network.';
+      return 'The app cannot reach Postgres. Start it, and check DATABASE_URL in .env.';
     case 'migrations':
       if (failed && /^Database is newer than this build/.test(check.detail)) {
-        return 'A newer version of tagave has already updated this database, and an older app must not run on it. Update this app to that version or newer. To go back to the older version instead, restore the backup the newer version took before it updated the database (see "Roll back an update" in the operations guide).';
+        return see('A newer version of tagave updated this database. Update the app to that version, or restore the backup it took.', 'operations.md#database-schema');
       }
       return failed
-        ? 'The database schema is behind this build. The app applies migrations when it starts, after it has taken a backup: restart the app and read its log. If the log says "Not migrating: the backup before migrating failed", fix the backup folder or pg_dump as it says (or set TAGAVE_SKIP_PREMIGRATE_BACKUP=1 to migrate without a backup) and restart. If another start is migrating, the app waits for it and then starts. Workers wait until the app has migrated, so update the app first.'
-        : 'The database has migrations this build does not know: a newer build migrated it, or a migration was renamed before a release. Deploy the same version to the app and every worker. Workers older than the database stop instead of running on it.';
+        ? see('Restart the app: it updates the database when it starts. Its log says why if it does not.', 'operations.md#database-schema')
+        : see('Run the same tagave version on the app and every worker.', 'operations.md#database-schema');
     case 'backups':
-      return 'Before it applies a database update, the app backs up the database and refuses to update if that backup fails, so fix this before the next update. Make the backup folder writable (in Docker it is the /backups volume; set BACKUP_DIR to move it). If it says the folder is not a mounted volume, your compose.yml predates automatic backups: re-run the installer (or add a volume at /backups to the app service) before you update and make sure pg_dump matches the Postgres server version (the app image ships pg_dump 16). If the last update ran without a backup, take one now with `tagave-doctor backup`. This check only matters on the computer that runs the app.';
+      return see('Updates stop until the app can back up the database. Make the backups folder writable.', 'operations.md#backups-before-updates');
     case 'contactString':
-      return 'MusicBrainz and Discogs refuse anonymous clients, so no lookups run until a contact is set. Add an email address or a website under Settings › Integrations.';
+      return 'Add an email address or a website under Settings › Integrations. MusicBrainz and Discogs refuse requests without one.';
     case 'workerHeartbeat':
       return failed
-        ? 'Run `docker compose up -d` in the install folder (~/tagave by default). On a split install, do it on the computer with the music. If no worker starts, `docker compose logs worker-files` there says why.'
-        : 'Workers are running, but none of them takes the kind of work named in the check, so that work waits. On a split install, start the missing worker (with the installer, worker-files reads music folders and worker-identify identifies albums), or remove TAGAVE_QUEUES from a worker so it takes every kind of work.';
+        ? see('Run `docker compose up -d` in the tagave folder (~/tagave by default).', 'operations.md#no-worker-is-running')
+        : see('No worker takes this kind of work, so it waits. Start the missing worker.', 'operations.md#no-worker-is-running');
     case 'versions':
-      return 'The app and the workers run different builds. Deploy the same version everywhere; the app and each worker host update separately. Update the app first: a newer worker waits until the app has updated the database, and a worker older than the database stops.';
+      return 'Update the app and every worker to the same version, the app first.';
     case 'scanRoots':
       return failed
-        ? 'A music folder cannot be read by the worker. The path is checked on the worker host, not on the web server: mount the drive or share there (in Docker, bind-mount it into the worker container at the same path), give the worker user read access, then press Re-check under Settings › Music folders.'
-        : 'Add a music folder under Settings › Music folders, or open that page and press Re-check on a folder whose check is old or still waiting.';
+        ? see('The worker cannot read this folder. Mount it on the worker host, then press Re-check.', 'operations.md#music-folders')
+        : 'Add a music folder under Settings › Music folders, or press Re-check there.';
     case 'disk':
       if (check.status === 'warn' && !/% or more used/.test(check.detail)) {
-        return 'The free space of the disks tagave writes could not be read on this host. Check that the backups and cache folders are mounted (a stale network share does not answer), then run `df -h` on the host to see the free space yourself.';
+        return see('The free space could not be read. Check that the backups and cache folders are mounted.', 'operations.md#disk-space');
       }
-      return `${failed ? 'A disk tagave writes is almost full. When it fills up Postgres stops and updates fail, so free space now.' : 'A disk tagave writes is filling up. Free space before the next update: an update pulls new images and takes a backup first.'} On the Docker host run \`df -h\` and \`docker system df\`, then remove unused images and build cache (\`docker image prune -f\` and \`docker builder prune -f\`) and old backups you no longer need (Settings › Backups). Never delete Docker volumes: they hold the database. "Disk space" in the operations guide lists what grows and what is safe to delete. Settings › Storage shows what tagave itself takes.`;
+      return see(`A disk tagave writes is ${failed ? 'almost full' : 'filling up'}. Run \`docker image prune -f\` and delete old backups. Never delete Docker volumes.`, 'operations.md#safe-to-delete');
     case 'cacheDir':
-      return 'The cache folder on this host is missing or not writable. Create it and give the app user write access, or point CACHE_DIR at a writable folder and restart.';
+      return 'Make the cache folder writable for the app, or point CACHE_DIR at one that is, then restart.';
     case 'providers':
       return failed
-        ? 'A metadata service could not be reached from this host. Check that the host has internet access and that no firewall or proxy blocks musicbrainz.org and api.discogs.com.'
-        : 'A metadata service answered with a warning. A busy MusicBrainz clears by itself within minutes; a Discogs token that is not accepted should be replaced under Settings › Integrations.';
+        ? 'This computer cannot reach musicbrainz.org or api.discogs.com. Check its internet access, firewall or proxy.'
+        : 'A busy MusicBrainz clears by itself. Replace a Discogs token it refuses under Settings › Integrations.';
     case 'appSecret':
       return failed
-        ? 'APP_SECRET is too short. Generate one with `openssl rand -hex 32`, set it in the app environment and restart.'
-        : 'APP_SECRET is weaker than recommended, or a worker host that needs it does not have it. Set the same APP_SECRET on every host; to rotate it, see `tagave-doctor reseal`.';
+        ? see('APP_SECRET is too short. Set it to the output of `openssl rand -hex 32` and restart.', 'operations.md#app-secret')
+        : see('Set the same strong APP_SECRET on every computer that runs tagave.', 'operations.md#app-secret');
     case 'publicUrl':
-      if (failed) return 'Fix PUBLIC_URL in .env: scheme, host and port only, for example https://music.example.com or http://localhost:3100. Then restart the app.';
+      if (failed) return 'Set PUBLIC_URL in .env to scheme, host and port only, like https://music.example.com, then restart.';
       if (/not set here/.test(check.detail)) {
-        return 'On the computer that runs the web app, set PUBLIC_URL in .env to the address you open tagave at and restart the app; it does not start without it. A worker computer can ignore this.';
+        return 'Set PUBLIC_URL in .env to the address you open tagave at, then restart. The app does not start without it; worker computers can ignore this.';
       }
       if (/do not work at/.test(check.detail)) {
-        return 'Passkeys are bound to the host name they were made on. Set PUBLIC_URL back to that host and restart, or keep the new host, sign in with your password (and authenticator code) and add your passkeys again under Settings › Security.';
+        return 'Passkeys work only on the host name they were made on. Set PUBLIC_URL back, or sign in with your password and add them again under Settings › Security.';
       }
-      return 'Serve tagave over https (a reverse proxy with a certificate) and set PUBLIC_URL to the https address to use passkeys and security keys.';
+      return 'Serve tagave over https and set PUBLIC_URL to the https address to use passkeys.';
     case 'forwardedHeaders': {
       const peer = /^X-Forwarded-For from (\S+) ignored/.exec(check.detail)?.[1] ?? 'that address';
       if (/not in TRUST_PROXY/.test(check.detail)) {
-        return `If ${peer} is your reverse proxy, add it to TRUST_PROXY in .env, or remove TRUST_PROXY when the proxy is on a private network. Then restart the app.`;
+        return `If ${peer} is your reverse proxy, add it to TRUST_PROXY in .env and restart.`;
       }
-      return `If ${peer} is your reverse proxy (a cloud load balancer, say), set TRUST_PROXY=${peer} in .env and restart the app. If it is not, something sends the header straight to tagave: make tagave reachable only through your proxy.`;
+      return `If ${peer} is your reverse proxy, set TRUST_PROXY=${peer} in .env and restart. If not, make tagave reachable only through your proxy.`;
     }
     case 'publicHttps':
-      return 'Put tagave behind https (your tunnel or reverse proxy) and set PUBLIC_URL to the https address.';
+      return 'Put tagave behind https (a tunnel or reverse proxy) and set PUBLIC_URL to the https address.';
     case 'secondFactor':
-      return 'Ask each owner and editor to turn on an authenticator app under Settings › Security. A passkey does not guard sign-in with a password.';
+      return 'Ask each owner and editor to turn on an authenticator app under Settings › Security.';
     case 'playerBind':
       return 'Set TAGAVE_PLAYER_BIND=127.0.0.1 in .env and run `docker compose up -d`.';
     case 'tunnel':
-      return 'Run `docker compose logs tunnel`, and check the tunnel token in secrets/tunnel-token (`./install-tagave.sh enable-tunnel` writes it again).';
+      return 'Run `docker compose logs tunnel` in the tagave folder, or turn the tunnel on again under Settings › Remote access.';
     default:
       return null;
   }

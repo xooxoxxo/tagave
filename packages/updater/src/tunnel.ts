@@ -290,7 +290,7 @@ export class TunnelOperation extends TunnelRunBase {
     const want = digestFor(manifest, 'tunnel', this.deps.platform);
     const pin = img.env;
     const res = await this.compose(['config', '--format', 'json'], { quiet: true, timeoutMs: 60_000, ...(pin ? { env: { [pin]: want } } : {}) });
-    if (res.code !== 0) this.fail(`docker compose cannot read the configuration: ${tail(res.stderr)}`);
+    if (res.code !== 0) this.failRun('docker compose cannot read the configuration', res, true);
     type Service = { image?: string; networks?: Record<string, unknown> | null };
     type Config = { services?: Record<string, Service>; networks?: Record<string, { name?: string } | null> } | null;
     let config: Config;
@@ -351,7 +351,7 @@ export class TunnelOperation extends TunnelRunBase {
     const text = `${logs.stdout}\n${logs.stderr}`.trim();
     for (const line of this.scrub(text).split('\n').slice(-20)) if (line.trim()) this.log('warn', `cloudflared: ${line.trim()}`);
     if (TOKEN_REFUSED.test(text)) this.fail(`Cloudflare did not accept ${token}. ${fix ?? 'Copy it again from Cloudflare'}`);
-    const why = stopped ? 'cloudflared stopped, and the log says why' : 'a wrong token, or outbound connections blocked';
+    const why = stopped ? 'cloudflared stopped. The log says why' : 'a wrong token, or outbound connections blocked';
     this.fail(`${token} did not connect to Cloudflare: ${why}${fix ? `. ${fix}` : ''}`);
   }
 
@@ -379,7 +379,7 @@ export class TunnelOperation extends TunnelRunBase {
       'tunnel', '--no-autoupdate', '--metrics', '0.0.0.0:2000', 'run', '--token-file', '/run/secrets/tunnel-token',
     ]);
     // No 'token:' before the error: redact() would read the error as the token's value.
-    if (res.code !== 0) this.fail(`docker could not start a connector on the ${which} token (${tail(res.stderr, 3)})`);
+    if (res.code !== 0) this.failRun(`docker could not start a connector on the ${which} token`, res, false);
     let stopped = false;
     const issue = await this.waitFor(async () => {
       const notReady = await this.probe(`http://${name}:2000/ready`);
@@ -469,7 +469,7 @@ export class TunnelOperation extends TunnelRunBase {
     await this.note('replacing');
     this.tunnelStarted = true;
     const up = await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel']);
-    if (up.code !== 0) this.fail(`docker compose could not start cloudflared: ${tail(up.stderr, 3)}`);
+    if (up.code !== 0) this.failRun('docker compose could not start cloudflared', up, false);
     const issue = await this.waitFor(() => this.probe(`${TUNNEL_URL}/ready`), this.deps.config.readyTimeoutMs);
     if (issue) {
       const logs = await this.compose(['logs', '--no-color', '--tail', '20', 'tunnel'], { quiet: true, timeoutMs: 30_000 });

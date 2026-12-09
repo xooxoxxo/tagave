@@ -301,6 +301,12 @@ export abstract class TunnelRunBase {
     void this.persist();
   }
 
+  /** Fails with a short reason; the output of a quiet command goes to the log, where a loud one already is. */
+  protected failRun(message: string, res: CommandResult, quiet: boolean): never {
+    if (quiet) this.log('warn', `exit ${res.code}: ${tail(res.stderr || res.stdout)}`);
+    this.fail(`${message}. The log says why`);
+  }
+
   protected fail(message: string): never {
     throw new StepFailed(message);
   }
@@ -338,7 +344,7 @@ export abstract class TunnelRunBase {
   /** The services whose containers run (not the profiles: a player the owner stopped stays stopped). */
   protected async servicesUp(statuses = ['running', 'restarting']): Promise<string[]> {
     const ps = await this.docker(['compose', 'ps', '--services', ...statuses.flatMap((s) => ['--status', s])], { quiet: true, timeoutMs: 30_000 });
-    if (ps.code !== 0) this.fail(`could not read what runs: ${tail(ps.stderr, 3)}`);
+    if (ps.code !== 0) this.failRun('could not read what runs', ps, true);
     return ps.stdout.split('\n').map((s) => s.trim());
   }
 

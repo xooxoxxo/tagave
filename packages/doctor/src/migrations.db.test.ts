@@ -329,7 +329,7 @@ describe.skipIf(!url)('migration safety (integration)', () => {
     );
     expect(check.status).toBe('warn');
     expect(check.detail).toMatch(/not writable/);
-    expect(remediationFor(check)).toMatch(/refuses to update/);
+    expect(remediationFor(check)).toMatch(/can back up the database/);
   });
 });
 

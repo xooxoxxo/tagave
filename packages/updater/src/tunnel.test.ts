@@ -434,7 +434,8 @@ describe('tunnel turn on', () => {
     const fake = { ...base, docker: async (args: string[], opts?: RunOptions) => (args[0] === 'run' ? { code: 125, stdout: '', stderr: 'network t1_default not found' } : base.docker(args, opts)) };
     const run = await turnOn(fake, { token: TOKEN });
     expect(run.status).toBe('failed');
-    expect(run.reason).toMatch(/^docker could not start a connector on the new token \(network t1_default not found\)\. Nothing was changed\.$/);
+    expect(run.reason).toBe('docker could not start a connector on the new token. The log says why. Nothing was changed.');
+    expect(run.log.some((l) => l.message.includes('network t1_default not found'))).toBe(true);
     await expect(stat(join(dir, 'secrets', '.tunnel-token.new'))).rejects.toThrow();
   });
 
@@ -509,7 +510,7 @@ describe('tunnel turn on', () => {
 
   it.each([
     ['never connects', {}, 'the new token did not connect to Cloudflare: a wrong token, or outbound connections blocked. Nothing was changed.'],
-    ['stops', { checkExited: true }, 'the new token did not connect to Cloudflare: cloudflared stopped, and the log says why. Nothing was changed.'],
+    ['stops', { checkExited: true }, 'the new token did not connect to Cloudflare: cloudflared stopped. The log says why. Nothing was changed.'],
   ])('the check connector %s and its log names no refused token: one short reason, the lines in the log', async (_, o, reason) => {
     await writeFile(join(dir, '.env'), ENV_ON);
     await mkdir(join(dir, 'secrets'), { mode: 0o700 });

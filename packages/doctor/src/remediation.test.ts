@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { remediationFor } from './remediation.js';
 
@@ -27,13 +28,42 @@ describe('remediationFor', () => {
 
   it('distinguishes a missing worker from a short one', () => {
     expect(remediationFor({ id: 'workerHeartbeat', status: 'fail', detail: '' })).toMatch(/docker compose up -d/);
-    expect(remediationFor({ id: 'workerHeartbeat', status: 'warn', detail: '' })).toMatch(/none of them takes/);
+    expect(remediationFor({ id: 'workerHeartbeat', status: 'warn', detail: '' })).toMatch(/No worker takes this kind of work/);
   });
 
-  it('a missing worker: the command, its folder and the log, in under 45 words', () => {
+  it('a missing worker: the one command and its folder, the rest behind a docs link', () => {
     const text = remediationFor({ id: 'workerHeartbeat', status: 'fail', detail: '' }) ?? '';
-    for (const part of ['~/tagave', '`docker compose up -d`', '`docker compose logs worker-files`', 'split install']) expect(text).toContain(part);
-    expect(text.split(/\s+/).length).toBeLessThan(45);
+    expect(text).toContain('`docker compose up -d`');
+    expect(text).toContain('~/tagave');
+    expect(text).toMatch(/ https:\/\/tagave\.app\/docs\/operations\/#no-worker-is-running$/);
+  });
+
+  // Owner, 2026-12-08: the fixes were "way too huge". Each is a sentence or two; the docs hold the rest.
+  const variants = [
+    ...ids.flatMap((id) => (['fail', 'warn'] as const).map((status) => ({ id, status, detail: '' }))),
+    { id: 'migrations', status: 'fail' as const, detail: 'Database is newer than this build' },
+    { id: 'disk', status: 'warn' as const, detail: 'Disk filling up (85% or more used)' },
+    { id: 'publicUrl', status: 'warn' as const, detail: 'PUBLIC_URL not set here' },
+    { id: 'publicUrl', status: 'warn' as const, detail: 'passkeys do not work at x' },
+    { id: 'forwardedHeaders', status: 'warn' as const, detail: 'X-Forwarded-For from 10.0.0.2 ignored: not in TRUST_PROXY' },
+  ];
+
+  it('keeps every fix under 30 words, not counting its docs link', () => {
+    for (const v of variants) {
+      const text = (remediationFor(v) ?? '').replace(/ https:\/\/\S+$/, '');
+      expect(text.split(/\s+/).length, `${v.id}/${v.status}: ${text}`).toBeLessThanOrEqual(30);
+    }
+  });
+
+  it('links only to headings the docs have', () => {
+    const slug = (h: string) => h.trim().toLowerCase().replace(/[^\w\s-]/g, '').replace(/\s+/g, '-');
+    for (const v of variants) {
+      const link = /https:\/\/tagave\.app\/docs\/([\w-]+)\/#([\w-]+)$/.exec(remediationFor(v) ?? '');
+      if (!link) continue;
+      const md = readFileSync(new URL(`../../../docs/${link[1]}.md`, import.meta.url), 'utf8');
+      const anchors = [...md.matchAll(/^#+ (.+)$/gm)].map((m) => slug(m[1]!));
+      expect(anchors, `${v.id}: #${link[2]}`).toContain(link[2]);
+    }
   });
 
   it('tells a full disk from one it could not read, and never suggests deleting volumes', () => {

@@ -9,6 +9,12 @@ describe('SystemCheckList', () => {
     expect(html).not.toContain('`');
   });
 
+  it('shows the fix\'s docs link as How to, not as a bare address', () => {
+    const html = renderToStaticMarkup(<SystemCheckList checks={[{ id: 'workerHeartbeat', title: 'w', status: 'fail', remediation: 'Run `docker compose up -d` in the tagave folder. https://tagave.app/docs/operations/#no-worker-is-running' }]} />);
+    expect(html).toMatch(/in the tagave folder\. <a href="https:\/\/tagave\.app\/docs\/operations\/#no-worker-is-running" target="_blank" rel="noreferrer">How to<\/a>/);
+    expect(html).not.toContain('>https://');
+  });
+
   it('names the disk check plainly', () => {
     const html = renderToStaticMarkup(<SystemCheckList checks={[{ id: 'disk', title: 'disk', status: 'warn' }]} />);
     expect(html).toContain('Disk space');

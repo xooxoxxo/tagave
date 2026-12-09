@@ -20,7 +20,8 @@
     "./env": "./dist/src/env.js",
     "./listen-links": "./dist/src/listenLinks.js",
     "./mounts": "./dist/src/mounts.js",
-    "./tunnel": "./dist/src/tunnel.js"
+    "./tunnel": "./dist/src/tunnel.js",
+    "./docs": "./dist/src/docs.js"
   },
   "scripts": {
     "build": "tsc -b",

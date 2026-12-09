@@ -131,6 +131,40 @@ docker compose -f docker-compose.prod.yml exec app node packages/doctor/dist/cli
 
 Add `--expect-workers 0` while no worker runs yet. Or on a worker host: `pnpm doctor`.
 
+### When a check fails
+
+Settings › Status, the setup and `tagave-doctor` give a one-line fix for each failed check. The longer cases are here.
+
+#### No worker is running
+
+No worker has checked in for two minutes, so nothing is scanned or identified.
+
+- **Installer:** run `docker compose up -d` in the install folder (`~/tagave` unless you chose another). `docker compose logs worker-files` there says why a worker stopped. On a split install, do the same on the computer with the music.
+- **Source checkout:** `docker compose -f docker-compose.prod.yml --profile workers up -d`. The workers start only with that profile.
+- **Outside Docker:** `node packages/worker/dist/index.js` with `DATABASE_URL` set.
+- **A worker on another computer** must point at the same database and reach it over the network.
+- **A worker waits** while the app has not finished updating the database, and stops when a newer version updated it. Its log says which. Update the worker to the app's version.
+
+When workers run but none takes some kind of work, that work waits: start the missing worker (`worker-files` reads music folders, `worker-identify` identifies albums), or remove `TAGAVE_QUEUES` from a worker so it takes every kind. See [Option B](install.md#option-b-worker-on-another-machine).
+
+#### Database schema
+
+- **Behind this build:** the app updates the database when it starts, after a backup. Restart the app and read its log. If it says "Not migrating: the backup before migrating failed", fix the backup folder or `pg_dump` as it says (or set `TAGAVE_SKIP_PREMIGRATE_BACKUP=1` to migrate without a backup) and restart. If another start is migrating, the app waits for it. Workers wait until the app has migrated, so update the app first.
+- **Newer than this build:** a newer tagave updated this database, and an older app must not run on it. Update the app to that version or newer, or restore the backup the newer version took before it updated ([Roll back an update](#roll-back-an-update)).
+- **Migrations this build does not know:** a newer build migrated it, or a migration was renamed before a release. Run the same version on the app and every worker. Workers older than the database stop instead of running on it.
+
+#### Backups before updates
+
+The app backs up the database before it updates it, and refuses to update when that backup fails. Make the backup folder writable (in Docker the `/backups` volume; `BACKUP_DIR` moves it). If it says the folder is not a mounted volume, the `compose.yml` predates automatic backups: run the installer again, or add a volume at `/backups` to the app service, before you update. `pg_dump` must match the Postgres server version (the app image has `pg_dump` 16). If the last update ran without a backup, take one now with `tagave-doctor backup`. This only matters on the computer that runs the app.
+
+#### Music folders
+
+A folder is checked on the worker's computer, not on the web server. Mount the drive or share there (in Docker, bind-mount it into the worker container at the same path), give the worker's user read access, then press **Re-check** under Settings › Music folders.
+
+#### App secret
+
+Generate one with `openssl rand -hex 32`, set `APP_SECRET` in the app's environment and restart. Every computer that runs tagave needs the same one; to change it, see `tagave-doctor reseal` and [Rotate your secret](security.md#rotate-your-secret).
+
 ## A music share that goes offline
 
 When the NAS behind your music folder is off or unplugged, tagave keeps running. The app, browsing, search, edits, plans and everything else that does not need the files work as before; covers come from the cache. Albums on that folder say **Files offline**, and the owner sees **Music folder offline since** and the time. Nothing is marked missing while the share is away.
