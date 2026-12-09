@@ -270,3 +270,36 @@ async fn a_cached_track_plays_while_the_server_is_away() {
         assert_eq!(rig.now().await, "0 paused 0", "{status}");
     }
 }
+
+/// The cache is shared by every sign-in, and two servers can share track ids
+/// (a restored copy of a library): a transcode from another server is not
+/// played while this one is away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_track_cached_from_another_server_is_not_played() {
+    let rig = Rig::new(vec![dsd(1, "a", 3000)]).await;
+    rig.fake.world().opus = opus(3);
+    rig.play_album("a").await;
+    rig.hear(100).await;
+    rig.ok("stop", json!({})).await;
+    // the same file, as another server's
+    let folder = rig.dir.path().join("cache");
+    let id = track_id(1);
+    for file in fs::read_dir(&folder).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if let Some(rest) = name.strip_prefix(&format!("{id}-")) {
+            let version = rest.rsplit('-').next().unwrap();
+            let other = folder.join(format!("{id}-ffffffffffffffff-{version}"));
+            fs::rename(&path, other).unwrap();
+        }
+    }
+    assert_eq!(cached(&rig, 1).len(), 1);
+    // away for a moment: it waits for this server instead of playing the
+    // other one's file, then transcodes the track again
+    rig.fake.world().versions_status = Some(503);
+    rig.play_album("a").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    rig.fake.world().versions_status = None;
+    rig.hear(100).await;
+    assert_eq!(asked(&rig), 2, "another server's transcode played");
+}

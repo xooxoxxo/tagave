@@ -1,9 +1,11 @@
 //! The cache folder. Transcoded tracks, downloaded whole: a transcode takes no
 //! ranges, so it plays from a file. Covers are there too (`covers`).
 //!
-//! A file's name is built from the track's id, which must be a UUID, and a
-//! hash of the original's length, ETag and time, so a replaced file is
-//! transcoded again. Nothing the server sends becomes part of a path as it is.
+//! A file's name is built from the track's id, which must be a UUID, a hash
+//! of the server's origin, as every sign-in shares the folder and two servers
+//! can share track ids, and a hash of the original's length, ETag and time,
+//! so a replaced file is transcoded again. Nothing the server sends becomes
+//! part of a path as it is.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -83,7 +85,8 @@ impl Cache {
         if !is_uuid(track_id) {
             return Err(ApiError::Http(404, "not a track id".into()));
         }
-        let cached = self.newest(track_id);
+        let ours = format!("{track_id}-{:016x}-", origin(client));
+        let cached = self.newest(&ours);
         let patience = match cached {
             Some(_) => tuning.give_up.min(AWAY),
             None => tuning.give_up,
@@ -115,14 +118,16 @@ impl Cache {
                 tags => tags.hash(&mut hash),
             },
         }
-        let name = format!("{track_id}-{:016x}.opus", hash.finish());
+        let name = format!("{ours}{:016x}.opus", hash.finish());
         Ok(Some(self.folder.join(name)))
     }
 
-    fn newest(&self, track_id: &str) -> Option<PathBuf> {
+    /// The newest transcode whose name starts with `prefix`: the track's
+    /// id and the server's origin.
+    fn newest(&self, prefix: &str) -> Option<PathBuf> {
         let ours = |path: &Path| {
             let name = path.file_name().and_then(|name| name.to_str());
-            name.is_some_and(|name| name.starts_with(track_id))
+            name.is_some_and(|name| name.starts_with(prefix))
         };
         let files = files(&self.folder, "opus").into_iter();
         let newest = files
@@ -253,6 +258,13 @@ impl Drop for Part {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
+}
+
+/// The server's origin, hashed: the same server gives the same name.
+fn origin(client: &Client) -> u64 {
+    let mut hash = DefaultHasher::new();
+    client.origin().as_str().hash(&mut hash);
+    hash.finish()
 }
 
 fn quiet() -> ApiError {

@@ -133,6 +133,11 @@ impl Client {
         }))
     }
 
+    /// The server's origin, as requests go to it.
+    pub fn origin(&self) -> &Url {
+        &self.0.base
+    }
+
     /// The server's version. Needs a sign-in.
     pub async fn version(&self) -> Result<String> {
         #[derive(Deserialize)]
