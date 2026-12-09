@@ -1,7 +1,9 @@
-/* Whisper-faint top-center floating Search trigger (no enclosing top bar). */
+/* Whisper-faint top-center Search trigger in its own row, level with the
+   sidebar's brand row (20px nav padding, 28px row: centre at 34px). Layout
+   keeps the page under it: .main[data-search-row]. */
 .wrap {
   position: absolute;
-  top: calc(var(--page-top) + 3px);
+  top: 17px;
   left: 50%;
   transform: translateX(-50%);
   z-index: var(--z-sticky);

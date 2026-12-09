@@ -460,30 +460,16 @@
     height: 100%;
   }
 }
-/* Align the whisper-faint top-center Search trigger vertically inside the 64px flush Care header. */
+/* Care's flush header keeps a short top pad */
 .main:has([data-care-shell]) {
   --page-top: 12px;
 }
-/* At 901-1150px desktop widths, the 236px Care rail and Care's flush header
-   (title, breadcrumb/badge, right actions) leave too little center clearance
-   for an absolutely positioned Search pill. Flow the pill cleanly above the
-   header so it never overlaps Care controls or long plan titles. */
-@media (min-width: 901px) and (max-width: 1150px) {
-  .main:has([data-care-shell]) [data-floating-search] {
-    position: static;
-    transform: none;
-    flex: none;
-    display: flex;
-    justify-content: center;
-    padding: 10px 28px 0;
-    background: var(--canvas);
-  }
-  .main:has([data-care-shell]) [data-floating-search][data-open] {
-    transform: translateY(8px) scale(1.04);
-  }
-  .main:has([data-care-split]) > .page:has([data-care-split]) {
-    flex: 1 1 0;
-    height: auto;
+/* Desktop: the Search pill's own row (17px + 34px, FloatingSearchTrigger);
+   the page's top edge (its --page-top pad) sits 16px under it. The album
+   and artist flows paint their header to the top and pad it 72px+ already. */
+@media (min-width: 901px) {
+  .main[data-search-row] > .page:not(:has([data-album-flow], [data-artist-flow])) {
+    padding-top: max(0px, calc(67px - var(--page-top)));
   }
 }
 

@@ -223,7 +223,7 @@ export function DesktopFrame({
       </aside>
       <div className={layout.contentArea}>
         {aboveMain}
-        <main id="main-content" tabIndex={-1} className={layout.main}>
+        <main id="main-content" tabIndex={-1} className={layout.main} data-search-row={showFloating ? '' : undefined}>
           {showFloating && <FloatingSearchTrigger onOpen={noop} hovered={searchHovered} />}
           <div className={layout.page}>{children}</div>
         </main>

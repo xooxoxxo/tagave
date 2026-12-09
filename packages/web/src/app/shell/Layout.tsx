@@ -396,7 +396,7 @@ export function Layout() {
         <DiskSpaceNotice />
         {/* the app is down and the pocket index answers: its line instead of the down screen */}
         <PocketDownLine />
-        <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main}>
+        <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main} data-search-row={showFloating ? '' : undefined}>
           {showFloating && (
             <FloatingSearchTrigger
               ref={floatingSearchButton}
