@@ -1098,6 +1098,28 @@ impl Output for Flaky {
 }
 
 #[test]
+fn close_output_refuses_loads_until_reopened() {
+    let (mut engine, _events) = Engine::new(Box::new(OfflineOutput::new(RATE))).unwrap();
+    engine.close_output();
+    assert_eq!(engine.rate(), 0, "no output, no rate");
+    let (b, _fb) = source(16_384, None, dc());
+    assert!(
+        matches!(engine.load(DeckId::B, b), Err(EngineError::NoOutput)),
+        "load after close"
+    );
+    let r = engine.reopen_output().expect("reopen");
+    assert_eq!(
+        r,
+        Reopened {
+            rate: RATE,
+            changed: false
+        }
+    );
+    let (b, _fb) = source(16_384, None, dc());
+    engine.load(DeckId::B, b).expect("load after reopen");
+}
+
+#[test]
 fn failed_reopen_keeps_the_last_good_rate() {
     let flaky = Flaky {
         out: OfflineOutput::new(RATE),

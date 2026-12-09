@@ -401,9 +401,12 @@ impl Engine {
         lock(&self.flags.last).clone()
     }
 
-    /// Stops the output. The decks keep their state.
+    /// Stops the output. The decks keep their state. The rate reads 0 until
+    /// the next open, so `load` fails with `NoOutput`; the last good rate is
+    /// kept for the reopen comparison.
     pub fn close_output(&self) {
         lock(&self.output).close();
+        self.shared.rate.store(0, Ordering::Release);
     }
 
     /// Closes and opens the output again. After an `OutputLost` the decks

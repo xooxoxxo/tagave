@@ -103,13 +103,19 @@ pub struct SourceInfo {
 impl SourceInfo {
     /// The playable length in frames at `out_rate`: what the decode thread
     /// writes (`round(frames · out_rate / rate)`), so a gapless handover
-    /// can be stamped on the frame after it.
+    /// can be stamped on the frame after it. `None` when the length (from
+    /// file metadata, so possibly corrupt) does not fit in a `u64` after
+    /// the conversion.
     pub fn output_frames(&self, out_rate: u32) -> Option<u64> {
-        let (f, r, o) = (self.frames?, u64::from(self.rate), u64::from(out_rate));
+        let (f, r, o) = (
+            u128::from(self.frames?),
+            u128::from(self.rate),
+            u128::from(out_rate),
+        );
         if r == 0 {
             return None;
         }
-        Some((f * o + r / 2) / r)
+        u64::try_from((f * o + r / 2) / r).ok()
     }
 }
 
@@ -921,5 +927,22 @@ mod tests {
         };
         assert_eq!(info.output_frames(48_000), Some(48_001));
         assert_eq!(info.output_frames(44_100), Some(44_101));
+    }
+
+    #[test]
+    fn output_frames_survives_a_huge_length() {
+        let info = SourceInfo {
+            codec: "aac".into(),
+            rate: 44_100,
+            channels: 2,
+            frames: Some(u64::MAX / 2),
+            delay: 0,
+            padding: 0,
+            seekable: true,
+        };
+        // Fits after the division at a lower output rate.
+        assert_eq!(info.output_frames(22_050), Some(1 << 62));
+        // Does not fit at a higher one.
+        assert_eq!(info.output_frames(96_000), None);
     }
 }
