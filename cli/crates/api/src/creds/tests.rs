@@ -189,6 +189,41 @@ fn a_save_that_cannot_clear_the_file_changes_nothing() {
     assert_eq!(place.store().load(&home()), Ok(both()));
 }
 
+/// A file with only another server's entry, and the keychain back.
+fn with_another_entry() -> Place {
+    let place = Place::new(Some(VaultError::NoBackend));
+    let nas = url("http://nas.local:8080");
+    place.store().save(&nas, &both()).unwrap();
+    place.vault.fault.set(None);
+    place
+}
+
+#[test]
+fn a_read_only_folder_without_this_server_does_not_stop_a_keychain_save() {
+    let place = with_another_entry();
+    let folder = place.file().parent().unwrap().to_path_buf();
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let saved = place.store().save(&home(), &both());
+    mode(0o700);
+    assert_eq!(saved, Ok(Storage::Keychain));
+}
+
+#[test]
+fn a_locked_keychain_does_not_rewrite_another_server_s_file() {
+    use std::os::unix::fs::MetadataExt;
+    let place = with_another_entry();
+    place.vault.fault.set(Some(VaultError::Locked));
+    // a write replaces the file
+    let before = place.file().metadata().unwrap().ino();
+    assert_eq!(
+        place.store().save(&home(), &both()),
+        Err(CredsError::Locked)
+    );
+    assert_eq!(place.store().delete(&home()), Err(CredsError::Locked));
+    assert_eq!(place.file().metadata().unwrap().ino(), before);
+}
+
 #[test]
 fn writers_at_once_keep_each_others_entries() {
     let place = Place::new(None);

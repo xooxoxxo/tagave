@@ -286,10 +286,13 @@ impl Store<'_> {
         }
     }
 
-    /// Takes one server out of the file, if there is a file.
+    /// Takes one server out of the file. Writes nothing when it is not there.
     fn forget(&self, account: &str) -> Result<(), CredsError> {
-        let absent = |path: &Path| matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound);
-        if absent(&self.file) && absent(&self.unfinished()) {
+        let unfinished = match fs::symlink_metadata(self.unfinished()) {
+            Err(err) => err.kind() != io::ErrorKind::NotFound,
+            Ok(_) => true,
+        };
+        if !unfinished && !self.read()?.contains_key(account) {
             return Ok(());
         }
         self.change(|entries| {
