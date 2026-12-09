@@ -16,10 +16,12 @@ pub enum Manager {
     Launchd {
         uid: u32,
     },
-    /// `config`: `$XDG_CONFIG_HOME`, where systemd looks for user units;
-    /// `None` for `~/.config`.
+    /// `config`: the user manager's `$XDG_CONFIG_HOME`, where it looks for
+    /// user units; `None` for `~/.config`. `shell`: this shell's, where an
+    /// earlier install may have put one, removed too.
     Systemd {
         config: Option<PathBuf>,
+        shell: Option<PathBuf>,
     },
 }
 
@@ -34,21 +36,45 @@ impl Manager {
             let uid = unsafe { libc::getuid() };
             Self::Launchd { uid }
         } else {
-            let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-            // systemd ignores a relative one
-            let config = config.filter(|config| config.is_absolute());
-            Self::Systemd { config }
+            // the manager's environment, not this shell's: a variable set in
+            // a shell's startup file does not reach it
+            let shown = Command::new("systemctl")
+                .args(["--user", "show-environment"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            let shown = shown.ok().filter(|shown| shown.status.success());
+            let config =
+                shown.and_then(|shown| manager_config(&String::from_utf8_lossy(&shown.stdout)));
+            let shell = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+            let shell = shell.filter(|shell| shell.is_absolute());
+            Self::Systemd { config, shell }
         }
     }
 
     fn file(&self, home: &Path) -> PathBuf {
         match self {
             Self::Launchd { .. } => home.join(format!("Library/LaunchAgents/{LABEL}.plist")),
-            Self::Systemd { config } => {
+            Self::Systemd { config, .. } => {
                 let config = config.clone().unwrap_or_else(|| home.join(".config"));
                 config.join("systemd/user").join(UNIT)
             }
         }
+    }
+
+    /// Where an install may be: its place now, then where others put it.
+    fn files(&self, home: &Path) -> Vec<PathBuf> {
+        let mut files = vec![self.file(home)];
+        if let Self::Systemd { shell, .. } = self {
+            let others = [Some(home.join(".config")), shell.clone()];
+            for config in others.into_iter().flatten() {
+                let file = config.join("systemd/user").join(UNIT);
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+        files
     }
 
     pub fn text(&self, exe: &Path) -> String {
@@ -112,8 +138,12 @@ fn load(manager: &Manager, file: &Path, again: bool, run: &mut Run) -> Result<()
 /// Stops it too. Does nothing when it is not installed. When it does not
 /// stop, its file is kept, so that removing it can be tried again.
 pub fn remove(manager: &Manager, home: &Path, run: &mut Run) -> Result<(), String> {
-    let file = manager.file(home);
-    if !file.exists() {
+    let files: Vec<_> = manager
+        .files(home)
+        .into_iter()
+        .filter(|file| file.exists())
+        .collect();
+    if files.is_empty() {
         return Ok(());
     }
     let stopped = match manager {
@@ -130,11 +160,23 @@ pub fn remove(manager: &Manager, home: &Path, run: &mut Run) -> Result<(), Strin
             return Err(err);
         }
     }
-    fs::remove_file(&file).map_err(|err| format!("{}: {err}", file.display()))?;
+    for file in &files {
+        fs::remove_file(file).map_err(|err| format!("{}: {err}", file.display()))?;
+    }
     match manager {
         Manager::Launchd { .. } => Ok(()),
         Manager::Systemd { .. } => run(&["systemctl", "--user", "daemon-reload"]),
     }
+}
+
+/// `XDG_CONFIG_HOME` in `systemctl --user show-environment`; `None` when it
+/// is not set there, or not absolute (systemd ignores that).
+pub fn manager_config(shown: &str) -> Option<PathBuf> {
+    let line = shown
+        .lines()
+        .find_map(|line| line.strip_prefix("XDG_CONFIG_HOME="))?;
+    let config = PathBuf::from(line);
+    config.is_absolute().then_some(config)
 }
 
 /// Runs it on this machine.

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use tagave::service::{Manager, install, plist, remove, unit};
+use tagave::service::{Manager, install, manager_config, plist, remove, unit};
 
 #[test]
 fn the_files() {
@@ -62,7 +62,10 @@ fn installed_and_removed() {
             &["launchctl bootout gui/501/dev.tagave.daemon"][..],
         ),
         (
-            Manager::Systemd { config: None },
+            Manager::Systemd {
+                config: None,
+                shell: None,
+            },
             ".config/systemd/user/tagave.service",
             &[
                 "systemctl --user daemon-reload",
@@ -100,7 +103,10 @@ fn a_failed_install_leaves_nothing() {
     };
     let exe = Path::new("/bin/tagave");
     let failed = install(
-        &Manager::Systemd { config: None },
+        &Manager::Systemd {
+            config: None,
+            shell: None,
+        },
         home.path(),
         exe,
         &mut run,
@@ -123,7 +129,10 @@ fn a_failed_reinstall_keeps_the_old_service() {
             "bootstrap",
         ),
         (
-            Manager::Systemd { config: None },
+            Manager::Systemd {
+                config: None,
+                shell: None,
+            },
             ".config/systemd/user/tagave.service",
             "enable",
         ),
@@ -156,6 +165,7 @@ fn the_unit_goes_where_systemd_looks() {
     let config = home.path().join("elsewhere");
     let manager = Manager::Systemd {
         config: Some(config.clone()),
+        shell: None,
     };
     let mut run = |_: &[&str]| Ok(());
     install(&manager, home.path(), Path::new("/bin/tagave"), &mut run).unwrap();
@@ -179,7 +189,10 @@ fn a_service_that_does_not_stop_is_kept() {
             "print",
         ),
         (
-            Manager::Systemd { config: None },
+            Manager::Systemd {
+                config: None,
+                shell: None,
+            },
             ".config/systemd/user/tagave.service",
             "disable",
             "is-active",
@@ -206,4 +219,41 @@ fn a_service_that_does_not_stop_is_kept() {
         remove(&manager, home.path(), &mut gone).unwrap();
         assert!(!file.exists(), "{check}");
     }
+}
+
+/// The folder the user manager looks in, from `systemctl --user
+/// show-environment`; a relative one or none is `~/.config`.
+#[test]
+fn the_manager_s_config_folder() {
+    let shown = "HOME=/home/ada\nXDG_CONFIG_HOME=/home/ada/etc\nPATH=/bin\n";
+    assert_eq!(manager_config(shown), Some("/home/ada/etc".into()));
+    assert_eq!(manager_config("XDG_CONFIG_HOME=etc\n"), None);
+    assert_eq!(manager_config("HOME=/home/ada\n"), None);
+}
+
+/// An earlier install where this shell's `XDG_CONFIG_HOME`, or `~/.config`,
+/// put it is removed too.
+#[test]
+fn an_install_in_another_config_folder_is_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::Systemd {
+        config: Some(home.path().join("managed")),
+        shell: Some(home.path().join("shell")),
+    };
+    let old = [
+        home.path().join("shell/systemd/user/tagave.service"),
+        home.path().join(".config/systemd/user/tagave.service"),
+    ];
+    for file in &old {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "old").unwrap();
+    }
+    let mut ran = Vec::new();
+    let mut run = |words: &[&str]| {
+        ran.push(words[2..].join(" "));
+        Ok(())
+    };
+    remove(&manager, home.path(), &mut run).unwrap();
+    assert!(old.iter().all(|file| !file.exists()));
+    assert_eq!(ran, ["disable --now tagave.service", "daemon-reload"]);
 }
