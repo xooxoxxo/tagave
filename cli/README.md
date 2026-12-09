@@ -46,6 +46,8 @@ tagave
 
 `tagave` with no arguments opens the now-playing screen.
 
+One player runs per person per machine. Cloned virtual machines that share a machine ID (`/etc/machine-id`) and a home folder count as one machine.
+
 Known limit: when the network stays away for more than 5 seconds after the computer wakes, and another device plays, `tagave play` can go quiet again. `tagave here` moves the music to this computer.
 
 ## Build from source

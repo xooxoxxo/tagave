@@ -32,21 +32,30 @@ const COVERS: u64 = 32 << 20;
 #[derive(Clone, Debug)]
 pub(crate) struct Cache {
     folder: PathBuf,
+    /// This machine's (`paths::host`): machines that share a home folder
+    /// share the cache, and each one's half downloads are its own.
+    host: String,
 }
 
 impl Cache {
-    /// Removes what an earlier daemon left half downloaded. Only the daemon
-    /// that holds the socket may call this.
+    /// Removes what an earlier daemon on this machine left half
+    /// downloaded. Only the daemon that holds the socket may call this.
     pub fn new(folder: &Path) -> Self {
+        let cache = Self::at(folder);
+        let ours = format!("{}-", cache.host);
         for (path, _, _) in files(folder, "part") {
-            let _ = fs::remove_file(path);
+            let name = path.file_name().and_then(|name| name.to_str());
+            if name.is_some_and(|name| name.starts_with(&ours)) {
+                let _ = fs::remove_file(path);
+            }
         }
-        Self::at(folder)
+        cache
     }
 
     pub fn at(folder: &Path) -> Self {
         Self {
             folder: folder.into(),
+            host: crate::paths::host(),
         }
     }
 
@@ -67,7 +76,8 @@ impl Cache {
             .mode(0o700)
             .create(&self.folder)
             .map_err(disk)?;
-        Ok(Part(self.file(&format!("{}.part", random::uuid()))))
+        let name = format!("{}-{}.part", self.host, random::uuid());
+        Ok(Part(self.file(&name)))
     }
 
     /// Where the transcode of this track belongs. Asks the server for one
@@ -366,5 +376,28 @@ mod tests {
         ] {
             assert!(!is_uuid(id), "{id}");
         }
+    }
+
+    /// Machines that share a home folder share the cache: a daemon that
+    /// starts removes what its own machine left half downloaded, not what
+    /// another one is downloading now.
+    #[test]
+    fn only_this_machine_s_partial_downloads_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = format!("{}-0001.part", crate::paths::host());
+        let there = "ffffffff-0002.part";
+        assert!(!here.starts_with("ffffffff-"));
+        for name in [here.as_str(), there] {
+            fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let cache = Cache::new(dir.path());
+        assert!(!dir.path().join(&here).exists());
+        assert!(dir.path().join(there).exists());
+        let part = cache.part().unwrap();
+        let name = part.0.file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(
+            name.starts_with(&format!("{}-", crate::paths::host())),
+            "{name}"
+        );
     }
 }
