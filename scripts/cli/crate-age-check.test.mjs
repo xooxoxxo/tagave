@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { main, parseLock } from './crate-age-check.mjs';
+import { activeAllows, main, parseLock } from './crate-age-check.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-06T00:00:00Z');
@@ -257,9 +257,10 @@ describe('security-fix exceptions (crate-age-allow.json)', () => {
     assert.equal(r.code, 2);
   });
 
-  test('the shipped allow file is an empty array', async () => {
+  test('every entry in the shipped allow file is valid and names a RustSec advisory', async () => {
     const { readFileSync } = await import('node:fs');
     const shipped = JSON.parse(readFileSync(new URL('./crate-age-allow.json', import.meta.url), 'utf8'));
-    assert.deepEqual(shipped, []);
+    assert.doesNotThrow(() => activeAllows(shipped, 0));
+    for (const e of shipped) assert.match(e.advisory, /RUSTSEC-\d{4}-\d{4}/, `${e.name} ${e.version}`);
   });
 });
