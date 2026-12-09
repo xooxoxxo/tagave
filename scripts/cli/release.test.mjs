@@ -155,6 +155,9 @@ test('installer and formula: a changed dist output is an error', () => {
   assert.throws(() => finishInstaller('x\n', 'END\n'), /last line/);
   const formula = '  license "AGPL-3.0-only"\n\n  def install\n\n    install_binary_aliases!\n  end\n';
   assert.match(finishFormula(formula), /depends_on "alsa-lib"[^]*--set-rpath/);
+  // :sonoma also takes 14.0 and 14.1: the formula stops before installing there
+  assert.match(finishFormula(formula), /def install\n {4}if OS\.mac\? && MacOS\.full_version < "14\.2"\n {6}odie "tagave needs macOS 14\.2 or later[^"]*"\n {4}end\n/);
+  assert.throws(() => finishFormula(formula.replace('def install', 'def install!')), /has changed/);
   assert.throws(() => finishFormula(formula.replace('AGPL', 'GPL')), /has changed/);
 });
 

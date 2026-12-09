@@ -108,7 +108,14 @@ export function finishInstaller(text, end) {
 export function finishFormula(text) {
   const license = '  license "AGPL-3.0-only"\n';
   const aliases = '\n    install_binary_aliases!\n';
-  return swap(swap(text, license, `${license}
+  const install = '  def install\n';
+  // `:sonoma` also takes 14.0 and 14.1; the binary is built for 14.2, as
+  // check-binary.sh and the shell installer say.
+  const oldest = `${install}    if OS.mac? && MacOS.full_version < "14.2"
+      odie "tagave needs macOS 14.2 or later. This is macOS #{MacOS.full_version}."
+    end
+`;
+  return swap(swap(swap(text, install, oldest, 'formula'), license, `${license}
   on_macos do
     depends_on macos: :sonoma
   end
