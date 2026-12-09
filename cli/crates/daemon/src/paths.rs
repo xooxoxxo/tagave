@@ -1,14 +1,13 @@
 //! Where the daemon keeps its files.
 
 use std::env;
-use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The daemon's files. Tests point them at a temporary folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
-    /// In a folder of its own, which the daemon makes private.
+    /// In the folder kept across restarts (see `layout`), which the daemon
+    /// makes private.
     pub socket: PathBuf,
     pub config: PathBuf,
     /// A folder.
@@ -26,28 +25,34 @@ pub struct Paths {
 /// The paths of this person on this machine.
 pub fn paths() -> Paths {
     let home = env::home_dir().unwrap_or_else(|| "/".into());
+    let cache = env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let cache = cache.filter(|path| path.is_absolute());
+    layout(&home, cache, cfg!(target_os = "macos"))
+}
+
+/// The socket and its locks (`daemon.lock`, `daemon.alive`) are in the
+/// folder the daemon keeps across restarts, never in a login session's
+/// runtime folder (`XDG_RUNTIME_DIR`, `/run/user/<uid>`): a daemon started by
+/// cron or over ssh before the user logs in, and a client in that session,
+/// must find the same socket and take the same lock. The runtime folder
+/// comes and goes with the session, and with it a socket there.
+fn layout(home: &Path, xdg_cache: Option<PathBuf>, macos: bool) -> Paths {
     let config = home.join(".config/tagave");
-    let absolute = |name| {
-        let path = env::var_os(name).map(PathBuf::from);
-        path.filter(|path| path.is_absolute())
-    };
-    let (run, cache, state) = if cfg!(target_os = "macos") {
+    let (cache, state) = if macos {
         (
-            home.join("Library/Application Support/tagave"),
             home.join("Library/Caches/tagave"),
             home.join("Library/Application Support/tagave"),
         )
     } else {
         (
-            run_folder(absolute("XDG_RUNTIME_DIR"), user_run(), &home),
-            absolute("XDG_CACHE_HOME")
+            xdg_cache
                 .unwrap_or_else(|| home.join(".cache"))
                 .join("tagave"),
             home.join(".local/state/tagave"),
         )
     };
     Paths {
-        socket: run.join("daemon.sock"),
+        socket: state.join("daemon.sock"),
         config: config.join("config.toml"),
         cache,
         creds: config.join("credentials"),
@@ -56,49 +61,28 @@ pub fn paths() -> Paths {
     }
 }
 
-/// Where the socket and its locks are on Linux: the login session's runtime
-/// folder. Cron, or ssh without a session, has no `XDG_RUNTIME_DIR`, but the
-/// folder may still be there (a user service runs, or lingering is on): that
-/// one is used, so every caller reaches the same daemon. Without any, a
-/// folder in the home.
-fn run_folder(session: Option<PathBuf>, user_run: Option<PathBuf>, home: &Path) -> PathBuf {
-    session
-        .or(user_run)
-        .unwrap_or_else(|| home.join(".local/state"))
-        .join("tagave")
-}
-
-/// `/run/user/<uid>`, the runtime folder systemd makes for this user, when
-/// it is there and this user's.
-fn user_run() -> Option<PathBuf> {
-    // SAFETY: no arguments, cannot fail
-    let me = unsafe { libc::geteuid() };
-    let folder = PathBuf::from(format!("/run/user/{me}"));
-    let meta = fs::symlink_metadata(&folder).ok()?;
-    (meta.is_dir() && meta.uid() == me).then_some(folder)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A daemon started by cron before the login session, and a client in
+    /// that session: one socket and one lock, whatever the session's
+    /// runtime folder is.
     #[test]
-    fn without_a_session_the_user_s_runtime_folder_is_found() {
+    fn cron_and_a_login_session_find_the_same_daemon() {
         let home = Path::new("/home/ada");
-        let session = Some(PathBuf::from("/run/user/1000"));
-        // a login session, and cron or ssh without one: the same socket
+        let linux = layout(home, None, false);
         assert_eq!(
-            run_folder(session.clone(), None, home),
-            run_folder(None, session.clone(), home)
+            linux.socket,
+            Path::new("/home/ada/.local/state/tagave/daemon.sock")
         );
+        // beside what the daemon keeps across restarts
+        assert_eq!(linux.socket.parent(), linux.servers.parent());
+        let mac = layout(home, None, true);
         assert_eq!(
-            run_folder(None, session, home),
-            Path::new("/run/user/1000/tagave")
+            mac.socket,
+            Path::new("/home/ada/Library/Application Support/tagave/daemon.sock")
         );
-        // no runtime folder at all
-        assert_eq!(
-            run_folder(None, None, home),
-            Path::new("/home/ada/.local/state/tagave")
-        );
+        assert_eq!(mac.socket.parent(), mac.servers.parent());
     }
 }

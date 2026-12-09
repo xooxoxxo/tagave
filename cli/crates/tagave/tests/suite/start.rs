@@ -5,7 +5,7 @@ use std::os::fd::AsRawFd;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
 
-use crate::term::{Home, hold, stub};
+use crate::term::{Home, command, finish, hold, stub};
 use crate::*;
 
 async fn served() -> (Fake, Home) {
@@ -35,6 +35,22 @@ async fn a_command_starts_the_daemon_and_leaves_it_playing() {
     assert!(!home.daemon_lives());
     home.run(&["daemon", "--detach"]).await.says("");
     assert!(home.daemon_lives());
+}
+
+/// A daemon started without a login session (cron, ssh) and a command in
+/// one, or the other way round: one daemon, wherever the runtime folder is.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_or_without_a_login_session_it_is_the_same_daemon() {
+    let (_fake, home) = served().await;
+    let mut cron = command(home.path(), &["play", "album", "blue"]);
+    cron.env_remove("XDG_RUNTIME_DIR");
+    finish(cron, "").await.says("");
+    let now = home.run(&["now"]).await;
+    assert!(now.out.starts_with("Playing"), "{now:?}");
+    let mut elsewhere = command(home.path(), &["quit"]);
+    elsewhere.env("XDG_RUNTIME_DIR", home.path().join("other"));
+    finish(elsewhere, "").await.says("");
+    assert!(!home.daemon_lives());
 }
 
 /// `(flock 9; tagave play) 9>lock` must not stay locked while music plays.

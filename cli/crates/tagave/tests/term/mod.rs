@@ -26,11 +26,6 @@ pub fn home() -> TempDir {
 
 /// Where the program keeps its files for this home folder.
 pub fn paths(home: &Path) -> Paths {
-    let run = if cfg!(target_os = "macos") {
-        "Library/Application Support"
-    } else {
-        "run"
-    };
     let state = if cfg!(target_os = "macos") {
         "Library/Application Support"
     } else {
@@ -38,7 +33,7 @@ pub fn paths(home: &Path) -> Paths {
     };
     let config = home.join(".config/tagave");
     Paths {
-        socket: home.join(run).join("tagave/daemon.sock"),
+        socket: home.join(state).join("tagave/daemon.sock"),
         config: config.join("config.toml"),
         cache: home.join("cache"),
         creds: config.join("credentials"),
