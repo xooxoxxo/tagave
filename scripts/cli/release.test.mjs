@@ -432,9 +432,20 @@ test('signing refuses other refs, and names the environment when secrets are mis
 });
 
 test('a missing tap token stops before publishing', () => {
-  const { status, said } = run('./release.mjs', ['tap-check'], { HOMEBREW_TAP_TOKEN: '' });
+  const { status, said } = run('./release.mjs', ['tap-check', TAG], { HOMEBREW_TAP_TOKEN: '' });
   assert.equal(status, 1);
   assert.match(said, /missing secret in the environment cli-publish: HOMEBREW_TAP_TOKEN/);
+});
+
+test('a pre-release needs no tap token: the tap stays as it is', () => {
+  const pre = run('./release.mjs', ['tap-check', 'cli-v0.1.0-rc.1'], { HOMEBREW_TAP_TOKEN: '' });
+  assert.equal(pre.status, 0, pre.said);
+  assert.match(pre.said, /pre-release: the tap is not used/);
+  // the tap command still checks the folder first, with no token
+  const tap = run('./release.mjs', ['tap', 'cli-v0.1.0-rc.1', temp()], { HOMEBREW_TAP_TOKEN: '' });
+  assert.equal(tap.status, 1);
+  assert.doesNotMatch(tap.said, /no token/);
+  assert.equal(run('./release.mjs', ['tap-check'], { HOMEBREW_TAP_TOKEN: 'x' }).status, 1);
 });
 
 test('the workflows: who has an environment, a secret and write access', () => {
@@ -446,6 +457,9 @@ test('the workflows: who has an environment, a secret and write access', () => {
   const having = (all, pattern) => Object.keys(all).filter((name) => pattern.test(all[name]));
   const build = jobs('cli-release.yml');
   assert.deepEqual(Object.keys(build), ['prepare', 'build', 'sign', 'assemble', 'attest', 'draft']);
+  // The 5-day crate age gate runs on the release commit before any build.
+  assert.match(build.prepare, /cargo fetch --locked[^]*crate-age-check\.mjs/);
+  assert.match(build.build, /^ {4}needs: prepare$/m);
   assert.deepEqual(having(build, /\$\{\{[^}]*secrets/), ['sign']);
   assert.deepEqual(having(build, /^ {4}environment: cli-signing$/m), ['sign']);
   assert.deepEqual(having(build, /environment:/), ['sign']);

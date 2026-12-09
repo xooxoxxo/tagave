@@ -49,6 +49,12 @@ jobs:
         working-directory: cli
         run: rustup toolchain install --no-self-update && cargo fetch --locked
 
+      # A push to cli-build/** does not run the CLI job of ci.yml: the 5-day
+      # gate runs here, before the build jobs compile anything.
+      - name: Crate age (5 days)
+        working-directory: cli
+        run: node ../scripts/cli/crate-age-check.mjs
+
       - name: Licences
         run: |
           scripts/cli/get-tool.sh cargo-about "$RUNNER_TEMP/tools"

@@ -9,7 +9,7 @@
 //   release.mjs preview <tag> <sums>        what publish would publish, for the run's summary
 //   release.mjs publish <tag> <sums> <folder>
 //                                           download the draft, check it, publish it
-//   release.mjs tap-check                   can the tap be reached
+//   release.mjs tap-check <tag>             can the tap be reached (not for a pre-release)
 //   release.mjs tap <tag> <folder>          put the folder's formula into the tap
 //
 // <sums> is the SHA-256 of the tested build's sha256.sum. That file lists every
@@ -461,13 +461,15 @@ async function main([command, ...args]) {
     // Shows that there is a valid token, no more: the tap is public, and the
     // API does not say reliably whether a fine-grained token may write.
     case 'tap-check':
-      usage(0);
+      usage(1);
+      if (versionOf(args[0]).includes('-')) return `${args[0]} is a pre-release: the tap is not used`;
       must(env.HOMEBREW_TAP_TOKEN, 'missing secret in the environment cli-publish: HOMEBREW_TAP_TOKEN');
       must(await github(env.HOMEBREW_TAP_TOKEN).get(`/repos/${TAP}`), `${TAP} cannot be reached with HOMEBREW_TAP_TOKEN`);
       return `${TAP} can be reached`;
     case 'tap':
       usage(2);
-      return tap(github(env.HOMEBREW_TAP_TOKEN), repo, args[1], args[0]);
+      // a pre-release does not reach the tap, so it needs no token
+      return tap(versionOf(args[0]).includes('-') ? null : github(env.HOMEBREW_TAP_TOKEN), repo, args[1], args[0]);
     default:
       throw new ReleaseError('unknown command, see the top of release.mjs');
   }

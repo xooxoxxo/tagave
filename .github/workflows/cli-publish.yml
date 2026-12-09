@@ -71,11 +71,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # Before anything is public.
+      # Before anything is public. A pre-release does not use the tap.
       - name: Homebrew tap
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: node scripts/cli/release.mjs tap-check
+        run: node scripts/cli/release.mjs tap-check "$TAG"
 
       - name: Check and publish the draft
         env:
