@@ -88,11 +88,11 @@ impl Cache {
         };
         let start = Instant::now();
         let mut tries = 0;
-        let file = loop {
+        let response = loop {
             let _one = streams.one().await;
             let request = client.stream(track_id, StreamFormat::Original, Some((0, Some(0))));
             let err = match timeout(patience, request).await {
-                Ok(Ok(response)) => break Meta::of(&response, 0),
+                Ok(Ok(response)) => break response,
                 Ok(Err(err)) => err,
                 Err(_) => quiet(),
             };
@@ -104,7 +104,18 @@ impl Cache {
             }
         };
         let mut hash = DefaultHasher::new();
-        file.hash(&mut hash);
+        match Meta::of(&response, 0) {
+            // as it always was, so the files in a cache stay found
+            Some(file) => Some(file).hash(&mut hash),
+            // the whole file, without a length: the tags still tell versions apart
+            None => match Meta::tags(&response) {
+                (None, None) => {
+                    // nothing tells which file it is: no transcode is reused
+                    random::uuid().hash(&mut hash);
+                }
+                tags => tags.hash(&mut hash),
+            },
+        }
         let name = format!("{track_id}-{:016x}.opus", hash.finish());
         Ok(self.folder.join(name))
     }

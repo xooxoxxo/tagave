@@ -196,6 +196,36 @@ async fn a_stream_that_stays_away_is_an_error_at_its_place() {
     assert!((15_000..=16_000).contains(&at), "{at}");
 }
 
+/// Every answer starts the file again and breaks at the same byte: bytes
+/// that were had before are no progress, so the daemon gives up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_repeats_what_was_had_is_given_up() {
+    let tracks = vec![track(1, "a", 1, 20_000)];
+    let rig = Rig::tuned(tracks, "", Duration::from_millis(100)).await;
+    let mut events = rig.client().await;
+    events.subscribe(&["error"]).await;
+    let again = Trouble {
+        no_ranges: true,
+        ..cut(40_960)
+    };
+    rig.fake.world().trouble = [vec![Trouble::default()], vec![again; 10_000]].concat();
+    rig.play_album("a").await;
+    let playing = async {
+        loop {
+            rig.render(20);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let error = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            error = events.next("error") => error,
+            () = playing => unreachable!(),
+        }
+    });
+    let error = error.await.expect("it gave up");
+    assert_eq!(error["code"], "server", "{error}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_track_that_fails_is_skipped_but_not_the_whole_queue() {
     let tracks = (1..=9).map(|n| track(n, "a", n, 20_000)).collect();
@@ -247,6 +277,28 @@ async fn a_codec_the_engine_lacks_comes_as_opus() {
         assert!(loudest > 0.05, "{album}: {loudest}");
         assert_eq!(ranges(&rig), wanted);
         assert!(cached(&rig, n) == [OPUS]);
+    }
+}
+
+/// The server answers the look at the original without a length: its ETag
+/// still tells a replaced file from the one that was transcoded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_original_is_transcoded_again_without_a_length() {
+    let mut dsd = track(1, "a", 1, 1000);
+    dsd.codec = "DSD".into();
+    let rig = Rig::new(vec![dsd]).await;
+    rig.fake.world().opus = OPUS.into();
+    rig.fake.world().versions_whole = true;
+    for (etag, wanted) in [
+        ("\"1\"", 1),
+        // the same file: from the cache
+        ("\"1\"", 1),
+        ("\"new\"", 2),
+    ] {
+        rig.fake.world().tracks[0].etag = etag.into();
+        rig.play_album("a").await;
+        rig.hear(300).await;
+        assert_eq!(ranges(&rig).len(), wanted, "{etag}: {:?}", ranges(&rig));
     }
 }
 

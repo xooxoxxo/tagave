@@ -126,6 +126,8 @@ pub struct World {
     pub versions: usize,
     /// They get this status; 0 is no answer at all.
     pub versions_status: Option<u16>,
+    /// They get the whole file, without a length, as a proxy may send it.
+    pub versions_whole: bool,
     /// Events are kept and wait for their answer.
     pub events_held: bool,
     /// Each call gets a connection of its own.
@@ -611,6 +613,12 @@ async fn stream(
         let Some(track) = track else {
             return problem(404, "Not Found", "Track not found");
         };
+        if world.versions_whole {
+            drop(world);
+            let file = Bytes::from(track.file.clone());
+            let whole = body(open, file, Trouble::default(), false);
+            return ([("etag", track.etag)], whole).into_response();
+        }
         let all = format!("bytes 0-0/{}", track.file.len());
         let headers = [("content-range", all), ("etag", track.etag)];
         return (StatusCode::PARTIAL_CONTENT, headers, "x").into_response();

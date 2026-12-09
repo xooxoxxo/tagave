@@ -153,12 +153,22 @@ impl Meta {
             let len = std::str::from_utf8(header("content-length")?).ok()?;
             len.parse().ok()?
         };
+        let (etag, modified) = Self::tags(response);
         Some(Self {
             len,
-            // a proxy that compresses weakens the tag
-            etag: header("etag").map(|tag| tag.strip_prefix(b"W/").unwrap_or(tag).to_vec()),
-            modified: header("last-modified").map(<[u8]>::to_vec),
+            etag,
+            modified,
         })
+    }
+
+    /// The ETag and the time, whatever the length.
+    pub fn tags(response: &Response) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let header = |name: &str| response.headers().get(name).map(|value| value.as_bytes());
+        (
+            // a proxy that compresses weakens the tag
+            header("etag").map(|tag| tag.strip_prefix(b"W/").unwrap_or(tag).to_vec()),
+            header("last-modified").map(<[u8]>::to_vec),
+        )
     }
 
     fn same_file(&self, now: &Self) -> bool {
@@ -284,8 +294,6 @@ impl Pump {
                             Ok(_) if at >= len => return Ok(()),
                             _ => break quiet(),
                         };
-                        progress = Instant::now();
-                        tries = 0;
                         let skipped = skip.min(chunk.len() as u64);
                         skip -= skipped;
                         chunk.advance(skipped as usize);
@@ -293,6 +301,10 @@ impl Pump {
                         if chunk.is_empty() {
                             continue;
                         }
+                        // only bytes past the cursor are progress: a replayed
+                        // start would keep a broken stream alive for ever
+                        progress = Instant::now();
+                        tries = 0;
                         at += chunk.len() as u64;
                         // as long as the deck is full or paused
                         if to.send(chunk).await.is_err() || at >= len {
