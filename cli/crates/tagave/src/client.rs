@@ -97,6 +97,9 @@ impl Client {
 
     fn find(quiet: bool) -> Result<Option<Self>, Failure> {
         let socket = paths().socket;
+        if let Some(why) = tagave_daemon::socket_too_long(&socket) {
+            return Err(Failure::new(why));
+        }
         let stream = match UnixStream::connect(&socket) {
             Ok(stream) => stream,
             Err(err) => {

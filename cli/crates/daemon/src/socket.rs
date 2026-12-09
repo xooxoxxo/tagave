@@ -46,6 +46,9 @@ pub(crate) struct Socket {
 impl Socket {
     pub fn bind(path: &Path) -> Result<Self, DaemonError> {
         let failed = |err: io::Error| DaemonError::Socket(format!("{}: {err}", path.display()));
+        if let Some(why) = crate::paths::socket_too_long(path) {
+            return Err(DaemonError::Socket(why));
+        }
         let folder = path.parent().unwrap_or(Path::new("/"));
         // SAFETY: no arguments, cannot fail.
         let me = unsafe { libc::geteuid() };
@@ -61,6 +64,14 @@ impl Socket {
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(DaemonError::AlreadyRunning),
+            Err(TryLockError::Error(err)) if cannot_lock(&err) => {
+                let lock = path.with_extension("lock");
+                return Err(DaemonError::Socket(format!(
+                    "{}: this file system cannot lock files, so the player cannot \
+                     make sure only one runs",
+                    lock.display()
+                )));
+            }
             Err(TryLockError::Error(err)) => return Err(failed(err)),
         }
         // someone deleted the lock file under a live daemon
@@ -111,14 +122,36 @@ impl Drop for Socket {
     }
 }
 
+/// Locks are not offered here (NFS without a lock manager, some FUSE file
+/// systems), as opposed to failing.
+fn cannot_lock(err: &io::Error) -> bool {
+    // on Linux EOPNOTSUPP and ENOTSUP are one number: not a match pattern
+    let unsupported = [libc::ENOLCK, libc::EOPNOTSUPP, libc::ENOTSUP];
+    err.kind() == io::ErrorKind::Unsupported
+        || err
+            .raw_os_error()
+            .is_some_and(|raw| unsupported.contains(&raw))
+}
+
 /// Makes the folder, or takes one that belongs to `me`, and closes it to
-/// others.
+/// others. The folder it is in may be a symlink (a linked state folder), if
+/// what it leads to is `me`'s and nobody else may write there: nobody else
+/// can then replace the folder.
 fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(folder)?;
     let refused = |why| io::Error::new(io::ErrorKind::PermissionDenied, why);
+    if let Some(parent) = folder.parent().filter(|parent| parent.is_symlink()) {
+        let meta = fs::metadata(parent)?;
+        if meta.uid() != me {
+            return Err(refused("its folder belongs to someone else"));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(refused("others can write in its folder"));
+        }
+    }
     // what is checked is what was opened, whatever the path means later
     let dir = OpenOptions::new()
         .read(true)
@@ -294,5 +327,56 @@ mod tests {
         assert_eq!(mode(), 0o755);
         private_folder(&folder, owner).unwrap();
         assert_eq!(mode(), 0o700);
+    }
+
+    /// `~/.local/state/tagave` may be a symlink (dotfiles), when what it
+    /// leads to is the person's and nobody else may write there. The
+    /// machine's folder in it may not.
+    #[test]
+    fn a_linked_state_folder_is_taken_when_it_is_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, Permissions::from_mode(0o700)).unwrap();
+        let state = dir.path().join("state");
+        std::os::unix::fs::symlink(&real, &state).unwrap();
+        let me = fs::metadata(&real).unwrap().uid();
+        private_folder(&state.join("1a2b3c4d"), me).unwrap();
+        // others may write where it leads
+        fs::set_permissions(&real, Permissions::from_mode(0o777)).unwrap();
+        let refused = private_folder(&state.join("1a2b3c4d"), me).unwrap_err();
+        assert!(
+            refused.to_string().contains("others can write"),
+            "{refused}"
+        );
+        fs::set_permissions(&real, Permissions::from_mode(0o700)).unwrap();
+        // somebody else's
+        let refused = private_folder(&state.join("1a2b3c4d"), me + 1).unwrap_err();
+        assert!(refused.to_string().contains("someone else"), "{refused}");
+        // the machine's folder itself a symlink
+        let host = dir.path().join("real/linked");
+        std::os::unix::fs::symlink(&real, &host).unwrap();
+        let refused = private_folder(&host, me).unwrap_err();
+        assert!(refused.to_string().contains("symlink"), "{refused}");
+    }
+
+    #[test]
+    fn a_socket_path_too_long_is_said_in_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a".repeat(120)).join("daemon.sock");
+        let Err(DaemonError::Socket(said)) = Socket::bind(&path) else {
+            panic!("bound");
+        };
+        assert!(said.starts_with(&path.display().to_string()), "{said}");
+        assert!(said.contains("too long") && !said.contains('\n'), "{said}");
+        assert!(!path.parent().unwrap().exists(), "nothing is made");
+    }
+
+    #[test]
+    fn a_file_system_without_locks_is_named() {
+        for raw in [libc::ENOLCK, libc::EOPNOTSUPP, libc::ENOTSUP] {
+            assert!(cannot_lock(&io::Error::from_raw_os_error(raw)), "{raw}");
+        }
+        assert!(!cannot_lock(&io::Error::from_raw_os_error(libc::EACCES)));
     }
 }

@@ -33,7 +33,14 @@ pub fn paths(home: &Path) -> Paths {
     };
     let config = home.join(".config/tagave");
     Paths {
-        socket: home.join(state).join("tagave/daemon.sock"),
+        socket: match cfg!(target_os = "macos") {
+            true => home.join(state).join("tagave/daemon.sock"),
+            false => home
+                .join(state)
+                .join("tagave")
+                .join(tagave_daemon::host())
+                .join("daemon.sock"),
+        },
         config: config.join("config.toml"),
         cache: home.join("cache"),
         creds: config.join("credentials"),

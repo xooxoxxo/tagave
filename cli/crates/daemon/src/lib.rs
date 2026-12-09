@@ -55,7 +55,7 @@ pub use fold::fold;
 #[cfg(debug_assertions)]
 pub use output::SilentAudio;
 pub use output::{Audio, OpenOutput, SystemAudio};
-pub use paths::{Paths, paths};
+pub use paths::{Paths, host, paths, socket_too_long};
 pub use player::{Probe, Settled};
 pub use resolve::{Candidate, Decision, decide};
 pub use session::LoadCreds;

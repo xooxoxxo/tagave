@@ -53,6 +53,25 @@ async fn with_or_without_a_login_session_it_is_the_same_daemon() {
     assert!(!home.daemon_lives());
 }
 
+/// A home folder whose path leaves no room for the socket's: said in one
+/// line, with the path, by the command and by the daemon.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_path_too_long_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h".repeat(110));
+    std::fs::create_dir(&home).unwrap();
+    for args in [&["now"][..], &["daemon"]] {
+        let run = finish(command(&home, args), "").await;
+        assert_eq!(run.code, 1, "{run:?}");
+        assert!(
+            run.err.contains("too long for the player's socket"),
+            "{run:?}"
+        );
+        assert!(run.err.contains(&*home.to_string_lossy()), "{run:?}");
+        assert_eq!(run.err.lines().count(), 1, "{run:?}");
+    }
+}
+
 /// `(flock 9; tagave play) 9>lock` must not stay locked while music plays.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_keeps_none_of_a_script_s_files() {
