@@ -6,13 +6,7 @@ all-features = false
 [advisories]
 # RustSec advisories: vulnerable and unsound crates fail; so do yanked ones.
 yanked = "deny"
-ignore = [
-    # serde_json 1.0.154: both need its `raw_value` feature, which is off in
-    # the whole tree ([bans] below keeps it off). The fix, 1.0.157, is inside
-    # the 5-day age gate until 2026-12-12.
-    { id = "RUSTSEC-2026-0649", reason = "needs serde_json's raw_value feature, which is off; remove when moving to 1.0.157 or later, from 2026-12-12" },
-    { id = "RUSTSEC-2026-0650", reason = "needs serde_json's raw_value feature, which is off; remove when moving to 1.0.157 or later, from 2026-12-12" },
-]
+ignore = []
 
 [licenses]
 allow = [
@@ -42,11 +36,6 @@ multiple-versions = "allow"
 wildcards = "deny"
 # Path dependencies between the workspace's own unpublished crates.
 allow-wildcard-paths = true
-# raw_value is what the two ignored serde_json advisories need. Remove this
-# together with them.
-features = [
-    { crate = "serde_json", deny = ["raw_value"], reason = "RUSTSEC-2026-0649 and RUSTSEC-2026-0650 are ignored because this is off" },
-]
 
 [sources]
 unknown-registry = "deny"

@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "name": "serde_json",
+    "version": "1.0.157",
+    "advisory": "RUSTSEC-2026-0659, RUSTSEC-2026-0649, RUSTSEC-2026-0650 (fixed in 1.0.156 and 1.0.157)",
+    "until": "2026-12-12"
+  }
+]
