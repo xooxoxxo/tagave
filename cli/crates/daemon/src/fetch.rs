@@ -301,9 +301,9 @@ impl Pump {
                         if chunk.is_empty() {
                             continue;
                         }
-                        // only bytes past the cursor are progress: a replayed
-                        // start would keep a broken stream alive for ever
-                        progress = Instant::now();
+                        // only bytes past the cursor are progress (the time
+                        // is set after the send): a replayed start would keep
+                        // a broken stream alive for ever
                         tries = 0;
                         at += chunk.len() as u64;
                         // as long as the deck is full or paused
