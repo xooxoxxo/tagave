@@ -12,7 +12,8 @@ use tagave_api::{Storage, Url};
 use tagave_daemon::{Config, paths};
 
 /// How long another `login` or `logout` may hold the list. Then this one
-/// fails rather than write over the other's change.
+/// fails rather than write over the other's change. On a file system that
+/// cannot lock at all, the list is changed without the lock.
 const LOCK: Duration = Duration::from_secs(1);
 
 /// Where a token may be. Neither: not known.
@@ -109,8 +110,9 @@ pub fn change(edit: impl FnOnce(&mut List)) -> io::Result<()> {
     write(&path, &servers)
 }
 
-/// The list's lock, held until the file is dropped.
-fn lock(path: &Path) -> io::Result<File> {
+/// The list's lock, held until the file is dropped; `None` where the file
+/// system cannot lock.
+fn lock(path: &Path) -> io::Result<Option<File>> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -120,7 +122,7 @@ fn lock(path: &Path) -> io::Result<File> {
     let deadline = Instant::now() + LOCK;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Some(file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -130,9 +132,24 @@ fn lock(path: &Path) -> io::Result<File> {
                     "another login or logout is changing it",
                 ));
             }
+            Err(TryLockError::Error(err)) if cannot_lock(&err) => {
+                crate::out::note(format!("{}: cannot be locked here", path.display()));
+                return Ok(None);
+            }
             Err(TryLockError::Error(err)) => return Err(err),
         }
     }
+}
+
+/// Locks are not offered here (NFS without a lock manager, some FUSE file
+/// systems), as opposed to failing.
+fn cannot_lock(err: &io::Error) -> bool {
+    // on Linux EOPNOTSUPP and ENOTSUP are one number: not a match pattern
+    let unsupported = [libc::ENOLCK, libc::EOPNOTSUPP, libc::ENOTSUP];
+    err.kind() == io::ErrorKind::Unsupported
+        || err
+            .raw_os_error()
+            .is_some_and(|raw| unsupported.contains(&raw))
 }
 
 /// A new file that is moved into place, so it is never half a list.
@@ -176,6 +193,19 @@ mod tests {
         );
         drop(held);
         assert!(lock(&path).is_ok());
+    }
+
+    /// Some network file systems cannot lock at all: the list is then
+    /// changed without the lock, as before.
+    #[test]
+    fn a_file_system_without_locks_is_told_apart() {
+        for raw in [libc::ENOLCK, libc::EOPNOTSUPP, libc::ENOTSUP] {
+            assert!(cannot_lock(&io::Error::from_raw_os_error(raw)), "{raw}");
+        }
+        assert!(cannot_lock(&io::Error::from(io::ErrorKind::Unsupported)));
+        for raw in [libc::EACCES, libc::EIO, libc::EWOULDBLOCK] {
+            assert!(!cannot_lock(&io::Error::from_raw_os_error(raw)), "{raw}");
+        }
     }
 
     #[test]
