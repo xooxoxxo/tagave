@@ -71,6 +71,9 @@ pub struct Presence {
     pub writes: Vec<Value>,
     pub handoffs: Vec<Value>,
     pub left: Vec<String>,
+    /// Holds back a device's leave, once it is asked for.
+    pub hold_leaves: bool,
+    pub leaving: usize,
     /// Queue reads so far.
     pub reads: usize,
     /// So many of the next reads find the queue as it is now, and answer only
@@ -424,6 +427,10 @@ pub async fn heartbeat(State(fake): State<Fake>, Json(body): Json<Value>) -> Jso
 }
 
 pub async fn leave(State(fake): State<Fake>, Path(id): Path<String>) -> Json<Value> {
+    fake.world().presence.leaving += 1;
+    while fake.world().presence.hold_leaves {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     let mut world = fake.world();
     world.presence.offline(&id);
     world.presence.left.push(id);

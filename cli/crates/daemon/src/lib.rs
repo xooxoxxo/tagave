@@ -213,10 +213,9 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
     let place = player.get(Msg::Quit).await.flatten();
     let _ = tokio::task::spawn_blocking(move || thread.join()).await;
     keeper.save();
-    // A new daemon can start from here on. The socket file goes while the lock
-    // is still held, so it is never the new daemon's.
-    drop(socket);
-    // the last play events and the place, and this device goes
+    let deadline = tokio::time::Instant::now() + opts.tuning.flush;
+    // The place, and this device goes, before a new daemon can start: one
+    // with the same device id would be taken off the list by this leave.
     let goodbye = async {
         if let Some(session) = accounts.current() {
             if let Some(place) = place {
@@ -225,8 +224,12 @@ pub async fn run(opts: DaemonOpts) -> Result<()> {
             let _ = session.api.leave(&config.device().id).await;
         }
     };
-    let last = async { tokio::join!(reports, goodbye) };
-    let _ = tokio::time::timeout(opts.tuning.flush, last).await;
+    let _ = tokio::time::timeout_at(deadline, goodbye).await;
+    // A new daemon can start from here on. The socket file goes while the lock
+    // is still held, so it is never the new daemon's.
+    drop(socket);
+    // the last play events
+    let _ = tokio::time::timeout_at(deadline, reports).await;
     ended
 }
 

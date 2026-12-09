@@ -116,6 +116,25 @@ async fn after_a_pause_a_late_play_does_not_start() {
     }
 }
 
+/// The old daemon's leave would take the new one's device off the list:
+/// the next daemon starts only after it, or after the flush time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_daemon_starts_after_the_old_one_left() {
+    let mut rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;
+    rig.play_album("a").await;
+    rig.hear(200).await;
+    rig.fake.world().presence.hold_leaves = true;
+    rig.ok("quit", json!({})).await;
+    until(|| rig.fake.world().presence.leaving > 0).await;
+    // one that starts runs until it is told to quit
+    let early = run(opts(rig.dir.path(), &rig.token));
+    let early = tokio::time::timeout(Duration::from_secs(2), early).await;
+    assert_eq!(early, Ok(Err(DaemonError::AlreadyRunning)));
+    rig.fake.world().presence.hold_leaves = false;
+    assert_eq!((&mut rig.daemon).await.unwrap(), Ok(()));
+    assert_eq!(rig.fake.world().presence.left.len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_daemon_can_start_while_the_old_one_sends_its_last_events() {
     let mut rig = Rig::new(vec![track(1, "a", 1, 5000)]).await;

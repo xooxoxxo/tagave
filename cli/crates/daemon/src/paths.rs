@@ -1,7 +1,9 @@
 //! Where the daemon keeps its files.
 
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// The daemon's files. Tests point them at a temporary folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,10 +39,7 @@ pub fn paths() -> Paths {
         )
     } else {
         (
-            // no runtime folder without a login session (cron, some containers)
-            absolute("XDG_RUNTIME_DIR")
-                .unwrap_or_else(|| home.join(".local/state"))
-                .join("tagave"),
+            run_folder(absolute("XDG_RUNTIME_DIR"), user_run(), &home),
             absolute("XDG_CACHE_HOME")
                 .unwrap_or_else(|| home.join(".cache"))
                 .join("tagave"),
@@ -54,5 +53,52 @@ pub fn paths() -> Paths {
         creds: config.join("credentials"),
         servers: state.join("servers"),
         volume: state.join("volume"),
+    }
+}
+
+/// Where the socket and its locks are on Linux: the login session's runtime
+/// folder. Cron, or ssh without a session, has no `XDG_RUNTIME_DIR`, but the
+/// folder may still be there (a user service runs, or lingering is on): that
+/// one is used, so every caller reaches the same daemon. Without any, a
+/// folder in the home.
+fn run_folder(session: Option<PathBuf>, user_run: Option<PathBuf>, home: &Path) -> PathBuf {
+    session
+        .or(user_run)
+        .unwrap_or_else(|| home.join(".local/state"))
+        .join("tagave")
+}
+
+/// `/run/user/<uid>`, the runtime folder systemd makes for this user, when
+/// it is there and this user's.
+fn user_run() -> Option<PathBuf> {
+    // SAFETY: no arguments, cannot fail
+    let me = unsafe { libc::geteuid() };
+    let folder = PathBuf::from(format!("/run/user/{me}"));
+    let meta = fs::symlink_metadata(&folder).ok()?;
+    (meta.is_dir() && meta.uid() == me).then_some(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_session_the_user_s_runtime_folder_is_found() {
+        let home = Path::new("/home/ada");
+        let session = Some(PathBuf::from("/run/user/1000"));
+        // a login session, and cron or ssh without one: the same socket
+        assert_eq!(
+            run_folder(session.clone(), None, home),
+            run_folder(None, session.clone(), home)
+        );
+        assert_eq!(
+            run_folder(None, session, home),
+            Path::new("/run/user/1000/tagave")
+        );
+        // no runtime folder at all
+        assert_eq!(
+            run_folder(None, None, home),
+            Path::new("/home/ada/.local/state/tagave")
+        );
     }
 }
