@@ -149,6 +149,16 @@ async fn a_stall_is_reported_and_the_track_goes_on_after_it() {
     crate::rig::until(|| ranges(&rig).len() > asked + 1).await;
     assert!(rig.now().await.starts_with("0 playing"));
     let mut states = rig.client().await;
+    // On a busy machine the decoder may not have caught up during that
+    // render, so audio that came is still to be heard: the track waits for
+    // the server only once it is. Play on, for a while at most.
+    for _ in 0..1000 {
+        if rig.ok("status", json!({})).await.get("waiting").is_some() {
+            break;
+        }
+        rig.render(50);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     waits(&rig, &mut states).await;
     rig.fake.world().audio_status = None;
     let heard = rig.hear(4800).await;
