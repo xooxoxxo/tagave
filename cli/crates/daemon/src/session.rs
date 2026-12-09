@@ -210,18 +210,7 @@ impl Accounts {
     /// tagave answered that this sign-in is over. Checked and ended under
     /// one lock: a late answer to an old sign-in never ends a new one.
     pub fn reject(&self, session: &Arc<Session>) {
-        let mut state = self.state();
-        if !state
-            .session
-            .as_ref()
-            .is_some_and(|s| Arc::ptr_eq(s, session))
-        {
-            return;
-        }
-        state.rejected = session.creds.token.clone();
-        state.session = None;
-        drop(state);
-        self.ended_now();
+        self.end_if(session, true);
     }
 
     /// Another server: its credentials are read at the next command.
@@ -241,10 +230,29 @@ impl Accounts {
             Some(server) => self.read(server).await,
             None => None,
         };
-        if !matches!(stored, Some(Ok(creds)) if creds == session.creds) && self.is_current(&session)
-        {
-            self.end();
+        if !matches!(stored, Some(Ok(creds)) if creds == session.creds) {
+            self.end_if(&session, false);
         }
+    }
+
+    /// Ends `session` if it is still the current one, checked and taken out
+    /// under one lock, so a new one is never ended in its place. `rejected`:
+    /// its token is not read again.
+    fn end_if(&self, session: &Arc<Session>, rejected: bool) {
+        let mut state = self.state();
+        if !state
+            .session
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, session))
+        {
+            return;
+        }
+        if rejected {
+            state.rejected = session.creds.token.clone();
+        }
+        state.session = None;
+        drop(state);
+        self.ended_now();
     }
 
     /// Returns the session there is.

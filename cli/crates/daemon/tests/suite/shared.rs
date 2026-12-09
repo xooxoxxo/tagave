@@ -449,3 +449,16 @@ async fn taking_out_the_current_track_saves_the_next_at_its_start() {
         (&json!(0), &json!(0))
     );
 }
+
+/// The empty queue was written, and only the delete after it failed: the
+/// queue is empty on the server, so the edit is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn emptying_the_queue_is_done_once_the_empty_queue_is_written() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    presence(&rig).delete_fails = true;
+    rig.ok("queue.remove", json!({ "indexes": [0, 1, 2] }))
+        .await;
+    assert_eq!(kept(&rig), format!("{DESK} []"));
+    assert_eq!(queue(&rig).await.0, "");
+}

@@ -360,8 +360,14 @@ impl Devices {
                 }
                 Some(Ok(Plan::Empty(again, write, change))) => {
                     edit = again;
+                    // once the empty queue is written the edit is done; the
+                    // delete only forgets it, and a failed one leaves an
+                    // empty queue at the revision written
                     match self.put(session, &write).await {
-                        Ok(_) => self.delete(session).await.map(|()| (change, 0, None)),
+                        Ok(revision) => match self.delete(session).await {
+                            Ok(()) => Ok((change, 0, None)),
+                            Err(_) => Ok((change, revision, None)),
+                        },
                         Err(err) => Err(err),
                     }
                 }
