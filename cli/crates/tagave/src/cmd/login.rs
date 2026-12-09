@@ -23,6 +23,14 @@ const UNCONFIRMED: &str =
 /// After a new sign-in, when the one it replaced may still work.
 const OLD_UNCONFIRMED: &str = "Earlier sign-in: server sign-out not confirmed: \
      Settings › Account & security › Trusted devices";
+/// A failed login put the sign-in from before back, but not in the file it
+/// was in: `tagave-api` saves to the keychain when there is one.
+const OLD_MOVED: &str = "Earlier sign-in: now in the keychain, not in \
+     ~/.config/tagave/credentials: if the player cannot read it, tagave quit, \
+     then tagave login";
+/// A failed login could not put the sign-in from before back.
+const OLD_LOST: &str = "Earlier sign-in: may be gone from this machine but still valid on \
+     the server: tagave logout, or Settings › Account & security › Trusted devices";
 /// Black on white, whatever the terminal's colours: not every camera reads a
 /// code in reverse.
 const PAPER: &str = "\x1b[38;5;16;48;5;231m";
@@ -61,6 +69,9 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     };
     // before the code, so that nobody approves a sign-in for nothing; and
     // again when it is stored
+    // a player that is there but cannot be reached is said now, not after
+    // the code was approved
+    Client::running()?;
     let note = servers::list().ok().and_then(|list| list.get(&server));
     unreachable_for_the_player(&stored, note)?;
     let access = match access_id {
@@ -190,7 +201,7 @@ fn unreachable_for_the_player(stored: &Creds, note: Option<Note>) -> Result<(), 
     if stored.token.is_none() || !in_file || !machine::has_keychain() {
         return Ok(());
     }
-    if !matches!(Client::running(), Ok(Some(_))) {
+    if Client::running()?.is_none() {
         // the daemon this starts has this keychain
         return Ok(());
     }
@@ -271,22 +282,40 @@ fn use_it(server: &Url) -> Result<(), Failure> {
 }
 
 /// Puts back the sign-in from before, unless another login stored its own
-/// meanwhile. It goes where this machine saves now; that is where it came
-/// from (see `unreachable_for_the_player`).
+/// meanwhile. It goes where this machine saves now: when that is not where
+/// it came from (no player answered the check, and the one started failed),
+/// the person is told, and the note says where it is.
 fn undo(server: &Url, creds: &Creds, before: &Creds, noted: Option<Note>) {
+    // the new sign-in is ended next, and this one may not be stored here
+    let lost = || out::note(OLD_LOST);
     let Ok(_held) = servers::hold_login() else {
-        return;
+        return lost();
     };
-    let ours = machine::load_creds(server).is_ok_and(|now| now.token == creds.token);
-    if !ours {
+    let Ok(now) = machine::load_creds(server) else {
+        return lost();
+    };
+    if now.token != creds.token {
+        // another login stored its own, and ended the one from before
         return;
     }
-    if before.token.is_some() {
-        if machine::save_creds(server, before).is_ok() {
+    if before.token.is_none() {
+        if machine::delete_creds(server).is_ok() {
             let _ = servers::change(|list| list.set(server, noted));
         }
-    } else if machine::delete_creds(server).is_ok() {
-        let _ = servers::change(|list| list.set(server, noted));
+        return;
+    }
+    let Ok(storage) = machine::save_creds(server, before) else {
+        return lost();
+    };
+    // where it is now, which `logout` reads
+    let note = match storage {
+        // this cleared the file's
+        Storage::Keychain => Note::KEYCHAIN,
+        Storage::File => Note::with(noted, storage),
+    };
+    let _ = servers::change(|list| list.set(server, Some(note)));
+    if storage == Storage::Keychain && noted.is_none_or(|noted| noted.file) {
+        out::note(OLD_MOVED);
     }
 }
 

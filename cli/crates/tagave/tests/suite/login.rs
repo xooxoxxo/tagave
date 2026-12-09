@@ -196,6 +196,70 @@ async fn a_login_that_could_take_the_player_s_sign_in_stops_first() {
     assert_eq!(home.run(&["now"]).await.code, 0);
 }
 
+/// No player answered, and the one the login starts fails. The sign-in
+/// from before was in the file; the keychain save took it from there, and
+/// it can only go back to the keychain: the note says so, and so does the
+/// login.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_put_back_elsewhere_is_said_and_noted() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let home = Home::new(Some(&server));
+    let origin = server.trim_end_matches('/');
+    std::fs::write(
+        home.paths().creds,
+        json!({ origin: { "token": "old.sig" } }).to_string(),
+    )
+    .unwrap();
+    // the player cannot start: its folder is a symlink
+    let folder = home.socket().parent().unwrap().to_owned();
+    let elsewhere = home.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(elsewhere, folder).unwrap();
+    let servers = home.paths().servers;
+    std::fs::write(&servers, format!("{origin} file\n")).unwrap();
+    let mut desk = command(home.path(), &["login"]);
+    desk.env("TAGAVE_TEST", "desk");
+    let run = finish(desk, "").await;
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(
+        run.err
+            .contains("Earlier sign-in: now in the keychain, not in ~/.config/tagave/credentials")
+            && run.err.contains("tagave quit, then tagave login"),
+        "{run:?}"
+    );
+    assert_eq!(fake.world().ended, [format!("Bearer {}", fake::TOKEN)]);
+    let keychain = home.paths().creds.with_extension("keychain");
+    let stored: Value = serde_json::from_slice(&std::fs::read(&keychain).unwrap()).unwrap();
+    assert_eq!(stored[origin]["token"], "old.sig");
+    assert!(!home.paths().creds.exists());
+    assert_eq!(
+        std::fs::read_to_string(&servers).unwrap(),
+        format!("{origin} keychain\n")
+    );
+}
+
+/// A player that cannot be reached for another reason than not running: said
+/// before the code is shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_that_cannot_be_reached_stops_the_login_first() {
+    let fake = Fake::default();
+    let server = fake.serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h".repeat(110));
+    let config = home.join(".config/tagave/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, format!("server = \"{server}\"\nname = \"Desk\"\n")).unwrap();
+    let run = finish(command(&home, &["login"]), "").await;
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(
+        run.err.contains("too long for the player's socket"),
+        "{run:?}"
+    );
+    assert!(fake.world().codes.is_empty(), "{run:?}");
+}
+
 /// A player that cannot read the keychain the new sign-in went to: the
 /// login is undone, the new sign-in ended, and the one from before goes
 /// back to the keychain it came from.
