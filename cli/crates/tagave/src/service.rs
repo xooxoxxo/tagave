@@ -13,8 +13,14 @@ const UNIT: &str = "tagave.service";
 const TRIES: u32 = 10;
 
 pub enum Manager {
-    Launchd { uid: u32 },
-    Systemd,
+    Launchd {
+        uid: u32,
+    },
+    /// `config`: `$XDG_CONFIG_HOME`, where systemd looks for user units;
+    /// `None` for `~/.config`.
+    Systemd {
+        config: Option<PathBuf>,
+    },
 }
 
 /// Runs a command; the error is what it said.
@@ -28,21 +34,27 @@ impl Manager {
             let uid = unsafe { libc::getuid() };
             Self::Launchd { uid }
         } else {
-            Self::Systemd
+            let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+            // systemd ignores a relative one
+            let config = config.filter(|config| config.is_absolute());
+            Self::Systemd { config }
         }
     }
 
     fn file(&self, home: &Path) -> PathBuf {
         match self {
             Self::Launchd { .. } => home.join(format!("Library/LaunchAgents/{LABEL}.plist")),
-            Self::Systemd => home.join(".config/systemd/user").join(UNIT),
+            Self::Systemd { config } => {
+                let config = config.clone().unwrap_or_else(|| home.join(".config"));
+                config.join("systemd/user").join(UNIT)
+            }
         }
     }
 
     pub fn text(&self, exe: &Path) -> String {
         match self {
             Self::Launchd { .. } => plist(exe),
-            Self::Systemd => unit(exe),
+            Self::Systemd { .. } => unit(exe),
         }
     }
 }
@@ -92,26 +104,36 @@ fn load(manager: &Manager, file: &Path, again: bool, run: &mut Run) -> Result<()
                 std::thread::sleep(Duration::from_millis(300));
             }
         }
-        Manager::Systemd => run(&["systemctl", "--user", "daemon-reload"])
+        Manager::Systemd { .. } => run(&["systemctl", "--user", "daemon-reload"])
             .and_then(|()| run(&["systemctl", "--user", "enable", "--now", UNIT])),
     }
 }
 
-/// Stops it too. Does nothing when it is not installed.
+/// Stops it too. Does nothing when it is not installed. When it does not
+/// stop, its file is kept, so that removing it can be tried again.
 pub fn remove(manager: &Manager, home: &Path, run: &mut Run) -> Result<(), String> {
     let file = manager.file(home);
     if !file.exists() {
         return Ok(());
     }
-    // fails when it was not loaded
-    let _ = match manager {
+    let stopped = match manager {
         Manager::Launchd { uid } => run(&["launchctl", "bootout", &format!("gui/{uid}/{LABEL}")]),
-        Manager::Systemd => run(&["systemctl", "--user", "disable", "--now", UNIT]),
+        Manager::Systemd { .. } => run(&["systemctl", "--user", "disable", "--now", UNIT]),
     };
+    if let Err(err) = stopped {
+        // it also fails when it was not loaded: fine, unless it still is
+        let loaded = match manager {
+            Manager::Launchd { uid } => run(&["launchctl", "print", &format!("gui/{uid}/{LABEL}")]),
+            Manager::Systemd { .. } => run(&["systemctl", "--user", "is-active", "--quiet", UNIT]),
+        };
+        if loaded.is_ok() {
+            return Err(err);
+        }
+    }
     fs::remove_file(&file).map_err(|err| format!("{}: {err}", file.display()))?;
     match manager {
         Manager::Launchd { .. } => Ok(()),
-        Manager::Systemd => run(&["systemctl", "--user", "daemon-reload"]),
+        Manager::Systemd { .. } => run(&["systemctl", "--user", "daemon-reload"]),
     }
 }
 

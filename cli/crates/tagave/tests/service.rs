@@ -62,7 +62,7 @@ fn installed_and_removed() {
             &["launchctl bootout gui/501/dev.tagave.daemon"][..],
         ),
         (
-            Manager::Systemd,
+            Manager::Systemd { config: None },
             ".config/systemd/user/tagave.service",
             &[
                 "systemctl --user daemon-reload",
@@ -99,12 +99,18 @@ fn a_failed_install_leaves_nothing() {
         Err("no bus".to_string())
     };
     let exe = Path::new("/bin/tagave");
-    let failed = install(&Manager::Systemd, home.path(), exe, &mut run);
+    let failed = install(
+        &Manager::Systemd { config: None },
+        home.path(),
+        exe,
+        &mut run,
+    );
     assert_eq!(failed, Err("no bus".into()));
     let file = home.path().join(".config/systemd/user/tagave.service");
     assert!(!file.exists());
     let off = "disable --now tagave.service";
-    assert_eq!(ran, ["daemon-reload", off, "daemon-reload"]);
+    let active = "is-active --quiet tagave.service";
+    assert_eq!(ran, ["daemon-reload", off, active, "daemon-reload"]);
 }
 
 #[test]
@@ -117,7 +123,7 @@ fn a_failed_reinstall_keeps_the_old_service() {
             "bootstrap",
         ),
         (
-            Manager::Systemd,
+            Manager::Systemd { config: None },
             ".config/systemd/user/tagave.service",
             "enable",
         ),
@@ -140,5 +146,64 @@ fn a_failed_reinstall_keeps_the_old_service() {
         assert_eq!(put("/new/tagave"), Err("no".into()));
         assert!(std::fs::read_to_string(&file).unwrap().contains("/old/"));
         assert_eq!(loaded, 2);
+    }
+}
+
+/// systemd looks in `$XDG_CONFIG_HOME/systemd/user`.
+#[test]
+fn the_unit_goes_where_systemd_looks() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("elsewhere");
+    let manager = Manager::Systemd {
+        config: Some(config.clone()),
+    };
+    let mut run = |_: &[&str]| Ok(());
+    install(&manager, home.path(), Path::new("/bin/tagave"), &mut run).unwrap();
+    let file = config.join("systemd/user/tagave.service");
+    assert!(file.exists());
+    assert!(!home.path().join(".config").exists());
+    remove(&manager, home.path(), &mut run).unwrap();
+    assert!(!file.exists());
+}
+
+/// A service that is still loaded keeps its file, so removal can be tried
+/// again; one that was not loaded is removed.
+#[test]
+fn a_service_that_does_not_stop_is_kept() {
+    let home = tempfile::tempdir().unwrap();
+    for (manager, file, stop, check) in [
+        (
+            Manager::Launchd { uid: 501 },
+            "Library/LaunchAgents/dev.tagave.daemon.plist",
+            "bootout",
+            "print",
+        ),
+        (
+            Manager::Systemd { config: None },
+            ".config/systemd/user/tagave.service",
+            "disable",
+            "is-active",
+        ),
+    ] {
+        let file = home.path().join(file);
+        let exe = Path::new("/bin/tagave");
+        install(&manager, home.path(), exe, &mut |_: &[&str]| Ok(())).unwrap();
+        // it does not stop, and is still there
+        let mut stuck = |words: &[&str]| match words.contains(&stop) {
+            true => Err("denied".to_string()),
+            false => Ok(()),
+        };
+        assert_eq!(
+            remove(&manager, home.path(), &mut stuck),
+            Err("denied".into())
+        );
+        assert!(file.exists(), "{check}");
+        // it was not loaded at all
+        let mut gone = |words: &[&str]| match words.contains(&stop) || words.contains(&check) {
+            true => Err("not loaded".to_string()),
+            false => Ok(()),
+        };
+        remove(&manager, home.path(), &mut gone).unwrap();
+        assert!(!file.exists(), "{check}");
     }
 }
