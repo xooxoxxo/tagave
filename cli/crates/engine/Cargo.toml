@@ -1,0 +1,17 @@
+[package]
+name = "tagave-engine"
+description = "tagave audio engine: decode, resample, stretch, output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+symphonia.workspace = true
+symphonia-adapter-libopus.workspace = true
+cpal.workspace = true
+signalsmith-stretch.workspace = true
+rtrb.workspace = true
+rubato.workspace = true

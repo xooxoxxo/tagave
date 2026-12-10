@@ -1,0 +1,31 @@
+[package]
+name = "tagave-daemon"
+description = "tagave background player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tagave-engine.workspace = true
+tagave-api.workspace = true
+tagave-proto.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# the config file, comments kept
+toml_edit.workspace = true
+# ids and shuffling
+getrandom.workspace = true
+# names without their accents
+icu_normalizer.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+axum.workspace = true
+futures-util.workspace = true
+tempfile.workspace = true

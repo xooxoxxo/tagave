@@ -1,0 +1,4 @@
+[toolchain]
+# An exact release, at least 5 days old when chosen (1.100.1, 2026-11-27).
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

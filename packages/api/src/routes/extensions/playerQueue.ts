@@ -141,6 +141,28 @@ export async function createPlayerQueueRoutes(fastify: FastifyInstance) {
     return { updatedAt: saved.updatedAt, revision: saved.revision };
   });
 
+  // A separate route makes older servers reject a conditional clear safely.
+  fastify.delete('/me/player/queue/at/:revision/:device', permission('player.use'), async (request: FastifyRequest) => {
+    const user = requirePlayer(request);
+    const { revision, device } = request.params as { revision: string; device: string };
+    if (!/^\d+$/.test(revision) || !Number.isSafeInteger(Number(revision))) {
+      throw new ApiError(400, 'Bad Request', 'Invalid queue revision');
+    }
+    const sql = getSql();
+    if (Number(revision) === 0) {
+      const [existing] = await sql`select 1 from player_queue_state where user_id = ${user.id}`;
+      if (!existing) return { ok: true };
+    } else {
+      const [deleted] = await sql`delete from player_queue_state where user_id = ${user.id}
+          and revision = ${Number(revision)} and device_id = ${device} returning user_id`;
+      if (deleted) {
+        await playerPresence().publish({ t: 'queue', userId: user.id, queue: { deviceId: null, revision: 0, mode: 'clear' } });
+        return { ok: true };
+      }
+    }
+    throw new ApiError(409, 'Conflict', 'The queue changed on another device.');
+  });
+
   fastify.delete('/me/player/queue', permission('player.use'), async (request: FastifyRequest) => {
     const user = requirePlayer(request);
     await getSql()`delete from player_queue_state where user_id = ${user.id}`;

@@ -169,6 +169,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('the play queue per person', () 
     expect((await get(ben, '/api/v1/me/player/queue')).json().items).toHaveLength(1);
   });
 
+  it('clears only the revision and device the terminal saw', async () => {
+    const clear = (revision: number, device: string) => app.inject({ method: 'DELETE', url: `/api/v1/me/player/queue/at/${revision}/${device}`, headers: as(anna) });
+    const device = 'desk-terminal';
+    const written = await put(anna, { items: [{ id: t.a1, origin: 'context' }], context: null, index: 0, positionMs: 0, deviceId: device, mode: 'play' });
+    const revision = written.json().revision;
+    expect((await clear(0, device)).statusCode).toBe(409);
+    expect((await clear(revision + 1, device)).statusCode).toBe(409);
+    expect((await clear(revision, 'some-other-device')).statusCode).toBe(409);
+    expect((await get(anna, '/api/v1/me/player/queue')).json().items).toHaveLength(1);
+    expect((await clear(revision, device)).statusCode).toBe(200);
+    expect((await clear(0, device)).statusCode).toBe(200);
+  });
+
   it('history: the person’s own plays, newest first', async () => {
     const play = (user: string, trackId: string, title: string, minutesAgo: number) => sql`
       insert into player_plays (user_id, library_id, dedupe_key, source, local_track_id, local_album_id, title, artist, album, duration_ms, played_ms, started_at, heard, scrobbles)

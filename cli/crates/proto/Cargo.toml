@@ -1,0 +1,22 @@
+[package]
+name = "tagave-proto"
+description = "tagave daemon socket protocol (JSON lines)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars = { workspace = true, optional = true }
+
+[features]
+# `schema()`, which schema.json is generated from. Off in release builds.
+schema = ["dep:schemars"]
+
+[dev-dependencies]
+# Turns `schema` on for this crate's own tests.
+tagave-proto = { workspace = true, features = ["schema"] }

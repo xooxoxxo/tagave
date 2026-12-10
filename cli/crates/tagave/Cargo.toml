@@ -1,0 +1,46 @@
+[package]
+name = "tagave"
+description = "tagave command line player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/xooxoxxo/tagave"
+publish.workspace = true
+
+# Released by dist (../../dist-workspace.toml), though not on crates.io.
+[package.metadata.dist]
+dist = true
+
+[dependencies]
+tagave-api.workspace = true
+tagave-proto.workspace = true
+tagave-daemon.workspace = true
+clap.workspace = true
+# the now-playing screen
+ratatui.workspace = true
+crossterm.workspace = true
+signal-hook.workspace = true
+jpeg-decoder.workspace = true
+base64.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# is there a keychain
+keyring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# columns in the pick list
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+# the sign-in address for a phone
+qrcode.workspace = true
+# a session of its own for the daemon; a pseudo-terminal in tests
+libc.workspace = true
+
+[dev-dependencies]
+# the daemon's rig and fake server
+tagave-engine.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }

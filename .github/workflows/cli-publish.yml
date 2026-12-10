@@ -1,0 +1,90 @@
+name: CLI publish
+run-name: Publish ${{ inputs.tag }}, sha256.sum ${{ inputs.sums }}
+
+# Publishes the draft release that cli-release.yml made, without building
+# anything, and puts its formula into the Homebrew tap. Started by hand from
+# main, with the exact tag and the checksum of the tested build typed in.
+#
+# The release is published as a pre-release: GitHub then never shows it as the
+# repository's latest release, which install-tagave.sh reads for the server.
+#
+# If the tap step fails, run it again with the same tag and checksum.
+#
+# HOMEBREW_TAP_TOKEN exists only in the environment cli-publish, which waits for
+# the owner's approval and allows main only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to publish, for example cli-v0.1.0
+        required: true
+        type: string
+      sums:
+        description: The checksum in the summary of the CLI release run that was tested
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Tag, commit and checksum in the summary, before the approval.
+  preview:
+    if: github.repository == 'xooxoxxo/tagave' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Preview
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SUMS: ${{ inputs.sums }}
+        run: node scripts/cli/release.mjs preview "$TAG" "$SUMS" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: preview
+    if: github.repository == 'xooxoxxo/tagave' && github.ref == 'refs/heads/main'
+    name: Publish ${{ inputs.tag }}
+    environment: cli-publish
+    # Shared with the draft job of cli-release.yml.
+    concurrency:
+      group: cli-release
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: read
+    env:
+      TAG: ${{ inputs.tag }}
+      SUMS: ${{ inputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Before anything is public. A pre-release does not use the tap.
+      - name: Homebrew tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: node scripts/cli/release.mjs tap-check "$TAG"
+
+      - name: Check and publish the draft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/cli/release.mjs publish "$TAG" "$SUMS" release
+
+      - name: Update the tap
+        env:
+          # To check the attestations again.
+          GITHUB_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: node scripts/cli/release.mjs tap "$TAG" release
