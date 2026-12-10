@@ -124,6 +124,26 @@ describe('page shells', () => {
     expect(read('./AccountFooter.module.css')).toMatch(/margin-top:\s*auto/);
   });
 
+  it('Search has its own row on desktop, level with the brand row, and the page starts under it', () => {
+    const wrap = rule(read('./FloatingSearchTrigger.module.css'), '.wrap');
+    const pill = rule(read('./FloatingSearchTrigger.module.css'), '.pill');
+    const nav = rule(read('./Layout.module.css'), '.nav');
+    // the brand row: 20px nav padding + the 28px BrandMark; the pill's centre on its centre
+    expect(nav).toMatch(/padding:\s*20px /);
+    expect(px(wrap, 'top') + px(pill, 'height') / 2).toBe(20 + 28 / 2);
+    expect(source('./Layout.tsx')).toMatch(/data-search-row=\{showFloating/);
+    // a notice in <main> would sit in the pill's row: they go above it
+    const tsx = source('./Layout.tsx');
+    expect(tsx.indexOf('<MusicFolderNotice />')).toBeLessThan(tsx.indexOf('<main '));
+    expect(tsx.indexOf('<DiskSpaceNotice />')).toBeLessThan(tsx.indexOf('<main '));
+    const css = read('./Layout.module.css');
+    expect(css).toMatch(/@media \(min-width: 901px\) \{\s*\.main\[data-search-row\] > \.page:is\(:not\(:has\(\[data-album-flow\], \[data-artist-flow\]\)\), :has\(\[data-inspector\]\)\) \{\s*padding-top: max\(0px, calc\(67px - var\(--page-top\)\)\);/);
+    expect(px(wrap, 'top') + px(pill, 'height')).toBeLessThan(67);
+    // the flows that skip the row clear it with their own top padding
+    expect(px(rule(read('../../features/albums/detail/AlbumDetailPage.module.css'), '.hero'), 'padding')).toBeGreaterThanOrEqual(67);
+    expect(px(rule(read('../../features/artists/ArtistPage.module.css'), '.band'), 'padding')).toBeGreaterThanOrEqual(67);
+  });
+
   it('the theme switch is not in the sidebar', () => {
     const tsx = source('./Layout.tsx');
     expect(tsx).not.toMatch(/ThemeSwitch/);

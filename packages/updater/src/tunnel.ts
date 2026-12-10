@@ -70,8 +70,9 @@ import * as nodeFs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { TunnelRun } from '@tagave/shared/tunnel';
 import { envGet, envSet, readText, writeFileAtomic } from './envFile.js';
-import { digestFor, pinnedRef, type VerifiedRelease } from './release.js';
+import { ReleaseRefused, digestFor, pinnedRef, type VerifiedRelease } from './release.js';
 import { pullVerified } from './modules.js';
+import type { CommandResult } from './runner.js';
 import { mkdirKeepingOwner } from './safe-write.js';
 import { CHECK_LABEL, CLOUDFLARED_UID, TOKEN_BAK, TOKEN_FILE, TOKEN_NEW, TunnelRunBase, KEPT_NOT_USED, KEPT_NEW_TOKEN, andThen, checkLeft, checkName, hasProfile, projectOf, tail, writePrivate, type TunnelBaseDeps } from './tunnelBase.js';
 import { TUNNEL_ADDRESS_RE, TUNNEL_ID_RE, TUNNEL_TOKEN_RE, TUNNEL_URL, isOtherTunnel, tunnelConnectEnv, tunnelIdOf, tunnelOnEnv, tunnelTokenFrom, withTunnelUser } from './tunnelEnv.js';
@@ -128,6 +129,9 @@ export const TUNNEL_ID_SCRIPT =
 
 /** How long a running cloudflared may take to say its tunnel: one that restarts answers a moment later. */
 const TUNNEL_ID_WAIT_MS = 10_000;
+
+/** What cloudflared logs when Cloudflare answers and refuses the token: a deleted tunnel, or a rotated or wrong token. */
+const TOKEN_REFUSED = /Unauthorized|Failed to get tunnel|Invalid tunnel secret/;
 
 /** The reason for a proof probe's exit code; `otherwise` when the address did not answer at all. */
 export function proofFailure(url: string, code: number, otherwise: string): string {
@@ -235,7 +239,14 @@ export class TunnelOperation extends TunnelRunBase {
     }
     await this.refuseOtherTunnel((await this.servicesUp()).includes('tunnel'));
 
-    await pullVerified(this.deps.docker, this.deps.release.manifest, 'tunnel', this.deps.platform, (l, m) => this.log(l, m), this.deps.config.commandTimeoutMs);
+    try {
+      await pullVerified(this.deps.docker, this.deps.release.manifest, 'tunnel', this.deps.platform, (l, m) => this.log(l, m), this.deps.config.commandTimeoutMs);
+    } catch (err) {
+      // a release that does not pin or hold the image says so in a short sentence; Docker's own words go to the log
+      if (err instanceof ReleaseRefused) throw err;
+      this.log('warn', (err as Error).message);
+      this.fail('docker could not download cloudflared. The log says why');
+    }
     // Last, right before the first change: what a restart in the middle puts back.
     await this.takeSnapshot(env, { tunnelUser: this.tunnelUser() });
     // The pull can take minutes: what runs now counts.
@@ -286,7 +297,7 @@ export class TunnelOperation extends TunnelRunBase {
     const want = digestFor(manifest, 'tunnel', this.deps.platform);
     const pin = img.env;
     const res = await this.compose(['config', '--format', 'json'], { quiet: true, timeoutMs: 60_000, ...(pin ? { env: { [pin]: want } } : {}) });
-    if (res.code !== 0) this.fail(`docker compose cannot read the configuration: ${tail(res.stderr)}`);
+    if (res.code !== 0) this.failRun('docker compose cannot read the configuration', res, true);
     type Service = { image?: string; networks?: Record<string, unknown> | null };
     type Config = { services?: Record<string, Service>; networks?: Record<string, { name?: string } | null> } | null;
     let config: Config;
@@ -342,6 +353,18 @@ export class TunnelOperation extends TunnelRunBase {
     if (!this.rootless) await this.chown(this.newPath, CLOUDFLARED_UID, CLOUDFLARED_UID);
   }
 
+  /** A connector that did not connect: one short reason, and the end of cloudflared's log in the run's log. */
+  private failConnect(logs: CommandResult, token: string, stopped: boolean, fix: string | null): never {
+    const text = `${logs.stdout}\n${logs.stderr}`.trim();
+    // Docker's own error when the log could not be read says nothing about the token
+    const read = logs.code === 0;
+    if (!read) this.log('warn', `could not read cloudflared's log: ${this.scrub(tail(text))}`);
+    else for (const line of this.scrub(text).split('\n').slice(-20)) if (line.trim()) this.log('warn', `cloudflared: ${line.trim()}`);
+    if (read && TOKEN_REFUSED.test(text)) this.fail(`Cloudflare did not accept ${token}. ${fix ?? 'Copy it again from Cloudflare'}`);
+    const why = stopped ? 'cloudflared stopped. The log says why' : 'a wrong token, or outbound connections blocked';
+    this.fail(`${token} did not connect to Cloudflare: ${why}${fix ? `. ${fix}` : ''}`);
+  }
+
   /**
    * A second connector on the .new file, next to the one serving now: the
    * pinned image, the tunnel's user, the file mounted read-only. Not --rm,
@@ -366,7 +389,7 @@ export class TunnelOperation extends TunnelRunBase {
       'tunnel', '--no-autoupdate', '--metrics', '0.0.0.0:2000', 'run', '--token-file', '/run/secrets/tunnel-token',
     ]);
     // No 'token:' before the error: redact() would read the error as the token's value.
-    if (res.code !== 0) this.fail(`docker could not start a connector on the ${which} token (${tail(res.stderr, 3)})`);
+    if (res.code !== 0) this.failRun(`docker could not start a connector on the ${which} token`, res, false);
     let stopped = false;
     const issue = await this.waitFor(async () => {
       const notReady = await this.probe(`http://${name}:2000/ready`);
@@ -378,9 +401,7 @@ export class TunnelOperation extends TunnelRunBase {
     }, this.deps.config.readyTimeoutMs);
     if (issue || stopped) {
       const logs = await this.docker(['logs', '--tail', '20', name], { quiet: true, timeoutMs: 30_000 });
-      const text = this.scrub(tail(`${logs.stdout}\n${logs.stderr}`, 20));
-      const why = stopped ? 'the check connector stopped' : 'a wrong token, or outbound connections blocked';
-      this.fail(`the ${which} token did not connect to Cloudflare: ${why}${this.token === null ? '. Use Replace token' : ''}${text ? `. Its log: ${text}` : ''}`);
+      this.failConnect(logs, `the ${which} token`, stopped, this.token === null ? 'Copy a new token from Cloudflare' : null);
     }
     this.log('info', `the ${which} token connects to Cloudflare`);
   }
@@ -458,12 +479,11 @@ export class TunnelOperation extends TunnelRunBase {
     await this.note('replacing');
     this.tunnelStarted = true;
     const up = await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel']);
-    if (up.code !== 0) this.fail(`docker compose could not start cloudflared: ${tail(up.stderr, 3)}`);
+    if (up.code !== 0) this.failRun('docker compose could not start cloudflared', up, false);
     const issue = await this.waitFor(() => this.probe(`${TUNNEL_URL}/ready`), this.deps.config.readyTimeoutMs);
     if (issue) {
       const logs = await this.compose(['logs', '--no-color', '--tail', '20', 'tunnel'], { quiet: true, timeoutMs: 30_000 });
-      const text = this.scrub(tail(`${logs.stdout}\n${logs.stderr}`, 20));
-      this.fail(`cloudflared did not connect to Cloudflare: a wrong token, or outbound connections blocked${text ? `. Its log: ${text}` : ''}`);
+      this.failConnect(logs, `the ${this.token === null ? 'saved' : 'new'} token`, false, this.token === null ? 'Copy a new token from Cloudflare' : null);
     }
     this.tunnelReady = true;
     this.log('info', 'cloudflared is connected to Cloudflare');
@@ -582,7 +602,7 @@ export class TunnelOperation extends TunnelRunBase {
         const res = recreate
           ? await this.compose(['up', '-d', '--no-deps', '--force-recreate', 'tunnel'])
           : await this.compose(['rm', '--stop', '--force', 'tunnel']);
-        if (res.code !== 0) throw new Error(`docker compose could not ${recreate ? `recreate cloudflared on the ${keptNew ? 'new' : 'old'} token` : 'remove cloudflared'} (${tail(res.stderr, 3)})`);
+        if (res.code !== 0) throw new Error(`docker compose could not ${recreate ? `recreate cloudflared on the ${keptNew ? 'new' : 'old'} token` : 'remove cloudflared'}`);
       }
       await this.restartAppAgain();
       // Never together with a kept new token: the swap comes only once the check connector is gone.

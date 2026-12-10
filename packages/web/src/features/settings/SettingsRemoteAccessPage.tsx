@@ -203,7 +203,7 @@ export function CloudflareGuide({ address }: { address: string }) {
           <span className={styles.num} aria-hidden="true">2</span>
           <div className={styles.stepBody}>
             <p className={styles.stepTitle}>Add the route</p>
-            <p className={styles.stepText}>Routes › Add route › Published application.</p>
+            <p className={styles.stepText}>Back in Networking › Tunnels, click the tunnel's name, then its Routes tab › Add route › Published application. Not Networking › Routes.</p>
             <dl className={styles.route}>
               {host && <><dt>Subdomain + Domain</dt><dd className={styles.mono}>{host}</dd></>}
               <dt>Path</dt><dd className={styles.quiet}>empty</dd>

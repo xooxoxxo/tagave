@@ -1,8 +1,8 @@
 /**
  * Optional whisper-faint top-center floating Search trigger on desktop views
  * (Browse, Detail, Care). Never enclosed in a horizontal top bar; hidden when
- * `showSearchBar === false` or on Settings / Your settings routes so it never
- * clashes with Settings search.
+ * `showSearchBar === false`, on Settings / Your settings routes so it never
+ * clashes with Settings search, and in the setup, where it covers the title.
  */
 import { forwardRef } from 'react';
 import { isMacPlatform } from './navModel';
@@ -12,6 +12,7 @@ import styles from './FloatingSearchTrigger.module.css';
 export function shouldShowFloatingSearch(pathname: string, showSearchBar: boolean): boolean {
   if (!showSearchBar) return false;
   if (pathname === '/settings' || pathname.startsWith('/settings/')) return false;
+  if (pathname === '/onboarding' || pathname.startsWith('/onboarding/')) return false;
   if (pathname === '/you' || pathname.startsWith('/you/')) return false;
   return true;
 }

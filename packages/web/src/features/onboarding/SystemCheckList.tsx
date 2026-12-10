@@ -25,9 +25,13 @@ const TITLES: Record<string, string> = {
   appSecret: 'App secret',
 };
 
-/** "Run `df -h`" with the command as code, without the backticks. */
+/** "Run `df -h`" with the command as code, without the backticks; a trailing tagave.app/docs address as a How to link. */
 function withCode(text: string): ReactNode[] {
-  return text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+  const docs = / (https:\/\/tagave\.app\/docs\/\S+)$/.exec(text);
+  const body = docs ? text.slice(0, docs.index) : text;
+  const parts: ReactNode[] = body.split(/`([^`]+)`/).map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+  if (docs) parts.push(' ', <a key="docs" href={docs[1]} target="_blank" rel="noreferrer">How to</a>);
+  return parts;
 }
 
 /**

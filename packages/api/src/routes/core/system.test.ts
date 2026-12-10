@@ -209,7 +209,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('first-run and system check rout
     expect(body.disk).toBe(check.status === 'pass' ? 'ok' : check.status === 'warn' ? 'warn' : 'error');
     const noHostDetails = (c: Record<string, unknown>) => {
       expect(Object.keys(c).sort()).toEqual(['detail', 'id', 'remediation', 'status', 'title']);
-      for (const v of Object.values(c)) if (typeof v === 'string') expect(v, String(c.id)).not.toContain('/');
+      // a trailing link to the public docs is not a host detail; nothing else may hold a '/'
+      const withoutDocsLink = (v: string) => v.replace(/ https:\/\/tagave\.app\/docs\/[\w-]+\/(#[\w-]+)?$/, '');
+      for (const v of Object.values(c)) if (typeof v === 'string') expect(withoutDocsLink(v), String(c.id)).not.toContain('/');
       expect(JSON.stringify(c)).not.toMatch(/Bytes|unmeasured|filesystems/);
     };
     noHostDetails(check);

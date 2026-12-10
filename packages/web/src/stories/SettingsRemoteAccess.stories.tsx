@@ -50,6 +50,20 @@ export const TokenRefused: Story = { args: { ...typed, errors: { token: 'Paste t
 export const GuardRefused: Story = { args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
 export const GuardRefusedPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { ...typed, refusal: 'Add a password first: Your passkeys only work at 192.168.1.10.' } };
 
+/** Cloudflare refused the token: one sentence, and cloudflared's own lines in the folded Log. */
+const CLOUDFLARED_LINES = [
+  '2026-12-09T10:00:31Z INF Starting tunnel',
+  '2026-12-09T10:00:32Z ERR Failed to get tunnel error="Unauthorized"',
+  '2026-12-09T10:00:32Z ERR Register tunnel error from server side error="Unauthorized"',
+];
+function notAccepted(reason: string, lines: readonly string[]) {
+  const run = tunnelRun('enable', 'connect', 'failed', reason);
+  return { ...run, log: [...run.log, ...lines.map((line) => ({ at: run.finishedAt!, level: 'warn' as const, message: `cloudflared: ${line}` }))] };
+}
+const NOT_ACCEPTED = notAccepted('Cloudflare did not accept the new token. Copy it again from Cloudflare. Nothing was changed.', CLOUDFLARED_LINES);
+export const TokenNotAccepted: Story = { args: { view: { ...OFF_VIEW, run: NOT_ACCEPTED } } };
+export const TokenNotAcceptedPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { view: { ...OFF_VIEW, run: NOT_ACCEPTED } } };
+
 /** Turning on, at Check the address answers. */
 export const Running: Story = { args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };
 export const RunningPhone: Story = { tags: ['phone'], globals: { viewport: { value: 'phone' } }, args: { view: { ...OFF_VIEW, run: tunnelRun('enable', 'reach') } } };

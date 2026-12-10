@@ -131,6 +131,23 @@ docker compose -f docker-compose.prod.yml exec app node packages/doctor/dist/cli
 
 Add `--expect-workers 0` while no worker runs yet. Or on a worker host: `pnpm doctor`.
 
+### When a check fails
+
+Settings › Status, the setup and `tagave-doctor` give a one-line fix for each failed check. For **Database schema** and **Backups before updates**, see [What happens when you update](#what-happens-when-you-update).
+
+#### No worker is running
+
+- **Installer:** run `docker compose up -d` in the install folder (`~/tagave` unless you chose another). `docker compose logs worker-files` says why a worker stopped. On a split install, do this on the computer with the music.
+- **Source checkout:** `docker compose -f docker-compose.prod.yml --profile workers up -d`.
+- **Outside Docker:** `node packages/worker/dist/index.js` with `DATABASE_URL` set.
+- A worker on another computer must reach the same database.
+- A worker older than the database stops. Its log says which version it needs.
+- When no worker takes some kind of work, start the missing one (`worker-files` reads music folders, `worker-identify` identifies albums), or remove `TAGAVE_QUEUES` from a worker.
+
+#### Music folders
+
+The worker checks a folder on its own computer. Mount the drive or share there (in Docker, bind-mount it into the worker at the same path), give the worker's user read access, then press **Re-check** under Settings › Music folders.
+
 ## A music share that goes offline
 
 When the NAS behind your music folder is off or unplugged, tagave keeps running. The app, browsing, search, edits, plans and everything else that does not need the files work as before; covers come from the cache. Albums on that folder say **Files offline**, and the owner sees **Music folder offline since** and the time. Nothing is marked missing while the share is away.

@@ -170,7 +170,7 @@ export class TunnelOffOperation extends TunnelRunBase {
     }
 
     const svc = await this.compose(['config', '--services'], { quiet: true, timeoutMs: 60_000 });
-    if (svc.code !== 0) this.fail(`docker compose cannot read the configuration: ${tail(svc.stderr)}`);
+    if (svc.code !== 0) this.failRun('docker compose cannot read the configuration', svc, true);
     this.tunnelService = svc.stdout.split('\n').map((s) => s.trim()).includes('tunnel');
 
     await this.maskSavedToken();
@@ -192,7 +192,7 @@ export class TunnelOffOperation extends TunnelRunBase {
   /** Ids of the containers with every one of `labels`. */
   private async containers(...labels: string[]): Promise<string[]> {
     const res = await this.docker(['ps', '-a', '-q', ...labels.flatMap((l) => ['--filter', `label=${l}`])], { quiet: true, timeoutMs: 30_000 });
-    if (res.code !== 0) this.fail(`could not list the cloudflared containers: ${tail(res.stderr, 3)}`);
+    if (res.code !== 0) this.failRun('could not list the cloudflared containers', res, true);
     return res.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
   }
 
@@ -255,7 +255,7 @@ export class TunnelOffOperation extends TunnelRunBase {
     let ids = await this.containers(label);
     if (!ids.length) return;
     const rm = await this.docker(['rm', '--force', ...ids]);
-    if (rm.code !== 0) this.fail(`docker could not remove the check connector ${checkName(project)} (${tail(rm.stderr, 3)}); remove it with: docker rm --force ${ids.join(' ')}`);
+    if (rm.code !== 0) this.fail(`docker could not remove the check connector ${checkName(project)}; remove it with: docker rm --force ${ids.join(' ')}`);
     ids = await this.containers(label);
     if (ids.length) this.fail(`the check connector ${checkName(project)} is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
     this.log('info', 'removed a check connector an earlier run left');
@@ -272,13 +272,13 @@ export class TunnelOffOperation extends TunnelRunBase {
     if (this.tunnelService) {
       this.tunnelStopped = true;
       const rm = await this.compose(['rm', '--stop', '--force', 'tunnel']);
-      if (rm.code !== 0) this.fail(`docker compose could not stop and remove cloudflared: ${tail(rm.stderr, 3)}`);
+      if (rm.code !== 0) this.failRun('docker compose could not stop and remove cloudflared', rm, false);
       ids = await this.tunnelContainers();
     }
     if (ids.length) {
       // one the compose files no longer declare (or compose left behind)
       const rm = await this.docker(['rm', '--force', ...ids]);
-      if (rm.code !== 0) this.fail(`docker could not remove cloudflared: ${tail(rm.stderr, 3)}`);
+      if (rm.code !== 0) this.failRun('docker could not remove cloudflared', rm, false);
       ids = await this.tunnelContainers();
     }
     if (ids.length) this.fail(`cloudflared is still there after removing it; remove it with: docker rm --force ${ids.join(' ')}`);
@@ -311,7 +311,7 @@ export class TunnelOffOperation extends TunnelRunBase {
       const up = await this.compose(['up', '-d', '--no-deps', 'tunnel']);
       reason = up.code === 0
         ? `${at}; ${what}. cloudflared was started again; .env still has the tunnel profile. ${WAY_OUT}`
-        : `${at}; ${what}. cloudflared could not be started again either (${tail(up.stderr, 3)}). ${WAY_OUT}`;
+        : `${at}; ${what}. cloudflared could not be started again either. ${WAY_OUT}`;
     } else {
       reason = `${at}; ${what}. ${WAY_OUT}`;
     }

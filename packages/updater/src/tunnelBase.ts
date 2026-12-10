@@ -301,6 +301,12 @@ export abstract class TunnelRunBase {
     void this.persist();
   }
 
+  /** Fails with a short reason; the output of a quiet command goes to the log, where a loud one already is. */
+  protected failRun(message: string, res: CommandResult, quiet: boolean): never {
+    if (quiet) this.log('warn', `exit ${res.code}: ${tail(res.stderr || res.stdout)}`);
+    this.fail(`${message}. The log says why`);
+  }
+
   protected fail(message: string): never {
     throw new StepFailed(message);
   }
@@ -338,7 +344,7 @@ export abstract class TunnelRunBase {
   /** The services whose containers run (not the profiles: a player the owner stopped stays stopped). */
   protected async servicesUp(statuses = ['running', 'restarting']): Promise<string[]> {
     const ps = await this.docker(['compose', 'ps', '--services', ...statuses.flatMap((s) => ['--status', s])], { quiet: true, timeoutMs: 30_000 });
-    if (ps.code !== 0) this.fail(`could not read what runs: ${tail(ps.stderr, 3)}`);
+    if (ps.code !== 0) this.failRun('could not read what runs', ps, true);
     return ps.stdout.split('\n').map((s) => s.trim());
   }
 
@@ -436,7 +442,8 @@ export abstract class TunnelRunBase {
     const res = await this.docker(['container', 'inspect', '--format', `{{index .Config.Labels "${CHECK_LABEL}"}}`, name], { quiet: true, timeoutMs: 30_000 });
     if (res.code === 0) return res.stdout.trim() === project ? 'ours' : 'other';
     if (/no such container/i.test(res.stderr)) return null;
-    throw new StepFailed(`could not check for a container named ${name}: ${tail(res.stderr, 3)}`);
+    this.log('warn', `exit ${res.code}: ${tail(res.stderr || res.stdout)}`);
+    throw new StepFailed(`could not check for a container named ${name}. The log says why`);
   }
 
   /** The check connector gone, when it is this install's: null once Docker says so, else why it may still run. Never throws. */
@@ -492,7 +499,8 @@ export abstract class TunnelRunBase {
     const services = this.appServices(this.snapshot!);
     this.appRestarted = services;
     const up = await this.docker(['compose', 'up', '-d', ...services]);
-    if (up.code !== 0) throw new StepFailed(`docker compose could not restart ${services.join(', ')}: ${tail(up.stderr, 3)}`);
+    // docker() logs the output of a command that failed
+    if (up.code !== 0) throw new StepFailed(`docker compose could not restart ${services.join(', ')}. The log says why`);
     const issue = await this.waitFor(() => this.appHealthy(), this.base.config.healthTimeoutMs);
     if (issue) throw new StepFailed(`the app did not answer healthy after the restart: ${issue}`);
   }
@@ -501,7 +509,7 @@ export abstract class TunnelRunBase {
   protected async restartAppAgain(): Promise<void> {
     if (!this.appRestarted.length) return;
     const up = await this.docker(['compose', 'up', '-d', ...this.appRestarted]);
-    if (up.code !== 0) throw new Error(`docker compose could not restart ${this.appRestarted.join(', ')}: ${tail(up.stderr, 3)}`);
+    if (up.code !== 0) throw new Error(`docker compose could not restart ${this.appRestarted.join(', ')}`);
     const issue = await this.waitFor(() => this.appHealthy(), this.base.config.healthTimeoutMs);
     if (issue) throw new Error(`the app did not answer healthy: ${issue}`);
   }

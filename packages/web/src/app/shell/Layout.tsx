@@ -394,9 +394,12 @@ export function Layout() {
       <div className={styles.contentArea}>
         {/* the owner only: quiet toast on warn (24h snooze), dismissible danger bar above <main> on error (>=95%) */}
         <DiskSpaceNotice />
+        {/* the owner only, while a music folder's latest scan was aborted (unmounted share);
+            above <main> so the Search row never covers it */}
+        <MusicFolderNotice />
         {/* the app is down and the pocket index answers: its line instead of the down screen */}
         <PocketDownLine />
-        <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main}>
+        <main id="main-content" ref={attachMain} tabIndex={-1} className={styles.main} data-search-row={showFloating ? '' : undefined}>
           {showFloating && (
             <FloatingSearchTrigger
               ref={floatingSearchButton}
@@ -415,8 +418,6 @@ export function Layout() {
           )}
           <PageBackContext.Provider value={renderInlineBack}>
             <PageBackActionContext.Provider value={backAct}>
-              {/* the owner only, while a music folder's latest scan was aborted (unmounted share) */}
-              <MusicFolderNotice />
               <div className={styles.page}><Outlet /></div>
             </PageBackActionContext.Provider>
           </PageBackContext.Provider>

@@ -41,7 +41,7 @@ describe('the tunnel is off', () => {
     expect(html).toContain(HOME);
     for (const step of ['Create the tunnel', 'Add the route', 'Paste the token and address']) expect(html).toContain(step);
     expect(html).toContain('Networking › Tunnels › Create a tunnel');
-    expect(html).toContain('Routes › Add route › Published application');
+    expect(html).toContain('Back in Networking › Tunnels, click the tunnel&#x27;s name, then its Routes tab › Add route › Published application. Not Networking › Routes.');
     expect(html).toMatch(/http:\/\/app:3000<\/code>.*?>Copy</);
     expect(html).toContain('In Cloudflare');
     expect(html).toContain('In tagave');
