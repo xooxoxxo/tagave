@@ -2,7 +2,32 @@
 
 Every release of tagave, newest first. Assembled from [`release-notes/`](release-notes/) by `node scripts/release-notes.mjs --changelog`; edit the notes there, not here.
 
-## [v0.43.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.43.0)
+## [v0.44.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.44.0)
+
+**Minor release (0.43 → 0.44).** Set up remote access from tagave Settings, listen from a compatible phone app, and sign in to your library from the new terminal player.
+
+### Before you update
+
+- This update adds migration 0107 for terminal sessions. The updater takes a backup before applying it. To return to 0.43 after a successful update, restore the pre-update backup. [Going back](https://github.com/xooxoxxo/tagave/blob/v0.44.0/docs/operations.md)
+- Remote access is optional. To turn it on, you need a Cloudflare tunnel token and a public hostname routed to the tagave service. Keep your local address handy when changing the hostname or turning off the tunnel. [Remote access guide](https://github.com/xooxoxxo/tagave/blob/v0.44.0/docs/remote-access.md)
+
+### New
+
+- **Remote access in Settings.** The owner can set up a Cloudflare Tunnel, check the address, replace its token, and turn it off. tagave verifies the new route before switching and asks you to sign in at the return address before it stops a working tunnel. [Tunnel settings](https://github.com/xooxoxxo/tagave/pull/60)
+- **Phone playback.** Point a compatible Subsonic app at your tagave address to listen away from home. The remote access guide covers Cloudflare settings for phone clients. [Phone gateway](https://github.com/xooxoxxo/tagave/pull/58)
+- **Terminal playback.** Approve the CLI’s device code in a browser, then search, play, or edit the shared queue from any terminal tab. Each terminal sign-in appears in Trusted devices and can be signed out individually. The CLI has its own macOS and Linux downloads. [Terminal sign-in](https://github.com/xooxoxxo/tagave/pull/59) · [CLI and installation](https://github.com/xooxoxxo/tagave/blob/v0.44.0/cli/README.md)
+
+### Improved
+
+- Search has its own row so it leaves the page title visible. Remote access and doctor checks show a short explanation when something fails, with connector details in the expandable log. [Search and diagnostics](https://github.com/xooxoxxo/tagave/pull/63)
+
+### For self-hosters
+
+- The installer also supports enabling and disabling a tunnel. Settings and the installer share the updater lock. The compose configuration adds tunnel image, address and user settings, player binding, and per-person and server-wide phone streaming limits. [Installer and compose changes](https://github.com/xooxoxxo/tagave/pull/58)
+
+**All changes:** [v0.43.0...v0.44.0](https://github.com/xooxoxxo/tagave/compare/v0.43.0...v0.44.0)
+
+## [v0.43.0](https://github.com/xooxoxxo/tagave/releases/tag/v0.43.0) (2026-12-04)
 
 **Minor release (0.42 → 0.43).** More to do with your music and your records: Focus filters and playable saved views, liner notes and credits, an audio integrity lab with ReplayGain 2.0, records kept in tagave with a barcode scanner that answers offline, harmonic DJ mixing and a listening ledger.
 
