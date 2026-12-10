@@ -72,7 +72,7 @@ signal-hook = "0.3.18"
 # unsafe code.
 jpeg-decoder = { version = "0.3.2", default-features = false, features = ["platform_independent"] }
 # Already in the tree through reqwest: images for kitty and iTerm2.
-base64 = "0.22.1"
+base64 = "0.23.1"
 qrcode = { version = "0.15.0", default-features = false }
 
 # Tests
