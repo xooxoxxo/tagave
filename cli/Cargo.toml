@@ -67,7 +67,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 crossterm = "0.29.0"
 # Already in the tree through crossterm: SIGTERM, SIGHUP and the window size.
-signal-hook = "0.3.18"
+signal-hook = "0.4.6"
 # Covers: the server sends JPEG only. Without its thread pool, and without
 # unsafe code.
 jpeg-decoder = { version = "0.3.2", default-features = false, features = ["platform_independent"] }
