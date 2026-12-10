@@ -9,6 +9,9 @@ use super::*;
 struct Fake {
     entries: RefCell<HashMap<String, String>>,
     fault: Cell<Option<VaultError>>,
+    /// Only writes get it: a keychain that reads, then refuses to write
+    /// (the person cancels its prompt).
+    set_fault: Cell<Option<VaultError>>,
 }
 
 impl Fake {
@@ -24,6 +27,7 @@ impl Vault for Fake {
     }
     fn set(&self, account: &str, value: &str) -> Result<(), VaultError> {
         self.up()?;
+        self.set_fault.get().map_or(Ok(()), Err)?;
         self.entries
             .borrow_mut()
             .insert(account.into(), value.into());
@@ -426,5 +430,89 @@ fn a_secret_is_not_shown() {
         shown.contains("id.access")
             && !shown.contains("tok.sig")
             && !shown.contains("access-secret")
+    );
+}
+
+/// A sign-in in the file, and a keychain that answers but refuses the write
+/// of the new one: the file's stays, so it can still be used and ended.
+#[test]
+fn a_keychain_that_refuses_the_new_sign_in_leaves_the_file_s() {
+    let place = Place::new(Some(VaultError::NoBackend));
+    place.store().save(&home(), &both()).unwrap();
+    place.vault.fault.set(None);
+    place.vault.set_fault.set(Some(VaultError::Locked));
+    assert_eq!(
+        place.store().save(&home(), &other()),
+        Err(CredsError::Locked)
+    );
+    assert_eq!(place.store().load(&home()), Ok(both()));
+    assert!(place.vault.entries.borrow().is_empty());
+}
+
+/// One store is written, the other left as it is.
+#[test]
+fn a_sign_in_can_go_to_one_store() {
+    let place = Place::new(None);
+    place
+        .store()
+        .save_to(&home(), &both(), Storage::Keychain)
+        .unwrap();
+    place
+        .store()
+        .save_to(&home(), &other(), Storage::File)
+        .unwrap();
+    let each = place.store().load_each(&home());
+    assert_eq!(each.keychain, Some(Ok(Some(both()))));
+    assert_eq!(each.file, Ok(Some(other())));
+    // the file's is the one used
+    assert_eq!(place.store().load(&home()), Ok(other()));
+    place.store().delete_from(&home(), Storage::File).unwrap();
+    let each = place.store().load_each(&home());
+    assert_eq!(
+        (each.keychain, each.file),
+        (Some(Ok(Some(both()))), Ok(None))
+    );
+    assert!(!place.file().exists());
+    place
+        .store()
+        .delete_from(&home(), Storage::Keychain)
+        .unwrap();
+    assert!(place.vault.entries.borrow().is_empty());
+    // nothing there: fine
+    place.store().delete_from(&home(), Storage::File).unwrap();
+    place
+        .store()
+        .delete_from(&home(), Storage::Keychain)
+        .unwrap();
+}
+
+/// Without a keychain, nothing goes to it and nothing is read from it; a
+/// locked one is an error for the keychain alone.
+#[test]
+fn each_store_is_read_on_its_own() {
+    let place = Place::new(Some(VaultError::NoBackend));
+    assert_eq!(
+        place.store().save_to(&home(), &both(), Storage::Keychain),
+        Err(CredsError::NoKeychain)
+    );
+    place
+        .store()
+        .save_to(&home(), &other(), Storage::File)
+        .unwrap();
+    let each = place.store().load_each(&home());
+    assert_eq!((each.keychain, each.file), (None, Ok(Some(other()))));
+    assert_eq!(
+        place.store().delete_from(&home(), Storage::Keychain),
+        Ok(())
+    );
+    place.vault.fault.set(Some(VaultError::Locked));
+    let each = place.store().load_each(&home());
+    assert_eq!(
+        (each.keychain, each.file),
+        (Some(Err(CredsError::Locked)), Ok(Some(other())))
+    );
+    assert_eq!(
+        place.store().delete_from(&home(), Storage::Keychain),
+        Err(CredsError::Locked)
     );
 }

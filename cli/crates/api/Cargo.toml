@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["time"] }
 keyring.workspace = true
+sha2.workspace = true
 # credentials: the file fallback, opened with O_NOFOLLOW
 toml.workspace = true
 libc.workspace = true

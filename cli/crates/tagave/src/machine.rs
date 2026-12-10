@@ -32,6 +32,30 @@ pub fn delete_creds(server: &Url) -> Result<(), CredsError> {
     tagave_api::delete_creds(server)
 }
 
+pub fn load_each(server: &Url) -> Result<tagave_api::StoredCreds, CredsError> {
+    #[cfg(debug_assertions)]
+    if testing::on() {
+        return Ok(testing::load_each(server));
+    }
+    tagave_api::load_creds_each(server)
+}
+
+pub fn save_to(server: &Url, creds: &Creds, storage: Storage) -> Result<(), CredsError> {
+    #[cfg(debug_assertions)]
+    if testing::on() {
+        return testing::save_to(server, creds, storage);
+    }
+    tagave_api::save_creds_to(server, creds, storage)
+}
+
+pub fn delete_from(server: &Url, storage: Storage) -> Result<(), CredsError> {
+    #[cfg(debug_assertions)]
+    if testing::on() {
+        return testing::delete_from(server, storage);
+    }
+    tagave_api::delete_creds_from(server, storage)
+}
+
 /// False over ssh into a Linux desktop, for one: what is in its keychain
 /// cannot be seen or deleted then.
 pub fn has_keychain() -> bool {

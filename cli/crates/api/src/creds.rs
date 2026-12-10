@@ -1,5 +1,5 @@
 //! Where a server's token and Access token are kept: the keychain (macOS
-//! Keychain, Secret Service on Linux), or a private file where there is none.
+//! Keychain, Secret Service on Linux), or a private file for a player without keychain access.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
@@ -23,6 +23,12 @@ pub struct Secret(String);
 impl Secret {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+
+    /// A one-way identifier for comparing terminal sessions over the local socket.
+    pub fn session_fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(self.0.as_bytes()).into()
     }
 
     /// The value itself, to send or store.
@@ -50,12 +56,13 @@ pub struct Creds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
     Keychain,
-    /// `~/.config/tagave/credentials`: there is no keychain here.
+    /// The private `~/.config/tagave/credentials` file.
     File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredsError {
+    NoKeychain,
     /// The keychain is locked, or it or the person refused.
     Locked,
     /// The stored entry cannot be read; sign in again.
@@ -69,6 +76,7 @@ pub enum CredsError {
 impl fmt::Display for CredsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoKeychain => f.write_str("No keychain is available here"),
             Self::Locked => {
                 f.write_str("The keychain is locked or refused access; unlock it and try again")
             }
@@ -104,6 +112,25 @@ pub fn save_creds(server: &Url, c: &Creds) -> Result<Storage, CredsError> {
 /// refuses it, and the next save or delete with the keychain replaces it.
 pub fn delete_creds(server: &Url) -> Result<(), CredsError> {
     system()?.delete(server)
+}
+
+/// The two stores may hold different sessions after a login over SSH.
+pub struct StoredCreds {
+    pub file: Result<Option<Creds>, CredsError>,
+    /// None when the keychain service is unavailable in this session.
+    pub keychain: Option<Result<Option<Creds>, CredsError>>,
+}
+
+pub fn load_creds_each(server: &Url) -> Result<StoredCreds, CredsError> {
+    Ok(system()?.load_each(server))
+}
+
+pub fn save_creds_to(server: &Url, c: &Creds, storage: Storage) -> Result<(), CredsError> {
+    system()?.save_to(server, c, storage)
+}
+
+pub fn delete_creds_from(server: &Url, storage: Storage) -> Result<(), CredsError> {
+    system()?.delete_from(server, storage)
 }
 
 fn system() -> Result<Store<'static>, CredsError> {
@@ -230,8 +257,8 @@ struct Store<'a> {
 }
 
 impl Store<'_> {
-    /// The file first: it is written only while no keychain is reachable, and
-    /// a later keychain save clears it, so its entry is the newer one.
+    /// The file first: a login for a headless player writes here. A later
+    /// keychain login clears the file entry once the new credentials are safe.
     fn load(&self, server: &Url) -> Result<Creds, CredsError> {
         let account = account(server)?;
         let saved: Saved = if let Some(entry) = self.read()?.remove(&account) {
@@ -246,26 +273,84 @@ impl Store<'_> {
         Ok(saved.into())
     }
 
-    /// The file's old entry would win over the keychain's new one, so it goes
-    /// first: an error means the new credentials were not saved.
-    fn save(&self, server: &Url, c: &Creds) -> Result<Storage, CredsError> {
+    fn load_each(&self, server: &Url) -> StoredCreds {
+        let file = account(server).and_then(|a| {
+            self.read()?
+                .remove(&a)
+                .map(|v| {
+                    v.try_into::<Saved>()
+                        .map(Creds::from)
+                        .map_err(|_| CredsError::Damaged)
+                })
+                .transpose()
+        });
+        let keychain = match account(server) {
+            Err(err) => Some(Err(err)),
+            Ok(a) => match self.vault.get(&a) {
+                Err(VaultError::NoBackend) => None,
+                Err(err) => Some(Err(err.into())),
+                Ok(value) => Some(
+                    value
+                        .map(|v| {
+                            serde_json::from_str::<Saved>(&v)
+                                .map(Creds::from)
+                                .map_err(|_| CredsError::Damaged)
+                        })
+                        .transpose(),
+                ),
+            },
+        };
+        StoredCreds { file, keychain }
+    }
+
+    fn save_to(&self, server: &Url, c: &Creds, storage: Storage) -> Result<(), CredsError> {
         let account = account(server)?;
         let saved = Saved::from(c);
-        if self.read()?.contains_key(&account) {
-            // clear it only for a keychain that answers
-            match self.vault.get(&account) {
-                Err(VaultError::NoBackend) => return self.save_to_file(account, saved),
-                Err(VaultError::Locked) => return Err(CredsError::Locked),
-                Ok(_) | Err(VaultError::Damaged) => {}
+        match storage {
+            Storage::File => self.save_to_file(account, saved).map(|_| ()),
+            Storage::Keychain => {
+                let value = serde_json::to_string(&saved).map_err(|_| CredsError::Damaged)?;
+                self.vault.set(&account, &value).map_err(|err| match err {
+                    VaultError::NoBackend => CredsError::NoKeychain,
+                    err => err.into(),
+                })
             }
         }
-        self.forget(&account)?;
-        let value = serde_json::to_string(&saved).map_err(|_| CredsError::Damaged)?;
-        match self.vault.set(&account, &value) {
-            Ok(()) => Ok(Storage::Keychain),
-            Err(VaultError::NoBackend) => self.save_to_file(account, saved),
-            Err(err) => Err(err.into()),
+    }
+
+    fn delete_from(&self, server: &Url, storage: Storage) -> Result<(), CredsError> {
+        let account = account(server)?;
+        match storage {
+            Storage::File => self.forget(&account),
+            Storage::Keychain => match self.vault.delete(&account) {
+                Ok(()) | Err(VaultError::NoBackend) => Ok(()),
+                Err(err) => Err(err.into()),
+            },
         }
+    }
+
+    fn save(&self, server: &Url, c: &Creds) -> Result<Storage, CredsError> {
+        let account = account(server)?;
+        self.read()?;
+        let previous = match self.vault.get(&account) {
+            Ok(value) => value,
+            Err(VaultError::NoBackend) => return self.save_to_file(account, Saved::from(c)),
+            Err(err) => return Err(err.into()),
+        };
+        match self.save_to(server, c, Storage::Keychain) {
+            Err(CredsError::NoKeychain) => return self.save_to_file(account, Saved::from(c)),
+            other => other?,
+        }
+        if let Err(err) = self.forget(&account) {
+            // The file is still authoritative. Undo the keychain write as well.
+            match previous {
+                Some(value) => self.vault.set(&account, &value),
+                None => self.vault.delete(&account),
+            }
+            .map_err(CredsError::from)?;
+            return Err(err);
+        }
+        Ok(Storage::Keychain)
     }
 
     fn save_to_file(&self, account: String, saved: Saved) -> Result<Storage, CredsError> {

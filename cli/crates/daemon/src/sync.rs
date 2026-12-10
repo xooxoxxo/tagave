@@ -261,8 +261,8 @@ impl Devices {
         });
     }
 
-    async fn delete(&self, session: &Session) -> Result<(), ApiError> {
-        let deleted = timeout(self.tuning.call, session.api.clear_queue()).await;
+    async fn delete(&self, session: &Session, revision: u64, owner: &str) -> Result<(), ApiError> {
+        let deleted = timeout(self.tuning.call, session.api.clear_queue(revision, owner)).await;
         deleted.unwrap_or_else(|_| Err(ApiError::Net("timed out".into())))
     }
 
@@ -354,8 +354,8 @@ impl Devices {
                 None => break,
                 Some(Err(why)) => return Ok(Err(why)),
                 Some(Ok(Plan::Done(added))) => return Ok(Ok(added)),
-                Some(Ok(Plan::Delete(change))) => {
-                    self.delete(session).await?;
+                Some(Ok(Plan::Delete(change, revision, owner))) => {
+                    self.delete(session, revision, &owner).await?;
                     Ok((change, 0, None))
                 }
                 Some(Ok(Plan::Empty(again, write, change))) => {

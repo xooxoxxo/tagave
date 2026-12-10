@@ -414,8 +414,18 @@ pub async fn write_queue(State(fake): State<Fake>, Json(body): Json<Value>) -> R
     }
 }
 
-pub async fn delete_queue(State(fake): State<Fake>) -> Response {
-    fake.world().presence.clear();
+pub async fn delete_queue(
+    State(fake): State<Fake>,
+    Path((revision, device)): Path<(u64, String)>,
+) -> Response {
+    let mut world = fake.world();
+    match &world.presence.queue {
+        None if revision == 0 => {}
+        Some(queue) if queue.revision == revision && queue.device == device => {
+            world.presence.clear()
+        }
+        _ => return problem(409, "Conflict", "The queue changed on another device."),
+    }
     Json(json!({ "ok": true })).into_response()
 }
 

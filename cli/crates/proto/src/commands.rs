@@ -11,6 +11,7 @@ messages! {
     /// on whichever device plays.
     bodies Command as "args";
 
+    "login.check" => LoginCheck(LoginCheckArgs),
     "status" => Status(Empty) -> Status,
     "play" => Play(PlayArgs) -> PlayData,
     "pause" => Pause(TargetArgs),
@@ -50,6 +51,13 @@ pub const MAX_SEEK_MS: u32 = 24 * 3600 * 1000;
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Empty {}
+
+/// Confirms the player has loaded the session the terminal just stored.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LoginCheckArgs {
+    pub fingerprint: [u8; 32],
+}
 
 /// Exactly one thing to play, as a [`Choice`] showed it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

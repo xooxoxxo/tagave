@@ -75,34 +75,71 @@ fn write(store: &Path, all: &Map<String, Value>) -> Result<(), CredsError> {
 }
 
 pub fn load(server: &Url) -> Result<Creds, CredsError> {
-    let mut saved = None;
     for store in stores()? {
-        let found = read(&store)?.remove(&server.origin().ascii_serialization());
-        saved = saved.or(found);
+        if let Some(creds) = load_at(&store, server)? {
+            return Ok(creds);
+        }
     }
-    let text = |key: &str| saved.as_ref()?.get(key)?.as_str().map(String::from);
-    Ok(Creds {
+    Ok(Creds::default())
+}
+
+fn load_at(store: &Path, server: &Url) -> Result<Option<Creds>, CredsError> {
+    let Some(saved) = read(store)?.remove(&server.origin().ascii_serialization()) else {
+        return Ok(None);
+    };
+    let text = |key: &str| saved.get(key)?.as_str().map(String::from);
+    Ok(Some(Creds {
         token: text("token").map(Secret::new),
         access: text("id").zip(text("secret").map(Secret::new)),
-    })
+    }))
+}
+
+pub fn load_each(server: &Url) -> tagave_api::StoredCreds {
+    let file = paths().creds;
+    tagave_api::StoredCreds {
+        file: load_at(&file, server),
+        keychain: has_keychain()
+            .then(|| stores().and_then(|_| load_at(&file.with_extension("keychain"), server))),
+    }
+}
+
+fn path_for(storage: Storage) -> Result<PathBuf, CredsError> {
+    match storage {
+        Storage::File => Ok(paths().creds),
+        Storage::Keychain => stores()?.get(1).cloned().ok_or(CredsError::NoKeychain),
+    }
+}
+
+pub fn delete_from(server: &Url, storage: Storage) -> Result<(), CredsError> {
+    match path_for(storage) {
+        Ok(path) => remove(&path, server),
+        Err(CredsError::NoKeychain) => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 pub fn save(server: &Url, creds: &Creds) -> Result<Storage, CredsError> {
-    let stores = stores()?;
-    let (store, storage) = match &stores[..] {
-        [file, keychain] => {
-            remove(file, server)?;
-            (keychain, Storage::Keychain)
-        }
-        stores => (&stores[0], Storage::File),
+    let place = if has_keychain() {
+        Storage::Keychain
+    } else {
+        Storage::File
     };
+    save_to(server, creds, place)?;
+    if place == Storage::Keychain {
+        delete_from(server, Storage::File)?;
+    }
+    Ok(place)
+}
+
+pub fn save_to(server: &Url, creds: &Creds, storage: Storage) -> Result<(), CredsError> {
+    let path = path_for(storage)?;
+    let store = path.as_path();
     let mut all = read(store)?;
     let access = creds.access.as_ref();
     let saved = json!({ "token": creds.token.as_ref().map(Secret::expose),
         "id": access.map(|(id, _)| id), "secret": access.map(|(_, secret)| secret.expose()) });
     all.insert(server.origin().ascii_serialization(), saved);
-    write(store, &all)?;
-    Ok(storage)
+    write(store, &all)
 }
 
 pub fn delete(server: &Url) -> Result<(), CredsError> {

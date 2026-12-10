@@ -255,9 +255,11 @@ impl Fake {
             .route("/me/player/handoff", post(presence::handoff))
             .route(
                 "/me/player/queue",
-                get(presence::read_queue)
-                    .put(presence::write_queue)
-                    .delete(presence::delete_queue),
+                get(presence::read_queue).put(presence::write_queue),
+            )
+            .route(
+                "/me/player/queue/at/{revision}/{device}",
+                delete(presence::delete_queue),
             )
             .layer(middleware::from_fn_with_state(self.clone(), gate))
             .with_state(self.clone());

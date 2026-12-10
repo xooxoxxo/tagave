@@ -95,6 +95,16 @@ impl Dispatcher {
                 let results = self.done(&session, found)?;
                 data(&SearchData { results })
             }
+            Command::LoginCheck(args) => {
+                let session = self.accounts.session(true).await?;
+                if !session.matches_login(&args.fingerprint) {
+                    return Err(ErrorBody::new(
+                        ErrorCode::NotSignedIn,
+                        "The player loaded a different sign-in",
+                    ));
+                }
+                Ok(None)
+            }
             Command::Status(_) => {
                 self.accounts.session(false).await?;
                 let _ = self.ready(Try::No).await;

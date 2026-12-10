@@ -38,6 +38,13 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub fn matches_login(&self, fingerprint: &[u8; 32]) -> bool {
+        self.creds
+            .token
+            .as_ref()
+            .is_some_and(|t| &t.session_fingerprint() == fingerprint)
+    }
+
     /// The library to play from, on a server that has the player.
     pub async fn library(&self, wanted: Option<String>) -> Result<String, ErrorBody> {
         let known = || self.library.lock().unwrap_or_else(|p| p.into_inner());

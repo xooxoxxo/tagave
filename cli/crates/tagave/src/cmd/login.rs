@@ -11,7 +11,7 @@ use tagave::servers::{self, Note};
 use tagave::{machine, secret};
 use tagave_api::{ApiError, Creds, CredsError, DeviceCode, LoginError, Storage, Url, device_login};
 use tagave_daemon::{Config, api_error, creds_error, paths};
-use tagave_proto::{Command, ConfigSetArgs, Empty, ErrorBody, ErrorCode};
+use tagave_proto::{Command, ConfigSetArgs, ErrorBody, ErrorCode, LoginCheckArgs};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
 
@@ -23,11 +23,6 @@ const UNCONFIRMED: &str =
 /// After a new sign-in, when the one it replaced may still work.
 const OLD_UNCONFIRMED: &str = "Earlier sign-in: server sign-out not confirmed: \
      Settings › Account & security › Trusted devices";
-/// A failed login put the sign-in from before back, but not in the file it
-/// was in: `tagave-api` saves to the keychain when there is one.
-const OLD_MOVED: &str = "Earlier sign-in: now in the keychain, not in \
-     ~/.config/tagave/credentials: if the player cannot read it, tagave quit, \
-     then tagave login";
 /// A failed login could not put the sign-in from before back.
 const OLD_LOST: &str = "Earlier sign-in: may be gone from this machine but still valid on \
      the server: tagave logout, or Settings › Account & security › Trusted devices";
@@ -72,8 +67,6 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     // a player that is there but cannot be reached is said now, not after
     // the code was approved
     Client::running()?;
-    let note = servers::list().ok().and_then(|list| list.get(&server));
-    unreachable_for_the_player(&stored, note)?;
     let access = match access_id {
         Some(id) => Some((id, secret::read("Access client secret")?)),
         None => stored.access.clone(),
@@ -112,14 +105,14 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
     // nobody uses the sign-in from before now, and it would stay valid. Ended
     // before anything more is written: writing can end this program (a
     // closed pipe).
-    let token = |creds: &Creds| creds.token.as_ref().map(|token| token.expose().to_owned());
     let mut ended = !replaced.unread;
-    if replaced.creds.token.is_some() && token(&replaced.creds) != token(&creds) {
-        let old = Creds {
-            token: replaced.creds.token,
-            access: creds.access,
-        };
-        ended &= rt.block_on(sign_out(&tagave_api::Client::new(server, old)));
+    for mut old in replaced.sessions() {
+        if old.token != creds.token {
+            if creds.access.is_some() {
+                old.access.clone_from(&creds.access);
+            }
+            ended &= rt.block_on(sign_out(&tagave_api::Client::new(server.clone(), old)));
+        }
     }
     out::line(format!(
         "Signed in{person} · this terminal is \"{}\"",
@@ -137,36 +130,82 @@ pub fn login(url: Option<String>, access_id: Option<String>) -> Result<(), Failu
 
 /// The sign-in a login replaced.
 struct Replaced {
-    /// The one this machine read.
-    creds: Creds,
-    /// Another one, which could not be read, was replaced too.
+    file: Option<Creds>,
+    keychain: Option<Creds>,
     unread: bool,
 }
 
-/// Stores the new sign-in in place of the one stored now, and has the
-/// daemon use it. What is stored now is read again here, as another
-/// terminal may have signed in while this one waited for the code to be
-/// approved. One login at a time reads, compares and stores; not while the
-/// daemon reads the credentials, which can wait for a keychain prompt.
+impl Replaced {
+    /// Distinct server sessions we could read before replacing or deleting them.
+    fn sessions(self) -> Vec<Creds> {
+        let mut sessions = Vec::<Creds>::new();
+        for c in [self.file, self.keychain].into_iter().flatten() {
+            if c.token.is_some() && !sessions.iter().any(|old| old.token == c.token) {
+                sessions.push(c);
+            }
+        }
+        sessions
+    }
+}
+
 fn replace(server: &Url, creds: &Creds) -> Result<(Storage, Replaced), Failure> {
     let held = hold_login()?;
-    let before = read(server)?;
+    let each = machine::load_each(server).map_err(|err| unstored(&err))?;
     let note = servers::list().ok().and_then(|list| list.get(server));
-    unreachable_for_the_player(&before, note)?;
-    // a token in the keychain and one in the file: only the file's is read,
-    // and saving to the keychain overwrites the other one
-    let two = note.is_some_and(|note| note.keychain && note.file);
-    let unread = two && machine::has_keychain();
-    let (storage, noted) = store(server, creds)?;
+    let available = each.keychain.is_some();
+    let mut unread = !available && note.is_some_and(|n| n.keychain);
+    let mut previous = |entry| match entry {
+        Ok(value) => Ok(value),
+        Err(CredsError::Damaged) => {
+            unread = true;
+            Ok(None)
+        }
+        Err(err) => Err(unstored(&err)),
+    };
+    let file = previous(each.file)?;
+    let keychain = previous(each.keychain.unwrap_or(Ok(None)))?;
+    let before = Replaced {
+        file,
+        keychain,
+        unread,
+    };
+    // A player started over SSH may only see the credential file it already uses.
+    let keep_file = before.file.is_some() && Client::running()?.is_some();
+    let place = if available && !keep_file {
+        Storage::Keychain
+    } else {
+        Storage::File
+    };
+    let noted = servers::change(|list| list.set(server, Some(Note::with(note, place))));
+    noted.map_err(|err| Failure::new(format!("{}: {err}", paths().servers.display())))?;
+    let stored = if place == Storage::Keychain {
+        machine::save_creds(server, creds)
+    } else {
+        machine::save_to(server, creds, Storage::File).map(|()| Storage::File)
+    };
+    let storage = stored.map_err(|err| {
+        let _ = servers::change(|list| list.set(server, note));
+        unstored(&err)
+    })?;
     drop(held);
-    use_it(server).inspect_err(|_| undo(server, creds, &before, noted))?;
-    Ok((
-        storage,
-        Replaced {
-            creds: before,
-            unread,
-        },
-    ))
+    use_it(server, creds).inspect_err(|_| undo(server, creds, &before, note, storage))?;
+    // Only clean the secondary store if a newer login hasn't replaced ours.
+    let Ok(_held) = hold_login() else {
+        return Ok((storage, before));
+    };
+    if machine::load_creds(server).is_ok_and(|now| now.token == creds.token) {
+        let mut current = Note::with(None, storage);
+        if storage == Storage::File {
+            current.keychain = if available {
+                before.keychain.is_some()
+                    && machine::delete_from(server, Storage::Keychain).is_err()
+            } else {
+                note.is_some_and(|n| n.keychain)
+            };
+        }
+        let _ = servers::change(|list| list.set(server, Some(current)));
+    }
+    Ok((storage, before))
 }
 
 fn hold_login() -> Result<Option<std::fs::File>, Failure> {
@@ -181,34 +220,6 @@ fn hold_login() -> Result<Option<std::fs::File>, Failure> {
             Failure::new(format!("{}: {err}", lock.display()))
         }
     })
-}
-
-fn read(server: &Url) -> Result<Creds, Failure> {
-    match machine::load_creds(server) {
-        Err(CredsError::Damaged) => Ok(Creds::default()),
-        before => before.map_err(|err| unstored(&err)),
-    }
-}
-
-/// A daemon runs, perhaps without the keychain (started over ssh), and its
-/// sign-in may be in the file. Saving to the keychain takes the file's
-/// away, and nothing here can write it back there: when the daemon cannot
-/// read the keychain, it would be left with no sign-in at all. So the login
-/// stops before anything is stored. (`tagave-api` saves where this machine
-/// can now, never to a store that is asked for.)
-fn unreachable_for_the_player(stored: &Creds, note: Option<Note>) -> Result<(), Failure> {
-    let in_file = note.is_none_or(|note| note.file);
-    if stored.token.is_none() || !in_file || !machine::has_keychain() {
-        return Ok(());
-    }
-    if Client::running()?.is_none() {
-        // the daemon this starts has this keychain
-        return Ok(());
-    }
-    Err(Failure::new(
-        "The player that runs may not reach the keychain, and its sign-in is in \
-         ~/.config/tagave/credentials: tagave quit, then tagave login",
-    ))
 }
 
 /// ` as ada@example.com`. Empty when the server or the network fails: the
@@ -229,40 +240,8 @@ async fn person(client: &tagave_api::Client) -> Result<String, Failure> {
     }
 }
 
-/// Stores the sign-in. Returns where, and the servers note from before.
-/// After an error this machine has the one from before.
-fn store(server: &Url, creds: &Creds) -> Result<(Storage, Option<Note>), Failure> {
-    // before the token, so that `logout` finds it whatever happens here
-    let place = match machine::has_keychain() {
-        true => Storage::Keychain,
-        false => Storage::File,
-    };
-    let mut noted = None;
-    let listed = servers::change(|list| {
-        noted = list.get(server);
-        list.set(server, Some(Note::with(noted, place)));
-    });
-    listed.map_err(|err| {
-        let list = paths().servers;
-        Failure::new(format!("{}: {err}", list.display()))
-    })?;
-    let note = |note| {
-        let _ = servers::change(|list| list.set(server, note));
-    };
-    let storage = machine::save_creds(server, creds).map_err(|err| {
-        note(noted);
-        unstored(&err)
-    })?;
-    note(Some(match storage {
-        // this cleared the file's
-        Storage::Keychain => Note::KEYCHAIN,
-        Storage::File => Note::with(noted, storage),
-    }));
-    Ok((storage, noted))
-}
-
 /// Has the daemon read the stored sign-in, and checks that it can use it.
-fn use_it(server: &Url) -> Result<(), Failure> {
+fn use_it(server: &Url, creds: &Creds) -> Result<(), Failure> {
     // also when it is the same: the daemon then reads the credentials again
     let set = Command::ConfigSet(ConfigSetArgs {
         key: "server".into(),
@@ -270,23 +249,19 @@ fn use_it(server: &Url) -> Result<(), Failure> {
     });
     let mut daemon = Client::connect()?;
     daemon.call(&set)?;
-    // its status needs a session, made from the credentials it reads now:
-    // one it cannot read (a keychain it cannot reach, started over ssh) is
-    // said here, not at the next command
-    let status = Command::Status(Empty {});
-    daemon.call(&status).map_err(|why| {
+    let token = creds.token.as_ref().ok_or_else(not_signed_in)?;
+    let check = Command::LoginCheck(LoginCheckArgs {
+        fingerprint: token.session_fingerprint(),
+    });
+    daemon.call(&check).map_err(|why| {
         let why = why.message;
         Failure::new(format!("The player cannot use this sign-in: {why}"))
     })?;
     Ok(())
 }
 
-/// Puts back the sign-in from before, unless another login stored its own
-/// meanwhile. It goes where this machine saves now: when that is not where
-/// it came from (no player answered the check, and the one started failed),
-/// the person is told, and the note says where it is.
-fn undo(server: &Url, creds: &Creds, before: &Creds, noted: Option<Note>) {
-    // the new sign-in is ended next, and this one may not be stored here
+/// Restore the entries the failed login changed, in their original stores.
+fn undo(server: &Url, creds: &Creds, before: &Replaced, noted: Option<Note>, storage: Storage) {
     let lost = || out::note(OLD_LOST);
     let Ok(_held) = servers::hold_login() else {
         return lost();
@@ -295,28 +270,26 @@ fn undo(server: &Url, creds: &Creds, before: &Creds, noted: Option<Note>) {
         return lost();
     };
     if now.token != creds.token {
-        // another login stored its own, and ended the one from before
         return;
     }
-    if before.token.is_none() {
-        if machine::delete_creds(server).is_ok() {
-            let _ = servers::change(|list| list.set(server, noted));
-        }
-        return;
-    }
-    let Ok(storage) = machine::save_creds(server, before) else {
+    let previous = match storage {
+        Storage::Keychain => &before.keychain,
+        Storage::File => &before.file,
+    };
+    if storage == Storage::Keychain
+        && let Some(file) = &before.file
+        && machine::save_to(server, file, Storage::File).is_err()
+    {
         return lost();
-    };
-    // where it is now, which `logout` reads
-    let note = match storage {
-        // this cleared the file's
-        Storage::Keychain => Note::KEYCHAIN,
-        Storage::File => Note::with(noted, storage),
-    };
-    let _ = servers::change(|list| list.set(server, Some(note)));
-    if storage == Storage::Keychain && noted.is_none_or(|noted| noted.file) {
-        out::note(OLD_MOVED);
     }
+    let restored = match previous {
+        Some(old) => machine::save_to(server, old, storage),
+        None => machine::delete_from(server, storage),
+    };
+    if restored.is_err() {
+        return lost();
+    }
+    let _ = servers::change(|list| list.set(server, noted));
 }
 
 /// A failed sign-in is an error, not a "not signed in".
@@ -361,6 +334,7 @@ pub fn logout() -> Result<(), Failure> {
     let stop = || Client::running().and_then(|daemon| daemon.map_or(Ok(()), Client::quit));
     // before the keychain, which may ask the person; tried again below
     let _ = stop();
+    let held = servers::hold_login().map_err(|err| Failure::new(err.to_string()))?;
     let listed = servers::list();
     // without the list there may be others
     let mut confirmed = listed.is_ok();
@@ -372,39 +346,41 @@ pub fn logout() -> Result<(), Failure> {
     let mut clients = Vec::new();
     let mut notes = Vec::new();
     for server in all {
-        let stored = machine::load_creds(&server);
+        let each = machine::load_each(&server);
         let gone = machine::delete_creds(&server);
-        let found = !matches!(&stored, Ok(creds) if creds.token.is_none());
-        let keychain = machine::has_keychain();
-        // one token may be in a keychain that cannot be reached from here
         let note = listed.get(&server);
-        let hidden = match note {
-            Some(note) if note == Note::default() => !keychain && !found,
-            Some(note) => !keychain && note.keychain,
-            None => false,
-        };
-        // with two tokens only the file's was read
-        let two = note.is_some_and(|note| note.keychain && note.file);
-        confirmed &= stored.is_ok() && !hidden && !two;
+        let mut hidden = false;
+        match each {
+            Ok(each) => {
+                let found = matches!(&each.file, Ok(Some(c)) if c.token.is_some());
+                hidden = each.keychain.is_none()
+                    && note.is_some_and(|n| n.keychain || (n == Note::default() && !found));
+                confirmed &= !hidden
+                    && each.file.is_ok()
+                    && each.keychain.as_ref().is_none_or(Result::is_ok);
+                let before = Replaced {
+                    file: each.file.ok().flatten(),
+                    keychain: each.keychain.and_then(Result::ok).flatten(),
+                    unread: false,
+                };
+                for creds in before.sessions() {
+                    clients.push(tagave_api::Client::new(server.clone(), creds));
+                }
+            }
+            Err(_) => confirmed = false,
+        }
         if gone.is_ok() {
-            let left = note.filter(|_| hidden).map(|note| Note {
-                file: false,
-                ..note
-            });
+            let left = note.filter(|_| hidden).map(|n| Note { file: false, ..n });
             notes.push((server.clone(), left));
         }
         deleted = deleted.and(gone);
-        if let Ok(creds) = stored
-            && found
-        {
-            clients.push(tagave_api::Client::new(server, creds));
-        }
     }
     let _ = servers::change(|list| {
         for (server, left) in &notes {
             list.set(server, *left);
         }
     });
+    drop(held);
     // something may have started it again, with the credentials
     let stopped = stop();
     if !clients.is_empty() {

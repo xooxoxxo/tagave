@@ -34,6 +34,8 @@ Homebrew installs `alsa-lib` itself.
 tagave login https://music.example.com
 ```
 
+The CLI stores your sign-in in the system keychain when available. Over SSH it can use a private credentials file. If a running player already uses that file, signing in again updates it.
+
 ## Play
 
 ```sh

@@ -92,10 +92,10 @@ async fn of_a_keychain_that_is_out_of_reach() {
     assert_eq!(fake.world().sign_outs, 2);
     assert_eq!(list(&home), "");
 
-    // both at once: only one of the two tokens can be read
+    // A desktop session can read and revoke both entries.
     assert_eq!(desk(&["login", &server]).await.code, 0);
     assert_eq!(home.run(&["login", &server]).await.code, 0);
-    desk(&["logout"]).await.says(UNCONFIRMED);
+    desk(&["logout"]).await.says("Signed out\n");
     assert_eq!(list(&home), "");
 }
 

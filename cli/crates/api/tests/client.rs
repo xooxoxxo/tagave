@@ -448,8 +448,10 @@ async fn reads_writes_and_clears_the_queue() {
     );
 
     let server = answering(ok(json!({ "ok": true }))).await;
-    client(&server).clear_queue().await.unwrap();
-    assert_eq!(only_request(&server).await.method.as_str(), "DELETE");
+    client(&server).clear_queue(7, "desk-0001").await.unwrap();
+    let sent = only_request(&server).await;
+    assert_eq!(sent.method.as_str(), "DELETE");
+    assert_eq!(sent.url.path(), "/api/v1/me/player/queue/at/7/desk-0001");
 }
 
 #[tokio::test]
@@ -678,7 +680,7 @@ async fn a_web_page_is_not_an_answer() {
         .stream(TRACK, StreamFormat::Original, None)
         .await;
     assert_eq!(audio.err(), Some(page.clone()));
-    assert_eq!(client(&server).clear_queue().await, Err(page));
+    assert_eq!(client(&server).clear_queue(7, "desk-0001").await, Err(page));
 }
 
 #[tokio::test]

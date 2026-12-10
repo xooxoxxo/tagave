@@ -135,11 +135,9 @@ async fn the_sign_in_replaced_is_the_one_stored_at_the_end() {
     assert_eq!(fake.world().ended, ["Bearer mid.sig"]);
 }
 
-/// After a sign-in with the keychain and one without it, both hold a
-/// token, and only the file's can be read: the keychain's is replaced
-/// without being ended, and the person is told.
+/// A desktop login ends both earlier sessions.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_keychain_sign_in_that_cannot_be_ended_is_named() {
+async fn both_old_sign_ins_are_ended() {
     let fake = Fake::default();
     let server = fake.serve().await;
     let home = Home::new(Some(&server));
@@ -158,22 +156,13 @@ async fn a_keychain_sign_in_that_cannot_be_ended_is_named() {
     desk.env("TAGAVE_TEST", "desk");
     let run = finish(desk, "").await;
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(
-        run.out.ends_with(
-            "Earlier sign-in: server sign-out not confirmed: \
-             Settings › Account & security › Trusted devices\n"
-        ),
-        "{run:?}"
-    );
-    assert_eq!(fake.world().ended, ["Bearer file.sig"]);
+    assert!(!run.out.contains("not confirmed"), "{run:?}");
+    assert_eq!(fake.world().ended, ["Bearer file.sig", "Bearer key.sig"]);
 }
 
-/// The player runs, perhaps started over ssh without the keychain, and
-/// its sign-in is in the file. Saving to the keychain would take it from
-/// the file, where nothing could put it back: the login stops before the
-/// code, and the player keeps the sign-in it has.
+/// Keep using the file when the running player started over SSH.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_login_that_could_take_the_player_s_sign_in_stops_first() {
+async fn a_desktop_login_updates_the_running_players_file() {
     let fake = Fake::default();
     let server = fake.serve().await;
     fake.world().earlier_token = Some("old.sig");
@@ -186,22 +175,18 @@ async fn a_login_that_could_take_the_player_s_sign_in_stops_first() {
     let mut desk = command(home.path(), &["login"]);
     desk.env("TAGAVE_TEST", "desk");
     let run = finish(desk, "").await;
-    assert_eq!(run.code, 1, "{run:?}");
-    assert_eq!(run.out, "", "{run:?}");
-    assert!(run.err.contains("tagave quit"), "{run:?}");
-    assert!(fake.world().codes.is_empty() && fake.world().ended.is_empty());
-    // where it was, and the player still uses it
-    assert_eq!(std::fs::read_to_string(home.paths().creds).unwrap(), old);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(fake.world().ended, ["Bearer old.sig"]);
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(home.paths().creds).unwrap()).unwrap();
+    assert_eq!(stored[origin]["token"], fake::TOKEN);
     assert!(!home.paths().creds.with_extension("keychain").exists());
     assert_eq!(home.run(&["now"]).await.code, 0);
 }
 
-/// No player answered, and the one the login starts fails. The sign-in
-/// from before was in the file; the keychain save took it from there, and
-/// it can only go back to the keychain: the note says so, and so does the
-/// login.
+/// If the new player cannot start, the prior file sign-in is restored in place.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_put_back_elsewhere_is_said_and_noted() {
+async fn a_failed_desktop_login_restores_the_original_file() {
     let fake = Fake::default();
     let server = fake.serve().await;
     let home = Home::new(Some(&server));
@@ -223,20 +208,14 @@ async fn a_sign_in_put_back_elsewhere_is_said_and_noted() {
     desk.env("TAGAVE_TEST", "desk");
     let run = finish(desk, "").await;
     assert_eq!(run.code, 1, "{run:?}");
-    assert!(
-        run.err
-            .contains("Earlier sign-in: now in the keychain, not in ~/.config/tagave/credentials")
-            && run.err.contains("tagave quit, then tagave login"),
-        "{run:?}"
-    );
     assert_eq!(fake.world().ended, [format!("Bearer {}", fake::TOKEN)]);
-    let keychain = home.paths().creds.with_extension("keychain");
-    let stored: Value = serde_json::from_slice(&std::fs::read(&keychain).unwrap()).unwrap();
+    assert!(!home.paths().creds.with_extension("keychain").exists());
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(home.paths().creds).unwrap()).unwrap();
     assert_eq!(stored[origin]["token"], "old.sig");
-    assert!(!home.paths().creds.exists());
     assert_eq!(
         std::fs::read_to_string(&servers).unwrap(),
-        format!("{origin} keychain\n")
+        format!("{origin} file\n")
     );
 }
 

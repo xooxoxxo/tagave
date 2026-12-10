@@ -14,7 +14,10 @@ mod types;
 mod when;
 
 pub use client::Client;
-pub use creds::{Creds, CredsError, Secret, Storage, delete_creds, load_creds, save_creds};
+pub use creds::{
+    Creds, CredsError, Secret, Storage, StoredCreds, delete_creds, delete_creds_from, load_creds,
+    load_creds_each, save_creds, save_creds_to,
+};
 pub use error::{ApiError, Result};
 pub use login::{DeviceCode, LoginError, device_login};
 /// The address and response types in this crate's signatures.

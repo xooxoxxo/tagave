@@ -361,6 +361,26 @@
       ],
       "type": "string"
     },
+    "LoginCheckArgs": {
+      "description": "Confirms the player has loaded the session the terminal just stored.",
+      "properties": {
+        "fingerprint": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 32,
+          "minItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "fingerprint"
+      ],
+      "type": "object"
+    },
     "OutputView": {
       "description": "An audio output of the daemon's machine.",
       "properties": {
@@ -1224,6 +1244,11 @@
       },
       "reply": {
         "$ref": "#/$defs/PlayData"
+      }
+    },
+    "login.check": {
+      "args": {
+        "$ref": "#/$defs/LoginCheckArgs"
       }
     },
     "next": {

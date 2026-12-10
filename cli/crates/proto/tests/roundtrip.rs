@@ -308,6 +308,13 @@ fn every_command_round_trips() {
     let add_json = |next: bool| json!({"item": null, "kind": "artist", "query": ["nina", "simone"], "next": next, "pick": null, "first": true});
     let on = json!({"on": "kitchen"});
     let cases = [
+        (
+            "login.check",
+            Command::LoginCheck(LoginCheckArgs {
+                fingerprint: [3; 32],
+            }),
+            json!({"fingerprint": vec![3u8; 32]}),
+        ),
         ("status", Command::Status(Empty {}), json!({})),
         (
             "play",

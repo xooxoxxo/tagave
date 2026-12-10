@@ -40,8 +40,8 @@ pub(crate) enum Plan {
     Done(Option<Added>),
     /// With the edit to make again when the queue changed meanwhile.
     Write(Edit, Box<QueueWrite>, Change, Option<Added>),
-    /// A clear: no queue is left, whatever the server has now.
-    Delete(Change),
+    /// A clear only applies to this device and server revision.
+    Delete(Change, u64, String),
     /// An edit that leaves no entry: the empty queue is written at the
     /// revision it was planned on, so that the server refuses it when the
     /// queue changed meanwhile. It is not deleted. With the edit to make
@@ -192,7 +192,17 @@ impl Player {
                 if self.remote().is_some() && self.cur.is_some() {
                     return self.plan(Edit::ClearRest);
                 }
-                return Ok(Plan::Delete(Change { over, queue: None }));
+                let owner = self
+                    .shared
+                    .known
+                    .as_ref()
+                    .map(|k| k.device.clone())
+                    .unwrap_or_else(|| self.me());
+                return Ok(Plan::Delete(
+                    Change { over, queue: None },
+                    self.shared.revision,
+                    owner,
+                ));
             }
             Edit::ClearRest => {
                 if queue.entries().len() <= 1 {

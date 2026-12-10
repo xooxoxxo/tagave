@@ -400,6 +400,29 @@ async fn emptying_the_queue_keeps_an_unheard_addition() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_working_player_refuses_to_confirm_a_different_login() {
+    let rig = desk().await;
+    rig.ok("status", json!({})).await;
+    let wrong = tagave_api::Secret::new("not-the-current-session").session_fingerprint();
+    assert_eq!(
+        rig.code("login.check", json!({ "fingerprint": wrong }))
+            .await,
+        "not_signed_in"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_leaves_a_newer_devices_queue_alone() {
+    let rig = desk().await;
+    plays(&rig, "a").await;
+    until(|| modes(&rig).contains(&"save".to_string())).await;
+    presence(&rig).quietly = true;
+    presence(&rig).writes_as(KITCHEN, "play", &[4, 5], 0);
+    assert_eq!(rig.code("queue.clear", json!({})).await, "busy");
+    assert_eq!(kept(&rig), format!("{KITCHEN} [4, 5]"));
+}
+
 /// A clear asked for while another edit is written waits for it; the sign-in
 /// changes meanwhile (`tagave login` as somebody else). The clear was not
 /// asked of the new one, so it is not made.

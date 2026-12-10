@@ -266,12 +266,16 @@ impl Client {
         })
     }
 
-    pub async fn clear_queue(&self) -> Result<()> {
+    pub async fn clear_queue(&self, revision: u64, device: &str) -> Result<()> {
         self.done(Call::new(
             Method::DELETE,
-            self.api(&["me", "player", "queue"]),
+            self.api(&["me", "player", "queue", "at", &revision.to_string(), device]),
         ))
         .await
+        .map_err(|err| match err {
+            ApiError::Http(409, _) => ApiError::Conflict,
+            other => other,
+        })
     }
 
     /// This device's state: every 5 s, and on a change.
