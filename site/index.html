@@ -626,7 +626,7 @@ section.block .wrap > header .headline{text-wrap:balance}
         <li>No cloud, no tracking</li>
       </ul>
       <div class="cmd" aria-label="Install command">
-        <code id="cmd-hero"><span class="p" aria-hidden="true">$ </span>bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)"</code>
+        <code id="cmd-hero"><span class="p" aria-hidden="true">$ </span>curl -fsSL https://tagave.app/install.sh | sh</code>
         <button class="btn secondary sm copy" type="button" data-copy="cmd-hero"><span>Copy</span></button>
       </div>
       <p class="cmd-note">One command on Linux or macOS with Docker Compose 2.20 or later. AGPL-3.0.</p>
@@ -882,7 +882,7 @@ section.block .wrap > header .headline{text-wrap:balance}
         <p class="body">One command sets everything up in <code>~/tagave</code>. Running it again is safe.</p>
       </header>
       <div class="cmd" aria-label="Install command">
-        <code id="cmd-install"><span class="p" aria-hidden="true">$ </span>bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)"</code>
+        <code id="cmd-install"><span class="p" aria-hidden="true">$ </span>curl -fsSL https://tagave.app/install.sh | sh</code>
         <button class="btn secondary sm copy" type="button" data-copy="cmd-install"><span>Copy</span></button>
       </div>
       <p class="req">Docker Compose 2.20 or later, on Linux or macOS.</p>
@@ -901,8 +901,9 @@ section.block .wrap > header .headline{text-wrap:balance}
         </li>
       </ol>
       <div class="install-actions">
-        <a class="btn secondary" href="/docs/install/"><span>Read the install guide</span></a>
+        <a class="btn secondary" href="/docs/install/"><span>Server install guide</span></a>
         <a class="btn quiet" href="/docs/install/#music-on-another-computer"><span>Music on another computer?</span></a>
+        <a class="btn quiet" href="/docs/terminal-player/#install-on-the-computer-that-will-play"><span>Install the terminal player</span></a>
       </div>
     </div>
   </section>

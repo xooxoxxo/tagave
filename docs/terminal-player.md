@@ -6,16 +6,21 @@ Play an album from your tagave library on a Mac or Linux computer, then use the 
 
 You need a tagave account on a server running v0.44.0 or later with the music player enabled. The server and the terminal player can run on different machines. Use the same server address you use in your browser.
 
-You can install the player today from the v0.44.0 source. You need Git, Rust via rustup, CMake and a C/C++ toolchain. On Linux, install the ALSA development headers first (`libasound2-dev` on Debian or Ubuntu).
+Run this on the computer where you want to hear music.
 
 ```sh
-git clone --branch v0.44.0 --depth 1 https://github.com/xooxoxxo/tagave.git
-cd tagave/cli
-cargo install --locked --path crates/tagave
-tagave --version
+curl -fsSL https://tagave.app/player.sh | sh
 ```
 
-Cargo installs the command in `~/.cargo/bin` by default. Packaged releases target Apple silicon and Intel on macOS 14.2 or newer, and ARM64 and x86-64 on Linux with glibc 2.35 or newer and `libasound.so.2`. For a prebuilt player, look for a release named **tagave CLI**. Once it appears, use its installer or run `brew install xooxoxxo/tap/tagave`. Until then, use the source install above. [tagave releases](https://github.com/xooxoxxo/tagave/releases)
+The installer uses the packaged player when available. Until the first CLI release is public, it builds the released source. For that build, install Git, Rust via rustup, CMake and a C++ compiler first. Linux also needs ALSA development headers (`libasound2-dev` on Debian or Ubuntu). Cargo places the command in `~/.cargo/bin` by default.
+
+**Homebrew.** Once the first CLI package is published, Homebrew users can install it with one command.
+
+```sh
+brew install xooxoxxo/tap/tagave
+```
+
+The packages support Apple silicon and Intel on macOS 14.2 or newer, and ARM64 and x86-64 on Linux with glibc 2.35 or newer. The Linux player uses `libasound.so.2`, which Homebrew installs for you. Run `tagave --version` to check the installation.
 
 ## Sign in and play an album
 

@@ -9,21 +9,21 @@ You need Docker and Docker Compose 2.20 or later. Compose comes with recent Dock
 ## One-command install
 
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)"
+curl -fsSL https://tagave.app/install.sh | sh
 ```
 
 It asks where your music is, generates the app secret and database password, writes everything to `~/tagave`, starts tagave and waits until it answers. Then open <http://localhost:3100> and create your account. When the setup asks for a scan root, enter `/mnt/music`: that is your music folder as the file worker sees it.
 
-The same script is in the repository, so from a clone `./install-tagave.sh` does the same with the same options.
+The command downloads the installer attached to the latest server release. From a repository checkout, `./install-tagave.sh` accepts the same options.
 
 **Check the script before you run it.** Each release attaches `install-tagave.sh` with its sha256 and its signature (the same Ed25519 release key that signs the release manifest). Download it from the release page instead of piping it, and check it first; [Security: Signed releases](security.md#signed-releases) has the commands. When the installer can check signatures itself (openssl 3), it also checks the release it installs and pins every image by digest; otherwise it says so and pulls by tag.
 
 On a Mac, keep the music folder inside your home folder, or add its folder to Docker's file sharing settings first. Docker runs in a virtual machine there and only sees the folders it shares (colima shares just your home folder); any other folder reaches the worker empty and scans find nothing. The installer checks this after it starts and says so.
 
-Every question has a flag, so it also runs unattended (`--help` lists them all). Options go after a placeholder word:
+Every question has a flag, so it also runs unattended (`--help` lists them all). Pass options after `sh -s --`:
 
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)" _ --yes --music /srv/music
+curl -fsSL https://tagave.app/install.sh | sh -s -- --yes --music /srv/music
 ```
 
 Running it again is safe. It keeps the secrets already in `~/tagave/.env`, backs up any `.env` it changes, and refuses to invent a new database password when a database already exists.
@@ -137,7 +137,7 @@ When the music lives on a different computer than the one that should run the ap
 1. On the computer for the app and database:
 
    ```sh
-   bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)" _ --role app
+   curl -fsSL https://tagave.app/install.sh | sh -s -- --role app
    ```
 
    It publishes Postgres (port 5432) for the file worker and writes `~/tagave/files-worker.env`. Postgres listens only on the address you give with `--advertise-address` (or `--db-bind`), so only computers on that network can reach it. See [The database link](#the-database-link) before you pick one.
@@ -145,7 +145,7 @@ When the music lives on a different computer than the one that should run the ap
 2. Copy `files-worker.env` to the computer with the music, then run there:
 
    ```sh
-   bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)" _ \
+   curl -fsSL https://tagave.app/install.sh | sh -s -- \
      --role files --from files-worker.env --music /path/to/music
    ```
 

@@ -4,7 +4,11 @@ Play music from your tagave server in a terminal.
 
 ## Install
 
-See the [terminal player guide](../docs/terminal-player.md#install-on-the-computer-that-will-play) for source installation and packaged releases.
+```sh
+curl -fsSL https://tagave.app/player.sh | sh
+```
+
+During the first release, this builds from source until the package is public. See the [terminal player guide](../docs/terminal-player.md#install-on-the-computer-that-will-play) for prerequisites. Once published, the Homebrew command is `brew install xooxoxxo/tap/tagave`.
 
 Once the `cli-v0.1.0` release is public, this command installs the prebuilt player in `~/.local/bin`:
 
