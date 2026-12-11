@@ -108,6 +108,8 @@ On the code page, **Don't ask for a code on this device for 30 days** remembers 
 
 ## Terminal sign-in (tagave CLI)
 
+For the login command, browser approval and sign-out steps, see the [terminal player guide](terminal-player.md#sign-in-and-play-an-album).
+
 `tagave login` signs a terminal in with a device code (RFC 8628). The terminal shows a code, you approve it at `/device` in a browser where you are signed in, and the terminal gets its own session.
 
 - **Database:** migration 0107 adds `auth_device_codes` and two columns on `auth_sessions` (`client_kind`, `client_name`). It is additive: an older release ignores them.

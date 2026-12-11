@@ -96,6 +96,16 @@ Phone-app logins are limited: 10 failed tries per user name and 30 per address i
 
 After 10 wrong passwords for one user name, phone apps for that name pause for the rest of the 15 minutes. Only a request with the exact credential that worked in the last minute gets through; apps that send a new salt with each request pause too.
 
+## Listen from a terminal
+
+Use the same public address with `tagave login https://music.example.com`. Open the link on a phone or computer, check the device code and approve it with your tagave account. The terminal has its own sign-in under **Account & security → Trusted devices**. If the owner put Cloudflare Access in front of tagave, the CLI also supports an Access service token. [Terminal player setup](terminal-player.md#sign-in-and-play-an-album)
+
+## Check a tunnel problem
+
+Open **Settings → Remote access** and read the result of the last change. Expand **Log** for connector details. If the public address check fails, compare the hostname and the service URL in the Cloudflare route with the values in [the setup steps](#cloudflare-tunnel-step-by-step). A connected tunnel can still point to the wrong service.
+
+If **Turn off** is waiting for confirmation, open the return address shown on the page and sign in there in a browser within ten minutes. If time runs out, tagave puts the tunnel address back. For a failed token change, read the result before retrying. It tells you if anything stayed changed.
+
 ## Changing the address
 
 `enable-tunnel` makes the public address tagave's address everywhere, at home too.
