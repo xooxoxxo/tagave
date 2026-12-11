@@ -4,13 +4,9 @@ Play music from your tagave server in a terminal.
 
 ## Install
 
-Homebrew (macOS, Linux):
+See the [terminal player guide](../docs/terminal-player.md#install-on-the-computer-that-will-play) for source installation and packaged releases.
 
-```sh
-brew install xooxoxxo/tap/tagave
-```
-
-Installer script, to `~/.local/bin`:
+Once the `cli-v0.1.0` release is public, this command installs the prebuilt player in `~/.local/bin`:
 
 ```sh
 curl -fsSL https://github.com/xooxoxxo/tagave/releases/download/cli-v0.1.0/tagave-installer.sh | sh
@@ -27,6 +23,8 @@ Linux: glibc 2.35 or later (Debian 12, Ubuntu 22.04) and ALSA's `libasound.so.2`
 | Fedora, Arch | `alsa-lib` |
 
 Homebrew installs `alsa-lib` itself.
+
+For the command reference, queue controls, device handoff and troubleshooting, see the [terminal player guide](../docs/terminal-player.md).
 
 ## Sign in
 

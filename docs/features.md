@@ -2,6 +2,16 @@
 
 tagave is a catalog brain for a large music archive. It identifies every album against MusicBrainz and Discogs, shows gaps in your collection, and keeps track of what you own.
 
+## Listen on your own devices
+
+With the music player enabled, each listener has a queue, likes, playlists and listening history. Start an album in the browser, open tagave on your phone to control it, or send playback to another available device. You can also use AirPlay or Chromecast. In the web player, the DJ module adds automatic transitions and a two-deck view with tempo sync, EQ, filter and echo.
+
+| Where you want to listen | How to start |
+|---|---|
+| A Mac or Linux terminal | Sign in with a device code, search for an album, then play it. The player runs in the background. [Terminal player](terminal-player.md) |
+| A browser away from home | The owner can add a public HTTPS address under **Settings → Remote access**. Each listener uses their own account. [Set up a Cloudflare Tunnel](remote-access.md#cloudflare-tunnel-step-by-step) |
+| A Subsonic phone app | Set a phone password under **Your settings → Listening**, then enter the displayed address and username in the app. [Connect a phone app](remote-access.md#phone-apps) |
+
 ## Artist pages
 
 Every artist linked to your library's albums has a profile showing their name, type (Person, Group, …), country, years active, and a biography excerpt from Wikipedia with full attribution and a link to the full article (CC BY-SA 4.0). Click any artist name to browse their discography as it appears in your library, grouped by type (Album, EP, Single, Live, Compilation, Other). Each release shows what you own: digital, physical, or both. Toggle **Follow** to curate your own artist list.

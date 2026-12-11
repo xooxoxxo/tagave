@@ -125,7 +125,7 @@ test('the real docs build, one page per guide and a version per changelog entry'
     }
     mkdirSync(join(root, 'site'), { recursive: true });
     const result = build({ root, log: () => {} });
-    for (const slug of ['install', 'features', 'tag-correction', 'operations', 'security', 'architecture', 'design-system', 'changelog']) {
+    for (const slug of ['install', 'features', 'tag-correction', 'operations', 'terminal-player', 'remote-access', 'security', 'architecture', 'design-system', 'changelog']) {
       assert.ok(existsSync(join(root, 'site/docs', slug, 'index.html')), slug);
     }
     const changelog = readFileSync(join(root, 'site/docs/changelog/index.html'), 'utf8');
