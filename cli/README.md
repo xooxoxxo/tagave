@@ -6,6 +6,12 @@ Play music from your tagave server in a terminal.
 
 See the [terminal player guide](../docs/terminal-player.md#install-on-the-computer-that-will-play) for source installation and packaged releases.
 
+Once the `cli-v0.1.0` release is public, this command installs the prebuilt player in `~/.local/bin`:
+
+```sh
+curl -fsSL https://github.com/xooxoxxo/tagave/releases/download/cli-v0.1.0/tagave-installer.sh | sh
+```
+
 macOS: 14.2 or later.
 
 Linux: glibc 2.35 or later (Debian 12, Ubuntu 22.04) and ALSA's `libasound.so.2`:
