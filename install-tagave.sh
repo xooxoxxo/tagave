@@ -2,9 +2,9 @@
 #
 # tagave installer: sets up tagave from the published container images.
 #
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)"
+#   curl -fsSL https://tagave.app/install.sh | sh
 #
-# Options go after a placeholder word:  bash -c "$(curl ...)" _ --role app
+# Pass options after `sh -s --`:  curl -fsSL https://tagave.app/install.sh | sh -s -- --role app
 #
 # or, from a checkout:  ./install-tagave.sh
 #

@@ -32,7 +32,7 @@ A self-hosted catalogue for the music you own.
 You need Docker with Compose 2.20 or later.
 
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/xooxoxxo/tagave/main/install-tagave.sh)"
+curl -fsSL https://tagave.app/install.sh | sh
 ```
 
 Then open <http://localhost:3100>. The [install guide](docs/install.md) covers music on another computer, building from source, and the player. [Share your library outside your home](docs/remote-access.md) covers listening from anywhere, phone apps included.
